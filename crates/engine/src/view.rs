@@ -9,7 +9,7 @@ use crate::controls;
 
 use crate::fonts::{FontRequest, WebFonts};
 use crate::forms::{Forms, Kind};
-use crate::host::Waker;
+use crate::host::{Priority, Waker};
 use crate::images::{Images, Status};
 use crate::limits::*;
 use crate::paint::Canvas;
@@ -27,6 +27,10 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+/// La clave de una imagen por pedir, con su `crossorigin`, su `referrerpolicy` y la prioridad que
+/// le da la pagina.
+type WantedImage = (Rc<str>, Option<String>, Option<String>, Priority);
 
 /// Presupuesto de la cache de formas de palabras.
 const SHAPE_CACHE: usize = 2 << 20;
@@ -372,8 +376,8 @@ pub(crate) struct View {
     /// Aviso de validacion junto a un control.
     pub bubble: Option<(NodeId, String)>,
     /// Imagenes y fuentes que hay que pedir.
-    /// Imagenes por pedir, con su `crossorigin` y su `referrerpolicy`.
-    pub want_images: Vec<(Rc<str>, Option<String>, Option<String>)>,
+    /// Imagenes por pedir.
+    pub want_images: Vec<WantedImage>,
     pub want_fonts: Vec<FontRequest>,
     /// Los estilos pueden haber cambiado.
     dirty: bool,
@@ -1296,7 +1300,7 @@ impl View {
     pub fn request_image(&mut self, key: &Rc<str>) {
         let mut images = self.shared.images.borrow_mut();
         if images.add(key, false) {
-            self.want_images.push((key.clone(), None, None));
+            self.want_images.push((key.clone(), None, None, Priority::Auto));
         }
         images.hold(key);
     }

@@ -525,7 +525,7 @@ impl Client {
         let inner = self.inner.clone();
         let c2 = cancel.clone();
         let tx2 = tx.clone();
-        let rank = (request.destination.urgency(), self.inner.order.fetch_add(1, Ordering::Relaxed));
+        let rank = (request.urgency(), self.inner.order.fetch_add(1, Ordering::Relaxed));
         let job: Job = Box::new(move || crate::fetch::run(inner, request, rank, tx2, c2));
         if self.inner.exec.submit(Queued { rank, group, cancel: cancel.clone(), job }).is_err() {
             let _ = tx.try_send(Event::Error(NetError::TooLarge("cola de peticiones")));

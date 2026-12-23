@@ -115,6 +115,8 @@ impl ReferrerPolicy {
     }
 }
 
+pub use rsm_webapi::Priority;
+
 /// Peticion de un subrecurso. Las del propio motor son siempre `GET` sin cabeceras ni cuerpo;
 /// las de los scripts (`fetch`, XHR) traen lo que pidio la pagina, que el anfitrion valida.
 #[derive(Debug, Clone)]
@@ -137,6 +139,8 @@ pub struct FetchRequest {
     pub worker: u32,
     /// El script avisa de lo que consume del cuerpo ([`Host::net_read`]).
     pub paced: bool,
+    /// Lo que la pagina dice de su urgencia.
+    pub priority: Priority,
 }
 
 /// Cabecera de una respuesta. Las opacas llegan con `url` vacia y estado 0.

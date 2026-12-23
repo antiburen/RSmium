@@ -11,7 +11,7 @@
 
 use crate::cx::{Cx, Res};
 use crate::events::{self, Tgt};
-use crate::host::{ConsoleLevel, Destination, FetchRequest, RequestId, ResponseHead};
+use crate::host::{ConsoleLevel, Destination, FetchRequest, Priority, RequestId, ResponseHead};
 use crate::limits::*;
 use rsm_dom::NodeId;
 use rsm_js::{DynamicImport, ErrorType, ModuleId, Rooted, Runtime, Value};
@@ -385,6 +385,7 @@ fn fetch_entry(cx: &Cx, url: &Url, json: bool, options: Rc<Options>, integrity: 
         destination: dest,
         csp_src,
         paced: false,
+        priority: Priority::Auto,
     };
     let Some(id) = cx.host().fetch(req) else { return refuse(format!("Failed to fetch module '{}'.", url.as_str())) };
     let entry = push_entry(cx, Load::Loading, depth, json, options);

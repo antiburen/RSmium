@@ -38,6 +38,7 @@ impl Doc {
             keepalive: false,
             worker: 0,
             paced: false,
+            priority: Priority::Auto,
         }
     }
 
@@ -60,6 +61,7 @@ impl Doc {
         use crate::preload::Found;
         for f in found {
             let mut nonce_of = String::new();
+            let mut priority = Priority::Auto;
             let base = self.scan_base.as_ref().unwrap_or(&self.base);
             let (url, dest, cors) = match f {
                 Found::Base(h) => {
@@ -90,11 +92,15 @@ impl Doc {
                     }
                     (self.join_in_doc_encoding(base, trim(&href)), Destination::Style, cors)
                 }
-                Found::Script { src, cors, nonce } => {
+                Found::Script { src, cors, nonce, priority: hint } => {
                     nonce_of = nonce;
+                    priority = hint;
                     (self.join_in_doc_encoding(base, trim(&src)), Destination::Script, cors)
                 }
-                Found::Image { src, cors } => (self.join_in_doc_encoding(base, trim(&src)), Destination::Image, cors),
+                Found::Image { src, cors, priority: hint } => {
+                    priority = hint;
+                    (self.join_in_doc_encoding(base, trim(&src)), Destination::Image, cors)
+                }
             };
             // En la codificacion del documento, como la pedira despues el parser.
             let Some(mut url) = url.filter(allowed).filter(|u| matches!(u.scheme(), "http" | "https")) else { continue };
@@ -106,6 +112,7 @@ impl Doc {
             }
             let mut req = self.request(url.as_str(), dest, cors.as_deref(), None);
             req.referrer_policy = self.scan_policy.or(req.referrer_policy);
+            req.priority = priority;
             // Sale con las listas de la CSP que llevaria su elemento, para las redirecciones; lo
             // que la CSP negaria al elemento no se adelanta.
             let Some(lists) = self.preload_lists(dest, &url, &nonce_of) else { continue };
@@ -641,8 +648,8 @@ impl Doc {
         for key in cited {
             self.view.request_image(&key);
         }
-        for (key, cors, policy) in std::mem::take(&mut self.view.want_images) {
-            let req = self.request(&key, Destination::Image, cors.as_deref(), policy.as_deref());
+        for (key, cors, policy, priority) in std::mem::take(&mut self.view.want_images) {
+            let req = FetchRequest { priority, ..self.request(&key, Destination::Image, cors.as_deref(), policy.as_deref()) };
             self.start(host, req, Fetch::Image(key));
         }
         let sprites = self.view.shared.sprites.borrow_mut().take_wanted();

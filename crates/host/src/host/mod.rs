@@ -3075,6 +3075,7 @@ impl Processes {
                 csp_src,
                 worker,
                 paced,
+                priority,
                 ..
             } => {
                 if p.fetches.contains_key(&request) {
@@ -3131,6 +3132,11 @@ impl Processes {
                         let _ = self.send(host_id, reply_err(NetErrorCode::Rejected));
                         return;
                     }
+                };
+                req.priority = match priority {
+                    rsm_protocol::FetchPriority::Auto => rsm_net::Priority::Auto,
+                    rsm_protocol::FetchPriority::Low => rsm_net::Priority::Low,
+                    rsm_protocol::FetchPriority::High => rsm_net::Priority::High,
                 };
                 if let Some(e) = log.as_mut() {
                     e.request(&req.headers, req.body.len());

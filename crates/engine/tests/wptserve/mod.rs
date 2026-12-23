@@ -1730,6 +1730,7 @@ mod pruebas {
             keepalive: false,
             worker: 0,
             paced: false,
+            priority: rsm_engine::host::Priority::Auto,
         };
         assert!(matches!(server().fetch("http://web-platform.test/a.html", &req, &[]), Outcome::Response(..)));
     }

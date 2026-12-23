@@ -250,6 +250,16 @@ impl From<&str> for Body {
     }
 }
 
+/// Lo que la pagina dice de la urgencia de una peticion (`fetchpriority`, `async`, `defer`).
+/// Solo mueve su turno en las colas: lo que se envia no cambia.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Priority {
+    #[default]
+    Auto,
+    Low,
+    High,
+}
+
 /// Peticion de red. Los campos son publicos; los constructores fijan valores razonables.
 #[derive(Debug, Clone)]
 pub struct Request {
@@ -295,6 +305,7 @@ pub struct Request {
     /// `Cross-Origin-Embedder-Policy` del documento que pide (ver [`crate::isolation`]). Lo pone
     /// el navegador.
     pub embedder_policy: crate::isolation::Coep,
+    pub priority: Priority,
 }
 
 /// Decide si se sigue una redireccion a una URL.
@@ -333,6 +344,17 @@ impl Request {
             storage_access: None,
             embedder_policy: crate::isolation::Coep::UnsafeNone,
             redirect_check: None,
+            priority: Priority::Auto,
+        }
+    }
+
+    /// Turno en las colas de red (menor, antes): el de su destino, corregido por lo que pidio la
+    /// pagina. Lo de poca urgencia va con las imagenes; lo urgente, con los scripts que bloquean.
+    pub(crate) fn urgency(&self) -> u8 {
+        match self.priority {
+            Priority::Auto => self.destination.urgency(),
+            Priority::Low => Destination::Image.urgency(),
+            Priority::High => self.destination.urgency().min(Destination::Script.urgency()),
         }
     }
 
@@ -386,5 +408,23 @@ impl Request {
             (Some(s), _) => s.clone(),
             (None, _) => Site::from_url(url),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Lo que pide la pagina mueve el turno en las colas: poca urgencia, con las imagenes; mucha,
+    /// como mucho con los scripts que bloquean, sin retrasar lo que ya iba antes.
+    #[test]
+    fn the_page_hint_moves_the_queue_turn() {
+        let turn = |destination, priority| Request { destination, priority, ..Request::get(Url::parse("https://a.test/").unwrap()) }.urgency();
+        use Destination::{Image, Script, Style};
+        assert!(turn(Style, Priority::Auto) < turn(Script, Priority::Auto));
+        assert!(turn(Script, Priority::Auto) < turn(Script, Priority::Low));
+        assert_eq!(turn(Script, Priority::Low), turn(Image, Priority::Auto));
+        assert_eq!(turn(Image, Priority::High), turn(Script, Priority::Auto));
+        assert_eq!(turn(Style, Priority::High), turn(Style, Priority::Auto));
     }
 }

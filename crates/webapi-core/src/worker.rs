@@ -28,7 +28,7 @@
 use crate::bind::*;
 use crate::cx::{Cx, Res, UNDEF};
 use crate::exc::dom_err;
-use crate::host::{ConsoleLevel, Destination, FetchRequest, Host, RequestId, ResponseHead, ThreadServices};
+use crate::host::{ConsoleLevel, Destination, FetchRequest, Host, Priority, RequestId, ResponseHead, ThreadServices};
 use crate::obj::ObjData;
 use rsm_js::{CallInfo, HostResult, InterruptHandle, Rooted, Runtime, Value, ValueType};
 use rsm_sys::wait;
@@ -881,6 +881,7 @@ pub struct NetRequest {
     destination: Destination,
     csp_src: Vec<Vec<String>>,
     paced: bool,
+    priority: Priority,
 }
 impl From<FetchRequest> for NetRequest {
     fn from(r: FetchRequest) -> Self {
@@ -899,6 +900,7 @@ impl From<FetchRequest> for NetRequest {
             destination: r.destination,
             csp_src: r.csp_src,
             paced: r.paced,
+            priority: r.priority,
         }
     }
 }
@@ -919,6 +921,7 @@ impl From<NetRequest> for FetchRequest {
             destination: r.destination,
             csp_src: r.csp_src,
             paced: r.paced,
+            priority: r.priority,
         }
     }
 }
@@ -2121,6 +2124,7 @@ pub fn fetch_sync(
         destination,
         csp_src,
         paced: false,
+        priority: Priority::Auto,
     };
     child.send(Up::Fetch(id, Box::new(req)));
     let (mut status, mut ct, mut bytes, mut too_big) = (0u16, None::<String>, Vec::new(), false);

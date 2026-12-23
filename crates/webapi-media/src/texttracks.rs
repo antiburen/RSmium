@@ -11,7 +11,7 @@ use crate::domcore;
 use crate::element::this_element;
 use crate::events::Tgt;
 use crate::exc::dom_err;
-use crate::host::{Destination, FetchRequest, MediaAction, RequestId, ResponseHead};
+use crate::host::{Destination, FetchRequest, MediaAction, Priority, RequestId, ResponseHead};
 use crate::obj::ObjData;
 use rsm_dom::{Document, NodeData, NodeId};
 use rsm_js::{CallInfo, HostResult, Runtime, Value};
@@ -610,6 +610,7 @@ fn load(cx: &Cx, rt: &mut Runtime, tv: Value, t: u64, media: NodeId) -> Res<()> 
             destination: Destination::Empty,
             csp_src: crate::csp::media_lists(cx),
             paced: false,
+            priority: Priority::Auto,
         };
         cx.host().fetch(request)
     });

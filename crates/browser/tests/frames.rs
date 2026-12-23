@@ -2129,6 +2129,7 @@ fn hostile_main() -> ! {
                     csp_src: Vec::new(),
                     worker: 0,
                     paced: false,
+                    priority: rsm_protocol::FetchPriority::Auto,
                 });
             }
             // Envios de formulario del marco, que solo admite los de su origen. Las redirecciones

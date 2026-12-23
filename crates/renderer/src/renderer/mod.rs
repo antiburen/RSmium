@@ -398,6 +398,7 @@ impl PageCtx {
             csp_src: csp_within_limits(req.csp_src),
             worker: req.worker,
             paced: req.paced,
+            priority: req.priority,
         });
         request
     }

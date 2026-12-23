@@ -447,6 +447,7 @@ fn fetch(page: u32, doc: u64, request: u32, url: &str, headers: Vec<(String, Str
         csp_src: Vec::new(),
         worker: 0,
         paced: false,
+        priority: rsm_protocol::FetchPriority::Auto,
     }
 }
 

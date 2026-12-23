@@ -11,9 +11,9 @@
 use rsm_engine::Commit;
 use rsm_engine::host::{Clipboard, ClipboardOutcome};
 use rsm_protocol::{
-    CacheMode, ColorScheme, ConsoleLevel, ContextMenuInfo, Credentials, Cursor, Destination, Disposition, DocumentId, EditCommand, InputEvent, LoadState,
-    MediaCommand, MediaCors, MediaEvent, MediaMenuAction, NetErrorCode, PageId, PermissionKind, PlayerId, Rect, RedirectMode, ReferrerPolicy, RequestId,
-    RequestMode, ResponseHead, StopFindAction, StorageOp, StorageResult,
+    CacheMode, ColorScheme, ConsoleLevel, ContextMenuInfo, Credentials, Cursor, Destination, Disposition, DocumentId, EditCommand, FetchPriority, InputEvent,
+    LoadState, MediaCommand, MediaCors, MediaEvent, MediaMenuAction, NetErrorCode, PageId, PermissionKind, PlayerId, Rect, RedirectMode, ReferrerPolicy,
+    RequestId, RequestMode, ResponseHead, StopFindAction, StorageOp, StorageResult,
 };
 use rsm_text::FontDb;
 use std::sync::Arc;
@@ -107,6 +107,8 @@ pub struct FetchRequest {
     pub worker: u32,
     /// Se avisara de lo que se consuma del cuerpo (ver `ToBrowser::Fetch`).
     pub paced: bool,
+    /// Lo que la pagina dice de su urgencia (ver `ToBrowser::Fetch`).
+    pub priority: FetchPriority,
 }
 
 impl FetchRequest {
@@ -126,6 +128,7 @@ impl FetchRequest {
             keepalive: false,
             worker: 0,
             paced: false,
+            priority: FetchPriority::Auto,
         }
     }
 }

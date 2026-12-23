@@ -9,7 +9,7 @@
 use crate::bind::*;
 use crate::cx::{Cx, Res};
 use crate::events::{self, Tgt};
-use crate::host::{Destination, FetchRequest};
+use crate::host::{Destination, FetchRequest, Priority};
 use crate::obj::ObjData;
 use rsm_dom::NodeId;
 use rsm_js::{CallInfo, HostResult, Runtime, Value};
@@ -127,6 +127,7 @@ fn send_beacon(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> HostResult {
         destination: Destination::Empty,
         csp_src: crate::csp::source_lists(cx, crate::csp::CONNECT),
         paced: false,
+        priority: Priority::Auto,
     };
     // La respuesta no le llega a nadie: la ventana ignora las de peticiones que no conoce. Se
     // recuerda solo para avisar si una redireccion suya choca con la CSP.

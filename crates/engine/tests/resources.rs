@@ -1323,3 +1323,38 @@ fn csp_blocked_style_is_not_read_through_the_cssom() {
     let logs = t.logs();
     assert!(logs.contains(&"leido |0|1px|1px||0||3px|width: 3px;||4px"), "{logs:?}");
 }
+
+/// Lo que la pagina dice de la urgencia llega con la peticion: `async`, `defer` y los scripts
+/// insertados por otro van detras; `fetchpriority` y el `priority` de `fetch` mandan. Tambien en
+/// lo que se adelanta mientras el parser espera.
+#[test]
+fn requests_carry_the_priority_the_page_asks_for() {
+    let of = |t: &Test, name: &str| t.host.requests.iter().find(|r| r.1.url.ends_with(name)).unwrap_or_else(|| panic!("{name}: {:?}", t.urls())).1.priority;
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><head><script>fetch('/f', {priority: 'low'}); fetch('/g', {priority: 'high'}); fetch('/h');\
+         var s = document.createElement('script'); s.src = 'd.js'; document.head.appendChild(s)</script>\
+         <script src=a.js async></script><script src=b.js defer></script><script src=c.js fetchpriority=high async></script>\
+         </head><img src=i.png><img src=j.png fetchpriority=high><img src=k.png fetchpriority=LOW><script src=block.js></script>",
+    );
+    for (name, want) in [
+        ("/f", Priority::Low),
+        ("/g", Priority::High),
+        ("/h", Priority::Auto),
+        ("/d.js", Priority::Low),
+        ("/a.js", Priority::Low),
+        ("/b.js", Priority::Low),
+        ("/c.js", Priority::High),
+        ("/i.png", Priority::Auto),
+        ("/j.png", Priority::High),
+        ("/k.png", Priority::Low),
+        ("/block.js", Priority::Auto),
+    ] {
+        assert_eq!(of(&t, name), want, "{name}");
+    }
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><head><script src=block.js></script><script src=a.js async></script></head><img src=j.png fetchpriority=high>");
+    for (name, want) in [("/block.js", Priority::Auto), ("/a.js", Priority::Low), ("/j.png", Priority::High)] {
+        assert_eq!(of(&t, name), want, "adelantada {name}");
+    }
+}

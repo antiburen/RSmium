@@ -7,7 +7,7 @@ use crate::csp::{Kind, Policy, Trusted, trusted_peek, trusted_text};
 use crate::cx::{Cx, Res, UNDEF};
 use crate::events::{self, Tgt};
 use crate::exc::dom_err;
-use crate::host::{ConsoleLevel, Destination, FetchRequest, RequestId};
+use crate::host::{ConsoleLevel, Destination, FetchRequest, Priority, RequestId};
 use crate::modules::{self, Fail};
 use rsm_dom::{Namespace, NodeData, NodeId};
 use rsm_js::{CallInfo, HostResult, ModuleId, Prepared, Rooted, Runtime, Value};
@@ -313,6 +313,10 @@ pub fn prepare(cx: &Cx, rt: &mut Runtime, n: NodeId, parser: bool) -> Res<Script
         return Ok(ScriptOutcome::Continue);
     }
     let cors = crate::domcore::get_attr(&cx.doc(), n, "crossorigin");
+    // Como Chrome: el que detiene al analizador va como siempre; `async`, `defer` y los
+    // insertados por otro script, detras.
+    let hint = Priority::hint(crate::domcore::get_attr(&cx.doc(), n, "fetchpriority").as_deref());
+    let priority = hint.unwrap_or(if parser && !is_async && !defer { Priority::Auto } else { Priority::Low });
     let req = FetchRequest {
         url: url.as_str().to_string(),
         method: "GET".into(),
@@ -330,6 +334,7 @@ pub fn prepare(cx: &Cx, rt: &mut Runtime, n: NodeId, parser: bool) -> Res<Script
         destination: Destination::Script,
         csp_src: crate::csp::script_lists(cx, &nonce),
         paced: false,
+        priority,
     };
     let id = cx.host().fetch(req);
     let pending = Pending { node: rt.root(w), url: url.as_str().to_string(), source: None, failed: id.is_none(), request: id, module: None, prepared: None };

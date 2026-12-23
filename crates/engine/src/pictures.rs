@@ -9,7 +9,7 @@
 //! Una imagen que no usa ningun elemento ni ningun estilo se descarta: los `<img>` sueltos que
 //! los scripts abandonan se van con la recoleccion de basura.
 
-use crate::host::Host;
+use crate::host::{Host, Priority};
 use crate::images::Status;
 use crate::limits::*;
 use crate::page::Doc;
@@ -93,7 +93,8 @@ impl View {
         // Volver a pedir algo que fallo merece otro intento.
         if self.shared.images.borrow_mut().add(&key, forced) {
             let policy = doc.attr(n, "referrerpolicy").map(str::to_string);
-            self.want_images.push((key.clone(), cors, policy));
+            let priority = Priority::hint(doc.attr(n, "fetchpriority")).unwrap_or_default();
+            self.want_images.push((key.clone(), cors, policy, priority));
         }
         let status = |k: &str| self.shared.images.borrow().info(k).map(|i| i.0);
         let keep = old.filter(|o| o.key != key && status(&o.key) == Some(Status::Ready) && status(&key) == Some(Status::Loading));

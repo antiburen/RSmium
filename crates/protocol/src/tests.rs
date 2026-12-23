@@ -385,6 +385,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
             csp_src: Vec::new(),
             worker: 0,
             paced: true,
+            priority: FetchPriority::Low,
         },
         ToBrowser::CancelFetch { page: 1, request: 1 },
         ToBrowser::NetRead { page: 1, request: 1, bytes: 65536 },

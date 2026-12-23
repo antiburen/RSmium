@@ -169,6 +169,7 @@ impl Doc {
                 _ => return,
             };
             let mut req = self.request(url.as_str(), dest, cors.as_deref(), policy.as_deref());
+            req.priority = Priority::hint(e.attr("fetchpriority")).unwrap_or_default();
             // Un worker se pide siempre del mismo origen, como lo hara `new Worker`.
             if dest == Destination::Worker && cors.is_none() {
                 (req.mode, req.credentials) = (RequestMode::SameOrigin, Credentials::SameOrigin);

@@ -338,6 +338,7 @@ wire_enum! {
             /// El renderer avisa de lo que consume del cuerpo (`NetRead`): el navegador deja de
             /// leer de la red por encima de un tope de bytes sin consumir.
             paced: bool,
+            priority: FetchPriority,
         },
         CancelFetch = 19 { page: PageId, request: RequestId },
         /// Bytes del cuerpo de una peticion `paced` que la pagina ya consumio; `u32::MAX`: lo espera

@@ -8,6 +8,7 @@
 //! se equivoca a favor de pedir de menos (`srcset`, `<picture>`, `loading=lazy`, `referrerpolicy` y
 //! modulos no se adelantan).
 
+use crate::host::Priority;
 use std::borrow::Cow;
 
 /// Bytes de una etiqueta a medias que se guardan entre trozos; mas, y se descarta.
@@ -33,10 +34,13 @@ pub(crate) enum Found {
         src: String,
         cors: Option<String>,
         nonce: String,
+        /// Con `async` o `defer`, detras; o lo que diga `fetchpriority`.
+        priority: Priority,
     },
     Image {
         src: String,
         cors: Option<String>,
+        priority: Priority,
     },
 }
 
@@ -169,7 +173,10 @@ impl Scanner {
                     && get("referrerpolicy").is_none()
                     && let Some(src) = get("src").filter(|s| !s.trim().is_empty())
                 {
-                    out.push(Found::Script { src, cors: get("crossorigin"), nonce: get("nonce").unwrap_or_default() });
+                    let later = get("async").is_some() || get("defer").is_some();
+                    let hint = Priority::hint(get("fetchpriority").as_deref());
+                    let priority = hint.unwrap_or(if later { Priority::Low } else { Priority::Auto });
+                    out.push(Found::Script { src, cors: get("crossorigin"), nonce: get("nonce").unwrap_or_default(), priority });
                 }
                 self.mode = Mode::Raw("script");
             }
@@ -181,7 +188,8 @@ impl Scanner {
                     && get("referrerpolicy").is_none()
                     && let Some(src) = get("src").filter(|s| !s.trim().is_empty())
                 {
-                    out.push(Found::Image { src, cors: get("crossorigin") });
+                    let priority = Priority::hint(get("fetchpriority").as_deref()).unwrap_or_default();
+                    out.push(Found::Image { src, cors: get("crossorigin"), priority });
                 }
             }
             "picture" => self.picture += 1,
@@ -368,9 +376,9 @@ mod tests {
         let want = vec![
             Found::Base("/b/".into()),
             Found::Sheet { href: "a.css?x=1&y=2".into(), media: Some("print".into()), cors: None, nonce: String::new() },
-            Found::Script { src: "b.js".into(), cors: Some(String::new()), nonce: String::new() },
-            Found::Image { src: "c.png".into(), cors: None },
-            Found::Image { src: "d.png".into(), cors: None },
+            Found::Script { src: "b.js".into(), cors: Some(String::new()), nonce: String::new(), priority: Priority::Auto },
+            Found::Image { src: "c.png".into(), cors: None, priority: Priority::Auto },
+            Found::Image { src: "d.png".into(), cors: None, priority: Priority::Auto },
         ];
         assert_eq!(scan(&[html]), want);
         // El mismo documento en trozos de cualquier tamano.
@@ -384,7 +392,7 @@ mod tests {
     fn referrer_policies_are_reported_or_leave_the_element_to_the_parser() {
         let html = "<meta name=Referrer content=no-referrer><img src=a.png referrerpolicy=origin>\
             <script src=b.js referrerpolicy=origin></script><link rel=stylesheet href=c.css referrerpolicy=origin><link rel='stylesheet noreferrer' href=e.css><img src=d.png>";
-        assert_eq!(scan(&[html]), [Found::Referrer("no-referrer".into()), Found::Image { src: "d.png".into(), cors: None }]);
+        assert_eq!(scan(&[html]), [Found::Referrer("no-referrer".into()), Found::Image { src: "d.png".into(), cors: None, priority: Priority::Auto }]);
     }
 
     #[test]

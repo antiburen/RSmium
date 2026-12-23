@@ -1779,6 +1779,7 @@ pub(crate) fn fetch_request(r: &w::FetchRequest) -> host::FetchRequest {
         keepalive: r.keepalive,
         worker: 0,
         paced: r.paced,
+        priority: r.priority,
     }
 }
 

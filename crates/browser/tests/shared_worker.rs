@@ -194,6 +194,7 @@ impl Fake {
             csp_src: Vec::new(),
             worker,
             paced: false,
+            priority: rsm_protocol::FetchPriority::Auto,
         }
     }
 }

@@ -113,6 +113,12 @@ wire_unit_enum! {
 }
 
 wire_unit_enum! {
+    /// Lo que la pagina dice de la urgencia de una peticion. Solo ordena las colas de red del
+    /// navegador: la cabecera `priority` que sale no cambia.
+    pub enum FetchPriority { Auto = 0, Low = 1, High = 2 }
+}
+
+wire_unit_enum! {
     /// `Default` = la politica del documento.
     pub enum ReferrerPolicy {
         Default = 0, NoReferrer = 1, NoReferrerWhenDowngrade = 2, SameOrigin = 3, Origin = 4,

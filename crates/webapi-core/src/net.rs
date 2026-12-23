@@ -9,7 +9,7 @@ use crate::cx::{Cx, Res, UNDEF};
 use crate::data::{self, BlobData, FdValue};
 use crate::events;
 use crate::exc::dom_err;
-use crate::host::{Destination, FetchRequest, RequestId, ResponseHead};
+use crate::host::{Destination, FetchRequest, Priority, RequestId, ResponseHead};
 use crate::limits::MAX_BLOB_BYTES;
 use crate::obj::ObjData;
 use rsm_js::{CallInfo, HostResult, Rooted, Runtime, Value};
@@ -268,6 +268,7 @@ pub struct RequestData {
     pub referrer_policy: String,
     pub integrity: String,
     pub keepalive: bool,
+    pub priority: Priority,
     pub body: Body,
     pub used: bool,
 }
@@ -570,6 +571,7 @@ fn build_request(cx: &Cx, rt: &mut Runtime, input: Value, init: Value, call_info
         referrer_policy: String::new(),
         integrity: String::new(),
         keepalive: false,
+        priority: Priority::Auto,
         body: Body::None,
         used: false,
     };
@@ -591,6 +593,7 @@ fn build_request(cx: &Cx, rt: &mut Runtime, input: Value, init: Value, call_info
                 referrer_policy: r.referrer_policy.clone(),
                 integrity: r.integrity.clone(),
                 keepalive: r.keepalive,
+                priority: r.priority,
                 body: r.body.clone(),
                 used: false,
             };
@@ -649,6 +652,14 @@ fn build_request(cx: &Cx, rt: &mut Runtime, input: Value, init: Value, call_info
             req.referrer = if r.is_empty() { "no-referrer".into() } else { r };
         }
         req.keepalive = dict_bool(cx, rt, init, "keepalive", req.keepalive)?;
+        if let Some(v) = dict_str(cx, rt, init, "priority")? {
+            req.priority = match v.as_str() {
+                "auto" => Priority::Auto,
+                "low" => Priority::Low,
+                "high" => Priority::High,
+                _ => return Err(cx.type_error(rt, "Failed to construct 'Request': member priority is not a valid enum value of type RequestPriority.")),
+            };
+        }
         let s = dict_get(cx, rt, init, "signal")?;
         if !s.is_undefined() {
             if !s.is_null() && !crate::eventloop::is_signal(cx, rt, s) {
@@ -873,7 +884,7 @@ fn start_fetch(cx: &Cx, rt: &mut Runtime, call: &CallInfo, in_box: bool) -> Host
         return Ok(p);
     }
     let Some(d) = request_of(cx, rt, req) else { return Ok(p) };
-    let (url, method, mode, credentials, cache, redirect, rp, integrity, keepalive, body) = match cx.s.borrow_mut().objs.get_mut(d) {
+    let (url, method, mode, credentials, cache, redirect, rp, integrity, keepalive, priority, body) = match cx.s.borrow_mut().objs.get_mut(d) {
         Some(ObjData::Request(r)) => {
             r.used = !matches!(r.body, Body::None);
             (
@@ -886,6 +897,7 @@ fn start_fetch(cx: &Cx, rt: &mut Runtime, call: &CallInfo, in_box: bool) -> Host
                 r.referrer_policy.clone(),
                 r.integrity.clone(),
                 r.keepalive,
+                r.priority,
                 r.body.clone(),
             )
         }
@@ -984,6 +996,7 @@ fn start_fetch(cx: &Cx, rt: &mut Runtime, call: &CallInfo, in_box: bool) -> Host
         destination: Destination::Empty,
         csp_src: crate::csp::source_lists(cx, crate::csp::CONNECT),
         paced: true,
+        priority,
     });
     let Some(id) = id else {
         let e = network_error(cx, rt);
@@ -1528,6 +1541,7 @@ fn xhr_send_sync(
             destination: Destination::Empty,
             csp_src: crate::csp::source_lists(cx, crate::csp::CONNECT),
             paced: false,
+            priority: Priority::Auto,
         };
         let limit = if timeout > 0 { std::time::Duration::from_millis(u64::from(timeout)).min(MAX_SYNC_XHR_WAIT) } else { MAX_SYNC_XHR_WAIT };
         let Some(r) = crate::worker::fetch_blocking(cx, req, limit, MAX_BLOB_BYTES) else {
@@ -1677,6 +1691,7 @@ fn xhr_send(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
             destination: Destination::Empty,
             csp_src: crate::csp::source_lists(cx, crate::csp::CONNECT),
             paced: false,
+            priority: Priority::Auto,
         })
     } else {
         None

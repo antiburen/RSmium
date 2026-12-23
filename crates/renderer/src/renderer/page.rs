@@ -470,6 +470,11 @@ fn fetch_request(r: e::FetchRequest) -> FetchRequest {
     req.method = r.method;
     req.keepalive = r.keepalive;
     req.paced = r.paced;
+    req.priority = match r.priority {
+        e::Priority::Auto => p::FetchPriority::Auto,
+        e::Priority::Low => p::FetchPriority::Low,
+        e::Priority::High => p::FetchPriority::High,
+    };
     req.headers = r.headers;
     req.body = r.body;
     req.cache = match r.cache {
