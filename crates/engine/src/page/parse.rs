@@ -156,6 +156,7 @@ impl Doc {
             last: None,
             fragment_pending: false,
             restore_scroll: None,
+            form_restore: None,
             restored_at: None,
             moved: false,
             caret_at: now + CARET_BLINK,

@@ -362,12 +362,14 @@ pub(crate) struct PageCtx {
     frame_acks: Vec<u32>,
     /// Pixeles de la imagen del portapapeles que esta llegando.
     pixels: Vec<u8>,
+    /// El documento ha pedido irse desde la ultima vez que se miro.
+    navigated: bool,
 }
 
 impl PageCtx {
     #[cfg(test)]
     pub(crate) fn for_test(id: PageId, doc: DocumentId, fonts: Arc<FontDb>) -> PageCtx {
-        PageCtx { id, doc, fonts, out: Vec::new(), dirty: true, raf: false, next_id: 0, frame_acks: Vec::new(), pixels: Vec::new() }
+        PageCtx { id, doc, fonts, out: Vec::new(), dirty: true, raf: false, next_id: 0, frame_acks: Vec::new(), pixels: Vec::new(), navigated: false }
     }
 
     fn id(&mut self) -> u32 {
@@ -471,7 +473,11 @@ impl EngineHost for PageCtx {
     fn set_hover_link(&mut self, url: Option<&str>) {
         self.out.push(ToBrowser::HoverLink { page: self.id, doc: self.doc, url: url.map(str::to_string) });
     }
+    fn take_navigated(&mut self) -> bool {
+        std::mem::take(&mut self.navigated)
+    }
     fn navigate(&mut self, req: NavigationRequest) {
+        self.navigated = true;
         self.out.push(ToBrowser::Navigate {
             page: self.id,
             doc: self.doc,
@@ -527,6 +533,9 @@ impl EngineHost for PageCtx {
     }
     fn scroll_position(&mut self, x: f32, y: f32) {
         self.out.push(ToBrowser::ScrollPosition { page: self.id, doc: self.doc, x, y });
+    }
+    fn form_state(&mut self, state: &rsm_protocol::FormState) {
+        self.out.push(ToBrowser::FormState { page: self.id, doc: self.doc, state: Box::new(state.clone()) });
     }
     fn same_document_navigation(&mut self, update: &rsm_webapi::HistoryUpdate) {
         let state = |b: &[u8]| rsm_protocol::Bytes(b.to_vec());
@@ -900,6 +909,7 @@ impl Process {
                     next_id: 0,
                     frame_acks: Vec::new(),
                     pixels: Vec::new(),
+                    navigated: false,
                 };
                 let geometry = (*width, *height, *scale, *zoom);
                 self.pages.insert(
@@ -1146,9 +1156,9 @@ impl Process {
                 e.ws_notice(h, socket, WsNotice::Closed { code, reason, clean })
             }
             T::RestoreSameDocument { doc, url, index, history, user, cancelable, .. } if doc == h.doc => {
-                e.restore_same_document(h, &url, index, history, user, cancelable)
+                e.restore_same_document(h, &url, index, *history, user, cancelable)
             }
-            T::HistoryList { doc, history, .. } if doc == h.doc => e.history_listed(h, history),
+            T::HistoryList { doc, history, .. } if doc == h.doc => e.history_listed(h, *history),
             T::TraversalLeaving { doc, key, .. } if doc == h.doc => e.traversal_leaving(h, &key),
             T::BeforeUnload { page, request } => {
                 let wants = !p.frozen && e.before_unload(h);

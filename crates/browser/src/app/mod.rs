@@ -858,7 +858,7 @@ impl App {
         // guardada y asi entra todo lo que cambie (pestana activa, orden, tamano...).
         if self.windows.iter().any(|w| !w.incognito) {
             let sess = self.session();
-            if sess != self.s.profile.session {
+            if sess != self.s.profile.session || self.s.profile.session_unsaved {
                 self.s.profile.save_session(sess);
             }
             self.save_tab_data();
@@ -1767,6 +1767,7 @@ impl App {
             | PageEvent::NavigationState { page, .. }
             | PageEvent::StopNavigation { page }
             | PageEvent::Scrolled { page, .. }
+            | PageEvent::Form { page, .. }
             | PageEvent::Reload { page }
             | PageEvent::Download { page, .. }
             | PageEvent::Audible { page, .. }
@@ -2003,6 +2004,7 @@ impl App {
                 }
             }
             PageEvent::Scrolled { x, y, .. } => self.windows[w].tabs[t].note_scroll(page, (x, y)),
+            PageEvent::Form { state, .. } => self.windows[w].tabs[t].note_forms(page, *state),
             PageEvent::TextInput { editable, caret, .. } => {
                 if active {
                     let win = &self.windows[w];
@@ -2478,6 +2480,14 @@ impl App {
                     self.save_tab_data();
                 }
             }
+            SettingChange::FormText(v) => {
+                self.s.profile.set_keep_form_text(v);
+                // Al volver a encenderlo, lo que hay ahora se escribe en la siguiente vuelta.
+                self.written.forget_forms();
+                if self.windows.iter().any(|w| !w.incognito) {
+                    self.save_tab_data();
+                }
+            }
             SettingChange::AskDownload(v) => st.ask_download_location = v,
             SettingChange::OpenPdf(v) => self.s.procs.set_pdf_viewer(&mut st.permissions, v),
             SettingChange::Javascript(v) => self.s.procs.scripts.set_enabled(&mut st.permissions, v),
@@ -2675,6 +2685,11 @@ impl App {
         }
         if flags & 4 != 0 {
             ctx.client.cache().clear_matching(&filter);
+        }
+        // Lo escrito en formularios sale del disco tambien sin ventanas que lo vuelvan a escribir.
+        if flags & 3 != 0 && !incognito {
+            self.s.profile.save_session_forms(&[]);
+            self.written.forget_forms();
         }
         if flags & 8 != 0 {
             self.s.downloads.retain(|d| d.incognito != incognito || d.rec.state == profile::DL_IN_PROGRESS || d.rec.started < since);

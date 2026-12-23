@@ -14,6 +14,8 @@ pub mod edit;
 #[doc(hidden)]
 pub mod fieldtext;
 #[doc(hidden)]
+pub mod form_memory;
+#[doc(hidden)]
 pub mod forms;
 pub mod limits;
 #[doc(hidden)]

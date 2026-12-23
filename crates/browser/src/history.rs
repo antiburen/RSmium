@@ -4,7 +4,7 @@
 //! `session_store`.
 
 use crate::app::tab::{Entry, Tab, Transition};
-use rsm_protocol::{Bytes, HistoryItem, HistoryView, PageId};
+use rsm_protocol::{Bytes, FormState, HistoryItem, HistoryView, PageId};
 use rsm_url::{Origin, Url};
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
@@ -38,6 +38,8 @@ pub struct EntryState {
     /// Cuando se confirmo por ultima vez (segundos Unix): al borrar historial de un periodo se
     /// van las de ese periodo.
     pub visited: i64,
+    /// Lo escrito sin enviar en sus formularios, para devolverlo al volver a ella.
+    pub form: Option<Arc<FormState>>,
 }
 
 /// Las entradas de una pestana. Lo que se guarda de ellas en disco solo se rehace cuando sus
@@ -48,6 +50,7 @@ pub struct Entries {
     list: Vec<Entry>,
     version: u64,
     scrolls: u64,
+    forms: u64,
 }
 
 impl Deref for Entries {
@@ -88,6 +91,17 @@ impl Entries {
 
     pub(crate) fn scrolls(&self) -> u64 {
         self.scrolls
+    }
+
+    pub(crate) fn forms(&self) -> u64 {
+        self.forms
+    }
+
+    fn set_form(&mut self, i: usize, form: Option<Arc<FormState>>) {
+        if let Some(e) = self.list.get_mut(i).filter(|e| e.state.form != form) {
+            e.state.form = form;
+            self.forms += 1;
+        }
     }
 
     fn scroll_to(&mut self, i: usize, at: (f32, f32)) {
@@ -152,6 +166,12 @@ impl Tab {
         // Volver a la misma direccion devuelve donde se estaba, tenga o no origen.
         if let Some(old) = old.filter(|old| reload && old.url == e.url) {
             e.state.scroll = old.state.scroll;
+            // Lo escrito, al recorrer el historial y al cargar una entrada restaurada o
+            // descartada; recargar a la vista empieza de cero, como en Chrome.
+            let loaded = old.doc.is_some_and(|d| Some(d.0) == self.page);
+            if matches!(transition, Transition::BackForward(_)) || !loaded {
+                e.state.form.clone_from(&old.state.form);
+            }
         }
         if let Some(old) = old.filter(|old| same_origin(old, e))
             && e.state.key.is_empty()
@@ -187,7 +207,8 @@ impl Tab {
         let current = self.entry();
         let title = current.map(|e| e.title.clone()).unwrap_or_default();
         state.origin = current.and_then(|e| e.state.origin.clone());
-        // Sigue donde estaba.
+        // Sigue donde estaba, con lo que hubiera escrito.
+        state.form = current.and_then(|e| e.state.form.clone());
         state.scroll = current.map_or((0.0, 0.0), |e| e.state.scroll);
         match current {
             // Al sustituir, la clave es la de la entrada; una nueva no repite la de otra.
@@ -211,10 +232,11 @@ impl Tab {
         let mut used = 0;
         for i in order {
             let s = &mut self.entries[i].state;
-            used += s.state.len() + s.history_state.len();
+            used += s.state.len() + s.history_state.len() + s.form.as_ref().map_or(0, |f| f.size());
             if used > MAX_TAB_STATE && i != at {
                 s.state = Vec::new();
                 s.history_state = Vec::new();
+                s.form = None;
             }
         }
     }
@@ -260,6 +282,15 @@ impl Tab {
         }
     }
 
+    /// Lo escrito en los formularios del documento de `page`: es de la entrada actual, si es de su
+    /// direccion.
+    pub(crate) fn note_forms(&mut self, page: PageId, form: FormState) {
+        let current = |i: &usize| self.entries.get(*i).is_some_and(|e| e.doc.is_some_and(|d| d.0 == page) && e.url.as_str() == form.url);
+        if let Some(i) = self.index.filter(current) {
+            self.entries.set_form(i, (!form.controls.is_empty()).then(|| Arc::new(form)));
+        }
+    }
+
     /// Quita del atras y adelante las entradas que no son la actual y cumplen `gone`.
     pub(crate) fn forget_entries(&mut self, gone: impl Fn(&Entry) -> bool) {
         let Some(at) = self.index else { return };
@@ -297,6 +328,9 @@ impl Tab {
         let Some(at) = index else { return HistoryView::default() };
         // El documento aun no tiene identidad: es suya solo la entrada nueva.
         let mut view = Tab::view_of(&entries, at);
+        if let Some(form) = entries[at].state.form.as_deref().filter(|f| f.url == e.url.as_str()) {
+            view.form = form.clone();
+        }
         for (i, item) in view.entries.iter_mut().enumerate() {
             item.same_document = i == view.current as usize;
         }
@@ -452,6 +486,45 @@ mod tests {
 
     fn seen(v: &HistoryView) -> Vec<&str> {
         v.entries.iter().map(|e| e.url.as_str()).collect()
+    }
+
+    #[test]
+    fn typed_form_text_follows_the_history_but_not_a_reload() {
+        let (one, two) = ("https://a.test/1", "https://a.test/2");
+        let mut t = tab(&[one, two]);
+        t.page = Some(1);
+        let form = |url: &str| {
+            let control = rsm_protocol::SavedControl { form: "No owner".into(), name: "q".into(), kind: "text".into(), nth: 0, values: vec!["x".into()] };
+            FormState { url: url.into(), controls: vec![control] }
+        };
+        // De otra pagina o de otra direccion no es de la entrada.
+        t.note_forms(2, form(two));
+        t.note_forms(1, form(one));
+        assert!(t.entries.iter().all(|e| e.state.form.is_none()));
+        t.note_forms(1, form(two));
+        t.index = Some(0);
+        t.note_forms(1, form(one));
+        t.index = Some(1);
+        // Si la entrada lo lleva, y si el documento que se cargue lo recibe.
+        let after = |t: &Tab, url: &str, how: Transition| {
+            let mut e = entry(url, 9);
+            e.doc = None;
+            t.prepare_entry(&mut e, how, false);
+            (e.state.form.is_some(), !t.history_view_after(&e, how, false).form.controls.is_empty())
+        };
+        assert_eq!(after(&t, two, Transition::Reload), (false, false));
+        assert_eq!(after(&t, one, Transition::BackForward(0)), (true, true));
+        assert_eq!(after(&t, "https://b.test/1", Transition::BackForward(0)), (false, false));
+        // Descartada (sin pagina) o restaurada (sin documento), recargar es cargarla.
+        t.page = None;
+        assert_eq!(after(&t, two, Transition::Reload), (true, true));
+        t.page = Some(1);
+        t.entries[1].doc = None;
+        assert_eq!(after(&t, two, Transition::Reload), (true, true));
+        // Borrado en la pagina, se olvida.
+        t.entries[1].doc = Some((1, 2));
+        t.note_forms(1, FormState { url: two.into(), controls: Vec::new() });
+        assert!(t.entries[1].state.form.is_none());
     }
 
     #[test]

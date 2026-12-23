@@ -14,7 +14,7 @@ use rsm_dom::{Document, NodeId};
 use rsm_encoding::Encoding;
 use rsm_url::{Url, form_urlencoded};
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[doc(hidden)] // interno de rsm-engine
@@ -114,6 +114,11 @@ pub struct Choice {
 #[doc(hidden)] // interno de rsm-engine
 pub struct Forms {
     controls: HashMap<NodeId, Control>,
+    /// Campos que alguna vez han sido de contrasena: su valor no se guarda nunca, aunque la
+    /// pagina los muestre como texto.
+    passwords: HashSet<NodeId>,
+    /// Sube cuando puede haber cambiado el valor, la marca o la eleccion de algun control.
+    revision: u64,
 }
 
 /// Valor de una entrada del envio.
@@ -133,7 +138,7 @@ pub struct Submission {
     pub target: Option<String>,
 }
 
-fn default_value(doc: &Document, n: NodeId, kind: Kind) -> String {
+pub(crate) fn default_value(doc: &Document, n: NodeId, kind: Kind) -> String {
     match kind {
         Kind::Area => normalize(&doc.text_content(n)),
         Kind::Text | Kind::Password => doc.attr(n, "value").unwrap_or("").chars().filter(|c| !matches!(c, '\n' | '\r')).take(MAX_FIELD / 4).collect(),
@@ -226,6 +231,9 @@ impl Forms {
             invalid: false,
         };
         self.controls.insert(n, c);
+        if kind == Kind::Password {
+            self.passwords.insert(n);
+        }
         if kind == Kind::Radio && doc.attr(n, "checked").is_some() {
             self.check(doc, n, true);
         }
@@ -285,6 +293,7 @@ impl Forms {
         if !changed {
             return Vec::new();
         }
+        self.revision += 1;
         self.validate(doc, n);
         vec![n]
     }
@@ -292,12 +301,21 @@ impl Forms {
     /// Olvida los controles que ya no estan en el arbol.
     pub fn prune(&mut self, doc: &Document) {
         self.controls.retain(|n, _| doc.get(*n).is_some());
+        self.passwords.retain(|n| doc.get(*n).is_some());
+    }
+
+    pub fn was_password(&self, n: NodeId) -> bool {
+        self.passwords.contains(&n)
+    }
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn get(&self, n: NodeId) -> Option<&Control> {
         self.controls.get(&n)
     }
     pub fn get_mut(&mut self, n: NodeId) -> Option<&mut Control> {
+        self.revision += 1;
         self.controls.get_mut(&n)
     }
     pub fn kind(&self, n: NodeId) -> Option<Kind> {
@@ -353,6 +371,7 @@ impl Forms {
 
     /// Marca o desmarca. Devuelve los controles que cambiaron.
     pub fn check(&mut self, doc: &Document, n: NodeId, on: bool) -> Vec<NodeId> {
+        self.revision += 1;
         let mut out = Vec::new();
         if self.checked(doc, n) != on {
             out.push(n);
@@ -413,6 +432,7 @@ impl Forms {
     }
 
     pub fn choose(&mut self, doc: &Document, n: NodeId, picked: Vec<usize>) {
+        self.revision += 1;
         if let Some(c) = self.controls.get_mut(&n) {
             c.selected = Some(picked);
             c.interacted = true;
@@ -436,14 +456,40 @@ impl Forms {
 
     pub fn set_range(&mut self, doc: &Document, n: NodeId, v: f64) -> bool {
         let v = format_number(snap(doc, n, v));
+        self.revision += 1;
         let Some(c) = self.controls.get_mut(&n).filter(|c| c.edit.text() != v) else { return false };
         c.edit.set(v);
         c.dirty = true;
         true
     }
 
+    /// Devuelve a un control lo que se dejo en el (ver [`crate::form_memory`]), sin scripts.
+    pub fn restore(&mut self, doc: &Document, n: NodeId, what: &crate::form_memory::Restore) {
+        use crate::form_memory::Restore;
+        self.revision += 1;
+        match what {
+            Restore::Checked(on) => {
+                self.check(doc, n, *on);
+                return;
+            }
+            Restore::Value(v) => {
+                if let Some(c) = self.controls.get_mut(&n) {
+                    c.edit.set(v.clone());
+                    c.dirty = true;
+                }
+            }
+            Restore::Selected(at) => {
+                if let Some(c) = self.controls.get_mut(&n) {
+                    c.selected = Some(at.clone());
+                }
+            }
+        }
+        self.validate(doc, n);
+    }
+
     /// El usuario cambio el texto.
     pub fn edited(&mut self, doc: &Document, n: NodeId) {
+        self.revision += 1;
         if let Some(c) = self.controls.get_mut(&n) {
             c.dirty = true;
             c.interacted = true;
@@ -453,6 +499,7 @@ impl Forms {
 
     pub fn reset(&mut self, doc: &Document, form: NodeId) -> Vec<NodeId> {
         let mine: Vec<NodeId> = self.controls.keys().copied().filter(|n| owner(doc, *n) == Some(form)).collect();
+        self.revision += 1;
         for n in &mine {
             self.controls.remove(n);
         }
@@ -751,7 +798,7 @@ pub fn choices(doc: &Document, n: NodeId) -> Vec<Choice> {
     out
 }
 
-fn option_value(doc: &Document, n: NodeId) -> String {
+pub(crate) fn option_value(doc: &Document, n: NodeId) -> String {
     doc.attr(n, "value").map_or_else(|| collapse(&doc.text_content(n)), str::to_string)
 }
 

@@ -32,6 +32,7 @@ mod cues;
 mod display;
 mod dom;
 mod fonts;
+mod form_memory;
 mod frames;
 mod frameset;
 mod hooks;
@@ -59,5 +60,6 @@ mod webaudio;
 pub use compose::{GlPlace, VideoLayer};
 pub use media::MediaUpdate;
 pub use page::{Commit, Page};
+pub use rsm_editing::form_memory::SavedControl;
 /// Para bajar la prioridad de los hilos que compilan scripts (vease `rsm_js`).
 pub use rsm_js::set_compile_thread_init;

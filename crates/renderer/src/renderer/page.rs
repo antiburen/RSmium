@@ -91,6 +91,7 @@ fn build(init: EngineInit) -> Engine {
         quota: (now, OUT_BURST),
         listeners: None,
         scroll: Default::default(),
+        forms: Default::default(),
     }
 }
 
@@ -124,6 +125,7 @@ struct Engine {
     /// Lo ultimo que se dijo al navegador de los oyentes de `beforeunload`: (documento, hay).
     listeners: Option<(p::DocumentId, bool)>,
     scroll: crate::history::Scroll,
+    forms: crate::history::Forms,
 }
 
 /// Presupuesto de workers y lienzos de una pestana: el mismo para todos sus documentos que
@@ -961,6 +963,8 @@ impl Engine {
             self.listeners = Some((doc, any));
         }
         self.scroll.report(&mut self.page, host);
+        let leaving = host.take_navigated();
+        self.forms.report(&self.page, host, leaving);
         let now = Instant::now();
         let mut s = self.services.borrow_mut();
         let (at, left) = self.quota;
@@ -1177,6 +1181,7 @@ impl PageEngine for Engine {
         self.doc = doc;
         self.page.set_window_context(self.opened.take().filter(|w| w.0 == doc).map(|w| w.1));
         self.scroll.load(&mut self.page, ctx.as_ref().and_then(|c| c.history.scroll));
+        self.forms.load(&mut self.page, ctx.as_ref().map(|c| c.history.form.clone()).unwrap_or_default());
         let script = {
             let mut s = self.services.borrow_mut();
             s.gl = (host.page(), doc);
@@ -1395,6 +1400,9 @@ impl PageEngine for Engine {
         self.page.timer_due()
     }
     fn set_visible(&mut self, host: &mut dyn EngineHost, visible: bool) {
+        if !visible {
+            self.forms.report(&self.page, host, true);
+        }
         self.page.set_visible(&mut Bridge(host), visible);
     }
     fn set_gl_layers(&mut self, host: &mut dyn EngineHost, on: bool) {
@@ -1487,6 +1495,7 @@ impl PageEngine for Engine {
         self.page.traverse(&mut Bridge(host), url, index, Some(crate::history::list(history)), user, cancelable);
     }
     fn traversal_leaving(&mut self, host: &mut dyn EngineHost, key: &str) {
+        self.forms.report(&self.page, host, true);
         self.page.leaving(&mut Bridge(host), key);
     }
     fn history_listed(&mut self, host: &mut dyn EngineHost, history: rsm_protocol::HistoryView) {
@@ -1504,7 +1513,7 @@ impl PageEngine for Engine {
         let next = self.page.tick(&mut Bridge(host), now);
         self.note_complete(host);
         self.flush(host);
-        [next, self.pending()].into_iter().flatten().min()
+        [next, self.pending(), self.forms.due()].into_iter().flatten().min()
     }
     fn commit(&mut self, host: &mut dyn EngineHost) -> Option<rsm_engine::Commit> {
         let out = self.page.commit(&mut Bridge(host));

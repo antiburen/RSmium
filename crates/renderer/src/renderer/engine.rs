@@ -203,6 +203,14 @@ pub trait EngineHost {
     fn zoom_wheel(&mut self, zoom_in: bool);
     fn set_hover_link(&mut self, url: Option<&str>);
     fn navigate(&mut self, req: NavigationRequest);
+    /// Si el documento ha pedido navegar desde la llamada anterior.
+    fn take_navigated(&mut self) -> bool {
+        false
+    }
+    /// Lo que hay escrito sin enviar en los formularios, si ha cambiado.
+    fn form_state(&mut self, state: &rsm_protocol::FormState) {
+        let _ = state;
+    }
     fn context_menu(&mut self, info: ContextMenuInfo);
     fn load_state(&mut self, state: LoadState, progress: f32);
     fn find_result(&mut self, find_id: u32, matches: u32, active: u32, final_update: bool);

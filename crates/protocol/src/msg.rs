@@ -74,10 +74,10 @@ wire_enum! {
         /// `user`: lo pidio el usuario desde la interfaz; `cancelable`: la pagina puede
         /// cancelarlo (`HistoryTraverseCanceled`).
         RestoreSameDocument = 25 {
-            page: PageId, doc: DocumentId, url: String, index: u32, history: HistoryView, user: bool, cancelable: bool,
+            page: PageId, doc: DocumentId, url: String, index: u32, history: Box<HistoryView>, user: bool, cancelable: bool,
         },
         /// Las entradas cambiaron sin recorrerlas (el documento vuelve de la cache de ida y vuelta).
-        HistoryList = 75 { page: PageId, doc: DocumentId, history: HistoryView },
+        HistoryList = 75 { page: PageId, doc: DocumentId, history: Box<HistoryView> },
         /// El usuario deja `doc` desde la interfaz hacia la entrada `key` de su historial, que es
         /// de otro documento: `navigate` no cancelable antes de irse.
         TraversalLeaving = 76 { page: PageId, doc: DocumentId, key: String },
@@ -299,6 +299,8 @@ wire_enum! {
         Storage = 15 { page: PageId, doc: DocumentId, request: RequestId, op: StorageOp },
         /// Desplazamiento del documento, para volver a el desde el historial o al restaurar la sesion.
         ScrollPosition = 38 { page: PageId, doc: DocumentId, x: f32, y: f32 },
+        /// Lo que hay escrito sin enviar en los formularios del documento (ver [`FormState`]).
+        FormState = 37 { page: PageId, doc: DocumentId, state: Box<FormState> },
         /// Escritura en el `sessionStorage` del documento superior (solo si su `ScriptContext` lo
         /// traia), sin respuesta.
         SessionStorage = 39 { page: PageId, doc: DocumentId, op: StorageOp },
@@ -937,6 +939,7 @@ impl ToBrowser {
             HistoryTraverse { key, .. } | HistoryTraverseCanceled { key, .. } => max_len(key, limits::MAX_HISTORY_KEY, "historial"),
             HistoryNavigationState { state, .. } => check(state.0.len() <= limits::MAX_HISTORY_STATE, "historial"),
             ScrollPosition { x, y, .. } => check(x.is_finite() && y.is_finite(), "desplazamiento"),
+            FormState { state, .. } => check(state.is_valid(), "formularios"),
             HistoryGo { delta, .. } => check(delta.abs() <= 1000, "historial"),
             TextInputState { caret, .. } => check(caret.is_sane(), "cursor de texto"),
             AutofillFocus { field, .. } => check(field.as_ref().is_none_or(|f| f.rect.is_sane()), "campo de autorrelleno"),

@@ -176,6 +176,43 @@ wire_struct! {
 }
 
 wire_struct! {
+    /// Lo que se dejo en un control sin enviar: la firma de su formulario, su nombre, su tipo y
+    /// cual es entre los que comparten los tres.
+    pub struct SavedControl {
+        pub form: String,
+        pub name: String,
+        pub kind: String,
+        pub nth: u32,
+        pub values: Vec<String>,
+    }
+}
+
+wire_struct! {
+    /// Lo que se dejo en los formularios de un documento, para devolverselo al volver atras o al
+    /// restaurar la sesion. `url`: la del documento; a otro no se le da.
+    #[derive(Default)]
+    pub struct FormState {
+        pub url: String,
+        pub controls: Vec<SavedControl>,
+    }
+}
+
+impl FormState {
+    /// Bytes de texto que lleva.
+    pub fn size(&self) -> usize {
+        let control = |c: &SavedControl| c.form.len() + c.name.len() + c.kind.len() + c.values.iter().map(String::len).sum::<usize>();
+        self.url.len() + self.controls.iter().map(control).sum::<usize>()
+    }
+
+    pub fn is_valid(&self) -> bool {
+        self.url.len() <= crate::limits::MAX_URL
+            && self.controls.len() <= crate::limits::MAX_FORM_CONTROLS
+            && self.controls.iter().all(|c| c.values.iter().all(|v| v.len() <= crate::limits::MAX_FORM_VALUE))
+            && self.size() - self.url.len() <= crate::limits::MAX_FORM_STATE
+    }
+}
+
+wire_struct! {
     /// Lo que un documento sabe del historial de su pestaña. `entries`: las contiguas de su
     /// origen (vacia: no las ve); nunca hay URL de otro origen ni cuantas son.
     #[derive(Default)]
@@ -194,6 +231,9 @@ wire_struct! {
         /// 3 `traverse`).
         pub from: Option<HistoryItem>,
         pub kind: u32,
+        /// Lo que se dejo en los formularios de la actual, al volver a ella con un documento
+        /// nuevo (atras, adelante o sesion restaurada).
+        pub form: FormState,
     }
 }
 
@@ -212,6 +252,7 @@ impl HistoryView {
             && (self.current as usize) < self.entries.len().max(1)
             && self.kind <= 3
             && self.history_state.0.len() <= crate::limits::MAX_HISTORY_STATE
+            && self.form.is_valid()
             && self.entries.iter().chain(&self.from).all(HistoryItem::is_valid)
     }
 }

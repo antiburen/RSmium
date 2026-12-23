@@ -13,6 +13,8 @@ pub enum SettingChange {
     HomeButton(bool),
     Engine(u8),
     Startup(u8),
+    /// Guardar tambien lo escrito a medias en formularios (con «continuar donde lo dejaste»).
+    FormText(bool),
     AskDownload(bool),
     /// «Abrir los PDF en RSmium»; si no, se descargan.
     OpenPdf(bool),

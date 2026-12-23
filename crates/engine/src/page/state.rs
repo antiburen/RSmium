@@ -75,6 +75,7 @@ impl Doc {
                 self.js(|w| w.fire_load());
                 self.drain(host);
                 self.restore_position(true);
+                self.restore_forms(true);
             }
         }
     }
@@ -204,6 +205,9 @@ impl Doc {
         }
         if self.parsed && self.restored_at.is_none() {
             self.restore_position(false);
+        }
+        if self.parsed && self.form_restore.as_ref().is_some_and(|f| !f.tried) {
+            self.restore_forms(false);
         }
         let mut next: Option<Instant> = None;
         let mut wake = |t: Option<Instant>| next = [next, t].into_iter().flatten().min();

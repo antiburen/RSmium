@@ -142,10 +142,19 @@ No soportado o pendiente:
 - Los enlaces visitados no se guardan entre sesiones.
 - «Continuar donde lo dejaste» vuelve con las ventanas y sus pestañas (URL, título, fijadas, orden y activa) y, de cada
   una, su atrás y adelante (6 entradas a cada lado, como Chrome) con `history.state`, el estado de la Navigation API y el
-  desplazamiento, en `sesion-historial.bin`, cifrado, con 16 MiB en total; no con el texto de los formularios. Cada
+  desplazamiento, en `sesion-historial.bin`, cifrado, con 16 MiB en total. Cada
   5 s solo se escribe si algo cambió: el archivo se rehace cuando cambia una entrada y, si solo cambió el
   desplazamiento, va en uno pequeño (`sesion-desplazamiento.bin`; Chrome escribe, cada 2,5 s, solo la entrada que
-  cambió). El
+  cambió). Lo escrito
+  sin enviar en los formularios (texto, áreas, casillas, botones de opción y listas) vuelve al recorrer el historial y
+  al restaurar, como en Chrome (sin eventos, solo en un documento de la misma dirección y con los mismos controles; no
+  al recargar). En disco va cifrado en `sesion-formularios.bin`, con 64 KiB por valor, 256 KiB por documento y 4 MiB
+  en total, y solo si está encendido «Guardar también el texto a medio escribir en formularios» (por omisión sí).
+  Nunca contraseñas (ni un campo que lo haya sido), ocultos, archivos, `autocomplete=off`, `cc-*`, `one-time-code`,
+  `current-password`, `new-password`, desactivados o de solo lectura; y a disco nunca llega lo de incógnito ni lo de
+  sitios que se borran al salir.
+  Faltan los formularios de marcos, los del árbol en sombra y los elementos propios; `contenteditable` no, como en
+  Chrome. El
   desplazamiento vuelve también al recargar y al recorrer el historial, salvo con `history.scrollRestoration = "manual"`.
   Tras restaurar, atrás y adelante entre entradas de un mismo documento lo vuelven a cargar (Chrome no). De los sitios que
   se borran al salir quedan las direcciones sin su estado; borrar el historial de un periodo quita las entradas

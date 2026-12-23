@@ -1515,6 +1515,13 @@ impl Window {
             let _ = crate::forms::set_value_from_user(cx, rt, node, &v);
         });
     }
+    /// Devuelve a un control lo que el usuario dejo en el (vuelta atras o sesion restaurada),
+    /// sin eventos.
+    pub fn restore_control(&mut self, node: NodeId, value: Option<String>, checked: Option<bool>, selected: Option<Vec<NodeId>>) {
+        self.run(move |cx, rt| {
+            let _ = crate::forms::restore_state(cx, rt, node, value.as_deref(), checked, selected.as_deref());
+        });
+    }
     /// Valor, marca y opciones elegidas de un control (`input`, `textarea`, `select`) segun los
     /// scripts. Los cambios se avisan con [`Host::attribute_changed`] de nombre vacio.
     pub fn control_state(&self, node: NodeId) -> Option<ControlState> {

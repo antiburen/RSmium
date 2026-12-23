@@ -1826,6 +1826,29 @@ pub fn set_selection_from_user(cx: &Cx, rt: &mut Runtime, n: NodeId, start: u32,
     Ok(())
 }
 
+/// El navegador devuelve a un control lo que se dejo en el (vuelta atras o sesion restaurada):
+/// el valor, la marca o las `<option>` elegidas. Como en Chrome, sin eventos.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn restore_state(cx: &Cx, rt: &mut Runtime, n: NodeId, value: Option<&str>, checked: Option<bool>, selected: Option<&[NodeId]>) -> Res<()> {
+    if let Some(v) = value {
+        set_value(cx, rt, n, v)?;
+    }
+    if let Some(on) = checked {
+        set_checked(cx, rt, n, on)?;
+    }
+    if let Some(picked) = selected {
+        let options = select_options(&cx.doc(), n);
+        {
+            let mut s = cx.s.borrow_mut();
+            for o in options {
+                s.node_extra.entry(o).or_default().selected = Some(picked.contains(&o));
+            }
+        }
+        state_changed(cx, rt, n);
+    }
+    Ok(())
+}
+
 #[doc(hidden)] // interno de rsm-webapi
 pub fn set_value_from_user(cx: &Cx, rt: &mut Runtime, n: NodeId, v: &str) -> Res<()> {
     set_value(cx, rt, n, v)

@@ -413,6 +413,11 @@ pub enum PageEvent {
         data: rsm_sys::window::clipboard::Contents,
         reply: Option<(PageId, DocumentId, u32)>,
     },
+    /// Lo escrito sin enviar en los formularios del documento (ver `ToBrowser::FormState`).
+    Form {
+        page: PageId,
+        state: Box<rsm_protocol::FormState>,
+    },
     /// Desplazamiento del documento (ver `ToBrowser::ScrollPosition`).
     Scrolled {
         page: PageId,
@@ -1413,7 +1418,7 @@ impl Processes {
     /// Las entradas cambiaron sin recorrerlas (el documento vuelve de la cache de ida y vuelta).
     pub fn history_listed(&mut self, page: PageId, doc: DocumentId, history: rsm_protocol::HistoryView) {
         if self.pages.get(&page).is_some_and(|p| p.doc == doc) {
-            self.send_page(page, ToRenderer::HistoryList { page, doc, history });
+            self.send_page(page, ToRenderer::HistoryList { page, doc, history: Box::new(history) });
         }
     }
 
@@ -1585,7 +1590,18 @@ impl Processes {
         if let Some(c) = p.ctx.as_mut() {
             c.url = url.clone();
         }
-        self.send_page(page, ToRenderer::RestoreSameDocument { page, doc, url: url.as_str().into(), index, history, user: by.user, cancelable: by.cancelable })
+        self.send_page(
+            page,
+            ToRenderer::RestoreSameDocument {
+                page,
+                doc,
+                url: url.as_str().into(),
+                index,
+                history: Box::new(history),
+                user: by.user,
+                cancelable: by.cancelable,
+            },
+        )
     }
 
     /// El recorrido se cancelo: la direccion del documento vuelve a ser `url`.
@@ -2574,6 +2590,7 @@ impl Processes {
             | B::Reload { page, doc, .. }
             | B::SameDocumentNavigation { page, doc, .. }
             | B::ScrollPosition { page, doc, .. }
+            | B::FormState { page, doc, .. }
             | B::HistoryTraverse { page, doc, .. }
             | B::HistoryTraverseCanceled { page, doc, .. }
             | B::HistoryStop { page, doc }
@@ -3203,6 +3220,11 @@ impl Processes {
             B::HistoryStop { .. } => {
                 if !framed {
                     out.push(PageEvent::StopNavigation { page });
+                }
+            }
+            B::FormState { state, .. } => {
+                if !framed {
+                    out.push(PageEvent::Form { page, state });
                 }
             }
             B::ScrollPosition { x, y, .. } => {
