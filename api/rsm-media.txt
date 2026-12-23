@@ -134,6 +134,7 @@ Init:: fn track(&self, id: u32) -> Option<&Track>
 LocalBytes:: fn new(len: usize) -> LocalBytes
 Matrix:: fn from_code(c: u32) -> Matrix
 Parser:: fn has_init(&self) -> bool
+Parser:: fn in_media_segment(&self) -> bool
 Parser:: fn next(&mut self) -> Res<Option<Item>>
 Parser:: fn next(&mut self, init: Option<&Init>) -> Res<Option<Item>>
 Parser:: fn pending(&self) -> usize

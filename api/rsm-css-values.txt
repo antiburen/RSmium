@@ -43,7 +43,9 @@ Contain:: const SIZE: u8 = 1
 Contain:: const STYLE: u8 = 8
 Contain:: fn any(self, which: u8) -> bool
 ContainIntrinsic:: const NONE: Self = Self
+ContainerCondition:: fn is_relative(&self) -> bool
 ContainerCondition:: fn matches(&self, width: Option<f32>, height: Option<f32>, vertical: bool) -> bool
+ContainerCondition:: fn matches_in(&self, element: &ElementCx, width: Option<f32>, height: Option<f32>, vertical: bool) -> bool
 ContainerCondition:: fn parse(p: &mut Parser) -> Option<Self>
 ContainerCondition:: fn query_text(&self) -> &str
 CssWide:: fn as_str(self) -> &'static str
