@@ -125,6 +125,7 @@ impl Doc {
         let media = self.media_tick(host, now);
         self.media_flush(host);
         self.run_scripts(host, now);
+        self.report_media_panel(host);
         self.sweep_pictures(now, false);
         // Imagenes y fuentes terminadas en otros hilos.
         let news = self.view.shared.images.borrow_mut().poll(now);

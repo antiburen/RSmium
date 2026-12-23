@@ -1556,8 +1556,11 @@ pub(crate) fn dialog_details_extras(name: &str, c: Cls) -> Cls {
 
 // ---- img ----
 
-/// Un `<img>` declara alguna imagen.
+/// Un `<img>`, o un `<image>` de SVG, declara alguna imagen.
 pub(crate) fn image_source(d: &rsm_dom::Document, n: NodeId) -> bool {
+    if let Some(e) = d.element(n).filter(|e| e.namespace == rsm_dom::Namespace::Svg) {
+        return e.attributes.iter().any(|a| a.name == *"href" && !a.value.is_empty());
+    }
     get_attr(d, n, "src").is_some_and(|s| !s.is_empty()) || has_attr(d, n, "srcset")
 }
 

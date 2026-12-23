@@ -289,6 +289,8 @@ impl App {
 
     /// Pone la ventana al dia con lo que dice el anfitrion: otro video, o ninguno.
     pub(crate) fn pip_sync(&mut self) {
+        // Tambien tras cada suceso: el panel multimedia de Windows.
+        self.media_panel_sync();
         let Some(f) = &mut self.floating else { return };
         let Some(video) = self.s.procs.picture_in_picture() else {
             // Aun sin contestar, la ventana recien hecha espera.

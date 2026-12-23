@@ -269,7 +269,7 @@ fn replace(
     f: impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult + 'static,
 ) -> Res<()> {
     // Lee y cambia la descripcion antes de que la pagina pueda tocar `Object`.
-    const SWAP: &str = "((p, n, f, a) => { const d = Object.getOwnPropertyDescriptor(p, n); if (a) { const old = d.get; d.get = f; Object.defineProperty(p, n, d); return old; } const old = d.value; d.value = f; Object.defineProperty(p, n, d); return old; })";
+    const SWAP: &str = "((p, n, f, a) => { const d = Object.getOwnPropertyDescriptor(p, n); if (a) { const old = d.get; d.get = f; Object.defineProperty(p, n, d); return old; } const old = d.value; Object.defineProperty(f, 'length', { value: old.length, configurable: true }); d.value = f; Object.defineProperty(p, n, d); return old; })";
     let c = cx.clone();
     let label = if accessor { format!("get {name}") } else { name.to_string() };
     let f = rt.new_function(&label, 0, move |rt, call_| f(&c, rt, call_));

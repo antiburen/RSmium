@@ -27,6 +27,8 @@ pub(crate) struct Applied {
     /// Posicion de la capa; 0 para los atributos de presentacion.
     pub layer: u32,
     pub specificity: u32,
+    /// Lo cerca que queda la raiz de su `@scope` (mayor, mas cerca); 0 sin `@scope`.
+    pub proximity: u32,
     pub order: u32,
     /// Procede del atributo `style`: gana a cualquier regla de su mismo origen e importancia.
     pub attached: bool,
@@ -37,7 +39,7 @@ pub(crate) struct Applied {
 
 impl Applied {
     /// Clave de orden: mayor gana.
-    fn key(&self) -> (u8, u8, bool, u32, u32, u32) {
+    fn key(&self) -> (u8, u8, bool, u32, u32, u32, u32) {
         let tier = match (self.important, self.origin) {
             (false, Origin::UserAgent) => 0,
             (false, Origin::User) => 1,
@@ -49,7 +51,7 @@ impl Applied {
         // Entre declaraciones importantes, el orden de las capas se invierte.
         let layer = if self.important { u32::MAX - self.layer } else { self.layer };
         let context = if self.important { self.depth } else { u8::MAX - self.depth };
-        (tier, context, self.attached, layer, self.specificity, self.order)
+        (tier, context, self.attached, layer, self.specificity, self.proximity, self.order)
     }
 
     /// Ordena de mayor a menor prioridad.

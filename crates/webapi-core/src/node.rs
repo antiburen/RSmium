@@ -18,6 +18,11 @@ pub fn this_node(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<NodeId> {
         _ => Err(cx.type_error(rt, "Illegal invocation")),
     }
 }
+/// `v` es un nodo de otra ventana.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn is_foreign_node(cx: &Cx, rt: &mut Runtime, v: Value) -> bool {
+    crate::blank::owner_of(cx, rt, v).is_some_and(|(owner, _)| owner.node_of(rt, v).is_some())
+}
 /// Argumento que debe ser un `Node`.
 pub fn arg_node(cx: &Cx, rt: &mut Runtime, call: &CallInfo, i: usize, what: &str) -> Res<NodeId> {
     match cx.node_of(rt, call.arg(i)) {
@@ -568,6 +573,14 @@ fn lookup_ns(cx: &Cx, d: &Document, n: NodeId, prefix: Option<&str>) -> Option<S
         _ => d.get(n).and_then(|x| x.parent()).filter(|&p| d.element(p).is_some()),
     };
     let mut cur = el;
+    // `xml` y `xmlns` solo existen si hay un elemento desde el que buscar.
+    if cur.is_some() {
+        match prefix {
+            Some("xml") => return Some(rsm_dom::XML_NAMESPACE.into()),
+            Some("xmlns") => return Some(rsm_dom::XMLNS_NAMESPACE.into()),
+            _ => {}
+        }
+    }
     while let Some(e) = cur {
         let ns = crate::element::namespace_uri(cx, d, e);
         let pre = crate::element::prefix_of(cx, d, e);
@@ -597,12 +610,6 @@ fn lookup_ns(cx: &Cx, d: &Document, n: NodeId, prefix: Option<&str>) -> Option<S
 fn lookup_namespace_uri(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let n = this_node(cx, rt, call)?;
     let p = to_str_nullable(cx, rt, call.arg(0))?.filter(|p| !p.is_empty());
-    if p.as_deref() == Some("xml") {
-        return sv(rt, rsm_dom::XML_NAMESPACE);
-    }
-    if p.as_deref() == Some("xmlns") {
-        return sv(rt, rsm_dom::XMLNS_NAMESPACE);
-    }
     let r = lookup_ns(cx, &cx.doc(), n, p.as_deref());
     match r {
         Some(s) => sv(rt, &s),
@@ -1159,6 +1166,6 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             };
             cx.wrap_opt(rt, r)
         });
-    parent_node_mixin(frag).node(rt, reg);
+    (crate::areas::areas().dom_members)("DocumentFragment", parent_node_mixin(frag)).node(rt, reg);
     Ok(())
 }

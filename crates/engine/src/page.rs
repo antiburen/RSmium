@@ -442,6 +442,14 @@ impl Page {
         }
     }
 
+    /// Lo pulsado en los controles de multimedia del sistema.
+    pub fn media_button(&mut self, host: &mut dyn Host, button: crate::host::MediaButton) {
+        if let Some(d) = self.doc.as_mut() {
+            d.media_button(host, button);
+        }
+        self.sync(host);
+    }
+
     pub fn pointer_lock_reply(&mut self, host: &mut dyn Host, id: u32, result: u8) {
         if let Some(d) = &mut self.doc {
             d.pointer_lock_reply(host, id, result);

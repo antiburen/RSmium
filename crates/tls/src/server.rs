@@ -30,6 +30,14 @@ const OID_P384: &[u8] = &[0x2b, 0x81, 0x04, 0x00, 0x22];
 const OID_ECDSA_SHA256: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02];
 const OID_CN: &[u8] = &[0x55, 0x04, 0x03];
 const OID_SAN: &[u8] = &[0x55, 0x1d, 0x11];
+const OID_KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x0f];
+const OID_BASIC_CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x13];
+const OID_AIA: &[u8] = &[0x2b, 6, 1, 5, 5, 7, 1, 1];
+const OID_AD_OCSP: &[u8] = &[0x2b, 6, 1, 5, 5, 7, 0x30, 1];
+const OID_OCSP_BASIC: &[u8] = &[0x2b, 6, 1, 5, 5, 7, 0x30, 1, 1];
+const OID_SHA1: &[u8] = &[0x2b, 14, 3, 2, 26];
+/// Numero de serie de las hojas de [`Ca::issue`].
+pub const LEAF_SERIAL: u8 = 0x10;
 
 /// Curva de una clave de prueba (P-256 o P-384, por su tamano).
 fn curve_of(k: &EcPrivate) -> Curve {
@@ -81,6 +89,27 @@ fn ecdsa_der(key: &EcPrivate, msg: &[u8]) -> Vec<u8> {
     wrap(der::SEQUENCE, &b)
 }
 
+fn extension(oid: &[u8], critical: bool, value: &[u8]) -> Vec<u8> {
+    let mut e = wrap(der::OID, oid);
+    if critical {
+        tlv(0x01, &[0xff], &mut e);
+    }
+    tlv(der::OCTET_STRING, value, &mut e);
+    wrap(der::SEQUENCE, &e)
+}
+
+fn sha1(data: &[u8]) -> Vec<u8> {
+    rsm_sys::crypto::hash(rsm_sys::crypto::HashAlg::Sha1, data).unwrap()
+}
+
+/// Estado de un certificado en una respuesta OCSP de prueba.
+#[derive(Clone, Copy, Debug)]
+pub enum OcspStatus {
+    Good,
+    Revoked,
+    Unknown,
+}
+
 /// CA de prueba.
 pub struct Ca {
     key: EcPrivate,
@@ -98,16 +127,11 @@ impl Ca {
     /// Hoja para `dns` firmada por la CA, valida entre `from` y `to` (segundos Unix). Con `dns`
     /// vacio, sin `subjectAltName` y con el nombre solo en el CN (`x`).
     pub fn issue(&self, leaf: &EcPrivate, dns: &[&str], from: i64, to: i64) -> Vec<u8> {
-        let mut t = Vec::new();
-        tlv(der::CTX0, &wrap(der::INTEGER, &[2]), &mut t);
-        tlv(der::INTEGER, &[0x10], &mut t);
-        t.extend_from_slice(&wrap(der::SEQUENCE, &wrap(der::OID, OID_ECDSA_SHA256)));
-        t.extend_from_slice(&name("CA de prueba"));
-        let mut v = time(from);
-        v.extend_from_slice(&time(to));
-        tlv(der::SEQUENCE, &v, &mut t);
-        t.extend_from_slice(&name(dns.first().copied().unwrap_or("x")));
-        t.extend_from_slice(&spki(leaf));
+        self.issue_with_ocsp(leaf, dns, from, to, None)
+    }
+
+    /// Como [`Ca::issue`], con la URL del servidor OCSP de la CA (`authorityInfoAccess`).
+    pub fn issue_with_ocsp(&self, leaf: &EcPrivate, dns: &[&str], from: i64, to: i64, ocsp_url: Option<&str>) -> Vec<u8> {
         let mut names = Vec::new();
         for d in dns {
             // Una IP literal va como `iPAddress`; lo demas como `dNSName`.
@@ -117,17 +141,81 @@ impl Ca {
                 Err(_) => tlv(0x82, d.as_bytes(), &mut names),
             }
         }
+        let mut extensions = Vec::new();
         // Sin nombres, sin subjectAltName: solo el CN ("x").
         if !names.is_empty() {
-            let mut e = wrap(der::OID, OID_SAN);
-            tlv(der::OCTET_STRING, &wrap(der::SEQUENCE, &names), &mut e);
-            tlv(0xA3, &wrap(der::SEQUENCE, &wrap(der::SEQUENCE, &e)), &mut t);
+            extensions.extend(extension(OID_SAN, false, &wrap(der::SEQUENCE, &names)));
+        }
+        if let Some(url) = ocsp_url {
+            let mut access = wrap(der::OID, OID_AD_OCSP);
+            tlv(0x86, url.as_bytes(), &mut access);
+            extensions.extend(extension(OID_AIA, false, &wrap(der::SEQUENCE, &wrap(der::SEQUENCE, &access))));
+        }
+        self.certify(LEAF_SERIAL, &name(dns.first().copied().unwrap_or("x")), &spki(leaf), (from, to), &extensions)
+    }
+
+    /// El certificado de la propia CA, autofirmado.
+    pub fn certificate(&self, from: i64, to: i64) -> Vec<u8> {
+        let mut extensions = extension(OID_BASIC_CONSTRAINTS, true, &wrap(der::SEQUENCE, &[0x01, 0x01, 0xff]));
+        // digitalSignature (firma sus respuestas OCSP), keyCertSign y cRLSign.
+        extensions.extend(extension(OID_KEY_USAGE, true, &wrap(der::BIT_STRING, &[0x01, 0x86])));
+        self.certify(1, &name("CA de prueba"), &spki(&self.key), (from, to), &extensions)
+    }
+
+    fn certify(&self, serial: u8, subject: &[u8], key: &[u8], valid: (i64, i64), extensions: &[u8]) -> Vec<u8> {
+        let mut t = Vec::new();
+        tlv(der::CTX0, &wrap(der::INTEGER, &[2]), &mut t);
+        tlv(der::INTEGER, &[serial], &mut t);
+        t.extend_from_slice(&wrap(der::SEQUENCE, &wrap(der::OID, OID_ECDSA_SHA256)));
+        t.extend_from_slice(&name("CA de prueba"));
+        let mut v = time(valid.0);
+        v.extend_from_slice(&time(valid.1));
+        tlv(der::SEQUENCE, &v, &mut t);
+        t.extend_from_slice(subject);
+        t.extend_from_slice(key);
+        if !extensions.is_empty() {
+            tlv(0xA3, &wrap(der::SEQUENCE, extensions), &mut t);
         }
         let tbs = wrap(der::SEQUENCE, &t);
         let mut c = tbs.clone();
         c.extend_from_slice(&wrap(der::SEQUENCE, &wrap(der::OID, OID_ECDSA_SHA256)));
         der::bits(&ecdsa_der(&self.key, &tbs), &mut c);
         wrap(der::SEQUENCE, &c)
+    }
+
+    /// Respuesta OCSP (RFC 6960) firmada por la CA sobre el certificado de numero `serial` que
+    /// ella emitio, con sus fechas (segundos Unix).
+    pub fn ocsp_response(&self, serial: u8, status: OcspStatus, this_update: i64, next_update: i64) -> Vec<u8> {
+        let ca_name = name("CA de prueba");
+        let mut point = vec![4];
+        point.extend_from_slice(&self.key.x);
+        point.extend_from_slice(&self.key.y);
+        let mut id = wrap(der::SEQUENCE, &[wrap(der::OID, OID_SHA1), vec![0x05, 0x00]].concat());
+        tlv(der::OCTET_STRING, &sha1(&ca_name), &mut id);
+        tlv(der::OCTET_STRING, &sha1(&point), &mut id);
+        tlv(der::INTEGER, &[serial], &mut id);
+        let mut single = wrap(der::SEQUENCE, &id);
+        match status {
+            OcspStatus::Good => tlv(0x80, &[], &mut single),
+            OcspStatus::Revoked => tlv(der::CTX1, &time(this_update), &mut single),
+            OcspStatus::Unknown => tlv(0x82, &[], &mut single),
+        }
+        single.extend_from_slice(&time(this_update));
+        tlv(der::CTX0, &time(next_update), &mut single);
+        // Quien responde: el nombre de la CA (`byName`).
+        let mut data = wrap(der::CTX1, &ca_name);
+        data.extend_from_slice(&time(this_update));
+        tlv(der::SEQUENCE, &wrap(der::SEQUENCE, &single), &mut data);
+        let data = wrap(der::SEQUENCE, &data);
+        let mut basic = data.clone();
+        basic.extend_from_slice(&wrap(der::SEQUENCE, &wrap(der::OID, OID_ECDSA_SHA256)));
+        der::bits(&ecdsa_der(&self.key, &data), &mut basic);
+        let mut bytes = wrap(der::OID, OID_OCSP_BASIC);
+        tlv(der::OCTET_STRING, &wrap(der::SEQUENCE, &basic), &mut bytes);
+        // responseStatus successful (ENUMERATED 0).
+        let mut r = vec![0x0A, 0x01, 0x00];
+        tlv(der::CTX0, &wrap(der::SEQUENCE, &bytes), &mut r);
+        wrap(der::SEQUENCE, &r)
     }
 }
 
@@ -164,6 +252,8 @@ pub struct Faults {
     pub bad_finished: bool,
     /// Extension que el cliente no ofrecio en EncryptedExtensions.
     pub unoffered_extension: bool,
+    /// No es un fallo: respuesta OCSP que acompana grapada al certificado de la hoja.
+    pub staple: Option<Vec<u8>>,
     /// ALPN distinto de lo ofrecido.
     pub alpn_override: Option<Vec<u8>>,
     /// ServerHello sin `supported_versions` (TLS 1.2), con o sin marca de rebaja.
@@ -498,9 +588,21 @@ impl Conn {
         put_vec(&mut cert, 3, |x| {
             x.push(0);
             put_vec(x, 3, |l| {
-                for c in &chain {
+                for (i, c) in chain.iter().enumerate() {
                     put_vec(l, 3, |d| d.extend_from_slice(c));
-                    put_vec(l, 2, |_| {});
+                    put_vec(l, 2, |x| {
+                        if i == 0
+                            && offer.ext_types.contains(&5)
+                            && let Some(response) = &f.staple
+                        {
+                            // `status_request` con un CertificateStatus de tipo OCSP.
+                            put_u16(x, 5);
+                            put_vec(x, 2, |v| {
+                                v.push(1);
+                                put_vec(v, 3, |r| r.extend_from_slice(response));
+                            });
+                        }
+                    });
                 }
             })
         });

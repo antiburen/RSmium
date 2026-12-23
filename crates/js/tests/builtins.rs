@@ -1030,3 +1030,26 @@ fn mapas_con_muchos_borrados() {
         "true",
     )]);
 }
+
+#[test]
+fn globales_heredados_del_prototipo() {
+    // Un nombre suelto que resuelve un prototipo del global: datos, accesores (con el global de
+    // receptor, las veces que se lea) y lo que no esta.
+    check(&[(
+        r#"var P = Object.create(Object.getPrototypeOf(globalThis)), n = 0, out = [];
+            Object.defineProperty(P, 'leido', { get: function () { n++; return this === globalThis; }, configurable: true });
+            Object.defineProperty(P, 'soloPone', { set: function (v) {}, configurable: true });
+            Object.defineProperty(P, 'rompe', { get: function () { throw new RangeError('no'); }, configurable: true });
+            P.dato = 7;
+            Object.setPrototypeOf(globalThis, P);
+            for (var i = 0; i < 4; i++) out.push(leido, dato);
+            out.push(n, soloPone, typeof soloPone, typeof falta);
+            try { rompe; } catch (e) { out.push(e.name); }
+            try { typeof rompe; } catch (e) { out.push(e.name); }
+            try { falta; } catch (e) { out.push(e.name); }
+            delete P.dato;
+            try { dato; } catch (e) { out.push(e.name); }
+            out.join()"#,
+        "true,7,true,7,true,7,true,7,4,,undefined,undefined,RangeError,RangeError,ReferenceError,ReferenceError",
+    )]);
+}

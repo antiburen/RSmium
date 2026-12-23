@@ -163,6 +163,7 @@ impl ScriptPolicy {
             || key == rsm_profile::locale::UI_LANGUAGE_KEY
             || key == PDF_DOWNLOAD_KEY
             || key == crate::frames::storage_access::THIRD_PARTY_KEY
+            || key == crate::frames::storage_access::CLEAR_ON_EXIT_KEY
     }
 
     /// "Restablecer permisos": quita los de los sitios y se queda con las preferencias.
@@ -224,7 +225,8 @@ impl ScriptPolicy {
         let opaque = ctx.origin.is_opaque();
         let (mut cookies, mut local, mut visited) = (String::new(), Vec::new(), Vec::new());
         // El usuario bloqueo las cookies y datos de este origen: el documento no ve ninguno.
-        let data_blocked = ctx.network_url().and_then(|u| u.host_str().and_then(|h| net.client.cookies().site_rule(h))) == Some(false);
+        let data_blocked =
+            ctx.network_url().and_then(|u| u.host_str().and_then(|h| net.client.cookies().site_rule(h))) == Some(rsm_net::cookies::SiteRule::Block);
         if let Some(url) = ctx.network_url().filter(|_| enabled && !data_blocked) {
             let c = CookieContext { url: &url, top_level_site: &ctx.top_site, same_site: SameSiteContext::SameSite, http_api: false, storage_access: false };
             cookies = net.client.cookies().cookie_header(&c).unwrap_or_default();
@@ -271,6 +273,8 @@ impl ScriptPolicy {
             clipboard_read: None,
             cross_origin_isolated: ctx.isolation.capability(&ctx.policy),
             features: ctx.features() | if self.passkeys { rsm_protocol::frame_features::CREDENTIALS } else { 0 },
+            // Lo pone quien conoce el arbol de la pestana (`Processes::set_agent`).
+            agent: 0,
         }
     }
 }

@@ -290,7 +290,7 @@
       return item;
     });
     // La pagina recorre una copia, con su propio iterador.
-    method(P, Symbol.iterator, function () {
+    method(P, Symbol.iterator, function values() {
       const items = read(this).items, out = [];
       each(items, (item, i) => dp(out, i, { __proto__: null, value: item, writable: true, enumerable: true, configurable: true }));
       return apply(values$, out, []);

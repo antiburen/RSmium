@@ -232,8 +232,9 @@ impl Host for TestHost {
         let r = self.client_rects(doc, node).first().copied()?;
         Some(BoxSizes { content: r, border_box: (r.width, r.height), content_box: (r.width, r.height), device_pixel_content_box: (r.width, r.height) })
     }
-    fn intersection(&mut self, doc: &Document, target: NodeId, _root: Option<NodeId>, margin: [f64; 4]) -> Option<Intersection> {
+    fn intersection(&mut self, doc: &Document, target: NodeId, _root: Option<NodeId>, margin: rsm_webapi::RootMargin) -> Option<Intersection> {
         let b = self.client_rects(doc, target).first().copied()?;
+        let margin = margin.resolve(1280.0, 720.0);
         let root = Rect { x: -margin[3], y: -margin[0], width: 1280.0 + margin[1] + margin[3], height: 720.0 + margin[0] + margin[2] };
         let x0 = b.x.max(root.x);
         let y0 = b.y.max(root.y);

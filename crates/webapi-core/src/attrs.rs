@@ -23,6 +23,12 @@ fn with_attr<R>(cx: &Cx, a: u64, f: impl FnOnce(&AttrData) -> R) -> Option<R> {
         _ => None,
     }
 }
+/// Elemento, espacio de nombres y nombre local de un `Attr` que sigue puesto.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn attr_place(cx: &Cx, a: u64) -> Option<(NodeId, Option<Atom>, Atom)> {
+    let owner = attr_owner(cx, a)?;
+    with_attr(cx, a, |x| (owner, x.namespace, x.local))
+}
 pub(crate) fn attr_owner(cx: &Cx, a: u64) -> Option<NodeId> {
     with_attr(cx, a, |x| x.owner).flatten().filter(|&o| cx.doc().get(o).is_some())
 }
@@ -78,7 +84,8 @@ fn cache_key(ns: Option<Atom>, local: Atom) -> String {
     }
 }
 /// Objeto `Attr` (siempre el mismo) de un atributo del elemento.
-pub(crate) fn attr_object(cx: &Cx, rt: &mut Runtime, el: NodeId, ns: Option<Atom>, prefix: Option<Atom>, local: Atom) -> HostResult {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn attr_object(cx: &Cx, rt: &mut Runtime, el: NodeId, ns: Option<Atom>, prefix: Option<Atom>, local: Atom) -> HostResult {
     let w = cx.wrap(rt, el)?;
     let cache = cx.slot_obj(rt, w, "attrs")?;
     let key = cache_key(ns, local);

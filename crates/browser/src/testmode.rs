@@ -48,18 +48,26 @@
 //! fallidas y esperando turno (y, en otra linea cada una, las que fallaron con motivo).
 //! `ajustes_cookies <archivo>` anota las excepciones y accesos que la pagina de ajustes de la
 //! pestana activa deja quitar, y `quitar_ajuste_cookies <clave>` quita uno como su boton.
-//! `regla_cookies <sitio> permitir|bloquear` usa el campo de los ajustes; `orden
-//! permitir_cookies_sitio|bloquear_cookies_sitio`, los botones de la informacion del sitio, y
-//! `orden terceros_incognito|terceros_permitir`, el ajuste de cookies de terceros.
+//! `regla_cookies <sitio> permitir|bloquear|borrar` usa el campo de los ajustes; `orden
+//! permitir_cookies_sitio|bloquear_cookies_sitio|borrar_al_salir_sitio`, los botones de la
+//! informacion del sitio; `orden terceros_incognito|terceros_permitir`, el ajuste de cookies de
+//! terceros, y `orden borrar_al_cerrar|no_borrar_al_cerrar`, el de borrar al cerrar. `orden
+//! matar_pagina` termina el renderer de la pagina activa, `guardar` deja en disco lo de la sesion
+//! `esperar_aviso [s]` espera a que un renderer diga que esta parado esperando al navegador y
+//! `esperar_retirados [s]`, a que los que se retiran hayan enviado todo lo suyo.
 //! `pantalla <archivo>` anota si una pagina ocupa la ventana, su origen y si se ve el aviso.
 //! Ventana flotante de un video: `flotante <archivo>` la describe, `flotante_clic
 //! cerrar|volver|play` pulsa un boton suyo, `flotante_tamano <ancho> <alto>` la redimensiona y
 //! `flotante_capturar <archivo.png>` la captura; `esperar_flotante_cuadros <n>` espera a que
 //! le lleguen `n` fotogramas mas, y `esperar_flotante_fin` a que ya no haya ventana.
+//! Panel multimedia de Windows (en las pruebas no se toca el del sistema): `panel_medios
+//! <archivo>` anota lo que ensenaria, `esperar_panel <texto>` espera a que esa linea lo contenga
+//! y `boton_medios play|pause|stop|siguiente|anterior|ir:<ms>` pulsa un boton suyo.
 
 use crate::app::App;
 use crate::app::cmd::{Cmd, MenuItem, PageAction, SettingChange};
 use crate::app::window::{BrowserWindow, Hit, Overlay};
+use rsm_net::cookies::SiteRule;
 use rsm_sys::window::{EventLoop, HitArea, KeyEvent, Modifiers, MouseButton, WindowEvent, vk};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -117,6 +125,8 @@ pub struct Runner {
     wait_floating_frames: Option<(u64, Instant)>,
     /// `esperar_flotante_fin`: plazo.
     wait_floating_gone: Option<Instant>,
+    /// `esperar_panel`: texto que espera en lo que ensenaria el panel multimedia y plazo.
+    wait_panel: Option<(String, Instant)>,
     /// `esperar_titulo`: prefijo que espera en el titulo de la pestana activa y plazo.
     wait_title: Option<(String, Instant)>,
     /// `esperar_videos_quietos`: plazo (solo un tope contra cuelgues).
@@ -161,6 +171,10 @@ pub struct Runner {
     wait_session: Option<(String, Instant)>,
     /// `esperar_colgada` y `esperar_respuesta`: si la pestana activa debe quedar avisada o no.
     wait_hung: Option<(bool, Instant)>,
+    /// `esperar_retirados`: hasta que no quede ningun renderer en retirada.
+    wait_retired: Option<Instant>,
+    /// `esperar_aviso`: hasta que algun renderer diga que esta parado esperando al navegador.
+    wait_notice: Option<Instant>,
     /// Mayor hueco entre dos pasos (la interfaz bloqueada), desde la ultima orden `gpu`.
     last_step: Option<Instant>,
     max_gap: Duration,
@@ -194,6 +208,7 @@ impl Runner {
             wait_floating: None,
             wait_floating_frames: None,
             wait_floating_gone: None,
+            wait_panel: None,
             wait_title: None,
             wait_abandoned: None,
             wait_unclaimed: None,
@@ -217,6 +232,8 @@ impl Runner {
             wait_permission: None,
             wait_session: None,
             wait_hung: None,
+            wait_notice: None,
+            wait_retired: None,
             last_step: None,
             max_gap: Duration::ZERO,
             window: 0,
@@ -357,6 +374,15 @@ impl Runner {
                 log(&self.base, &format!("plazo agotado: esperar_flotante_cuadros (llegaron {:?})", app.floating.as_ref().map(|f| f.frames)));
             }
             self.wait_floating_frames = None;
+        }
+        if let Some((text, limit)) = &self.wait_panel {
+            if !panel_line(app).contains(text.as_str()) {
+                if now < *limit {
+                    return false;
+                }
+                log(&self.base, &format!("plazo agotado: esperar_panel {text} ({})", panel_line(app)));
+            }
+            self.wait_panel = None;
         }
         if let Some(limit) = self.wait_floating_gone {
             if app.floating.is_some() {
@@ -637,6 +663,26 @@ impl Runner {
             self.wait_until = Some(now + Duration::from_millis(300));
             return false;
         }
+        if let Some(limit) = self.wait_retired {
+            let left = app.s.procs.retiring_count();
+            if left > 0 && now < limit {
+                return false;
+            }
+            self.wait_retired = None;
+            if left > 0 && self.gave_up("sigue algun renderer en retirada") {
+                return true;
+            }
+        }
+        if let Some(limit) = self.wait_notice {
+            let seen = app.s.procs.waited_notices() > 0;
+            if !seen && now < limit {
+                return false;
+            }
+            self.wait_notice = None;
+            if !seen && self.gave_up("ningun renderer aviso de que esperaba") {
+                return true;
+            }
+        }
         if let Some((hung, limit)) = self.wait_hung {
             let w = self.window.min(app.windows.len().saturating_sub(1));
             let have = app.windows.get(w).is_some_and(|x| x.tab().hung);
@@ -868,6 +914,16 @@ impl Runner {
                     self.wait_until = Some(now + Duration::from_millis(50));
                     return false;
                 }
+                "esperar_retirados" => {
+                    let secs = args.first().and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
+                    self.wait_retired = Some(now + Duration::from_secs(secs));
+                    return false;
+                }
+                "esperar_aviso" => {
+                    let secs = args.first().and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
+                    self.wait_notice = Some(now + Duration::from_secs(secs));
+                    return false;
+                }
                 "esperar_colgada" | "esperar_respuesta" => {
                     let secs = args.first().and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
                     self.wait_hung = Some((cmd == "esperar_colgada", now + Duration::from_secs(secs)));
@@ -993,8 +1049,12 @@ impl Runner {
                         "bloquear" => Some(Cmd::PermissionReply(false)),
                         "cookies_terceros" => Some(Cmd::ToggleThirdPartyCookies),
                         "scripts_sitio" => Some(Cmd::ToggleSiteScripts),
-                        "permitir_cookies_sitio" => Some(Cmd::SiteCookieRule(true)),
-                        "bloquear_cookies_sitio" => Some(Cmd::SiteCookieRule(false)),
+                        "permitir_cookies_sitio" => Some(Cmd::SiteCookieRule(SiteRule::Allow)),
+                        "bloquear_cookies_sitio" => Some(Cmd::SiteCookieRule(SiteRule::Block)),
+                        "borrar_al_salir_sitio" => Some(Cmd::SiteCookieRule(SiteRule::ClearOnExit)),
+                        "borrar_al_cerrar" => Some(Cmd::Page(PageAction::Setting(SettingChange::ClearOnExit(true)))),
+                        "no_borrar_al_cerrar" => Some(Cmd::Page(PageAction::Setting(SettingChange::ClearOnExit(false)))),
+                        "matar_pagina" => Some(Cmd::KillHung),
                         "terceros_incognito" => Some(Cmd::Page(PageAction::Setting(SettingChange::ThirdPartyCookies(1)))),
                         "terceros_permitir" => Some(Cmd::Page(PageAction::Setting(SettingChange::ThirdPartyCookies(2)))),
                         "inicio_continuar" => Some(Cmd::Page(PageAction::Setting(SettingChange::Startup(crate::profile::STARTUP_CONTINUE)))),
@@ -1061,6 +1121,29 @@ impl Runner {
                         _ => Button::Play,
                     };
                     app.click_floating(b);
+                }
+                "panel_medios" => {
+                    let path = self.path(rest);
+                    let line = panel_line(app) + "\n";
+                    let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(line.as_bytes()));
+                }
+                "esperar_panel" => {
+                    self.wait_panel = Some((rest.to_string(), now + Duration::from_secs(60)));
+                    return false;
+                }
+                "boton_medios" => {
+                    use rsm_sys::window::PanelButton;
+                    let b = match rest {
+                        "play" => Some(PanelButton::Play),
+                        "pause" => Some(PanelButton::Pause),
+                        "stop" => Some(PanelButton::Stop),
+                        "siguiente" => Some(PanelButton::Next),
+                        "anterior" => Some(PanelButton::Previous),
+                        _ => rest.strip_prefix("ir:").and_then(|ms| ms.parse().ok()).map(PanelButton::SeekTo),
+                    };
+                    if let Some(b) = b {
+                        app.media_button(b);
+                    }
                 }
                 "flotante_tamano" => {
                     if let Some(f) = &app.floating {
@@ -1212,7 +1295,18 @@ impl Runner {
                 "regla_cookies" => {
                     let (site, how) = rest.split_once(' ').unwrap_or((rest, "bloquear"));
                     app.windows[w].page_ui.site = crate::ui::edit::TextEdit::new(site);
-                    app.exec(el, w, Cmd::Page(PageAction::AddSiteRule(how == "permitir")));
+                    let rule = match how {
+                        "permitir" => SiteRule::Allow,
+                        "borrar" => SiteRule::ClearOnExit,
+                        _ => SiteRule::Block,
+                    };
+                    app.exec(el, w, Cmd::Page(PageAction::AddSiteRule(rule)));
+                }
+                "guardar" => {
+                    // Lo de la sesion, ya en disco (para cortarla despues).
+                    app.save();
+                    app.s.procs.cache.flush_wait();
+                    let _ = app.s.normal.client.flush();
                 }
                 "salida" => self.leave.0 = rest != "cancelar",
                 "esperar_salida" => {
@@ -1501,6 +1595,17 @@ fn parse_key(s: &str) -> (u16, Modifiers) {
         }
     }
     (key, m)
+}
+
+/// Lo que ensenaria el panel multimedia de Windows, en una linea.
+fn panel_line(app: &App) -> String {
+    match app.media_panel() {
+        Some((window, p, _)) => format!(
+            "panel ventana={window} titulo=\"{}\" artista=\"{}\" album=\"{}\" reproduciendo={} siguiente={} anterior={} saltar={} duracion={} velocidad={} posicion={}",
+            p.title, p.artist, p.album, p.playing, p.next, p.previous, p.seek, p.duration_ms, p.rate_milli, p.position_ms
+        ),
+        None => "sin_panel".into(),
+    }
 }
 
 #[cfg(test)]

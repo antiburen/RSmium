@@ -8,7 +8,7 @@
 //! falta un gesto del usuario en el propio marco y se le pregunta; la decision se recuerda.
 
 use crate::host::{DocContext, NetContext, PageEvent, PageState, Processes};
-use rsm_net::cookies::{CookieContext, CookieJar, SameSiteContext};
+use rsm_net::cookies::{CookieContext, CookieJar, SameSiteContext, SiteRule};
 use rsm_protocol::{DocumentId, PageId, RequestId, StorageOp, ToRenderer, limits, sandbox};
 use rsm_url::{Site, Url};
 
@@ -119,6 +119,11 @@ impl ClosedPages {
         self.0.retain(|c| c.1.incognito != incognito);
     }
 
+    /// Las del perfil cuyo origen cumple `goes` ya no envian nada: se acaban de borrar sus datos.
+    pub(crate) fn forget_origins(&mut self, incognito: bool, goes: impl Fn(&str) -> bool) {
+        self.0.retain(|c| c.1.incognito != incognito || !goes(&c.2.ctx.origin.serialize()));
+    }
+
     /// El documento retirado de la pagina cerrada `page`, si es de `host` y sigue en plazo.
     pub(crate) fn get(&mut self, host: u32, page: PageId) -> Option<(&NetContext, &mut Retired)> {
         let now = std::time::Instant::now();
@@ -188,9 +193,25 @@ pub const ACCESS_KIND: u32 = 32;
 pub const EXCEPTION_PREFIX: &str = "3pc:";
 pub const ACCESS_PREFIX: &str = "saa:";
 
-/// `ck:<dominio>` es la regla del usuario para las cookies y datos de un sitio (bit 0: permitir).
+/// `ck:<dominio>` es la regla del usuario para las cookies y datos de un sitio: bloquear o
+/// permitir (bit 0) con `RULE_KIND`, borrar al cerrar con `RULE_CLEAR_KIND`.
 pub const RULE_KIND: u32 = 33;
+pub const RULE_CLEAR_KIND: u32 = 34;
 pub const RULE_PREFIX: &str = "ck:";
+
+/// Los sitios sin regla se borran al cerrar (desactivado sin la clave).
+pub const CLEAR_ON_EXIT_KEY: &str = "sistema:borrar-al-cerrar";
+
+pub fn clear_on_exit_setting(permissions: &[(String, u32)]) -> bool {
+    permissions.iter().any(|(k, v)| k == CLEAR_ON_EXIT_KEY && *v == 1)
+}
+
+pub fn set_clear_on_exit_setting(permissions: &mut Vec<(String, u32)>, on: bool) {
+    permissions.retain(|(k, _)| k != CLEAR_ON_EXIT_KEY);
+    if on {
+        permissions.push((CLEAR_ON_EXIT_KEY.into(), 1));
+    }
+}
 
 /// Que se hace con las cookies de terceros: sin la clave, bloquearlas en todo (como Chrome).
 pub const THIRD_PARTY_KEY: &str = "sistema:cookies-terceros";
@@ -216,11 +237,25 @@ pub fn apply_third_party(permissions: &[(String, u32)], jar: &CookieJar, incogni
 }
 
 /// Anota en el perfil la regla de `host` (o su retirada).
-pub fn remember_rule(permissions: &mut Vec<(String, u32)>, host: &str, rule: Option<bool>) {
+pub fn remember_rule(permissions: &mut Vec<(String, u32)>, host: &str, rule: Option<SiteRule>) {
     let key = format!("{RULE_PREFIX}{host}");
     permissions.retain(|(k, _)| *k != key);
-    if let Some(allow) = rule {
-        permissions.push((key, (RULE_KIND << 1) | u32::from(allow)));
+    if let Some(rule) = rule {
+        let v = match rule {
+            SiteRule::Block => RULE_KIND << 1,
+            SiteRule::Allow => (RULE_KIND << 1) | 1,
+            SiteRule::ClearOnExit => (RULE_CLEAR_KIND << 1) | 1,
+        };
+        permissions.push((key, v));
+    }
+}
+
+/// La regla guardada con el valor `v`, si lo es.
+fn stored_rule(v: u32) -> Option<SiteRule> {
+    match v >> 1 {
+        RULE_KIND => Some(if v & 1 == 1 { SiteRule::Allow } else { SiteRule::Block }),
+        RULE_CLEAR_KIND => Some(SiteRule::ClearOnExit),
+        _ => None,
     }
 }
 
@@ -232,11 +267,12 @@ pub fn parse_site(s: &str) -> Option<Site> {
 
 /// Lo que guarda el perfil, cargado en el almacen de cookies.
 pub fn load(permissions: &[(String, u32)], jar: &CookieJar) {
+    jar.set_clear_by_default(clear_on_exit_setting(permissions));
     for (key, v) in permissions {
         if let Some(site) = key.strip_prefix(EXCEPTION_PREFIX).filter(|_| v >> 1 == EXCEPTION_KIND).and_then(parse_site) {
             jar.allow_third_party(&site, true);
-        } else if let Some(host) = key.strip_prefix(RULE_PREFIX).filter(|_| v >> 1 == RULE_KIND) {
-            jar.set_site_rule(host, Some(v & 1 == 1));
+        } else if let (Some(host), Some(rule)) = (key.strip_prefix(RULE_PREFIX), stored_rule(*v)) {
+            jar.set_site_rule(host, Some(rule));
         } else if let Some((e, t)) = key.strip_prefix(ACCESS_PREFIX).filter(|_| v >> 1 == ACCESS_KIND).and_then(|k| k.split_once(' '))
             && let (Some(e), Some(t)) = (parse_site(e), parse_site(t))
         {
@@ -363,12 +399,25 @@ mod tests {
         assert_eq!(jar.storage_access(&cdn, &blog), Some(false));
         assert_eq!(jar.storage_access_decisions().len(), 2);
         // Reglas por sitio y ajuste de cookies de terceros.
-        remember_rule(&mut perms, "a.example", Some(false));
-        remember_rule(&mut perms, "b.example", Some(true));
+        remember_rule(&mut perms, "a.example", Some(SiteRule::Block));
+        remember_rule(&mut perms, "b.example", Some(SiteRule::Allow));
         remember_rule(&mut perms, "b.example", None);
         let other = CookieJar::new(true);
         load(&perms, &other);
-        assert_eq!(other.site_rules(), vec![("a.example".to_string(), false)]);
+        assert_eq!(other.site_rules(), vec![("a.example".to_string(), SiteRule::Block)]);
+        assert!(!other.clears_by_default());
+        // Los tres valores vuelven tal cual, y el ajuste general con ellos.
+        remember_rule(&mut perms, "b.example", Some(SiteRule::Allow));
+        remember_rule(&mut perms, "c.example", Some(SiteRule::ClearOnExit));
+        set_clear_on_exit_setting(&mut perms, true);
+        let third = CookieJar::new(true);
+        load(&perms, &third);
+        let rules = [("a.example", SiteRule::Block), ("b.example", SiteRule::Allow), ("c.example", SiteRule::ClearOnExit)];
+        assert_eq!(third.site_rules(), rules.map(|(h, r)| (h.to_string(), r)));
+        assert!(third.clears_by_default());
+        set_clear_on_exit_setting(&mut perms, false);
+        remember_rule(&mut perms, "b.example", None);
+        remember_rule(&mut perms, "c.example", None);
         assert!(perms.iter().any(|p| is_cookie_setting(&p.0) && p.0 == "ck:a.example"));
         remember_rule(&mut perms, "a.example", None);
         for (v, normal, incognito) in [(THIRD_PARTY_BLOCK, true, true), (THIRD_PARTY_BLOCK_INCOGNITO, false, true), (THIRD_PARTY_ALLOW, false, false)] {

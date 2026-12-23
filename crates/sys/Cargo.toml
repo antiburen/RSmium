@@ -6,6 +6,10 @@ edition.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[features]
+# Solo para pruebas (nunca en el binario): `tls::set_test_root`.
+pruebas = []
+
 [dependencies]
 
 # unsafe_code se permite solo aqui; el resto de lints del workspace se repite.

@@ -268,6 +268,7 @@ impl Renderer<'_> {
             self.out.push_transform(transform);
         }
         let mut first: Option<(usize, usize)> = None;
+        let zoom = self.pics.enter(&transform.pre(&inner));
         'rows: for j in 0..rows {
             for i in 0..columns {
                 let (tx, ty) = (x + (i0 + i as f32) * w, y + (j0 + j as f32) * h);
@@ -291,6 +292,7 @@ impl Renderer<'_> {
                 }
             }
         }
+        self.pics.zoom = zoom;
         if !transform.is_identity() {
             self.out.pop_transform();
         }

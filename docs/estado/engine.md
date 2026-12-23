@@ -7,7 +7,9 @@ Wikipedia y un blog sencillo se ven prácticamente iguales; MDN pierde varios ic
 
 SVG en la página: `<use>` toma símbolos del propio documento y de archivos de sprites del mismo origen (como mucho 16
 por página, con las reglas de su `<style>`); a lo que muestra un `<use>` sin tener caja (`<symbol>`, `<defs>`, un
-`<svg>` oculto) se le aplican las hojas, como a la copia en los demás navegadores (hasta 4 096 elementos). Los colores
+`<svg>` oculto) se le aplican las hojas, como a la copia en los demás navegadores (hasta 4 096 elementos). Un
+`<image>` se carga como un `<img>` y sigue `preserveAspectRatio`; dentro de un archivo SVG solo valen las URL `data:`.
+Los elementos de un `<svg>` dan su caja a `getBoundingClientRect` y a `IntersectionObserver`. Los colores
 con `light-dark()` siguen el `color-scheme` del elemento. El ratón, `:hover`, el cursor y `elementFromPoint` llegan a
 las formas de un `<svg>` en línea con su `pointer-events` (un relleno `transparent` cuenta, `none` no); el trazo se
 mide sin juntas ni extremos, el texto por la celda de cada carácter (el destino es el `<text>`, no su `tspan`) y las
@@ -46,7 +48,7 @@ No soportado o pendiente:
 - El `sheet` de un `<style>` puesto por un script dentro de una sombra se puede leer, pero cambiarlo desde el CSSOM
   no tiene efecto.
 - Con scripts: los scripts no esperan a las hojas de estilo pendientes; los módulos que llegan juntos se compilan antes de pintar; las hojas que añade un script van al final de la
-  cascada; `scroll` solo se avisa para el documento; `IntersectionObserver` no descuenta recortes de ancestros; los valores usados de
+  cascada; `scroll` solo se avisa para el documento; `IntersectionObserver` descuenta los recortes de los bloques contenedores, pero no `clip-path` ni `scrollMargin`; los valores usados de
   `getComputedStyle` solo cubren `width` y `height`; el aviso de validación nativo no sale si el envío lo inicia un clic.
 - `Content-Security-Policy` solo restringe scripts (cabecera y `<meta>`), no imágenes ni estilos.
 - Al abrir un menú desplegable hecho con scripts puede quedar una franja sin repintar junto a él.
@@ -107,8 +109,8 @@ No soportado o pendiente:
   `backdrop-filter` no se aplica
   dentro de un grupo con opacidad, mezcla o filtro propios, ni a más de dos niveles.
 - `scroll-padding` y `scroll-margin` se aplican al saltar a un fragmento, en `scrollIntoView()` y con `scroll-snap`.
-- SVG: filtros, `<image>`, `foreignObject`, `textPath`, animaciones y patrones en el relleno de texto. Los
-  marcadores no dan puntería. Un patrón o degradado heredado con `context-fill` o `context-stroke` usa la caja de cada forma, no la del
+- SVG: filtros, `foreignObject`, `textPath`, animaciones y patrones en el relleno de texto. Un `<image>` dentro de
+  un archivo de símbolos ajeno solo se ve si es una URL `data:`. Los marcadores no dan puntería. Un patrón o degradado heredado con `context-fill` o `context-stroke` usa la caja de cada forma, no la del
   elemento que da el contexto. Un archivo `.svg` abierto directamente se muestra como una imagen: sin DOM ni scripts.
 - Formularios: `pattern`, selectores de archivo, fecha y color, `datalist`; texto de los campos sin bidi.
 - Arrastrar y soltar, `accesskey` y desplazamiento automático al seleccionar; en `contenteditable` hace falta

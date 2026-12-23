@@ -52,6 +52,32 @@ fn nombre_no_valido() {
     assert!(matches!(TlsStream::connect(a, &largo, &[]), Err(TlsError::Protocol(_))));
 }
 
+/// El ClientHello pide la respuesta OCSP grapada (extension `status_request`, 5).
+#[test]
+fn el_client_hello_pide_ocsp_grapado() {
+    let (a, mut b) = pair();
+    let cliente = thread::spawn(move || TlsStream::connect(a, "localhost", &[]).is_err());
+    let mut hello = vec![0u8; 5];
+    b.read_exact(&mut hello).unwrap();
+    hello.resize(5 + u16::from_be_bytes([hello[3], hello[4]]) as usize, 0);
+    b.read_exact(&mut hello[5..]).unwrap();
+    drop(b);
+    assert!(cliente.join().unwrap());
+    let u16_en = |i: usize| u16::from_be_bytes([hello[i], hello[i + 1]]) as usize;
+    // Registro (5), cabecera del mensaje (4), version (2) y aleatorio (32); despues sesion, suites y compresion.
+    let mut i = 43;
+    i += 1 + hello[i] as usize;
+    i += 2 + u16_en(i);
+    i += 1 + hello[i] as usize;
+    i += 2;
+    let mut extensiones = Vec::new();
+    while i + 4 <= hello.len() {
+        extensiones.push(u16_en(i));
+        i += 4 + u16_en(i + 2);
+    }
+    assert!(extensiones.contains(&5), "{extensiones:?}");
+}
+
 fn pair() -> (TcpStream, TcpStream) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let a = TcpStream::connect(l.local_addr().unwrap()).unwrap();

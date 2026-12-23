@@ -128,6 +128,21 @@ pub struct BoxSizes {
     pub device_pixel_content_box: (f64, f64),
 }
 
+/// `rootMargin` (arriba, derecha, abajo, izquierda): pixeles mas un porcentaje de la raiz (de su
+/// alto arriba y abajo, de su ancho a los lados, como Chrome).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RootMargin {
+    pub px: [f64; 4],
+    pub percent: [f64; 4],
+}
+
+impl RootMargin {
+    /// Los margenes en pixeles para una raiz de `width` por `height`.
+    pub fn resolve(&self, width: f64, height: f64) -> [f64; 4] {
+        std::array::from_fn(|i| self.px[i] + self.percent[i] / 100.0 * if i % 2 == 0 { height } else { width })
+    }
+}
+
 /// Geometria para `IntersectionObserver`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Intersection {
@@ -762,6 +777,20 @@ pub trait AudioStream: Send {
     fn closed(&self) -> bool;
 }
 
+/// Unidad de `Selection.modify`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Granularity {
+    Character,
+    Word,
+    Sentence,
+    Line,
+    Paragraph,
+    LineBoundary,
+    SentenceBoundary,
+    ParagraphBoundary,
+    DocumentBoundary,
+}
+
 pub trait Host {
     // ---- reloj ----
     /// Milisegundos monotonicos desde el inicio de la navegacion.
@@ -901,6 +930,18 @@ pub trait Host {
         let _ = (doc, x, y);
         None
     }
+    /// `Selection.modify`: el foco nuevo al mover una unidad el de la seleccion `[ancla, foco]`.
+    fn modify_selection(&mut self, doc: &Document, selection: [(NodeId, u32); 2], extend: bool, forward: bool, unit: Granularity) -> Option<(NodeId, u32)> {
+        let _ = (doc, selection, extend, forward, unit);
+        None
+    }
+    /// Donde caeria el cursor de texto al pulsar en un punto del viewport: nodo y desplazamiento
+    /// en unidades UTF-16. En un campo de texto, el propio campo, el desplazamiento en su valor y
+    /// el rectangulo del cursor.
+    fn caret_from_point(&mut self, doc: &Document, x: f64, y: f64) -> Option<(NodeId, u32, Option<Rect>)> {
+        let _ = (doc, x, y);
+        None
+    }
     fn box_sizes(&mut self, doc: &Document, node: NodeId) -> Option<BoxSizes> {
         let _ = (doc, node);
         None
@@ -927,9 +968,9 @@ pub trait Host {
         let _ = (doc, node);
         (0.0, 0.0, 16.0)
     }
-    /// `root` es `None` para el viewport. `margin` son los margenes ya en px
-    /// (arriba, derecha, abajo, izquierda).
-    fn intersection(&mut self, doc: &Document, target: NodeId, root: Option<NodeId>, margin: [f64; 4]) -> Option<Intersection> {
+    /// `root` es `None` para el viewport. `margin` es el `rootMargin`, con sus porcentajes aun
+    /// sin resolver.
+    fn intersection(&mut self, doc: &Document, target: NodeId, root: Option<NodeId>, margin: RootMargin) -> Option<Intersection> {
         let _ = (doc, target, root, margin);
         None
     }

@@ -27,9 +27,10 @@ pub const MAX_OBSERVED: usize = 4_096;
 /// Reacciones pendientes maximas de un elemento (las que sobran se descartan).
 pub const MAX_REACTIONS_PER_ELEMENT: usize = 65_536;
 
-const CALLBACKS: [&str; 8] = [
+const CALLBACKS: [&str; 9] = [
     "connectedCallback",
     "disconnectedCallback",
+    "connectedMoveCallback",
     "adoptedCallback",
     "attributeChangedCallback",
     "formAssociatedCallback",
@@ -39,15 +40,16 @@ const CALLBACKS: [&str; 8] = [
 ];
 const CONNECTED: usize = 0;
 const DISCONNECTED: usize = 1;
-const ADOPTED: usize = 2;
-const ATTRIBUTE: usize = 3;
+const MOVED: usize = 2;
+const ADOPTED: usize = 3;
+const ATTRIBUTE: usize = 4;
 
 #[doc(hidden)] // interno de rsm-webapi
 pub struct Def {
     pub name: String,
     pub local: String,
     pub observed: Vec<String>,
-    pub has: [bool; 8],
+    pub has: [bool; 9],
     pub disable_internals: bool,
     pub disable_shadow: bool,
     /// Pila de construccion: `None` es la marca "ya construido".
@@ -455,6 +457,29 @@ pub(crate) fn after_remove(cx: &Cx, rt: &mut Runtime, node: NodeId) {
     }
 }
 
+/// Tras mover `node` con `moveBefore` dentro de un arbol: quien no tiene `connectedMoveCallback`
+/// se desconecta y se vuelve a conectar.
+pub(crate) fn after_move(cx: &Cx, rt: &mut Runtime, node: NodeId) {
+    if !cx.ce.on.get() || !cx.doc().is_connected(node) {
+        return;
+    }
+    for el in tree_elements(cx, node) {
+        if cx.doc().custom_state(el) != CustomState::Custom {
+            continue;
+        }
+        let moves = {
+            let s = cx.ce.st.borrow();
+            s.def_of.get(&el).and_then(|&i| s.defs.get(i)).is_some_and(|d| d.has[MOVED])
+        };
+        if moves {
+            enqueue_callback(cx, rt, el, MOVED, Vec::new());
+        } else {
+            enqueue_callback(cx, rt, el, DISCONNECTED, Vec::new());
+            enqueue_callback(cx, rt, el, CONNECTED, Vec::new());
+        }
+    }
+}
+
 /// Tras cambiar un atributo.
 pub(crate) fn attribute_changed(cx: &Cx, rt: &mut Runtime, el: NodeId, local: &str, ns: Option<rsm_dom::Atom>, old: Option<&str>) {
     if !cx.ce.on.get() || cx.doc().custom_state(el) != CustomState::Custom {
@@ -761,7 +786,7 @@ fn registry_define(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> HostResult {
     UNDEF
 }
 
-type DefFlags = (Vec<String>, [bool; 8], bool, bool, bool);
+type DefFlags = (Vec<String>, [bool; 9], bool, bool, bool);
 
 fn read_definition(cx: &Cx, rt: &mut Runtime, ctor: Value) -> Res<(Value, DefFlags)> {
     let proto = get(cx, rt, ctor, "prototype")?;
@@ -770,8 +795,8 @@ fn read_definition(cx: &Cx, rt: &mut Runtime, ctor: Value) -> Res<(Value, DefFla
     }
     let dv = cx.nobj(rt)?;
     define(cx, rt, dv, "ctor", ctor)?;
-    let mut has = [false; 8];
-    for (i, name) in CALLBACKS.iter().enumerate().take(4) {
+    let mut has = [false; 9];
+    for (i, name) in CALLBACKS.iter().enumerate().take(5) {
         let v = get(cx, rt, proto, name)?;
         if v.is_undefined() {
             continue;
@@ -805,7 +830,7 @@ fn read_definition(cx: &Cx, rt: &mut Runtime, ctor: Value) -> Res<(Value, DefFla
     let fa = get(cx, rt, ctor, "formAssociated")?;
     let form_associated = rt.to_boolean(fa);
     if form_associated {
-        for (i, name) in CALLBACKS.iter().enumerate().skip(4) {
+        for (i, name) in CALLBACKS.iter().enumerate().skip(5) {
             let v = get(cx, rt, proto, name)?;
             if v.is_undefined() {
                 continue;
@@ -925,7 +950,9 @@ fn attach_internals(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> HostResult {
     Ok(o)
 }
 
-fn internals_el(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> Res<NodeId> {
+/// El elemento del `ElementInternals` que es `this`.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn internals_el(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> Res<NodeId> {
     if cx.obj_data(rt, c.this).is_none() {
         return Err(cx.type_error(rt, "Illegal invocation"));
     }
@@ -941,7 +968,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .method("whenDefined", 1, when_defined)
         .method("upgrade", 1, registry_upgrade)
         .obj(rt, reg);
-    Cls::new(cx, "ElementInternals")
+    (crate::areas::areas().aria_internals)(Cls::new(cx, "ElementInternals"))
         .getter("shadowRoot", |cx, rt, c| {
             let el = internals_el(cx, rt, c)?;
             let r = cx.doc().shadow_root(el);

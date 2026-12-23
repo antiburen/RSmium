@@ -74,6 +74,7 @@ fn is_control(m: &ToRenderer) -> bool {
         | R::PointerLock { .. }
         | R::PictureInPicture { .. }
         | R::MediaMenu { .. }
+        | R::MediaButton { .. }
         | R::SetColorScheme { .. }
         | R::BeforeUnload { .. }
         // Hay script parado esperandola.
@@ -158,6 +159,7 @@ fn page_of(m: &ToRenderer) -> Option<PageId> {
         | R::PointerLock { page, .. }
         | R::PictureInPicture { page, .. }
         | R::MediaMenu { page, .. }
+        | R::MediaButton { page, .. }
         | R::Freeze { page }
         | R::Thaw { page }
         | R::BeforeUnload { page, .. }
@@ -312,7 +314,8 @@ struct Waiting {
 enum Kind {
     /// Mientras espere una entrada, las siguientes van detras: entre ellas no se adelantan.
     Input,
-    /// Solo vale el ultimo de cada pagina.
+    /// Uno nuevo sustituye al anterior de la pagina si este es lo ultimo que le espera: si
+    /// detras hay algo suyo (el aviso de carga de un marco), no se quita ni se adelanta.
     Tree,
     /// Estado de la pagina: sigue valiendo si cambia su documento.
     Freezing,
@@ -355,8 +358,11 @@ impl Ordered {
         if kind == Kind::Tree && self.test == TestDelivery::NoFrameTrees {
             return false;
         }
-        if kind == Kind::Tree {
-            self.q.retain(|w| !(w.kind == Kind::Tree && w.page == page));
+        if kind == Kind::Tree
+            && let Some(last) = self.q.iter().rposition(|w| w.page == page)
+            && self.q[last].kind == Kind::Tree
+        {
+            self.q.remove(last);
         }
         if self.q.is_empty() && !self.stalled() {
             match chan.send_below(bytes.clone(), storage_out::CHANNEL_SHARE) {
@@ -629,7 +635,8 @@ mod tests {
 
     fn tree(page: PageId, self_index: u32) -> ToRenderer {
         let (top, parent, children) = Default::default();
-        ToRenderer::FrameTree { page, doc: 1, self_index, top, parent, children, same_top: false, same_parent: false, same_children: Vec::new() }
+        let (same_top, same_parent, same_siblings, same_children) = Default::default();
+        ToRenderer::FrameTree { page, doc: 1, self_index, top, parent, children, same_top, same_parent, same_siblings, same_children }
     }
 
     fn end(page: PageId) -> ToRenderer {
@@ -708,6 +715,23 @@ mod tests {
         o.forget_page(1);
         // De la pagina 2 solo vale el ultimo arbol; de la 1 queda su estado.
         assert_eq!(read(b, 3, || while o.pump_one(&a) {}), [ToRenderer::Freeze { page: 1 }, part(2, 10), tree(2, 2)]);
+        assert!(o.is_empty());
+    }
+
+    /// Quien contiene un marco tiene que saber de su documento antes del aviso de carga (`onload`
+    /// ya ve `contentDocument`): un arbol posterior no quita ni adelanta al que va antes del aviso.
+    #[test]
+    fn un_arbol_nuevo_no_adelanta_al_aviso_de_carga() {
+        let (a, b) = unread();
+        fill(&a);
+        let mut o = Ordered::default();
+        let loaded = ToRenderer::FrameLoaded { page: 2, doc: 1, frame: 1 };
+        for m in [tree(2, 1), loaded.clone(), tree(2, 2), tree(2, 3)] {
+            assert!(deliver(&mut o, &a, &m));
+        }
+        // Antes de leer: si faltara alguno, la lectura se quedaria esperandolo.
+        assert_eq!(o.q.len(), 3);
+        assert_eq!(read(b, 3, || while o.pump_one(&a) {}), [tree(2, 1), loaded, tree(2, 3)]);
         assert!(o.is_empty());
     }
 

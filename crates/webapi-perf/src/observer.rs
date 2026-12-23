@@ -309,7 +309,8 @@ fn supported_types(cx: &Cx, rt: &mut Runtime, po: Value, list: &[&str]) -> Res<(
     let arr = rt.array(&types)?;
     let fr = cx.misc(rt, "freeze");
     let arr = call(cx, rt, fr, Value::UNDEFINED, &[arr])?;
-    rt.define_property(po, "supportedEntryTypes", arr, false).map_err(|e| cx.jerr(e))
+    let keep = rt.root(arr);
+    rt.define_getter(po, "supportedEntryTypes", move |rt, _| Ok(keep.get(rt))).map_err(|e| cx.jerr(e))
 }
 
 /// En un worker se puede observar menos, y `performance` no habla de la navegacion ni del

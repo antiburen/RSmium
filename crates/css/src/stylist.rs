@@ -7,6 +7,7 @@ use crate::limits::MAX_IMPORT_DEPTH;
 use crate::matching::{Names, StateFlags};
 use crate::media::ContainerCondition;
 use crate::registered::Registration;
+use crate::scope::ScopeDef;
 use crate::selector::*;
 use crate::stylesheet::{CssRule, FontFaceRule, KeyframesRule, StyleSheet};
 use crate::util::{FastMap, name_hash};
@@ -38,6 +39,10 @@ pub(crate) struct Rule {
     pub hashes: [u32; 4],
     /// Indice en `Stylist::containers`; 0 si no depende de ningun contenedor.
     pub container: u32,
+    /// El `@scope` que la contiene (ver `Stylist::scopes`); 0 si ninguno.
+    pub scope: u32,
+    /// El sujeto tiene que ser la propia raiz del alcance.
+    pub at_root: bool,
     pub has_normal: bool,
     pub has_important: bool,
 }
@@ -367,6 +372,16 @@ impl Deps {
         }
     }
 
+    /// Registra el inicio o el fin de un `@scope` para la regla de selector `rule`: que un
+    /// elemento pase a cumplirlo, o deje de hacerlo, cambia lo que alcanza a la regla, en el
+    /// mismo y en sus descendientes.
+    pub fn scope_selector(&mut self, limit: &Selector, rule: &Selector) {
+        let mut keys = Vec::new();
+        self.cur_subject = rule.compounds.first().is_some_and(|c| subject_keys(&c.parts, &mut keys, 0)).then_some(keys);
+        self.selector(limit, DEP_SELF | DEP_SUBTREE);
+        self.cur_subject = None;
+    }
+
     /// Registra el selector de una regla.
     pub fn rule_selector(&mut self, sel: &Selector) {
         let mut keys = Vec::new();
@@ -608,7 +623,13 @@ impl Deps {
                 }
                 P::Root | P::Scope => {}
             },
-            Simple::Universal | Simple::Type { .. } | Simple::Namespace(_) | Simple::DefaultNamespace(_) | Simple::Parent(None) | Simple::HasAnchor => {}
+            Simple::Universal
+            | Simple::Type { .. }
+            | Simple::Namespace(_)
+            | Simple::DefaultNamespace(_)
+            | Simple::Parent(None)
+            | Simple::Scoped
+            | Simple::HasAnchor => {}
         }
     }
 }
@@ -778,7 +799,7 @@ fn is_positional(s: &Simple) -> bool {
         Simple::Is(l) | Simple::Where(l) | Simple::Not(l) | Simple::Parent(Some(l)) => {
             l.0.iter().any(|s| s.compounds.len() != 1 || s.compounds[0].parts.iter().any(is_positional))
         }
-        Simple::Nth(_) | Simple::Parent(None) => true,
+        Simple::Nth(_) | Simple::Parent(None) | Simple::Scoped => true,
         Simple::Pseudo(p) => {
             matches!(p, P::Empty | P::FirstChild | P::LastChild | P::OnlyChild | P::FirstOfType | P::LastOfType | P::OnlyOfType | P::Root | P::Scope)
         }
@@ -970,6 +991,12 @@ pub(crate) struct Stylist {
     pub host_rules: Vec<u32>,
     pub slotted_rules: Vec<u32>,
     pub part_rules: Vec<u32>,
+    /// Los `@scope` con reglas, en orden: `Rule::scope` es su posicion mas uno.
+    pub scopes: Vec<ScopeDef>,
+    /// Hojas recorridas, contando las inactivas: cada `@scope` sabe de cual es.
+    sheets: u32,
+    /// Algun `@scope` no dice donde empieza.
+    pub implicit_scopes: bool,
 }
 
 struct Walk<'a> {
@@ -980,14 +1007,18 @@ struct Walk<'a> {
     rule_layers: Vec<(usize, Option<usize>)>,
     /// Las `@property` de este origen con su capa.
     properties: Vec<(Rc<Registration>, Option<usize>)>,
+    /// El `@scope` que se esta recorriendo (0 fuera de todos) y la posicion de su hoja.
+    scope: u32,
+    sheet: u32,
 }
 
 impl Stylist {
     pub fn build(sheets: &[(Rc<StyleSheet>, Origin)], device: &Device) -> Self {
-        let mut st = Self { containers: vec![Vec::new()], ..Self::default() };
+        let mut st = Self { containers: vec![Vec::new()], sheets: sheets.len() as u32, ..Self::default() };
         for origin in [Origin::UserAgent, Origin::User, Origin::Author] {
-            let mut walk = Walk { device, origin, layers: Layers::default(), rule_layers: Vec::new(), properties: Vec::new() };
-            for (sheet, _) in sheets.iter().filter(|s| s.1 == origin) {
+            let mut walk = Walk { device, origin, layers: Layers::default(), rule_layers: Vec::new(), properties: Vec::new(), scope: 0, sheet: 0 };
+            for (position, (sheet, _)) in sheets.iter().enumerate().filter(|s| s.1.1 == origin) {
+                walk.sheet = position as u32;
                 let active = !sheet.disabled && sheet.media.matches(device);
                 st.media_results.push(active);
                 if active {
@@ -1015,7 +1046,9 @@ impl Stylist {
             return false;
         }
         let start = self.rules.len();
-        let mut walk = Walk { device, origin: Origin::Author, layers: Layers::default(), rule_layers: Vec::new(), properties: Vec::new() };
+        let layers = Layers::default();
+        let mut walk = Walk { device, origin: Origin::Author, layers, rule_layers: Vec::new(), properties: Vec::new(), scope: 0, sheet: self.sheets };
+        self.sheets += 1;
         let active = !sheet.disabled && sheet.media.matches(device);
         self.media_results.push(active);
         if active {
@@ -1067,6 +1100,24 @@ impl Stylist {
             }
             let mut buckets = Vec::new();
             rule.selector().buckets(&mut buckets, &weight);
+            if rule.scope != 0 {
+                let scope = &st.scopes[rule.scope as usize - 1];
+                // La raiz puede ser el anfitrion del arbol de sombra, que no sale por nombres.
+                if scope.may_be_host() && crate::scope::may_be_root(rule.selector()) {
+                    st.host_rules.push(i as u32);
+                }
+                // Sin nombre propio, valen los de la raiz: `@scope (.tarjeta) { :scope {} }`.
+                if rule.at_root
+                    && buckets == [Bucket::Universal]
+                    && let Some(start) = &scope.start
+                {
+                    let mut own = Vec::new();
+                    start.0.iter().for_each(|s| s.buckets(&mut own, &weight));
+                    if !own.contains(&Bucket::Universal) {
+                        buckets = own;
+                    }
+                }
+            }
             if buckets.len() > 1 {
                 if st.multi.is_empty() {
                     st.multi = vec![false; st.rules.len()];
@@ -1101,8 +1152,18 @@ impl Stylist {
                 continue;
             }
             self.deps.rule_selector(sel);
+            let mut scope = walk.scope;
+            while scope != 0 {
+                let def = &self.scopes[scope as usize - 1];
+                for limit in def.start.iter().chain(&def.end).flat_map(|l| l.0.iter()) {
+                    self.deps.scope_selector(limit, sel);
+                }
+                scope = def.parent;
+            }
             self.has_pseudo_rules |= sel.pseudo_element.is_some();
             walk.rule_layers.push((self.rules.len(), layer));
+            let mut hashes = sel.ancestor_hashes();
+            crate::scope::root_hashes(&self.scopes, walk.scope, sel, &mut hashes);
             self.rules.push(Rule {
                 list: list.clone(),
                 index: index as u32,
@@ -1112,8 +1173,10 @@ impl Stylist {
                 layer: UNLAYERED,
                 order: self.rules.len() as u32,
                 pseudo: sel.pseudo_element,
-                hashes: sel.ancestor_hashes(),
+                hashes,
                 container,
+                scope: walk.scope,
+                at_root: walk.scope != 0 && crate::scope::requires_root(sel),
                 has_normal,
                 has_important,
             });
@@ -1163,6 +1226,15 @@ impl Stylist {
                     self.containers.push(chain);
                     let c = (self.containers.len() - 1) as u32;
                     self.walk(rules, walk, parent, layer, c, import_depth);
+                }
+                CssRule::Scope(s) => {
+                    let outer = walk.scope;
+                    self.implicit_scopes |= s.start.is_none();
+                    self.scopes.push(ScopeDef { start: s.start.clone(), end: s.end.clone(), parent: outer, sheet: walk.sheet });
+                    walk.scope = self.scopes.len() as u32;
+                    let anchor = SelectorList::scope_anchor();
+                    self.walk(&s.rules, walk, Some(&anchor), layer, container, import_depth);
+                    walk.scope = outer;
                 }
                 CssRule::Import(imp) => {
                     let Some(sheet) = &imp.sheet else { continue };
@@ -1240,6 +1312,7 @@ fn uses_layers(rules: &[CssRule], depth: usize) -> bool {
         CssRule::Import(i) => i.layer.is_some() || (depth < MAX_IMPORT_DEPTH && i.sheet.as_ref().is_some_and(|s| uses_layers(&s.rules, depth + 1))),
         CssRule::Style(s) => uses_layers(&s.rules, depth),
         CssRule::Media { rules, .. } | CssRule::Supports { rules, .. } | CssRule::Container { rules, .. } => uses_layers(rules, depth),
+        CssRule::Scope(s) => uses_layers(&s.rules, depth),
         _ => false,
     })
 }

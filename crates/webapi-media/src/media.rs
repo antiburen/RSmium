@@ -399,7 +399,7 @@ fn constants(rt: &mut Runtime, class: rsm_js::ClassId, list: &[(&str, u32)]) -> 
     let (ctor, proto) = (rt.class_constructor(class), rt.class_prototype(class));
     for (name, v) in list {
         for o in [ctor, proto] {
-            rt.define_property(o, name, Value::number(f64::from(*v)), true).map_err(|e| e.value)?;
+            rt.define_constant(o, name, Value::number(f64::from(*v))).map_err(|e| e.value)?;
         }
     }
     Ok(())

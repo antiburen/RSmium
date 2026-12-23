@@ -78,7 +78,7 @@ crate rsm-webapi-credentials 5 rsm-codec rsm-js rsm-webapi-host rsm-webapi-core
 crate rsm-webapi-fonts 5 rsm-js rsm-webapi-host rsm-webapi-core
 crate rsm-webapi-audio 5 rsm-js rsm-webaudio rsm-media rsm-codecs rsm-webapi-host rsm-webapi-core
 crate rsm-webapi-svg 5 rsm-dom rsm-js rsm-webapi-host rsm-webapi-core
-crate rsm-webapi-dom 5 rsm-dom rsm-html rsm-js rsm-webapi-core
+crate rsm-webapi-dom 5 rsm-dom rsm-html rsm-js rsm-js-base rsm-webapi-core
 crate rsm-webapi-frames 5 rsm-dom rsm-html rsm-js rsm-url rsm-webapi-host rsm-webapi-core
 crate rsm-webapi-fullscreen 5 rsm-dom rsm-js rsm-webapi-core
 
@@ -126,6 +126,7 @@ lineas-modulo   6000
 # de menos de 6 000 (docs/estado/pdf.md). Si hiciera falta mas, se pide como excepcion.
 
 # Excepciones: `excepcion <crate[/modulo]> <limite> <caduca AAAA-MM-DD> <motivo>`. Al caducar, error.
+excepcion rsm-engine            27000  2027-03-31  sacar svg/ (unas 3500 lineas) a su crate
 excepcion rsm-webapi-core      34500  2027-06-30  segunda ronda de la division de webapi (docs/CRATE-SPLIT.md)
 excepcion rsm-js               40000  2027-06-30  division propuesta en docs/CRATE-SPLIT.md
 excepcion rsm-js/builtins       9500  2027-06-30  partir por familias de builtins al dividir rsm-js

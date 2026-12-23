@@ -7,7 +7,7 @@ Toma Chromium como referencia de arquitectura y de experiencia de uso, no como b
 
 **Estado: en desarrollo temprano. Muestra páginas reales y ejecuta sus scripts; no está listo para uso diario ni ha pasado una auditoría de seguridad.**
 
-- Privacidad y seguridad obligatorias: sin telemetría, renderizado aislado por sitio y cookies de terceros bloqueadas.
+- Privacidad y seguridad obligatorias: sin telemetría, renderizado aislado por sitio y cookies de terceros bloqueadas por defecto.
 - Uso de RAM medido y con presupuestos explícitos.
 - La criptografía y la validación de certificados usan las API del sistema operativo.
 

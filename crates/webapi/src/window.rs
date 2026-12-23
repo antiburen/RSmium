@@ -1034,9 +1034,15 @@ impl Window {
         });
     }
 
-    /// El usuario pide `action` con una tecla multimedia. `false` si la pagina no la atiende.
-    pub fn media_session_action(&mut self, action: &'static str) -> bool {
-        self.run(move |cx, rt| rsm_webapi_media::session::run_action(cx, rt, action)).unwrap_or(false)
+    /// El usuario pide `action` con una tecla multimedia o desde los controles del sistema
+    /// (`seek_time`, los segundos de `seekto`). `false` si la pagina no la atiende.
+    pub fn media_session_action(&mut self, action: &'static str, seek_time: Option<f64>) -> bool {
+        self.run(move |cx, rt| rsm_webapi_media::session::run_action(cx, rt, action, seek_time)).unwrap_or(false)
+    }
+
+    /// Lo que `navigator.mediaSession` dice de lo que suena.
+    pub fn media_session_info(&mut self) -> Option<crate::SessionInfo> {
+        self.run(|cx, rt| rsm_webapi_media::session::info(cx, rt).ok().flatten()).flatten()
     }
 
     /// Lo que pasa con la ventana flotante del video `node`.
@@ -1066,6 +1072,12 @@ impl Window {
     /// ejecuta ademas la activacion (enlaces, envios, casillas, etiquetas...).
     pub fn dispatch_event(&mut self, target: Option<NodeId>, event: crate::TrustedEvent) -> bool {
         self.dispatch_queued(target, event, 0.0)
+    }
+    /// Antes de un evento de puntero del usuario (`event`): aplica la captura pedida con
+    /// `setPointerCapture`, con sus avisos, y dice que elemento la tiene. Con `release` la suelta,
+    /// como toca tras `pointerup`.
+    pub fn pointer_capture(&mut self, event: crate::TrustedEvent, release: bool) -> Option<NodeId> {
+        self.run(move |cx, rt| rsm_webapi_dom::pointer::process(cx, rt, &event, release).ok().flatten()).flatten()
     }
     /// Como [`Window::dispatch_event`], con los ms que el evento espero antes de llegar aqui
     /// (Event Timing los cuenta como retraso de entrada).
@@ -1332,6 +1344,10 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     serialize_children: rsm_webapi_dom::markup::serialize_children,
     serialize_outer: rsm_webapi_dom::markup::serialize_outer,
     parse_xml_fragment: rsm_webapi_dom::markup::parse_xml_fragment,
+    dom_element: rsm_webapi_dom::element_members,
+    aria_internals: rsm_webapi_dom::aria::internals_members,
+    dom_register: rsm_webapi_dom::register,
+    dom_members: rsm_webapi_dom::dom_members,
 };
 
 /// El tipo (y si es cancelable) de un evento del usuario que cuenta para Event Timing.

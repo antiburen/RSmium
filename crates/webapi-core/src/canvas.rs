@@ -19,7 +19,6 @@ use crate::obj::ObjData;
 use rsm_dom::NodeId;
 use rsm_js::{CallInfo, HostResult, Runtime, Value};
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -110,7 +109,7 @@ pub fn new_backend(cx: &Cx) -> Option<Box<dyn CanvasBackend>> {
 pub struct CanvasState {
     pub budget: RefCell<Option<Arc<AtomicUsize>>>,
     /// Lienzo de cada `<canvas>` con contexto.
-    pub elements: RefCell<HashMap<NodeId, Rc<RefCell<Surface>>>>,
+    pub elements: RefCell<rsm_dom::FastMap<NodeId, Rc<RefCell<Surface>>>>,
     /// `<canvas>` cuyo contenido dibuja un `OffscreenCanvas`.
     pub placeholders: RefCell<Vec<(NodeId, Arc<Placeholder>)>>,
     /// Superficies con dibujo nuevo que publicar al acabar la tarea.
@@ -286,7 +285,7 @@ pub fn image_source(cx: &Cx, rt: &mut Runtime, v: Value, what: &str) -> Res<Sour
                 e.is_some_and(|e| e.namespace == rsm_dom::Namespace::Svg && &*e.name.as_str() == "image"),
             )
         };
-        if is_img || is_video {
+        if is_img || is_svg_image || is_video {
             if let Some(src) = cx.with_host(|h, d| h.image_bitmap(d, n)) {
                 return Ok(Source::Image(src.bitmap, src.clean));
             }
@@ -294,7 +293,7 @@ pub fn image_source(cx: &Cx, rt: &mut Runtime, v: Value, what: &str) -> Res<Sour
                 return Ok(Source::Tainted);
             }
             let st = cx.with_host(|h, d| h.image_state(d, n));
-            if is_img && st.complete && st.natural.is_none() && !st.current_src.is_empty() {
+            if (is_img || is_svg_image) && st.complete && st.natural.is_none() && !st.current_src.is_empty() {
                 return Err(dom_err(
                     cx,
                     rt,
@@ -323,9 +322,6 @@ pub fn image_source(cx: &Cx, rt: &mut Runtime, v: Value, what: &str) -> Res<Sour
                 Some((Some(b), clean)) => Source::Image(b, clean),
                 _ => blank(w, h).map_or(Source::NotReady, |b| Source::Image(b, true)),
             });
-        }
-        if is_svg_image {
-            return Ok(Source::NotReady);
         }
         return Err(cx.type_error(rt, &format!("Failed to execute '{what}': The provided value is not of a supported image source type.")));
     }

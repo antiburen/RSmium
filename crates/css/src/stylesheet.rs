@@ -43,6 +43,7 @@ pub enum CssRule {
         condition: Rc<ContainerCondition>,
         rules: Vec<CssRule>,
     },
+    Scope(ScopeRule),
     Import(ImportRule),
     Namespace {
         prefix: Box<str>,
@@ -69,6 +70,29 @@ pub struct StyleRule {
     pub block: Rc<DeclarationBlock>,
     /// Reglas anidadas.
     pub rules: Vec<CssRule>,
+}
+
+/// `@scope (<inicio>) to (<fin>)`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScopeRule {
+    /// `None`: la raiz es el padre del elemento que trae la hoja.
+    pub start: Option<SelectorList>,
+    /// Los limites, relativos a la raiz.
+    pub end: Option<SelectorList>,
+    pub rules: Vec<CssRule>,
+}
+
+/// Donde se escribe una regla o un selector: decide como se lee lo relativo.
+#[derive(Clone, Copy)]
+pub enum RuleContext<'a> {
+    /// En la propia hoja.
+    Sheet,
+    /// En un grupo de primer nivel.
+    Group,
+    /// Anidada en la regla de estilo de estos selectores (o en un grupo dentro de ella).
+    Nested(&'a SelectorList),
+    /// En un `@scope`, sin regla de estilo en medio; `direct`, no dentro de otro grupo.
+    Scope { direct: bool },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -166,6 +190,8 @@ struct SheetParser<'a> {
     /// Aun se admiten `@import` (solo antes de cualquier otra regla).
     imports_allowed: bool,
     namespaces_allowed: bool,
+    /// Se lee un `@scope` sin regla de estilo en medio.
+    in_scope: bool,
 }
 
 fn namespace_of(url: &str) -> Option<Namespace> {
@@ -229,11 +255,16 @@ impl SheetParser<'_> {
         if self.depth >= MAX_RULE_DEPTH {
             return None;
         }
+        let in_scope = self.in_scope;
         let mut sp = SelectorParser::new(parent, nested);
         sp.namespaces = &self.namespaces;
+        sp.scoped = in_scope;
         let selectors = sp.parse_list(prelude)?;
         self.depth += 1;
+        // Lo anidado en una regla es relativo a ella, no al alcance.
+        self.in_scope = false;
         let (decls, rules) = self.block_contents(block, Some(&selectors));
+        self.in_scope = in_scope;
         self.depth -= 1;
         let block = Rc::new(DeclarationBlock::from_declarations(decls));
         Some(CssRule::Style(StyleRule { selectors, block, rules }))
@@ -260,7 +291,7 @@ impl SheetParser<'_> {
                 }
                 Some(Token::AtKeyword(name)) => {
                     p.next();
-                    if let Some(r) = self.at_rule(name, p, parent, true) {
+                    if let Some(r) = self.at_rule(name, p, parent, !self.in_scope) {
                         flush(&mut pending, &mut rules);
                         rules.push(r);
                     }
@@ -301,7 +332,12 @@ impl SheetParser<'_> {
             return Vec::new();
         }
         self.depth += 1;
-        let rules = if in_style {
+        let rules = if self.in_scope {
+            // Las declaraciones sueltas solo valen directamente en `@scope`, no en sus grupos.
+            let mut rules = self.block_contents(block, parent).1;
+            rules.retain(|r| !matches!(r, CssRule::NestedDeclarations(_)));
+            rules
+        } else if in_style {
             let (decls, mut rules) = self.block_contents(block, parent);
             if !decls.is_empty() {
                 let block = DeclarationBlock::from_declarations(decls);
@@ -312,6 +348,46 @@ impl SheetParser<'_> {
             self.rule_list(block, false)
         };
         self.depth -= 1;
+        rules
+    }
+
+    /// Lista de selectores de un `@scope`: sin tolerancia ni pseudoelementos.
+    fn scope_list(&mut self, p: &mut Parser, parent: Option<&SelectorList>, nested: bool, scoped: bool) -> Option<SelectorList> {
+        let mut sp = SelectorParser::new(parent, nested);
+        sp.namespaces = &self.namespaces;
+        sp.scoped = scoped;
+        sp.parse_list(p).filter(|l| l.0.iter().all(|s| s.pseudo_element.is_none()))
+    }
+
+    /// `@scope`: su preludio y su bloque.
+    fn scope_rule(&mut self, pre: &mut Parser, block: &mut Parser, parent: Option<&SelectorList>, in_style: bool) -> Option<CssRule> {
+        let anchor = SelectorList::scope_anchor();
+        let start = match pre.parens() {
+            // En una regla de estilo, relativo a ella; en otro `@scope`, a su raiz.
+            Some(mut inner) if in_style => Some(self.scope_list(&mut inner, parent, true, false)?),
+            Some(mut inner) if self.in_scope => Some(self.scope_list(&mut inner, Some(&anchor), true, true)?),
+            Some(mut inner) => Some(self.scope_list(&mut inner, None, false, false)?),
+            None => None,
+        };
+        let end = if pre.keyword("to") { Some(self.scope_list(&mut pre.parens()?, Some(&anchor), true, true)?) } else { None };
+        pre.finish()?;
+        if self.depth >= MAX_RULE_DEPTH {
+            return None;
+        }
+        self.depth += 1;
+        let in_scope = std::mem::replace(&mut self.in_scope, true);
+        let rules = self.scope_body(block, &anchor);
+        self.in_scope = in_scope;
+        self.depth -= 1;
+        Some(CssRule::Scope(ScopeRule { start, end, rules }))
+    }
+
+    /// Reglas y declaraciones sueltas directamente en un `@scope`.
+    fn scope_body(&mut self, p: &mut Parser, anchor: &SelectorList) -> Vec<CssRule> {
+        let (decls, mut rules) = self.block_contents(p, Some(anchor));
+        if !decls.is_empty() {
+            rules.insert(0, CssRule::NestedDeclarations(DeclarationBlock::from_declarations(decls).into()));
+        }
         rules
     }
 
@@ -404,6 +480,8 @@ impl SheetParser<'_> {
                 pre.finish()?;
                 Some(CssRule::LayerStatement(names))
             }
+            ("scope", Some(b)) => self.scope_rule(pre, b, parent, in_style),
+            ("scope", None) => None,
             ("font-face", Some(b)) if !in_style => Some(CssRule::FontFace(font_face(b, self.opts).into())),
             ("property", Some(b)) if !in_style => property_rule(pre, b, self.opts).map(|r| CssRule::Property(r.into())),
             ("keyframes" | "-webkit-keyframes", Some(b)) if !in_style => {
@@ -671,7 +749,7 @@ impl Keyframe {
     pub fn parse(text: &str, options: &ParseOptions) -> Option<Keyframe> {
         let src = preprocess(text);
         let toks = tokenize(&src);
-        let mut parser = SheetParser { opts: options, namespaces: Vec::new(), depth: 0, imports_allowed: false, namespaces_allowed: false };
+        let mut parser = SheetParser { opts: options, namespaces: Vec::new(), depth: 0, imports_allowed: false, namespaces_allowed: false, in_scope: false };
         let mut frames = parser.keyframes(&mut Parser::new(&src, &toks));
         (frames.len() == 1).then(|| frames.remove(0))
     }
@@ -700,7 +778,7 @@ impl StyleSheet {
         }
         let src = preprocess(&text[..end]);
         let toks = tokenize(&src);
-        let mut parser = SheetParser { opts: &options, namespaces: Vec::new(), depth: 0, imports_allowed: true, namespaces_allowed: true };
+        let mut parser = SheetParser { opts: &options, namespaces: Vec::new(), depth: 0, imports_allowed: true, namespaces_allowed: true, in_scope: false };
         let rules = parser.rule_list(&mut Parser::new(&src, &toks), true);
         Self { rules, options, media: MediaList::default(), disabled: false }
     }
@@ -733,14 +811,13 @@ impl StyleSheet {
         if index > self.rules.len() {
             return Err(CssError::IndexSize);
         }
-        let rule = self.parse_rule(text, None, 0)?;
+        let rule = self.parse_rule(text, RuleContext::Sheet, 0)?;
         self.insert(rule, index)
     }
 
-    /// La regla que escribe `text` para insertarla en esta hoja. `context`: `None`, en la propia
-    /// hoja; `Some(None)`, en un grupo; `Some(Some(selectores))`, anidada en la regla de estilo
-    /// que los tiene (o en un grupo dentro de ella). `depth` son las reglas que la contendran.
-    pub fn parse_rule(&self, text: &str, context: Option<Option<&SelectorList>>, depth: usize) -> Result<CssRule, CssError> {
+    /// La regla que escribe `text` para insertarla en `context`. `depth` son las reglas que la
+    /// contendran.
+    pub fn parse_rule(&self, text: &str, context: RuleContext, depth: usize) -> Result<CssRule, CssError> {
         let mut end = text.len().min(MAX_SHEET_BYTES);
         while !text.is_char_boundary(end) {
             end -= 1;
@@ -751,24 +828,27 @@ impl StyleSheet {
             CssRule::Namespace { prefix, url } => Some((prefix.clone(), namespace_of(url))),
             _ => None,
         });
-        let mut parser = SheetParser { opts: &self.options, namespaces: namespaces.collect(), depth, imports_allowed: true, namespaces_allowed: true };
+        let in_scope = matches!(context, RuleContext::Scope { .. });
+        let mut parser =
+            SheetParser { opts: &self.options, namespaces: namespaces.collect(), depth, imports_allowed: true, namespaces_allowed: true, in_scope };
         let mut p = Parser::new(&src, &toks);
-        if context.is_some()
+        if !matches!(context, RuleContext::Sheet)
             && let Some(Token::AtKeyword(name)) = p.peek()
         {
             let name = lower(name);
-            let nested = context.flatten().is_some();
+            let nested = matches!(context, RuleContext::Nested(_));
             if matches!(&*name, "import" | "namespace") || nested && matches!(&*name, "font-face" | "keyframes" | "-webkit-keyframes" | "page" | "property") {
                 return Err(CssError::Hierarchy);
             }
         }
         let mut rules = match context {
-            None => parser.rule_list(&mut p, true),
-            Some(None) => parser.rule_list(&mut p, false),
-            Some(Some(parent)) => {
-                let (leading, mut rules) = parser.block_contents(&mut p, Some(parent));
-                if !leading.is_empty() {
-                    rules.insert(0, CssRule::NestedDeclarations(DeclarationBlock::from_declarations(leading).into()));
+            RuleContext::Sheet => parser.rule_list(&mut p, true),
+            RuleContext::Group => parser.rule_list(&mut p, false),
+            RuleContext::Nested(parent) => parser.scope_body(&mut p, parent),
+            RuleContext::Scope { direct } => {
+                let rules = parser.scope_body(&mut p, &SelectorList::scope_anchor());
+                if !direct && rules.iter().any(|r| matches!(r, CssRule::NestedDeclarations(_))) {
+                    return Err(CssError::Syntax);
                 }
                 rules
             }
@@ -833,18 +913,23 @@ impl StyleSheet {
 impl StyleRule {
     /// Cambia `selectorText`. `false` si el texto no es una lista de selectores valida.
     pub fn set_selector_text(&mut self, text: &str) -> bool {
-        self.set_selector_text_in(text, None)
+        self.set_selector_text_in(text, RuleContext::Sheet)
     }
 
-    /// Como [`Self::set_selector_text`] en una regla anidada en la de selectores `outer`.
-    pub fn set_selector_text_in(&mut self, text: &str, outer: Option<&SelectorList>) -> bool {
-        let list = match outer {
-            Some(outer) => {
-                let src = preprocess(text);
-                let toks = tokenize(&src);
-                SelectorParser::new(Some(outer), true).parse_list(&mut Parser::new(&src, &toks))
+    /// Como [`Self::set_selector_text`] en una regla escrita en `context`.
+    pub fn set_selector_text_in(&mut self, text: &str, context: RuleContext) -> bool {
+        let src = preprocess(text);
+        let toks = tokenize(&src);
+        let mut p = Parser::new(&src, &toks);
+        let list = match context {
+            RuleContext::Nested(outer) => SelectorParser::new(Some(outer), true).parse_list(&mut p),
+            RuleContext::Scope { .. } => {
+                let anchor = SelectorList::scope_anchor();
+                let mut sp = SelectorParser::new(Some(&anchor), true);
+                sp.scoped = true;
+                sp.parse_list(&mut p)
             }
-            None => crate::selector::parse_selector_list(text),
+            RuleContext::Sheet | RuleContext::Group => crate::selector::parse_selector_list(text),
         };
         let Some(list) = list else { return false };
         self.selectors = list;
@@ -872,7 +957,8 @@ impl CssRule {
             | Self::Media { rules, .. }
             | Self::Supports { rules, .. }
             | Self::Layer { rules, .. }
-            | Self::Container { rules, .. } => rules,
+            | Self::Container { rules, .. }
+            | Self::Scope(ScopeRule { rules, .. }) => rules,
             _ => &[],
         }
     }
@@ -884,7 +970,8 @@ impl CssRule {
             | Self::Media { rules, .. }
             | Self::Supports { rules, .. }
             | Self::Layer { rules, .. }
-            | Self::Container { rules, .. } => Some(rules),
+            | Self::Container { rules, .. }
+            | Self::Scope(ScopeRule { rules, .. }) => Some(rules),
             _ => None,
         }
     }
@@ -897,7 +984,18 @@ fn reparent(rules: &mut [CssRule], parent: &SelectorList) {
         match rule {
             CssRule::Style(s) => {
                 let text = s.selectors.to_css();
-                s.set_selector_text_in(&text, Some(parent));
+                s.set_selector_text_in(&text, RuleContext::Nested(parent));
+            }
+            // Solo el inicio de un `@scope` anidado depende de la regla: lo demas, de su raiz.
+            CssRule::Scope(s) => {
+                if let Some(start) = &s.start {
+                    let text = start.to_css();
+                    let src = preprocess(&text);
+                    let toks = tokenize(&src);
+                    if let Some(list) = SelectorParser::new(Some(parent), true).parse_list(&mut Parser::new(&src, &toks)) {
+                        s.start = Some(list);
+                    }
+                }
             }
             other => {
                 if let Some(children) = other.child_rules_mut() {
@@ -955,6 +1053,20 @@ fn write_rule(rule: &CssRule, indent: usize, out: &mut String) {
         }
         CssRule::Container { condition, rules } => {
             group(&format!("@container {}", condition.text), rules, out);
+        }
+        CssRule::Scope(s) => {
+            let mut head = String::from("@scope ");
+            if let Some(l) = &s.start {
+                head.push('(');
+                l.write(&mut head);
+                head.push_str(") ");
+            }
+            if let Some(l) = &s.end {
+                head.push_str("to (");
+                l.write(&mut head);
+                head.push(')');
+            }
+            group(&head, &s.rules, out);
         }
         CssRule::Layer { name, rules } => {
             let mut head = String::from("@layer ");

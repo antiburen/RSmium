@@ -207,6 +207,8 @@ pub(crate) struct TreeBuilder {
     shadow_templates: Vec<NodeId>,
     /// Plantillas declarativas ya cerradas, pendientes de liberar.
     finished_shadow_templates: Vec<NodeId>,
+    /// Se admiten raices de sombra declarativas: si al cargar un documento, no con `innerHTML`.
+    pub(crate) shadows: bool,
 }
 
 impl TreeBuilder {
@@ -242,6 +244,7 @@ impl TreeBuilder {
             closed_options: Vec::new(),
             shadow_templates: Vec::new(),
             finished_shadow_templates: Vec::new(),
+            shadows: true,
         }
     }
 
@@ -286,6 +289,7 @@ impl TreeBuilder {
             node = doc.get(n).and_then(|x| x.parent());
         }
         self.context = Some(ctx);
+        self.shadows = false;
         self.reset_insertion_mode();
         (fragment, state)
     }
@@ -296,6 +300,9 @@ impl TreeBuilder {
         if let Some((root, _)) = self.fragment_root {
             doc.free_subtree(root);
         }
+        let mut left = std::mem::take(&mut self.finished_shadow_templates);
+        left.append(&mut self.shadow_templates);
+        self.free_templates(doc, left);
     }
 
     // ------------------------------------------------------------------ pila
@@ -689,15 +696,21 @@ impl TreeBuilder {
         doc.insert_before(parent, node, reference).is_ok()
     }
 
-    fn insert_element(&mut self, doc: &mut Document, tag: &Tag, ns: Namespace) -> NodeId {
-        self.flush_text(doc);
-        for t in std::mem::take(&mut self.finished_shadow_templates) {
+    /// Libera las plantillas declarativas: su contenido es la raiz de sombra y se queda.
+    fn free_templates(&mut self, doc: &mut Document, templates: Vec<NodeId>) {
+        for t in templates {
             crate::work::add(1);
             if let Some(e) = doc.element_mut(t) {
                 e.template_contents = None;
             }
             doc.free_subtree(t);
         }
+    }
+
+    fn insert_element(&mut self, doc: &mut Document, tag: &Tag, ns: Namespace) -> NodeId {
+        self.flush_text(doc);
+        let finished = std::mem::take(&mut self.finished_shadow_templates);
+        self.free_templates(doc, finished);
         while self.stack.len() >= MAX_DEPTH {
             crate::work::add(1);
             self.pop();
@@ -1361,8 +1374,8 @@ impl TreeBuilder {
             Some(m) if m == "closed" => ShadowMode::Closed,
             _ => return false,
         };
-        // No en el analisis de fragmentos (`innerHTML`) ni sobre el elemento raiz.
-        if self.fragment_root.is_some() || self.context.is_some() || self.stack.len() < 2 {
+        // Nunca sobre el elemento raiz (en un fragmento, lo que esta al primer nivel).
+        if !self.shadows || self.stack.len() < 2 {
             return false;
         }
         let Some(host) = self.current().map(|e| e.id) else { return false };

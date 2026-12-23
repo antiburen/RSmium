@@ -373,6 +373,14 @@ impl Client {
         self.inner.accept_ch.clear_matching(filter)
     }
 
+    /// Borra las cookies y las preferencias de Client Hints de los sitios que no pasan a la
+    /// siguiente sesion (ver [`crate::cookies::CookieJar::clears_on_exit`]).
+    pub fn clear_on_exit(&self) {
+        let jar = self.cookies();
+        jar.clear_on_exit();
+        self.inner.accept_ch.forget_hosts(|host| jar.clears_on_exit(host));
+    }
+
     pub fn cache(&self) -> &HttpCache {
         &self.inner.cache
     }

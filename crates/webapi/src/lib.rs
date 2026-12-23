@@ -67,6 +67,7 @@ pub use rsm_webapi_core::limits;
 mod clipboard;
 mod compat;
 mod editing;
+mod idl;
 mod originals;
 mod permissions;
 mod plugins;
@@ -103,6 +104,7 @@ pub use rsm_webapi_host::csp::{
 };
 pub use rsm_webapi_host::csp::{Disposition as CspDisposition, enforced_lists as csp_enforced_lists, evaluate as csp_evaluate};
 pub use rsm_webapi_media::media::VideoFrame;
+pub use rsm_webapi_media::session::SessionInfo;
 pub use rsm_webapi_media::texttracks::{CueState, ShownCue, TrackChoice};
 pub use scripts::ScriptOutcome;
 pub use uadata::{UaData, set_ua_data};

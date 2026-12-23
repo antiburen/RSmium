@@ -666,6 +666,13 @@ mod pruebas {
         let p = comprobar_manifiesto("crates/a/Cargo.toml", malo);
         let reglas: Vec<_> = p.iter().map(|p| (p.regla, p.linea)).collect();
         assert_eq!(reglas, [("dependencias", 4), ("dependencias", 5), ("dependencias", 7), ("dependencias", 9), ("edicion", 1), ("lints", 1)]);
+        // Los ganchos de prueba solo se activan desde las pruebas.
+        let pruebas = |resto: &str| comprobar_manifiesto("crates/a/Cargo.toml", &format!("{bueno}{resto}")).iter().map(|p| p.regla).collect::<Vec<_>>();
+        assert!(pruebas("[features]\npruebas = [\"rsm-b/pruebas\"]\n[dev-dependencies]\nrsm-d = { path = \"../d\", features = [\"pruebas\"] }\n").is_empty());
+        assert_eq!(pruebas("[features]\ndefault = [\"pruebas\"]\n"), ["pruebas"]);
+        assert_eq!(pruebas("[features]\nx = [\"rsm-b/pruebas\"]\n"), ["pruebas"]);
+        assert_eq!(pruebas("[dependencies.rsm-d]\npath = \"../d\"\nfeatures = [\"pruebas\"]\n"), ["pruebas"]);
+        assert_eq!(pruebas("[target.'cfg(windows)'.dependencies]\nrsm-d = { path = \"../d\", features = [\"pruebas\"] }\n"), ["pruebas"]);
         // El crate de unsafe tiene sus propios lints.
         let e = "\nedition.workspace = true\n";
         assert!(comprobar_manifiesto("crates/sys/Cargo.toml", &format!("[package]\nname = \"rsm-sys\"{e}")).is_empty());

@@ -31,6 +31,15 @@ pub fn namespace_uri(cx: &Cx, d: &Document, n: NodeId) -> Option<String> {
         .to_string(),
     )
 }
+/// Espacio de nombres y prefijo de un elemento cuando el arbol no los dice (un espacio ajeno o un
+/// nombre con prefijo).
+#[doc(hidden)] // interno de rsm-webapi
+pub fn foreign_names(cx: &Cx, d: &Document, n: NodeId) -> Option<(Option<String>, Option<String>)> {
+    if cx.s.try_borrow().ok().and_then(|s| s.node_extra.get(&n).map(|x| x.other_ns.is_some() || x.prefix.is_some())) != Some(true) {
+        return None;
+    }
+    Some((namespace_uri(cx, d, n), prefix_of(cx, d, n)))
+}
 pub fn prefix_of(cx: &Cx, _d: &Document, n: NodeId) -> Option<String> {
     let s = cx.s.try_borrow().ok()?;
     s.node_extra.get(&n)?.prefix.as_ref().map(|p| p.to_string())
@@ -341,28 +350,46 @@ pub(crate) fn by_class_name(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostR
 pub fn mark_scripts_started(cx: &Cx, root: NodeId) {
     let d = cx.doc();
     let mut s = cx.s.borrow_mut();
-    for n in d.descendants(root) {
-        if d.element(n).is_some_and(|e| e.namespace != Namespace::MathMl && *e.name.as_str() == *"script") {
-            s.node_extra.entry(n).or_default().script.already_started = true;
+    let mut roots = vec![root];
+    while let Some(root) = roots.pop() {
+        for n in d.descendants(root) {
+            roots.extend(d.shadow_root(n));
+            if d.element(n).is_some_and(|e| e.namespace != Namespace::MathMl && *e.name.as_str() == *"script") {
+                s.node_extra.entry(n).or_default().script.already_started = true;
+            }
         }
     }
 }
 
 /// Analiza `markup` como fragmento con el contexto dado y devuelve el fragmento.
 pub(crate) fn parse_fragment(cx: &Cx, rt: &mut Runtime, context: NodeId, markup: &str) -> Res<NodeId> {
+    parse_markup(cx, rt, context, markup, false)
+}
+
+/// `setHTMLUnsafe`: cambia los hijos de `target` por `markup`, siempre como HTML y con raices de
+/// sombra declarativas.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn set_html_unsafe(cx: &Cx, rt: &mut Runtime, context: NodeId, target: NodeId, markup: &str) -> Res<()> {
+    let frag = parse_markup(cx, rt, context, markup, true)?;
+    domcore::replace_all(cx, rt, Some(frag), target)?;
+    crate::insertion::detached_images(cx, rt, target)
+}
+
+fn parse_markup(cx: &Cx, rt: &mut Runtime, context: NodeId, markup: &str, unsafe_html: bool) -> Res<NodeId> {
     if markup.len() > crate::limits::MAX_MARKUP_BYTES {
         return Err(dom_err(cx, rt, "QuotaExceededError", "Markup too large."));
     }
     // Cota previa: cada nodo nuevo necesita un '<' (o es texto entre etiquetas).
     let bound = markup.bytes().filter(|&b| b == b'<').count() + 2;
     domcore::check_capacity(cx, rt, bound)?;
-    let xml = !crate::document::is_html_document(cx, &cx.doc(), context);
+    let xml = !unsafe_html && !crate::document::is_html_document(cx, &cx.doc(), context);
     let frag = if xml {
         (crate::areas::areas().parse_xml_fragment)(cx, rt, context, markup)?
     } else {
         let scripting = true;
         let mut d = cx.doc_mut();
-        rsm_html::parse_fragment(&mut d, context, markup, scripting)
+        let parse = if unsafe_html { rsm_html::parse_fragment_with_shadows } else { rsm_html::parse_fragment };
+        parse(&mut d, context, markup, scripting)
     };
     mark_scripts_started(cx, frag);
     if cx.doc().len() > domcore::MAX_NODES {
@@ -576,7 +603,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
     let c = crate::node::child_node_mixin(c, true);
     let c = (crate::areas::areas().fullscreen_element)(c);
     let c = crate::pointerlock::element_extras(c);
-    let c = crate::events::handler_props(c, crate::events::GLOBAL_HANDLERS);
+    let c = (crate::areas::areas().dom_element)(c);
     c.node(rt, reg);
     Ok(())
 }

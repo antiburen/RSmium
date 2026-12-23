@@ -61,7 +61,8 @@ pub(crate) fn hit_test(
     let refers = doc.descendants(node).any(|n| doc.element(n).is_some_and(|e| e.name == *"use" || e.attributes.iter().any(|a| a.value.contains("url("))));
     let ids = if refers { Ids::Doc(doc) } else { Ids::None };
     let color = styles.and_then(|s| s.style(node)).map_or(Color::BLACK, |s| util::color(s.resolve_color(&s.text.color)));
-    let mut r = Renderer { doc, styles, hidden, shaper, out: Builder::new(), items: 0, ids, view: (w, h), shared };
+    let pics = super::Pictures::default();
+    let mut r = Renderer { doc, styles, hidden, shaper, out: Builder::new(), items: 0, ids, view: (w, h), shared, pics };
     let st = r.state(node, &State::new(color));
     r.hit_viewport(node, &st, w, h, Point::new(x, y), 0)
 }
@@ -108,7 +109,10 @@ impl Renderer<'_> {
         }
         self.items += 1;
         let name = e.name.as_str();
-        let drawn = matches!(&*name, "g" | "a" | "svg" | "switch" | "use" | "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" | "text");
+        let drawn = matches!(
+            &*name,
+            "g" | "a" | "svg" | "switch" | "use" | "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" | "text" | "image"
+        );
         if !drawn || self.prop(n, "display").is_some_and(|v| v.trim() == "none") {
             return None;
         }
@@ -134,6 +138,11 @@ impl Renderer<'_> {
             }
             "use" => self.hit_reference(n, &st, p, depth).then_some(n),
             "text" => self.hit_text(n, &st, p).then_some(n),
+            // Toda su caja, tambien donde la proporcion deja hueco.
+            "image" => {
+                let b = self.own_box(n, &st)?;
+                (mode(&st).is_some() && p.x >= b.x && p.y >= b.y && p.x < b.x + b.w && p.y < b.y + b.h).then_some(n)
+            }
             _ => {
                 let shape = self.shape(n, &st)?;
                 hits(&shape, &st, p).then_some(n)
@@ -161,6 +170,7 @@ impl Renderer<'_> {
             ids: Ids::Doc(&sprite.doc),
             view: self.view,
             shared: None,
+            pics: Default::default(),
         };
         let found = r.ids.get(id).and_then(|target| r.hit_instance(target, st, size, p, depth));
         self.items = r.items;

@@ -671,9 +671,8 @@ fn document_all() {
     );
 }
 
-/// El acceso por nombre en la ventana da lo mismo buscando nombres sueltos que con el indice
-/// entero (a partir de unas cuantas busquedas en la misma version del documento), y se entera
-/// de cada cambio.
+/// El acceso por nombre en la ventana sigue el orden del documento, da lo mismo tras muchas
+/// busquedas y se entera de cada cambio.
 #[test]
 fn elementos_con_nombre_en_la_ventana() {
     let (mut w, _) = window();
@@ -691,6 +690,30 @@ fn elementos_con_nombre_en_la_ventana() {
         eq(window.cuatro.textContent, '1');
         document.querySelector('img').remove();
         eq(window.dos.textContent, 'otro');
+        // `name` cuenta en marcos, embed, form, img y object; el marco va antes que cualquier id.
+        document.body.innerHTML = '<div id="m">d</div><iframe name="m"></iframe><form name="f"></form><p id="f">p</p><div name="nada"></div>';
+        eq(window.m, document.querySelector('iframe').contentWindow);
+        eq(window.f, document.forms[0]);
+        eq(window.nada, undefined);
+        document.querySelector('iframe').name = 'n';
+        eq(window.m.textContent, 'd');
+        eq(window.n, document.querySelector('iframe').contentWindow);
+        // Varios con el mismo nombre: el primero en orden de documento, tambien al reordenar.
+        document.body.innerHTML = '<object name="o" id="a"></object><img name="o" id="b"><p id="o">c</p>';
+        eq(window.o.id, 'a');
+        document.body.prepend(document.getElementById('o'));
+        eq(window.o.textContent, 'c');
+        document.body.append(document.getElementById('o'));
+        const primero = document.getElementById('a');
+        document.body.append(primero);
+        eq(window.o.id, 'b');
+        // Separado o dentro de una sombra no cuenta.
+        document.body.textContent = '';
+        eq(window.o, undefined);
+        const host = document.body.appendChild(document.createElement('div'));
+        host.attachShadow({ mode: 'open' }).innerHTML = '<img name="s" id="s2">';
+        eq(window.s, undefined);
+        eq(window.s2, undefined);
         "#,
     );
 }

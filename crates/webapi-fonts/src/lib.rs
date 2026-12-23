@@ -128,6 +128,7 @@ const FONT_FACES: &str = r#"((faces, op) => { const TE = TypeError, R = Reflect.
     if (r[0] < 0) ko(binary ? netErr() : new DOMEx(`Failed to construct 'FontFace': The source provided ('${source}') could not be parsed as a value list.`, 'SyntaxError'));
   }
   const P = FontFace.prototype;
+  DP(FontFace, 'prototype', { writable: false });
   const row = f => { const r = wget(S, f); if (!r) throw new TE('Illegal invocation'); return r; };
   const settle = (f, st) => { const m = wget(mine, f); if (!m || m.settled) return; if (st === 'loaded') { m.settled = true; m.ok(f); }
     else if (st === 'error') { m.settled = true; m.ko(netErr()); } };

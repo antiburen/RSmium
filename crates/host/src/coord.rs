@@ -317,6 +317,11 @@ impl CoordHub {
         Ok(())
     }
 
+    /// Contesta que la peticion o consulta `id` falla, sin atenderla.
+    pub fn refuse_lock(&mut self, c: Client, id: u32) {
+        self.out.push(Out::Lock { to: c, event: LockEvent::Failed { id } });
+    }
+
     /// Un mensaje de `bytes` bytes dejo de estar pendiente de `c`: lo entrego a su pagina, o el
     /// navegador lo descarto antes de enviarlo.
     pub fn returned(&mut self, c: Client, bytes: u64) {

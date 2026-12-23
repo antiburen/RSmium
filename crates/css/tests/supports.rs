@@ -85,7 +85,7 @@ fn where_each_rule_may_be_inserted() {
     let sheet = StyleSheet::parse("@namespace svg url(http://www.w3.org/2000/svg);", ParseOptions::default());
     let outer = StyleSheet::parse(".p {}", ParseOptions::default());
     let CssRule::Style(style) = &outer.rules[0] else { panic!() };
-    let (top, group, nested) = (None, Some(None), Some(Some(&style.selectors)));
+    let (top, group, nested) = (RuleContext::Sheet, RuleContext::Group, RuleContext::Nested(&style.selectors));
     let parse = |text: &str, context| sheet.parse_rule(text, context, 0);
     // Los prefijos de `@namespace` de la hoja valen en lo que se inserta.
     assert!(parse("svg|a {}", top).is_ok());

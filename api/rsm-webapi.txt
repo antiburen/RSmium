@@ -56,7 +56,8 @@ Window:: fn layer_entry(&self, node: NodeId) -> u32
 Window:: fn listens_to(&self, types: &[&str]) -> bool
 Window:: fn media_changed(&mut self)
 Window:: fn media_notice(&mut self, node: NodeId, notice: crate::MediaNotice)
-Window:: fn media_session_action(&mut self, action: &'static str) -> bool
+Window:: fn media_session_action(&mut self, action: &'static str, seek_time: Option<f64>) -> bool
+Window:: fn media_session_info(&mut self) -> Option<crate::SessionInfo>
 Window:: fn media_source_attach(&mut self, url: &str, node: NodeId) -> bool
 Window:: fn media_source_detach(&mut self, node: NodeId)
 Window:: fn media_toggle_loop(&mut self, node: NodeId)
@@ -78,6 +79,7 @@ Window:: fn perf_presented(&mut self)
 Window:: fn permission_reply(&mut self, id: u32, granted: Option<bool>)
 Window:: fn picture_in_picture_menu(&mut self, node: NodeId)
 Window:: fn picture_in_picture_notice(&mut self, node: NodeId, notice: crate::PipNotice)
+Window:: fn pointer_capture(&mut self, event: crate::TrustedEvent, release: bool) -> Option<NodeId>
 Window:: fn pointer_lock_reply(&mut self, id: u32, result: u8)
 Window:: fn port_message(&mut self, port: u64, data: &[u8], ports: &[(u64, u64)])
 Window:: fn preload_module(&mut self, link: NodeId)
@@ -155,6 +157,7 @@ use rsm_webapi_host::csp::{ CONNECT as CSP_CONNECT, FONT as CSP_FONT, IMG as CSP
 use rsm_webapi_host::csp::{Disposition as CspDisposition, enforced_lists as csp_enforced_lists, evaluate as csp_evaluate}
 use rsm_webapi_host::netinfo
 use rsm_webapi_media::media::VideoFrame
+use rsm_webapi_media::session::SessionInfo
 use rsm_webapi_media::texttracks::{CueState, ShownCue, TrackChoice}
 use scripts::ScriptOutcome
 use uadata::{UaData, set_ua_data}

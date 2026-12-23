@@ -1,8 +1,7 @@
 //! Media Session: `navigator.mediaSession`, `MediaMetadata` y `ChapterInformation`.
 //!
-//! Las acciones las dispara el usuario con las teclas multimedia de la ventana
-//! ([`run_action`]). Sin integracion con los controles de multimedia de Windows: los datos
-//! (`metadata`, posicion, estado) se guardan y se leen, pero el sistema no los enseña.
+//! Las acciones las dispara el usuario con las teclas multimedia de la ventana o con los
+//! controles de multimedia de Windows ([`run_action`]); estos ensenan lo que dice [`info`].
 
 use crate::bind::*;
 use crate::cx::{Cx, Res, UNDEF};
@@ -31,6 +30,72 @@ const ACTIONS: [&str; 15] = [
 
 /// Imagenes y capitulos de unos datos, como mucho.
 const MAX_ITEMS: usize = 64;
+
+/// Caracteres de un titulo, artista o album que salen hacia los controles del sistema.
+const MAX_SHOWN: usize = 512;
+
+/// Lo que la pagina declara de lo que suena.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SessionInfo {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    /// `playbackState`; `None` con `none`.
+    pub playing: Option<bool>,
+    /// Hay quien atienda `nexttrack`, `previoustrack` y `seekto`.
+    pub next: bool,
+    pub previous: bool,
+    pub seek: bool,
+    /// `setPositionState`: duracion, posicion y velocidad.
+    pub position: Option<(f64, f64, f64)>,
+}
+
+/// Los tres numeros de `setPositionState` en el objeto de la sesion.
+const POSITION: [&str; 3] = ["positionDuration", "positionAt", "positionRate"];
+
+/// Lo que dice la sesion, o `None` si la pagina nunca la pidio.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn info(cx: &Cx, rt: &mut Runtime) -> Res<Option<SessionInfo>> {
+    let g = rt.global_object();
+    let session = cx.slot_get(rt, g, "mediaSessionObject")?;
+    if !session.is_object() {
+        return Ok(None);
+    }
+    let mut out = SessionInfo::default();
+    let m = cx.slot_get(rt, session, "metadata")?;
+    if m.is_object() {
+        let cut = |s: &str| s.chars().take(MAX_SHOWN).collect::<String>();
+        (out.title, out.artist, out.album) = metadata(cx, rt, m, |d| (cut(&d.title), cut(&d.artist), cut(&d.album)))?;
+    }
+    let mut at = [0.0; 3];
+    let mut stated = true;
+    for (n, name) in at.iter_mut().zip(POSITION) {
+        let v = cx.slot_get(rt, session, name)?;
+        match v.as_number() {
+            Some(x) => *n = x,
+            None => stated = false,
+        }
+    }
+    out.position = stated.then_some((at[0], at[1], at[2]));
+    let page = cx.page.borrow();
+    let state = &page.media.session;
+    out.playing = match state.playback {
+        "playing" => Some(true),
+        "paused" => Some(false),
+        _ => None,
+    };
+    let handled = |a: &str| state.handlers.iter().any(|h| h.0 == a);
+    (out.next, out.previous, out.seek) = (handled("nexttrack"), handled("previoustrack"), handled("seekto"));
+    Ok(Some(out))
+}
+
+/// Guarda (o borra) la posicion declarada.
+fn store_position(cx: &Cx, rt: &mut Runtime, session: Value, state: Option<[f64; 3]>) -> Res<()> {
+    for (i, name) in POSITION.into_iter().enumerate() {
+        cx.slot_set(rt, session, name, state.map_or(Value::UNDEFINED, |s| Value::number(s[i])))?;
+    }
+    Ok(())
+}
 
 struct MetadataData {
     title: String,
@@ -146,6 +211,7 @@ fn set_position(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let rate = dict_num(cx, rt, state, "playbackRate")?;
     // Sin ningun miembro se borra la posicion.
     if duration.is_none() && position.is_none() && rate.is_none() {
+        store_position(cx, rt, call.this, None)?;
         return UNDEF;
     }
     let Some(duration) = duration else { return fail(cx, rt, "The duration must be provided.") };
@@ -163,22 +229,32 @@ fn set_position(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     if !rate.is_finite() || rate == 0.0 {
         return fail(cx, rt, "The provided playbackRate cannot be equal to zero.");
     }
+    store_position(cx, rt, call.this, Some([duration, position, rate]))?;
     UNDEF
 }
 
-/// El usuario pide `action`: la atiende el guion que puso la pagina, como una tarea y con la
-/// activacion de quien pulso. `false` si no puso ninguno.
+/// El usuario pide `action`: la atiende el guion que puso la pagina, como una tarea. Como en
+/// Chrome, todo menos parar y pausar cuenta como un gesto suyo. `seek_time`, los segundos de
+/// `seekto`. `false` si no puso ninguno.
 #[doc(hidden)] // interno de rsm-webapi
-pub fn run_action(cx: &Cx, rt: &mut Runtime, action: &str) -> bool {
+pub fn run_action(cx: &Cx, rt: &mut Runtime, action: &str, seek_time: Option<f64>) -> bool {
     let handler = cx.page.borrow().media.session.handlers.iter().find(|h| h.0 == action).map(|h| (h.0, h.1.get(rt)));
     let Some((name, f)) = handler else { return false };
     let f = rt.root(f);
+    if !matches!(name, "pause" | "stop") {
+        let mut page = cx.page.borrow_mut();
+        page.last_activation = Some(std::time::Instant::now());
+        page.has_been_active = true;
+    }
     crate::eventloop::queue_task(
         cx,
         Box::new(move |cx, rt| {
             let details = rt.object();
             let v = rt.string(name)?;
             rt.define_property(details, "action", v, true).map_err(|e| cx.jerr(e))?;
+            if let Some(t) = seek_time {
+                rt.define_property(details, "seekTime", Value::number(t), true).map_err(|e| cx.jerr(e))?;
+            }
             let f = f.get(rt);
             crate::bind::call(cx, rt, f, Value::UNDEFINED, &[details]).map(|_| ())
         }),
@@ -247,14 +323,10 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             UNDEF
         },
     )
-    .accessor(
-        "chapterInfo",
-        |cx, rt, call| {
-            metadata(cx, rt, call.this, |_| ())?;
-            cx.slot_get(rt, call.this, "chapterInfo")
-        },
-        |_, _, _| UNDEF,
-    )
+    .getter("chapterInfo", |cx, rt, call| {
+        metadata(cx, rt, call.this, |_| ())?;
+        cx.slot_get(rt, call.this, "chapterInfo")
+    })
     .obj(rt, reg);
 
     Cls::new(cx, "MediaSession")
@@ -343,5 +415,8 @@ pub fn navigator_session(cx: &Cx, rt: &mut Runtime, navigator: Value) -> HostRes
     let c = cx.c().get("MediaSession");
     let v = cx.new_obj(rt, c, ObjData::area_new(SessionMark))?;
     cx.slot_set(rt, navigator, "mediaSession", v)?;
+    // [`info`] la busca aqui: la pagina puede redefinir `navigator`.
+    let g = rt.global_object();
+    cx.slot_set(rt, g, "mediaSessionObject", v)?;
     Ok(v)
 }

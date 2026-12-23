@@ -265,3 +265,66 @@ fn change_stamps_tell_what_a_cache_depends_on() {
     d.set_attr(c, "class", "x");
     assert!(d.attrs_changed_since(DEP_CLASS, at) && !d.attrs_changed_since(DEP_HREF, at));
 }
+
+#[test]
+fn window_names_follow_the_tree() {
+    let mut d = Document::new();
+    let body = d.create_element("body");
+    let root = d.root();
+    d.append(root, body).unwrap();
+    let mk = |d: &mut Document, tag: &str, name: &str| {
+        let n = d.create_element(tag);
+        d.set_attr(n, "name", name);
+        d.append(body, n).unwrap();
+        n
+    };
+    let first = mk(&mut d, "img", "x");
+    let form = mk(&mut d, "form", "x");
+    let div = mk(&mut d, "div", "x");
+    let any = |_: &Element| true;
+    assert_eq!(d.window_named_in(root, "x", any), Some(first));
+    assert_eq!(d.window_named_in(root, "x", |e| e.is_html("form")), Some(form));
+    assert_eq!(d.window_named_in(root, "x", |e| e.is_html("div")), None, "`name` de un div no nombra");
+    assert_eq!(d.earlier(div, form), form);
+    d.set_attr(first, "name", "y");
+    assert_eq!(d.window_named_in(root, "x", any), Some(form));
+    assert_eq!(d.window_named_in(root, "y", any), Some(first));
+    d.free_subtree(form);
+    assert_eq!(d.window_named_in(root, "x", any), None);
+}
+
+#[test]
+fn subtree_walk_reaches_templates_and_shadows() {
+    let mut d = Document::new();
+    let host = d.create_element("div");
+    assert!(d.is_alone(host));
+    let child = d.create_element("p");
+    d.append(host, child).unwrap();
+    assert!(!d.is_alone(host) && d.is_alone(child));
+    let sr = d.attach_shadow(child, ShadowRoot::new(child, ShadowMode::Open)).unwrap();
+    assert!(!d.is_alone(child), "con sombra");
+    let inside = d.create_element("i");
+    d.append(sr, inside).unwrap();
+    let content = d.create(NodeData::DocumentFragment);
+    let mut template = Element::new(Namespace::Html, "template");
+    template.template_contents = Some(content);
+    let template = d.create(NodeData::Element(template));
+    assert!(!d.is_alone(template), "con contenido");
+    let kept = d.create_element("b");
+    d.append(content, kept).unwrap();
+    d.append(inside, template).unwrap();
+    let mut seen = Vec::new();
+    assert!(!d.any_in_subtree(host, |n| {
+        seen.push(n);
+        false
+    }));
+    for n in [host, child, sr, inside, template, content, kept] {
+        assert_eq!(seen.iter().filter(|&&x| x == n).count(), 1);
+    }
+    assert_eq!(seen.len(), 7);
+    assert!(d.any_in_subtree(host, |n| n == kept));
+    d.free_subtree(host);
+    for n in seen {
+        assert!(d.get(n).is_none());
+    }
+}

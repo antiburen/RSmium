@@ -50,6 +50,14 @@ impl Doc {
     /// Ejecuta `f` con la ventana de scripts, con el documento y la vista prestados. `None`
     /// si el documento no tiene scripts.
     pub(crate) fn js<R>(&mut self, f: impl FnOnce(&mut w::Window) -> R) -> Option<R> {
+        // Lo generico es solo esto: el prestamo se compila una vez, no una por cada `f` (con 60,
+        // eran 140 KB del ejecutable).
+        let (mut f, mut out) = (Some(f), None);
+        self.with_window(&mut |w| out = f.take().map(|f| f(w)));
+        out
+    }
+
+    fn with_window(&mut self, f: &mut dyn FnMut(&mut w::Window)) {
         // Desde que la ventana puede ejecutar JS (scripts, manejadores, temporizadores), un
         // `<meta charset>` tardio ya no rehace el documento: repetiria sus efectos.
         if self.dom.scripted() {
@@ -57,11 +65,11 @@ impl Doc {
         }
         let time = self.clock;
         let view = &mut self.view;
-        let (r, controls, selection, time) = self.dom.lend(|s| {
+        let Some((states, modal, selection, time)) = self.dom.lend(|s| {
             s.set_clock(time);
             let loan = s.loan.clone();
             let held = s.hold_clock();
-            let r = view.lend(&loan, || f(&mut s.window));
+            view.lend(&loan, || f(&mut s.window));
             s.release_clock(held);
             // Controles cuyo valor o marca cambiaron los scripts, leidos con el arbol aun prestado.
             let mut seen = HashSet::new();
@@ -78,17 +86,18 @@ impl Doc {
             modal.sort_by_key(|m| m.0);
             let states: Vec<(NodeId, w::ControlState)> = changed.into_iter().filter_map(|n| Some((n, s.window.control_state(n)?))).collect();
             let selection = s.window.selection();
-            (r, (states, modal), selection, s.clock_time())
-        })?;
+            (states, modal, selection, s.clock_time())
+        }) else {
+            return;
+        };
         // Con el reloj manual que avanza al leerlo, el documento sigue donde quedo.
         self.clock = time;
-        let (controls, modal) = controls;
         self.pull_selection(selection);
         let doc = self.dom.doc();
         for (entry, n, flags) in modal {
             self.view.layer_changed(doc, n, flags, entry);
         }
-        for (n, st) in controls {
+        for (n, st) in states {
             let changed = self.view.shared.forms.borrow_mut().mirror(doc, n, &st.value, st.checked, &st.selected);
             if let Some((a, b, backward)) = st.selection {
                 if let Some(c) = self.view.shared.forms.borrow_mut().get_mut(n).filter(|c| c.kind.is_text()) {
@@ -103,7 +112,6 @@ impl Doc {
                 self.view.content_resized(doc, c);
             }
         }
-        Some(r)
     }
 
     /// Valor de un control tal como debe verlo un script tras un cambio del usuario.
@@ -165,6 +173,7 @@ impl Doc {
                 }
             });
         }
+        let mut target = target;
         let pointer = match &event {
             DomEvent::Mouse { kind: "mousedown", x, y, button, clicks } => {
                 Some(DomEvent::Mouse { kind: "pointerdown", x: *x, y: *y, button: *button, clicks: *clicks })
@@ -177,14 +186,35 @@ impl Doc {
             }
             _ => None,
         };
+        let mut released = None;
         if let Some(p) = pointer {
             let ev = script::moved(script::trusted(&p, mods, left), self.input.movement);
+            // Quien tenga la captura del puntero recibe este y los del raton.
+            target = self.capture(ev.clone(), false).unwrap_or(target);
+            if matches!(p, DomEvent::Mouse { kind: "pointerup", .. }) {
+                released = Some(ev.clone());
+            }
             self.js(move |w| w.dispatch_event(Some(target), ev));
         }
         let click = matches!(event, DomEvent::Mouse { kind: "click", .. });
         let ev = script::moved(script::trusted(&event, mods, left), self.input.movement);
         let go = self.js(move |w| w.dispatch_event(Some(target), ev)).unwrap_or(true);
+        // Tras `pointerup` la captura se suelta sola; el clic va a quien la tenia.
+        if let Some(ev) = released {
+            self.input.click_captured = self.input.captured;
+            self.capture(ev, true);
+        }
         go && !click
+    }
+
+    /// Aplica la captura del puntero que pidio la pagina antes de un evento de puntero (ver
+    /// `Window::pointer_capture`) y devuelve quien la tiene.
+    pub(crate) fn capture(&mut self, event: w::TrustedEvent, release: bool) -> Option<NodeId> {
+        if !self.dom.scripted() {
+            return None;
+        }
+        self.input.captured = self.js(move |w| w.pointer_capture(event, release)).flatten();
+        self.input.captured
     }
 
     /// Avisa a los scripts de que el raton paso de un elemento a otro.
@@ -200,16 +230,21 @@ impl Doc {
                 n.into_iter().flat_map(|n| std::iter::once(n).chain(doc.ancestors(n))).filter(|n| doc.element(*n).is_some()).take(64).collect()
             };
             let (was, now) = (chain(self, old), chain(self, new));
-            if let Some(o) = old.filter(|o| self.dom.doc().is_connected(*o)) {
-                self.dispatch(o, DomEvent::Hover { kind: "mouseout", x, y, related: new });
-                for n in was.iter().filter(|n| !now.contains(n)) {
-                    self.dispatch(*n, DomEvent::Hover { kind: "mouseleave", x, y, related: new });
+            // Como en Chrome, primero todos los de puntero y despues los del raton.
+            for [out, leave, over, enter] in
+                [["pointerout", "pointerleave", "pointerover", "pointerenter"], ["mouseout", "mouseleave", "mouseover", "mouseenter"]]
+            {
+                if let Some(o) = old.filter(|o| self.dom.doc().is_connected(*o)) {
+                    self.dispatch(o, DomEvent::Hover { kind: out, x, y, related: new });
+                    for n in was.iter().filter(|n| !now.contains(n)) {
+                        self.dispatch(*n, DomEvent::Hover { kind: leave, x, y, related: new });
+                    }
                 }
-            }
-            if let Some(n) = new {
-                self.dispatch(n, DomEvent::Hover { kind: "mouseover", x, y, related: old });
-                for n in now.iter().rev().filter(|n| !was.contains(n)) {
-                    self.dispatch(*n, DomEvent::Hover { kind: "mouseenter", x, y, related: old });
+                if let Some(n) = new {
+                    self.dispatch(n, DomEvent::Hover { kind: over, x, y, related: old });
+                    for n in now.iter().rev().filter(|n| !was.contains(n)) {
+                        self.dispatch(*n, DomEvent::Hover { kind: enter, x, y, related: old });
+                    }
                 }
             }
         }

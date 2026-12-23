@@ -17,6 +17,11 @@ pub struct Cls {
 pub trait Hf: Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult + 'static {}
 impl<T: Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult + 'static> Hf for T {}
 
+/// El cuerpo de un enlace, ya sin su tipo. Los metodos `add_*` de [`Cls`] y sus envoltorios se
+/// compilan asi una sola vez, en vez de una copia por enlace (con mas de mil, cerca de 1 MB del
+/// ejecutable), al precio de una llamada indirecta.
+type Native = Box<dyn Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult>;
+
 impl Cls {
     pub fn new(cx: &Rc<Cx>, name: &str) -> Cls {
         Cls { b: ClassBuilder::new(name), cx: cx.clone(), name: name.to_string() }
@@ -26,35 +31,49 @@ impl Cls {
         self
     }
     pub fn ctor(mut self, f: impl Hf) -> Self {
-        let cx = self.cx.clone();
-        self.b = self.b.constructor(move |rt, call| f(&cx, rt, call));
+        self.add_ctor(Box::new(f));
         self
     }
     pub fn method(mut self, name: &str, arity: u32, f: impl Hf) -> Self {
-        let cx = self.cx.clone();
-        self.b = self
-            .b
-            .method(name, arity, move |rt, call| crate::blank::as_owner(&cx, rt, call.this, |cx, rt| crate::custom::scoped(cx, rt, |rt| f(cx, rt, call))));
+        self.add_method(name, arity, Box::new(f));
         self
     }
     pub fn static_method(mut self, name: &str, arity: u32, f: impl Hf) -> Self {
-        let cx = self.cx.clone();
-        self.b = self.b.static_method(name, arity, move |rt, call| f(&cx, rt, call));
+        self.add_static_method(name, arity, Box::new(f));
         self
     }
     pub fn getter(mut self, name: &str, f: impl Hf) -> Self {
-        let cx = self.cx.clone();
-        self.b = self.b.getter(name, move |rt, call| crate::blank::as_owner(&cx, rt, call.this, |cx, rt| f(cx, rt, call)));
+        self.add_getter(name, Box::new(f));
         self
     }
     pub fn accessor(mut self, name: &str, g: impl Hf, s: impl Hf) -> Self {
+        self.add_accessor(name, Box::new(g), Box::new(s));
+        self
+    }
+    fn add_ctor(&mut self, f: Native) {
+        let cx = self.cx.clone();
+        self.b = std::mem::take(&mut self.b).constructor(move |rt, call| f(&cx, rt, call));
+    }
+    fn add_method(&mut self, name: &str, arity: u32, f: Native) {
+        let cx = self.cx.clone();
+        self.b = std::mem::take(&mut self.b)
+            .method(name, arity, move |rt, call| crate::blank::as_owner(&cx, rt, call.this, |cx, rt| crate::custom::scoped(cx, rt, |rt| f(cx, rt, call))));
+    }
+    fn add_static_method(&mut self, name: &str, arity: u32, f: Native) {
+        let cx = self.cx.clone();
+        self.b = std::mem::take(&mut self.b).static_method(name, arity, move |rt, call| f(&cx, rt, call));
+    }
+    fn add_getter(&mut self, name: &str, f: Native) {
+        let cx = self.cx.clone();
+        self.b = std::mem::take(&mut self.b).getter(name, move |rt, call| crate::blank::as_owner(&cx, rt, call.this, |cx, rt| f(cx, rt, call)));
+    }
+    fn add_accessor(&mut self, name: &str, g: Native, s: Native) {
         let (c1, c2) = (self.cx.clone(), self.cx.clone());
-        self.b = self.b.accessor(
+        self.b = std::mem::take(&mut self.b).accessor(
             name,
             move |rt, call| crate::blank::as_owner(&c1, rt, call.this, |cx, rt| g(cx, rt, call)),
             move |rt, call| crate::blank::as_owner(&c2, rt, call.this, |cx, rt| crate::custom::scoped(cx, rt, |rt| s(cx, rt, call))),
         );
-        self
     }
     /// Lee y escribe un atributo de contenido.
     /// El getter con nombre se consulta antes que el prototipo (`[LegacyOverrideBuiltIns]`).
