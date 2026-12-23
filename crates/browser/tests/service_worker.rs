@@ -182,6 +182,118 @@ const EN_MARCO: &str = "<script>run(async () => {
   return 'hecho';
 });</script>";
 
+// ---- clientes ----
+
+/// El hilo de las pruebas de clientes: toma sus clientes al activarse y contesta lo que le piden.
+const SW_CLIENTES: &str = "
+addEventListener('install', () => skipWaiting());
+addEventListener('activate', e => e.waitUntil(clients.claim()));
+addEventListener('message', e => e.waitUntil((async () => {
+  const m = e.data, src = e.source;
+  if (m === 'bucle') return self.serviceWorker.postMessage(m);
+  if (m === 'lista') {
+    const all = await clients.matchAll({ includeUncontrolled: true });
+    const list = all.map(c => [new URL(c.url).pathname, c.frameType, c.visibilityState, c.focused].join(':')).join(';');
+    return src.postMessage({ list, ids: all.map(c => c.id) });
+  }
+  const again = await clients.get(src.id);
+  const none = await clients.get('00000000-0000-4000-8000-000000000000');
+  const focus = await src.focus().catch(x => x.name);
+  const open = await clients.openWindow('/').catch(x => x.name);
+  src.postMessage({ text: m.text, bytes: new Uint8Array(m.buf).join(), from: [e instanceof ExtendableMessageEvent, e.origin === location.origin,
+    new URL(src.url).pathname, src.type, src.frameType, again.id === src.id, none, src instanceof WindowClient, focus, open].join(), id: src.id });
+})()));
+";
+
+/// Lo primero que hace es mirar su controlador; despues se asegura de tener uno y habla con el.
+const CLIENTE: &str = "<script>const had = sw().controller !== null;
+run(async () => {
+  const changed = new Promise(res => sw().addEventListener('controllerchange', res, { once: true }));
+  await sw().register('clientes.js');
+  if (sw().controller === null) await changed;
+  const c = sw().controller;
+  const reply = new Promise(res => { sw().onmessage = res; });
+  const buf = new Uint8Array([1, 2, 3]).buffer;
+  let refused;
+  try { c.postMessage(new MessageChannel().port1); } catch (x) { refused = x.name; }
+  c.postMessage({ text: 'hola', buf }, [buf]);
+  const e = await reply;
+  if (c.state !== 'activated') await until(c, 'activated');
+  const d = e.data, uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(d.id);
+  return [had, buf.byteLength, refused, d.text, d.bytes, d.from, uuid, e.origin === location.origin, e.source === c, sw().controller === c, d.id].join('|');
+});</script>";
+
+/// Pide la lista de clientes a su controlador (ya lo tiene al cargarse).
+const LISTA: &str = "<script>run(async () => {
+  const reply = new Promise(res => { sw().onmessage = res; });
+  sw().controller.postMessage('lista');
+  const d = (await reply).data;
+  return d.list + '|' + new Set(d.ids).size + '|' + d.ids.join();
+});</script>";
+
+const CON_MARCO: &str = "<script>run(async () => {
+  const f = document.createElement('iframe');
+  const loaded = new Promise(res => { f.onload = res; });
+  f.src = '/sw/dentro';
+  document.documentElement.append(f);
+  await loaded;
+  const reply = new Promise(res => { sw().onmessage = res; });
+  sw().controller.postMessage('lista');
+  return (await reply).data.list;
+});</script><body></body>";
+
+/// Un hilo que se escribe a si mismo sin fin.
+const BUCLE: &str = "<script>run(async () => {
+  await sw().register('clientes.js');
+  const r = await sw().ready;
+  r.active.postMessage('bucle');
+  return 'escrito';
+});</script>";
+
+/// `waitUntil` que se alarga a si mismo sin fin durante `install`.
+const CADENA: &str = "<script>run(async () => {
+  const r = await sw().register('cadena.js', { scope: 'cadena/' });
+  const w = r.installing;
+  await until(w, 'redundant');
+  return w.state;
+});</script>";
+
+const SW_CADENA: &str = "addEventListener('install', e => {
+  const again = () => new Promise(r => setTimeout(r, 100)).then(() => { e.waitUntil(again()); });
+  e.waitUntil(again());
+});";
+
+/// Cada descarga de `espera.js` da una version; no se salta la espera.
+const SW_ESPERA: &str = "
+addEventListener('activate', e => e.waitUntil(clients.claim()));
+addEventListener('message', e => e.source.postMessage(VERSION));
+";
+
+const PRIMERA: &str = "<script>run(async () => {
+  const changed = new Promise(res => sw().addEventListener('controllerchange', res, { once: true }));
+  await sw().register('espera.js');
+  await changed;
+  return 'controlada';
+});</script>";
+
+/// Con una version activa, pide otra y la deja esperando.
+const ESPERANDO: &str = "<script>run(async () => {
+  const r = await sw().getRegistration();
+  const found = new Promise(res => { r.onupdatefound = () => res(r.installing); });
+  await r.update();
+  await until(await found, 'installed');
+  return 'esperando';
+});</script>";
+
+/// Que version controla la pagina y si hay otra esperando.
+const CUAL: &str = "<script>run(async () => {
+  const reply = new Promise(res => { sw().onmessage = res; });
+  sw().controller.postMessage('cual');
+  const v = (await reply).data;
+  const r = await sw().getRegistration();
+  return v + ' ' + (r.waiting !== null);
+});</script>";
+
 /// La pagina cambia todo lo de fabrica (los chivatos de `traps.js`) antes de usar la API por
 /// primera vez; lo que ella usa despues lo guardo antes.
 const TRAMPAS: &str = r#"
@@ -309,6 +421,21 @@ fn route(path: &str, state: &Mutex<Served>) -> (&'static str, &'static str, &'st
         "/sw/tercero" => page(TERCERO),
         "/sw/en-marco" => page(EN_MARCO),
         "/sw/sin-worker" => ("200 OK", "text/html", "Content-Security-Policy: worker-src 'none'\r\n", format!("{HELPERS}{PROHIBIDO}")),
+        "/sw/cliente" => page(CLIENTE),
+        "/sw/lista" | "/sw/dentro" => page(LISTA),
+        "/sw/con-marco" => page(CON_MARCO),
+        "/sw/bucle" => page(BUCLE),
+        "/sw/cadena" => page(CADENA),
+        "/sw/primera" => page(PRIMERA),
+        "/sw/esperando" => page(ESPERANDO),
+        "/sw/cual" => page(CUAL),
+        "/sw/clientes.js" => js(SW_CLIENTES),
+        "/sw/cadena.js" => js(SW_CADENA),
+        "/sw/espera.js" => {
+            let mut s = state.lock().unwrap();
+            s.versions += 1;
+            js(&SW_ESPERA.replace("VERSION", &s.versions.to_string()))
+        }
         "/sw/trampas" => {
             ("200 OK", "text/html; charset=utf-8", "", format!("<!DOCTYPE html><title>empezando</title><script>{}</script><script>{TRAMPAS}</script>", traps()))
         }
@@ -379,11 +506,13 @@ struct Tabs {
     mine: Vec<u32>,
     titles: HashMap<u32, String>,
     trouble: Vec<String>,
+    /// Respuestas a las ordenes de congelar (y las expulsiones de la cache).
+    frozen: Vec<(u32, bool)>,
 }
 
 impl Tabs {
     fn new(timeouts: Option<ServiceWorkerTimeouts>) -> Tabs {
-        Tabs { p: config("engine_child_entry", timeouts, Vec::new()), mine: Vec::new(), titles: HashMap::new(), trouble: Vec::new() }
+        Tabs { p: config("engine_child_entry", timeouts, Vec::new()), mine: Vec::new(), titles: HashMap::new(), trouble: Vec::new(), frozen: Vec::new() }
     }
 
     fn on() -> Tabs {
@@ -399,6 +528,17 @@ impl Tabs {
     /// Carga la pagina y devuelve el titulo que pone al terminar (tope de 60 s).
     fn result(&mut self, net: &NetContext, url: &str) -> String {
         let page = self.load(net, url);
+        self.title(page)
+    }
+
+    /// Otro documento en la misma pagina, como al navegar o recargar, y su titulo.
+    fn go(&mut self, page: u32, net: &NetContext, url: &str) -> String {
+        self.titles.remove(&page);
+        show(&mut self.p, page, net, url);
+        self.title(page)
+    }
+
+    fn title(&mut self, page: u32) -> String {
         let end = Instant::now() + Duration::from_secs(60);
         loop {
             if let Some(t) = self.titles.get(&page).filter(|t| *t != "empezando" && !t.is_empty()) {
@@ -425,6 +565,7 @@ impl Tabs {
                 }
                 PageEvent::Gone { page, reason } => self.trouble.push(format!("caida {page} {reason:?}")),
                 PageEvent::Unresponsive { page, hung: true } => self.trouble.push(format!("colgada {page}")),
+                PageEvent::Frozen { page, ok } => self.frozen.push((page, ok)),
                 _ => {}
             }
         }
@@ -446,13 +587,17 @@ impl Tabs {
 }
 
 fn load(p: &mut Processes, net: &NetContext, url: &str) -> u32 {
-    let (head, body, _) = net.client.fetch(Request::navigate(Url::parse(url).unwrap())).collect().unwrap();
-    let key = SiteKey::for_url(&head.url, net.incognito);
+    let key = SiteKey::for_url(&Url::parse(url).unwrap(), net.incognito);
     let page = p.create_page(PageOptions { key, net: net.clone(), width: 320, height: 200, scale: 1.0, zoom: 1.0, visible: true }).unwrap();
+    show(p, page, net, url);
+    page
+}
+
+fn show(p: &mut Processes, page: u32, net: &NetContext, url: &str) {
+    let (head, body, _) = net.client.fetch(Request::navigate(Url::parse(url).unwrap())).collect().unwrap();
     let doc = p.load_document(page, &head, String::new(), 1).unwrap();
     assert!(p.document_data(page, doc, body.as_ref()));
     p.document_end(page, doc, None);
-    page
 }
 
 /// Los hilos sin eventos se paran pronto; lo demas, como siempre.
@@ -637,6 +782,105 @@ fn clearing_blocking_and_clear_on_exit_forget_registrations() {
     t.p.clear_service_workers(false, |_, origin| jar.cookies().site_rule(rsmium::idb::host_of(origin)) == Some(SiteRule::Block));
     gone(&mut t, "bloquear");
     assert_eq!(t.result(&n, &url), "error SecurityError: The user denied permission to use Service Worker.");
+    t.clean();
+}
+
+#[test]
+fn a_page_is_controlled_and_talks_with_its_worker() {
+    let (port, _) = server();
+    let mut t = Tabs::on();
+    let n = net(false);
+    let url = format!("http://127.0.0.1:{port}/sw/cliente");
+    let reply = "0|DataCloneError|hola|1,2,3|true,true,/sw/cliente,window,top-level,true,,true,InvalidAccessError,InvalidAccessError|true|true|true|true";
+    let first = t.result(&n, &url);
+    let (got, id) = first.rsplit_once('|').expect("sin respuesta");
+    assert_eq!(got, format!("false|{reply}"), "{first}");
+    // La siguiente carga lo tiene desde su primer script, con un identificador nuevo.
+    let second = t.result(&n, &url);
+    let (got, other) = second.rsplit_once('|').expect("sin respuesta");
+    assert_eq!(got, format!("true|{reply}"), "{second}");
+    assert_ne!(id, other);
+    t.clean();
+}
+
+#[test]
+fn match_all_sees_tabs_frames_visibility_and_focus() {
+    let (port, _) = server();
+    let mut t = Tabs::on();
+    let n = net(false);
+    let url = |path: &str| format!("http://127.0.0.1:{port}/sw/{path}");
+    let hidden = t.load(&n, &url("cliente"));
+    assert!(t.title(hidden).starts_with("false|"));
+    t.p.set_visible(hidden, false);
+    let got = t.result(&n, &url("lista"));
+    let (list, ids) = got.split_once('|').unwrap();
+    // La que tuvo el foco mas tarde, delante; la escondida no lo tiene.
+    assert_eq!(list, "/sw/lista:top-level:visible:true;/sw/cliente:top-level:hidden:false");
+    assert!(ids.starts_with("2|"), "{got}");
+    let framed = t.result(&n, &url("con-marco"));
+    assert!(framed.contains("/sw/dentro:nested:visible:false"), "{framed}");
+    assert!(framed.contains("/sw/con-marco:top-level:visible:true"), "{framed}");
+    t.clean();
+}
+
+#[test]
+fn reloading_does_not_activate_the_waiting_version_and_closing_does() {
+    let (port, _) = server();
+    let mut t = Tabs::on();
+    let n = net(false);
+    let url = |path: &str| format!("http://127.0.0.1:{port}/sw/{path}");
+    let page = t.load(&n, &url("primera"));
+    assert_eq!(t.title(page), "controlada");
+    assert_eq!(t.go(page, &n, &url("esperando")), "esperando");
+    let before = t.go(page, &n, &url("cual"));
+    assert!(before.ends_with(" true"), "recargar no activa la que espera: {before}");
+    assert_eq!(t.go(page, &n, &url("cual")), before);
+    t.p.close_page(page);
+    let after = t.result(&n, &url("cual"));
+    assert!(after.ends_with(" false") && after != before.replace(" true", " false"), "{before} -> {after}");
+    t.clean();
+}
+
+#[test]
+fn a_cached_page_is_evicted_when_its_controller_changes() {
+    let (port, _) = server();
+    let mut t = Tabs::on();
+    let n = net(false);
+    let url = |path: &str| format!("http://127.0.0.1:{port}/sw/{path}");
+    let cached = t.load(&n, &url("primera"));
+    assert_eq!(t.title(cached), "controlada");
+    t.p.freeze(cached);
+    let end = Instant::now() + Duration::from_secs(30);
+    while t.frozen.is_empty() {
+        assert!(Instant::now() < end, "sin respuesta a la congelacion");
+        t.pump();
+    }
+    assert_eq!(t.frozen, [(cached, true)]);
+    // La version nueva no la espera, y al pasar a controlar la expulsa.
+    let other = t.load(&n, &url("esperando"));
+    assert_eq!(t.title(other), "esperando");
+    // La que la pidio sigue controlada por la anterior: hasta que se cierra, nada cambia.
+    assert_eq!(t.frozen, [(cached, true)]);
+    t.p.close_page(other);
+    let end = Instant::now() + Duration::from_secs(30);
+    while t.frozen.len() < 2 {
+        assert!(Instant::now() < end, "no se expulso");
+        t.pump();
+    }
+    assert_eq!(t.frozen, [(cached, true), (cached, false)]);
+    t.clean();
+}
+
+#[test]
+fn a_worker_cannot_live_on_its_own_messages_or_chained_wait_until() {
+    let (port, _) = server();
+    let mut t = Tabs::new(Some(short()));
+    let n = net(false);
+    let url = |path: &str| format!("http://127.0.0.1:{port}/sw/{path}");
+    assert_eq!(t.result(&n, &url("cadena")), "redundant");
+    assert_eq!(t.result(&n, &url("bucle")), "escrito");
+    // Se escribe sin parar, y aun asi su hilo se para cuando vence lo que le dio la pagina.
+    t.idle();
     t.clean();
 }
 

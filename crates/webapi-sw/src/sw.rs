@@ -22,6 +22,9 @@ const MAX_DEPTH: u32 = 4;
 struct State {
     installed: Cell<bool>,
     stream: RefCell<Stream>,
+    /// `[id, script, estado]` de quien controla el documento, o `null`: lo ultimo que dijo el
+    /// navegador, guardado aunque la pagina aun no use la API.
+    controller: RefCell<Option<Item>>,
     /// El navegador mando algo ilegible: se deja de escuchar.
     broken: Cell<bool>,
 }
@@ -91,7 +94,7 @@ fn send(cx: &Cx, ctx: u32, it: &Item) {
 #[doc(hidden)] // interno de rsm-webapi
 pub fn receive(cx: &Cx, _rt: &mut Runtime, data: &[u8]) -> Res<()> {
     let s = state(cx);
-    if !s.installed.get() || s.broken.get() {
+    if s.broken.get() {
         return Ok(());
     }
     let items = s.stream.borrow_mut().push(data);
@@ -100,6 +103,14 @@ pub fn receive(cx: &Cx, _rt: &mut Runtime, data: &[u8]) -> Res<()> {
         return Ok(());
     };
     for it in items {
+        if matches!(op::code(&it), Some(op::CONTROLLER | op::CONTROLLER_STATE)) {
+            *s.controller.borrow_mut() = it.list().and_then(|m| m.get(1)).cloned();
+        }
+        if !s.installed.get() {
+            // Sin la API puesta nadie escucha; un mensaje, en cambio, espera a quien la use.
+            let Some(me) = cx.me.borrow().upgrade().filter(|_| op::code(&it) == Some(op::MESSAGE)) else { continue };
+            ensure(&me, _rt, Value::UNDEFINED)?;
+        }
         crate::eventloop::queue_task(
             cx,
             Box::new(move |cx, rt| {
@@ -172,6 +183,76 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime, start: Value) -> Res<()> {
             }),
         ),
         ("react", 3, Box::new(|cx, rt, call| rt.react(call.arg(0), call.arg(1), call.arg(2)).map_err(|e| cx.jerr(e)))),
+        // Los bytes de un mensaje, o `null` si no puede salir de este proceso.
+        (
+            "ser",
+            2,
+            Box::new(|cx, rt, call| {
+                let transfer = call.arg(1);
+                // Un puerto se quedaria sin su otro extremo antes de saberlo: aun no se pasan.
+                if transfer.is_object() && has_port(cx, rt, transfer)? {
+                    return Ok(Value::NULL);
+                }
+                let items = rsm_webapi_core::worker::serialize(cx, rt, call.arg(0), transfer)?;
+                match rsm_webapi_core::message::encode(&items, op::MAX_MESSAGE) {
+                    Ok((bytes, ports)) if ports.is_empty() && bytes.len() <= op::MAX_MESSAGE => rt.array_buffer(&bytes).map_err(|e| cx.jerr(e)),
+                    _ => Ok(Value::NULL),
+                }
+            }),
+        ),
+        // `[valor]` de los bytes de un mensaje, o `null` si no se puede reconstruir aqui.
+        (
+            "de",
+            1,
+            Box::new(|cx, rt, call| {
+                let Some(data) = rt.buffer_bytes(call.arg(0)).map(<[u8]>::to_vec) else { return Ok(Value::NULL) };
+                match decode(cx, rt, &data)? {
+                    Some(v) => {
+                        let keep = rt.root(v);
+                        let out = rt.array(&[v]).map_err(|e| cx.jerr(e));
+                        drop(keep);
+                        out
+                    }
+                    None => Ok(Value::NULL),
+                }
+            }),
+        ),
+        // Un mensaje para `ServiceWorkerContainer`, en su tarea.
+        (
+            "deliver",
+            3,
+            Box::new(|cx, rt, call| {
+                let Some(data) = rt.buffer_bytes(call.arg(1)).map(<[u8]>::to_vec) else { return Ok(Value::UNDEFINED) };
+                let (target, source) = (rt.root(call.arg(0)), rt.root(call.arg(2)));
+                crate::eventloop::queue_task(
+                    cx,
+                    Box::new(move |cx, rt| {
+                        let (t, s) = (target.get(rt), source.get(rt));
+                        deliver(cx, rt, t, &data, s)
+                    }),
+                );
+                Ok(Value::UNDEFINED)
+            }),
+        ),
+        (
+            "controller",
+            0,
+            Box::new(|cx, rt, _| {
+                let desc = state(cx).controller.borrow().clone();
+                match desc {
+                    Some(desc) => to_js(cx, rt, &desc),
+                    None => Ok(Value::NULL),
+                }
+            }),
+        ),
+        (
+            "origin",
+            0,
+            Box::new(|cx, rt, _| {
+                let origin = cx.page.borrow().origin().serialize();
+                rt.string(&origin).map_err(|e| cx.jerr(e))
+            }),
+        ),
         (
             "fire",
             2,
@@ -197,6 +278,53 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime, start: Value) -> Res<()> {
     cx.set_misc(rt, "swReceive", receive);
     drop((keep, keep_init));
     Ok(())
+}
+
+/// La lista de transferencia lleva un `MessagePort`.
+fn has_port(cx: &Cx, rt: &mut Runtime, list: Value) -> Res<bool> {
+    let len = get(cx, rt, list, "length")?.as_number().unwrap_or(0.0).clamp(0.0, 1024.0) as u32;
+    for i in 0..len {
+        let x = rt.get_index(list, i).map_err(|e| cx.jerr(e))?;
+        let port = cx.obj_data(rt, x).is_some_and(|d| matches!(cx.s.borrow().objs.get(d), Some(rsm_webapi_core::obj::ObjData::Port(_))));
+        if port {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// El valor de un mensaje en este contexto. `None`: no se puede reconstruir.
+fn decode(cx: &Cx, rt: &mut Runtime, data: &[u8]) -> Res<Option<Value>> {
+    let Some(items) = rsm_webapi_core::message::decode(data, &[]) else { return Ok(None) };
+    match rsm_webapi_core::worker::deserialize_ports(cx, rt, items) {
+        Ok((v, _)) => Ok(Some(v)),
+        Err(e) if cx.is_term(e) => Err(e),
+        Err(_) => Ok(None),
+    }
+}
+
+/// `message` en el contenedor de la ventana, o `messageerror` si el valor no se puede
+/// reconstruir.
+fn deliver(cx: &Cx, rt: &mut Runtime, target: Value, data: &[u8], source: Value) -> Res<()> {
+    let origin = cx.page.borrow().origin().serialize();
+    let value = decode(cx, rt, data)?;
+    let Some(v) = value else {
+        let (ev, d) = crate::events::new_event(cx, rt, "MessageEvent", "messageerror", false, false)?;
+        let keep = rt.root(ev);
+        crate::events::with_event(cx, d, |e| {
+            e.trusted = true;
+            e.set_str("origin", Some(origin.as_str().into()));
+        });
+        cx.slot_set(rt, ev, "source", source)?;
+        let t = crate::events::target_of(cx, rt, target)?;
+        let out = crate::events::dispatch(cx, rt, t, target, ev, d);
+        drop(keep);
+        return out.map(|_| ());
+    };
+    let keep = rt.root(v);
+    let out = crate::eventloop::deliver_message_ports(cx, rt, target, v, &origin, source, &[]);
+    drop(keep);
+    out
 }
 
 /// Un elemento del navegador como valor de JavaScript.
@@ -232,6 +360,9 @@ fn from_js(cx: &Cx, rt: &mut Runtime, v: Value, depth: u32) -> Res<Item> {
         ValueType::Boolean => Item::Bool(rt.to_boolean(v)),
         ValueType::Number => Item::Num(v.as_number().unwrap_or(f64::NAN)),
         ValueType::String => Item::Str(rt.value_to_utf16(v).map_err(|e| cx.jerr(e))?),
+        ValueType::Object if rt.buffer_bytes(v).is_some_and(|b| b.len() <= op::MAX_MESSAGE) => {
+            Item::Bytes(rt.buffer_bytes(v).map(<[u8]>::to_vec).unwrap_or_default())
+        }
         ValueType::Object if depth < MAX_DEPTH && rt.is_array_value(v) => {
             let len = get(cx, rt, v, "length")?.as_number().unwrap_or(0.0).clamp(0.0, 16.0) as u32;
             let mut l = Vec::new();

@@ -1,6 +1,6 @@
 # Service workers
 
-**Resumen:** conectados el registro y el ciclo de vida (etapas 1 y 2), en memoria y detras de la opcion
+**Resumen:** conectados el registro, el ciclo de vida y los clientes (etapas 1 a 3), en memoria y detras de la opcion
 `HostConfig::service_workers`, apagada por defecto: para las webs no existen (`'serviceWorker' in navigator` es
 `false`).
 
@@ -8,7 +8,8 @@
 
 `rsm-sw` (registro, sin E/S) en el navegador, unido en `rsm-host` (`host/service_workers.rs`); la API para scripts
 en `rsm-webapi-sw`; el hilo, en `rsm-webapi-core` (`worker/service.rs`). Mensaje `ServiceWorker` (600) en los dos
-sentidos y `StartServiceWorker` (601). Pruebas: `cargo test -p rsmium --test service_worker`.
+sentidos y `StartServiceWorker` (601). El controlador va por el mismo `ServiceWorker` y `rsm-webapi-sw` lo guarda para
+que la pagina lo lea aunque aun no hubiera usado la API. Pruebas: `cargo test -p rsmium --test service_worker`.
 
 ## Decisiones
 
@@ -27,6 +28,12 @@ sentidos y `StartServiceWorker` (601). Pruebas: `cargo test -p rsmium --test ser
   conserve. En el navegador, sin nada en marcha ni pendiente el reloj no reserva ni hace nada, y no hay temporizador propio:
   los plazos se miran en el que la aplicacion ya tiene (250 ms).
 - La CSP de las cabeceras del script se aplica a las peticiones del service worker.
+- Son clientes los documentos HTTP(S) de contexto seguro, con o sin controlador. Al recargar, el documento nuevo es
+  cliente antes de que el anterior deje de serlo: la version que espera no se activa solo por recargar.
+- `matchAll` da primero las ventanas, la ultima con foco delante. El foco y la visibilidad los pone el navegador.
+- Los mensajes a una pagina esperan a `startMessages()`, a `onmessage` o a que se acabe de leer el documento.
+- Lo que provoca un service worker (mensajes a si mismo o a otro) no alarga ninguna vida mas alla de la que le
+  quedaba a quien lo provoco: ni el hilo que arranca ni el evento.
 - Todo detras de una opcion del integrador, apagada, hasta que se intercepten peticiones: una web que ve la API y
   espera `controller` se quedaria esperando.
 
@@ -56,8 +63,22 @@ El tope de 32 registros por origen y particion es una decision nuestra, no de Ch
 2. Protocolo, navegador, renderer y API (hecho): `register`/`update`/`unregister`, `install`/`activate`/`waitUntil`,
    `skipWaiting`, con todas las negativas (contexto no seguro, otro origen, ambito, sitio bloqueado, `sandbox`,
    `worker-src`; los marcos de terceros, en su particion). En memoria.
-3. Clientes: `controller`, `claim`, `matchAll`, `postMessage`, plazos y un service worker colgado.
+3. Clientes (hecho): `controller` y `controllerchange`, `claim`, `clients.get`/`matchAll`, `postMessage` entre pagina y
+   service worker en los dos sentidos (y de un service worker a otro), `ExtendableMessageEvent`, expulsion de la cache
+   de atras/adelante, plazos y un service worker colgado.
 4. Disco cifrado por particion, cuota comun con IndexedDB, incognito y borrado de datos.
 5. Puertos transferidos en `postMessage`.
+
+## Lo que falta en los clientes
+
+- Los workers dedicados y compartidos no son clientes: `matchAll` con `type: 'worker'` da una lista vacia.
+- Los documentos `about:blank`, `about:srcdoc`, `data:` y `blob:` no son clientes ni heredan el controlador.
+- El controlador se decide al crearse el documento, no al pedirlo: una version que se active entre la peticion y la
+  respuesta ya lo controla. Se reservara al pedirlo cuando las navegaciones pasen por el service worker.
+- `clients.openWindow()` y `WindowClient.focus()` se rechazan (no hay notificaciones en las que pulsar) y
+  `WindowClient.navigate()` no existe.
+- `postMessage` con un `MessagePort` en la lista de transferencia da `DataCloneError` (etapa 5).
+- Los mensajes no tienen control de flujo: su cupo es el de los envios de WebSocket (80 000 de golpe y 40 000 por
+  segundo); por encima, el renderer se expulsa.
 
 Despues: `FetchEvent` e intercepcion. Fuera: push, sincronizacion, notificaciones y `navigationPreload`.

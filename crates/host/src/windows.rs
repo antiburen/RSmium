@@ -201,6 +201,10 @@ impl Processes {
         }
     }
 
+    pub(crate) fn page_has_opener(&self, page: PageId) -> bool {
+        self.windows.all.values().any(|w| w.page == Some(page) && w.opener.is_some())
+    }
+
     pub(crate) fn window_page_closing(&mut self, page: PageId) {
         self.windows.pages.remove(&page);
         self.windows.coop.remove(&page);

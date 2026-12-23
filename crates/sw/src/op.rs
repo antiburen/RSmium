@@ -14,7 +14,8 @@
 //! el hilo termina por su cuenta.
 //!
 //! Del navegador: `[R_OK, req, valor]`, `[R_ERROR, req, nombre, mensaje]`, los avisos `[REG,
-//! registro]`, `[STATE, version]`, `[UPDATE_FOUND, id]`, `[CONTROLLER, version, avisar]` y
+//! registro]`, `[STATE, version]`, `[UPDATE_FOUND, id]`, `[CONTROLLER, version, avisar]`,
+//! `[CONTROLLER_STATE, version]` (el controlador cambio de estado) y
 //! `[MESSAGE, version, datos]` (de un service worker a su cliente); al service worker, `[START,
 //! registro, version]` y `[DISPATCH, evento, tipo]`, que en `"message"` lleva ademas el origen
 //! (`["client", cliente]` o `["serviceworker", version]`) y los datos.
@@ -47,6 +48,7 @@ pub const STATE: u32 = 361;
 pub const UPDATE_FOUND: u32 = 362;
 pub const CONTROLLER: u32 = 363;
 pub const MESSAGE: u32 = 364;
+pub const CONTROLLER_STATE: u32 = 365;
 pub const START: u32 = 370;
 pub const DISPATCH: u32 = 371;
 

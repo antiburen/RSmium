@@ -16,10 +16,18 @@
   const prevDef = W['Event.preventDefault'], ET = W.EventTarget, EventC = W.Event;
   const tagSym = W.Symbol.toStringTag;
   const nil = () => W['Object.setPrototypeOf']([], null);
+  const freeze = W['Object.freeze'];
+  // Array propio, sin pasar por setters que la pagina ponga en Array.prototype.
+  const array = (items, make) => {
+    const out = [];
+    for (let i = 0; i < items.length; i++) dp(out, i, { value: make(items[i]), writable: true, enumerable: true, configurable: true });
+    return out;
+  };
 
   // Codigos de `rsm_sw::op`.
   const REGISTER = 300, GET_REGISTRATION = 301, GET_REGISTRATIONS = 302, UNREGISTER = 303, UPDATE = 304, READY = 305,
-    SKIP_WAITING = 310, EVENT_DONE = 311, R_OK = 350, R_ERROR = 351, REG = 360, STATE = 361, UPDATE_FOUND = 362,
+    POST = 306, SKIP_WAITING = 310, EVENT_DONE = 311, CLAIM = 314, MATCH_ALL = 315, CLIENT_GET = 316, CLIENT_POST = 317,
+    R_OK = 350, R_ERROR = 351, REG = 360, STATE = 361, UPDATE_FOUND = 362, CONTROLLER = 363, MESSAGE = 364, CONTROLLER_STATE = 365,
     DISPATCH = 371;
   const STATES = ['parsed', 'installing', 'installed', 'activating', 'activated', 'redundant'];
   const VIA = ['imports', 'all', 'none'];
@@ -48,6 +56,23 @@
     dp(g, name, { value: C, writable: true, configurable: true });
     dp(C.prototype, tagSym, { value: name, configurable: true });
   }
+  // Uno de los valores de un enumerado de `what`.
+  const pick = (v, list, type, what) => {
+    const s = StringC(v);
+    for (let i = 0; i < list.length; i++) if (list[i] === s) return s;
+    throw new TE(`Failed to execute ${what}: The provided value '${s}' is not a valid enum value of type ${type}.`);
+  };
+  // Los bytes de `message` para `postMessage`; `options` es la lista de transferencia o
+  // `{transfer}`.
+  const serialize = (message, options, iface) => {
+    let transfer = options;
+    if (transfer !== null && typeof transfer === 'object' && !W['Array.isArray'](transfer)) transfer = transfer.transfer;
+    const b = N.ser(message, transfer === null ? undefined : transfer);
+    if (b === null) throw ex('DataCloneError', `Failed to execute 'postMessage' on '${iface}': The object could not be cloned.`);
+    return b;
+  };
+  // Lo que corre al poner `onmessage` en el contenedor.
+  let startMessages = () => {};
   // Atributos `on...` de los tipos `names`.
   function handlers(proto, names) {
     for (let i = 0; i < names.length; i++) {
@@ -78,6 +103,7 @@
           } else {
             s.fn = fn;
           }
+          if (fn !== null && type === 'message' && d.kind === 'container') startMessages();
         },
         enumerable: true, configurable: true,
       });
@@ -107,6 +133,11 @@
   getter(ServiceWorker.prototype, 'scriptURL', function scriptURL() { return own(this, 'ver').url; });
   getter(ServiceWorker.prototype, 'state', function state() { return own(this, 'ver').state; });
   handlers(ServiceWorker.prototype, ['statechange', 'error']);
+  method(ServiceWorker.prototype, 'postMessage', function postMessage(message) {
+    const d = own(this, 'ver');
+    need(arguments.length, 'postMessage', 'ServiceWorker');
+    N.send([POST, d.id, serialize(message, arguments.length > 1 ? arguments[1] : undefined, 'ServiceWorker')]);
+  });
   // `[id, script, estado]` o `null`.
   function version(desc) {
     if (desc === null || desc === undefined) return null;
@@ -163,15 +194,12 @@
     if (had && x.installing === null && x.waiting === null && x.active === null) apply(mDel, regs, [desc[0]]);
     return x.pub;
   }
-  const registrations = list => {
-    const out = [];
-    for (let i = 0; i < list.length; i++) dp(out, i, { value: registration(list[i]), writable: true, enumerable: true, configurable: true });
-    return out;
-  };
+  const registrations = list => array(list, registration);
   const fire = (target, type) => N.fire(target, new EventC(type));
 
-  // Lo que llega del navegador sin pedirlo, salvo los eventos del service worker.
-  let dispatch = null;
+  // Lo que llega del navegador sin pedirlo y solo importa a un lado: los eventos del service
+  // worker, y el controlador y los mensajes de una ventana.
+  let dispatch = null, controlled = null, message = null;
   function receive(m) {
     const code = m[0];
     if (code === R_OK || code === R_ERROR) {
@@ -183,7 +211,8 @@
     } else if (code === REG) {
       // Solo si ya se conoce: nadie puede estar escuchando uno que no tiene.
       if (m[1] !== undefined && apply(mGet, regs, [m[1][0]]) !== undefined) registration(m[1]);
-    } else if (code === STATE) {
+    } else if (code === STATE || code === CONTROLLER_STATE) {
+      // El segundo llega a quien solo tiene el controlador: el estado repetido no avisa dos veces.
       const d = m[1];
       const x = d === null ? undefined : apply(mGet, vers, [d[0]]);
       if (x !== undefined && x.state !== STATES[d[2]]) {
@@ -196,7 +225,12 @@
       const x = apply(mGet, regs, [m[1]]);
       if (x !== undefined) fire(x.pub, 'updatefound');
     } else if (code === DISPATCH && dispatch !== null) {
-      dispatch(m[1], m[2]);
+      // Entero: leer lo que un evento no lleva preguntaria al prototipo de la pagina.
+      dispatch(m);
+    } else if (code === CONTROLLER && controlled !== null) {
+      controlled(m[1], m[2]);
+    } else if (code === MESSAGE && message !== null) {
+      message(m[1], m[2]);
     }
   }
 
@@ -211,11 +245,7 @@
       if (u === null) throw new TE('Failed to construct a URL for the service worker.');
       return u;
     };
-    const pick = (v, list, what) => {
-      const s = StringC(v);
-      for (let i = 0; i < list.length; i++) if (list[i] === s) return s;
-      throw new TE(`Failed to execute 'register' on 'ServiceWorkerContainer': The provided value '${s}' is not a valid enum value of type ${what}.`);
-    };
+    const REGISTERING = "'register' on 'ServiceWorkerContainer'";
     method(CP, 'register', function register(scriptURL) {
       const got = arguments.length, options = got > 1 ? arguments[1] : undefined;
       return run(() => {
@@ -230,9 +260,9 @@
           const s = options.scope;
           if (s !== undefined) scope = url(s);
           const t = options.type;
-          if (t !== undefined) type = pick(t, ['classic', 'module'], 'WorkerType');
+          if (t !== undefined) type = pick(t, ['classic', 'module'], 'WorkerType', REGISTERING);
           const u = options.updateViaCache;
-          if (u !== undefined) via = pick(u, ['imports', 'all', 'none'], 'ServiceWorkerUpdateViaCache');
+          if (u !== undefined) via = pick(u, VIA, 'ServiceWorkerUpdateViaCache', REGISTERING);
         }
         if (!N.workerAllowed(script)) {
           throw ex('SecurityError', `Failed to register a ServiceWorker: The provided scriptURL ('${script}') violates the document's Content Security Policy.`);
@@ -259,8 +289,9 @@
       if (d.ready === undefined) d.ready = call(req => [READY, req], registration);
       return d.ready;
     });
-    getter(CP, 'controller', function controller() { own(this, 'container'); return null; });
-    method(CP, 'startMessages', function startMessages() { own(this, 'container'); });
+    let active = null;
+    getter(CP, 'controller', function controller() { own(this, 'container'); return active; });
+    method(CP, 'startMessages', function () { own(this, 'container'); startMessages(); });
     handlers(CP, ['controllerchange', 'message', 'messageerror']);
 
     const container = new ServiceWorkerContainer(KEY);
@@ -279,6 +310,33 @@
       },
       enumerable: true, configurable: true,
     });
+
+    active = version(N.controller());
+    // `notify`: cambio por `claim` o por una activacion (lo demas es el estado inicial).
+    controlled = (desc, notify) => {
+      if (desc === null) active = null;
+      else if (notify) {
+        active = version(desc);
+        fire(container, 'controllerchange');
+      } else if (active === null) {
+        active = version(desc);
+      }
+    };
+    // Los mensajes esperan a `startMessages`, a `onmessage` o a que se acabe de leer el documento.
+    let held = nil();
+    startMessages = () => {
+      if (held === null) return;
+      const waiting = held;
+      held = null;
+      for (let i = 0; i < waiting.length; i++) N.deliver(container, waiting[i].data, waiting[i].source);
+    };
+    message = (desc, data) => {
+      const source = version(desc);
+      if (held === null) N.deliver(container, data, source);
+      else held[held.length] = { __proto__: null, data, source };
+    };
+    if (apply(W['Document.readyState'], W.document, []) !== 'loading') startMessages();
+    else apply(addEL, W.document, ['DOMContentLoaded', () => startMessages()]);
   } else {
     // ---- hilo del service worker ----
     class ExtendableEvent extends EventC {
@@ -313,6 +371,118 @@
     });
     expose('ExtendableEvent', ExtendableEvent);
 
+    class ExtendableMessageEvent extends ExtendableEvent {
+      constructor(type) {
+        need(arguments.length, 'ExtendableMessageEvent', 'ExtendableMessageEvent');
+        const init = arguments.length > 1 ? arguments[1] : undefined;
+        super(type, init);
+        const d = own(this, 'ext');
+        const o = init === undefined || init === null ? { __proto__: null } : init;
+        const data = o.data, origin = o.origin, id = o.lastEventId, source = o.source, ports = o.ports;
+        d.data = data === undefined ? null : data;
+        d.origin = origin === undefined ? '' : StringC(origin);
+        d.lastEventId = id === undefined ? '' : StringC(id);
+        d.source = source === undefined ? null : source;
+        d.ports = freeze(array(ports === undefined ? nil() : ports, p => p));
+      }
+    }
+    const names = ['data', 'origin', 'lastEventId', 'source', 'ports'];
+    for (let i = 0; i < names.length; i++) {
+      const name = names[i];
+      dp(ExtendableMessageEvent.prototype, name, {
+        get() {
+          const d = own(this, 'ext');
+          if (d.ports === undefined) throw new TE('Illegal invocation');
+          return d[name];
+        },
+        enumerable: true, configurable: true,
+      });
+    }
+    expose('ExtendableMessageEvent', ExtendableMessageEvent);
+
+    // ---- clientes ----
+    class Client {
+      constructor(t) { illegal(t); }
+    }
+    class WindowClient extends Client {}
+    const read = (proto, name, kind, value) => getter(proto, name, function () {
+      const d = own(this, 'client');
+      if (kind !== null && d.type !== kind) throw new TE('Illegal invocation');
+      return d[value];
+    });
+    read(Client.prototype, 'url', null, 'url');
+    read(Client.prototype, 'id', null, 'id');
+    read(Client.prototype, 'type', null, 'type');
+    read(Client.prototype, 'frameType', null, 'frame');
+    read(WindowClient.prototype, 'visibilityState', 'window', 'visibility');
+    read(WindowClient.prototype, 'focused', 'window', 'focused');
+    method(Client.prototype, 'postMessage', function postMessage(message) {
+      const d = own(this, 'client');
+      need(arguments.length, 'postMessage', 'Client');
+      N.send([CLIENT_POST, d.id, serialize(message, arguments.length > 1 ? arguments[1] : undefined, 'Client')]);
+    });
+    // Sin un clic en una notificacion no hay permiso para dar el foco (como en Chrome).
+    method(WindowClient.prototype, 'focus', function focus() {
+      return run(() => {
+        own(this, 'client');
+        throw ex('InvalidAccessError', 'Not allowed to focus a window.');
+      });
+    });
+    // `[id, url, tipo, frameType, conFoco, visible]`.
+    const client = c => {
+      const pub = c[2] === 'window' ? new WindowClient(KEY) : new Client(KEY);
+      bind(pub, { kind: 'client', id: c[0], url: c[1], type: c[2], frame: c[3], focused: c[4], visibility: c[5] ? 'visible' : 'hidden' });
+      return pub;
+    };
+    class Clients {
+      constructor(t) { illegal(t); }
+    }
+    method(Clients.prototype, 'get', function get(id) {
+      const got = arguments.length;
+      return run(() => {
+        own(this, 'clients');
+        need(got, 'get', 'Clients');
+        const s = StringC(id);
+        if (s.length === 0 || s.length > 64) return apply(resolveF, PromiseC, [undefined]);
+        return call(req => [CLIENT_GET, req, s], v => (v === undefined ? undefined : client(v)));
+      });
+    });
+    method(Clients.prototype, 'matchAll', function matchAll() {
+      const options = arguments.length > 0 ? arguments[0] : undefined;
+      return run(() => {
+        own(this, 'clients');
+        let uncontrolled = false, type = 'window';
+        if (options !== undefined && options !== null) {
+          if (typeof options !== 'object' && typeof options !== 'function') {
+            throw new TE("Failed to execute 'matchAll' on 'Clients': The provided value is not of type 'ClientQueryOptions'.");
+          }
+          uncontrolled = !!options.includeUncontrolled;
+          const t = options.type;
+          if (t !== undefined) type = pick(t, ['window', 'worker', 'sharedworker', 'all'], 'ClientType', "'matchAll' on 'Clients'");
+        }
+        return call(req => [MATCH_ALL, req, uncontrolled, type], list => freeze(array(list, client)));
+      });
+    });
+    method(Clients.prototype, 'claim', function claim() {
+      return run(() => {
+        own(this, 'clients');
+        return call(req => [CLAIM, req], () => undefined);
+      });
+    });
+    method(Clients.prototype, 'openWindow', function openWindow(url) {
+      const got = arguments.length;
+      return run(() => {
+        own(this, 'clients');
+        need(got, 'openWindow', 'Clients');
+        throw ex('InvalidAccessError', 'Not allowed to open a window.');
+      });
+    });
+    const clients = new Clients(KEY);
+    bind(clients, { kind: 'clients' });
+    expose('Client', Client);
+    expose('WindowClient', WindowClient);
+    expose('Clients', Clients);
+
     const Base = g.WorkerGlobalScope;
     class ServiceWorkerGlobalScope extends Base {
       constructor() { throw new TE('Illegal constructor'); }
@@ -323,6 +493,7 @@
     let reg, self;
     getter(SP, 'registration', function registration() { return reg; });
     getter(SP, 'serviceWorker', function serviceWorker() { return self; });
+    getter(SP, 'clients', function () { return clients; });
     method(SP, 'skipWaiting', function skipWaiting() {
       return run(() => call(req => [SKIP_WAITING, req], () => undefined));
     });
@@ -333,9 +504,20 @@
     reg = registration(start[1]);
     self = version(start[2]);
 
-    dispatch = (id, type) => {
-      if (type !== 'install' && type !== 'activate') return;
-      const ev = new ExtendableEvent(type);
+    dispatch = m => {
+      const id = m[1], type = m[2];
+      let ev;
+      if (type === 'message') {
+        const source = m[3], data = m[4];
+        const got = N.de(data);
+        const from = source[0] === 'client' ? client(source[1]) : version(source[1]);
+        const init = { __proto__: null, data: got === null ? null : got[0], origin: N.origin(), source: from };
+        ev = new ExtendableMessageEvent(got === null ? 'messageerror' : 'message', init);
+      } else if (type === 'install' || type === 'activate') {
+        ev = new ExtendableEvent(type);
+      } else {
+        return;
+      }
       const d = own(ev, 'ext');
       d.live = true;
       d.dispatching = true;

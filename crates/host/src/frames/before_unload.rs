@@ -100,7 +100,7 @@ impl Processes {
     }
 
     /// La pagina de la pestana y las de todos sus marcos.
-    fn tab_pages(&self, top: PageId) -> Vec<PageId> {
+    pub(crate) fn tab_pages(&self, top: PageId) -> Vec<PageId> {
         std::iter::once(top).chain(self.frames.values().filter(|f| f.top == top).filter_map(|f| f.page)).collect()
     }
 
