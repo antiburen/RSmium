@@ -39,8 +39,8 @@ pub(crate) use broker::DocContext;
 use rsm_net::Client;
 use rsm_net::permissions_policy::Feature;
 use rsm_protocol::{
-    ContextMenuInfo, Cursor, DialogKind, Disposition, DocumentId, InputEvent, LoadState, NetErrorCode, PROTOCOL_VERSION, PageId, PermissionKind, Rect,
-    RequestId, StopFindAction, SurfaceLayout, ToBrowser, ToRenderer, limits,
+    BroadcastOp, Bytes, ContextMenuInfo, Cursor, DialogKind, Disposition, DocumentId, InputEvent, LoadState, NetErrorCode, PROTOCOL_VERSION, PageId,
+    PermissionKind, Rect, RequestId, StopFindAction, SurfaceLayout, ToBrowser, ToRenderer, limits,
 };
 use rsm_sys::ipc::{AsyncChannel, IpcError, Limits, SharedAccess, SharedMemory};
 use rsm_sys::sandbox::{self, SandboxConfig, SandboxedProcess};
@@ -119,6 +119,8 @@ pub struct HostConfig {
     /// `navigator.credentials`; la aplicacion pone el del sistema.
     pub passkeys: Option<Arc<dyn rsm_sys::webauthn::Authenticator>>,
 }
+
+const IGNORES_WINDOW: &str = "el renderer no respeta el control de flujo de sus mensajes";
 
 /// Intentos de lanzar un renderer (esperas de 100, 200 y 400 ms entre ellos).
 const LAUNCH_ATTEMPTS: u32 = 4;
@@ -569,6 +571,10 @@ pub(crate) struct RendererHost {
     /// Entrada del usuario a una de sus pestanas, aun sin confirmar.
     unacked: Option<Unacked>,
     quota: MessageQuota,
+    bulk_quota: MessageQuota,
+    /// Mensaje de ventana o puerto que llega en trozos: de que pagina y documento, lo que va y el
+    /// sitio de la ventana que ocupa.
+    parts: Option<((PageId, DocumentId), Vec<u8>, delivery::Credit)>,
     background: Option<bool>,
     /// Estaba en segundo plano, no respondio a tiempo y se le devolvio la prioridad normal: hasta
     /// que responda (Hello o Pong) no vuelve a segundo plano ni tiene otro plazo.
@@ -581,11 +587,20 @@ pub(crate) struct RendererHost {
     boost_ok: bool,
     font_requests: u32,
     fetch_threads: broker::ThreadCount,
+    /// Bytes de cuerpos enviados a este proceso y aun sin consumir (ver [`broker::Pace`]).
+    unread: Arc<AtomicUsize>,
     /// Sin paginas: termina al contestar al `Ping` de `retire_seq`, que va tras el ultimo
     /// `ClosePage` (los mensajes se atienden en orden: ya corrieron sus oyentes de salida y llego
     /// lo que enviaron), o en este momento si no contesta (colgado).
     retiring: Option<Silence>,
     retire_seq: Option<u32>,
+    /// Contesto ya al `Ping` de retirada, pero aun faltan datos anunciados.
+    drained: bool,
+    /// El mensaje siguiente es un anuncio (`ToBrowser::BodyLater`).
+    announcing: bool,
+    /// Envios anunciados cuyos datos aun no llegaron, en orden: quien (pagina y documento) y a
+    /// donde van.
+    routes: VecDeque<((PageId, DocumentId), frames::Route)>,
     /// Respuestas de IndexedDB y Cache Storage que esperan sitio en su canal.
     storage: storage_out::StorageOut,
     /// Documentos, respuestas y mensajes en orden que esperan sitio en su canal.
@@ -866,10 +881,28 @@ impl Processes {
         self.pages.get(&page).map(|p| p.host).is_some_and(|host| self.send(host, m))
     }
 
-    /// Como [`Self::send_page`], para lo que un renderer manda a otro: si espera, lo paga quien lo
-    /// manda.
-    pub(crate) fn send_page_from(&mut self, sender: u32, page: PageId, m: ToRenderer) -> bool {
-        self.pages.get(&page).map(|p| p.host).is_some_and(|host| self.deliver(host, &m, delivery::Payer::Sender(sender)))
+    /// Como [`Self::send_page`], para un mensaje de ventana o puerto que un renderer manda a otro:
+    /// si espera, lo paga quien lo manda, que ademas no recupera su sitio en la ventana
+    /// (`credit`) hasta que salga. Los datos grandes van en trozos.
+    pub(crate) fn send_message_from(
+        &mut self,
+        sender: u32,
+        page: PageId,
+        mut data: Bytes,
+        credit: Option<delivery::Credit>,
+        message: impl FnOnce(Bytes) -> ToRenderer,
+    ) -> bool {
+        let Some(host) = self.pages.get(&page).map(|p| p.host) else { return false };
+        let payer = delivery::Payer::Sender(sender);
+        if data.0.len() > rsm_protocol::limits::MAX_MESSAGE {
+            for (i, part) in data.0.chunks(rsm_protocol::limits::MAX_MESSAGE).enumerate() {
+                if !self.deliver(host, &ToRenderer::MessagePart { page, first: i == 0, data: Bytes(part.to_vec()) }, payer) {
+                    return false;
+                }
+            }
+            data = Bytes(Vec::new());
+        }
+        self.deliver_credited(host, &message(data), payer, credit.map(|c| std::sync::Arc::new(c) as crate::coord::Held))
     }
 
     /// Lanza el renderer de un sitio. Con el equipo saturado el aislamiento falla a veces con
@@ -953,16 +986,22 @@ impl Processes {
                 hung: false,
                 unacked: None,
                 quota: MessageQuota::new(now, self.cfg.message_burst),
+                bulk_quota: MessageQuota::new(now, self.cfg.message_burst.saturating_mul(4)),
                 background: None,
                 boosted: false,
                 restores: 0,
                 boost_ok: true,
                 font_requests: 0,
                 fetch_threads: Default::default(),
+                unread: Default::default(),
                 retiring: None,
                 retire_seq: None,
+                drained: false,
+                announcing: false,
+                routes: Default::default(),
                 storage: Default::default(),
                 ordered: Default::default(),
+                parts: None,
             },
         );
         self.by_key.insert(key.clone(), id);
@@ -1034,7 +1073,7 @@ impl Processes {
         );
         if let Some(h) = self.hosts.get_mut(&host) {
             h.pages.push(page);
-            (h.retiring, h.retire_seq) = (None, None);
+            (h.retiring, h.retire_seq, h.drained) = (None, None, false);
         }
         let p = &self.pages[&page];
         let m = ToRenderer::CreatePage { page, width: p.width, height: p.height, scale: p.scale, zoom: p.zoom, visible: p.visible };
@@ -1813,6 +1852,7 @@ impl Processes {
             self.inbox.wake();
         }
         self.housekeeping(out);
+        self.return_credits();
     }
 
     fn on_channel_error(&mut self, host: u32, e: String, out: &mut Vec<PageEvent>) {
@@ -2022,16 +2062,30 @@ impl Processes {
 
     fn on_message(&mut self, host_id: u32, data: &[u8], out: &mut Vec<PageEvent>) {
         let Some(h) = self.hosts.get_mut(&host_id) else { return };
-        // Ritmo de mensajes.
-        let now = Instant::now();
-        if !h.quota.take(now, self.cfg.message_burst, self.cfg.message_rate) {
-            return self.violation(host_id, "demasiados mensajes por segundo".into(), out);
-        }
         let msg = match ToBrowser::decode(data) {
             Ok(m) => m,
             Err(e) => return self.violation(host_id, format!("mensaje invalido: {e}"), out),
         };
-        let h = self.hosts.get_mut(&host_id).expect("host existe");
+        // Ritmo de mensajes. Los de ventana y puerto los acota su control de flujo (una pagina
+        // puede mandarse miles seguidos a otra ventana, como en los navegadores).
+        let now = Instant::now();
+        // Los envios de WebSocket y los avisos de lo leido de un cuerpo (uno por trozo de una
+        // descarga) tienen su cupo, mas holgado: el de WebSocket esta por encima del de cada
+        // conexion (`sockets`), que falla a la vista antes de que caiga el renderer.
+        let (burst, rate) = (self.cfg.message_burst, self.cfg.message_rate);
+        let within = match msg {
+            ToBrowser::PostMessage { .. }
+            | ToBrowser::PortMessage { .. }
+            | ToBrowser::MessagePart { .. }
+            | ToBrowser::BodyLater {}
+            | ToBrowser::MessageBody { .. }
+            | ToBrowser::Broadcast { op: BroadcastOp::Post { .. } | BroadcastOp::Delivered { .. }, .. } => true,
+            ToBrowser::WsSend { .. } | ToBrowser::NetRead { .. } => h.bulk_quota.take(now, burst.saturating_mul(4), rate.saturating_mul(20)),
+            _ => h.quota.take(now, burst, rate),
+        };
+        if !within {
+            return self.violation(host_id, "demasiados mensajes por segundo".into(), out);
+        }
         if !h.hello {
             return match msg {
                 ToBrowser::Hello { version } if version == PROTOCOL_VERSION => {
@@ -2052,8 +2106,9 @@ impl Processes {
         match msg {
             ToBrowser::Hello { .. } => self.violation(host_id, "Hello repetido".into(), out),
             ToBrowser::Pong { seq } if h.retire_seq == Some(seq) && h.pages.is_empty() => {
-                // Ya llego todo lo de sus paginas cerradas.
-                self.shutdown_host(host_id);
+                // Ya llego todo lo de sus paginas cerradas, salvo los datos que esperen sitio.
+                h.drained = true;
+                self.retire_if_drained(host_id);
             }
             ToBrowser::Pong { seq } if h.unacked.as_ref().is_some_and(|u| u.answers(seq)) => {
                 let was_hung = std::mem::take(&mut h.hung);
@@ -2096,8 +2151,142 @@ impl Processes {
                     self.font_server.request(file, h.process.clone(), h.chan.clone());
                 }
             }
-            m => self.on_page_message(host_id, m, out),
+            ToBrowser::MessagePart { page, doc, first, data } => {
+                if let Err(e) = self.on_message_part(host_id, (page, doc), first, data.0) {
+                    self.violation(host_id, e.into(), out);
+                }
+            }
+            ToBrowser::BodyLater {} => {
+                if h.routes.len() >= limits::MAX_ANNOUNCED || std::mem::replace(&mut h.announcing, true) {
+                    self.violation(host_id, "demasiados mensajes anunciados".into(), out);
+                }
+            }
+            ToBrowser::MessageBody { page, doc, data } => {
+                if let Err(e) = self.on_message_body(host_id, (page, doc), data.0) {
+                    self.violation(host_id, e.into(), out);
+                }
+            }
+            m @ (ToBrowser::PostMessage { .. } | ToBrowser::PortMessage { .. } | ToBrowser::Broadcast { op: BroadcastOp::Post { .. }, .. }) if h.announcing => {
+                h.announcing = false;
+                self.on_announced(host_id, m, out);
+            }
+            m @ (ToBrowser::PostMessage { .. } | ToBrowser::PortMessage { .. } | ToBrowser::Broadcast { op: BroadcastOp::Post { .. }, .. }) => {
+                match self.whole_message(host_id, m) {
+                    Ok((m, credit)) => self.on_page_message(host_id, m, Some(credit), out),
+                    Err(e) => self.violation(host_id, e.into(), out),
+                }
+            }
+            // Los envios de WebSocket ocupan la ventana hasta que se atienden.
+            ToBrowser::WsSend { ref data, .. } => match self.accounts.receive(host_id, data.0.len() + rsm_protocol::limits::MESSAGE_COST, 1) {
+                Some(credit) => self.on_page_message(host_id, msg, Some(credit), out),
+                None => self.violation(host_id, IGNORES_WINDOW.into(), out),
+            },
+            m => self.on_page_message(host_id, m, None, out),
         }
+    }
+
+    /// Un envio cuyos datos esperan sitio en la ventana: a donde va se decide ya.
+    fn on_announced(&mut self, host_id: u32, m: ToBrowser, out: &mut Vec<PageEvent>) {
+        let (page, doc) = match &m {
+            ToBrowser::PostMessage { page, doc, data, ports, .. } | ToBrowser::PortMessage { page, doc, data, ports, .. }
+                if data.0.is_empty() && ports.is_empty() =>
+            {
+                (*page, *doc)
+            }
+            ToBrowser::Broadcast { page, doc, op: BroadcastOp::Post { data, .. }, .. } if data.0.is_empty() => (*page, *doc),
+            _ => return self.violation(host_id, "anuncio de mensaje mal formado".into(), out),
+        };
+        let current = match self.pages.get(&page) {
+            Some(p) if p.host == host_id => p.doc == doc,
+            None if self.hosts.get(&host_id).is_some_and(|h| h.closed_pages.contains(&page)) => false,
+            _ => return self.violation(host_id, format!("pagina {page} ajena"), out),
+        };
+        let route = match m {
+            _ if !current => frames::Route::Nowhere,
+            ToBrowser::PostMessage { target, target_origin, .. } => self.post_route(page, &target, &target_origin, &[]),
+            ToBrowser::PortMessage { port, .. } => self.port_route(page, port, &[]),
+            ToBrowser::Broadcast { ctx, op: BroadcastOp::Post { channel, .. }, .. } => {
+                let targets = self.coord.targets(crate::coord::Client { host: host_id, page, doc, ctx }, channel);
+                frames::Route::Broadcast { targets }
+            }
+            _ => frames::Route::Nowhere,
+        };
+        if let Some(h) = self.hosts.get_mut(&host_id) {
+            h.routes.push_back(((page, doc), route));
+        }
+    }
+
+    /// Los datos del anuncio mas antiguo: van a donde se decidio entonces, este o no ya el
+    /// documento que los mando.
+    fn on_message_body(&mut self, host_id: u32, of: (PageId, DocumentId), mut data: Vec<u8>) -> Result<(), &'static str> {
+        let Some(h) = self.hosts.get_mut(&host_id) else { return Ok(()) };
+        let route = h.routes.pop_front().filter(|r| r.0 == of).ok_or("datos de un mensaje sin anuncio")?.1;
+        let parts = h.parts.take();
+        // Sigue enviando: no esta colgado.
+        if let Some(s) = h.retiring.as_mut() {
+            *s = Silence::new(Instant::now());
+        }
+        let mut credit = self.accounts.receive(host_id, data.len() + rsm_protocol::limits::MESSAGE_COST, 1).ok_or(IGNORES_WINDOW)?;
+        if let Some((at, whole, held)) = parts {
+            if at != of || !data.is_empty() {
+                return Err("trozo de mensaje fuera de sitio");
+            }
+            data = whole;
+            credit.absorb(held);
+        }
+        if matches!(route, frames::Route::Frame { .. } | frames::Route::Port { .. }) && !rsm_webapi::validate_message(&data, 0) {
+            return Err("mensaje entre ventanas mal formado");
+        }
+        self.send_route(host_id, route, Bytes(data), Some(credit));
+        self.retire_if_drained(host_id);
+        Ok(())
+    }
+
+    fn retire_if_drained(&mut self, host_id: u32) {
+        if self.hosts.get(&host_id).is_some_and(|h| h.drained && h.pages.is_empty() && h.routes.is_empty()) {
+            self.shutdown_host(host_id);
+        }
+    }
+
+    /// Trozo de un mensaje de ventana o puerto: se junta con los demas hasta que llegue este.
+    fn on_message_part(&mut self, host_id: u32, of: (PageId, DocumentId), first: bool, data: Vec<u8>) -> Result<(), &'static str> {
+        let credit = self.accounts.receive(host_id, data.len(), 0).ok_or(IGNORES_WINDOW)?;
+        let Some(h) = self.hosts.get_mut(&host_id) else { return Ok(()) };
+        if first {
+            h.parts = Some((of, data, credit));
+            return Ok(());
+        }
+        match &mut h.parts {
+            Some((at, buf, held)) if *at == of && buf.len() + data.len() <= rsm_protocol::limits::MAX_WINDOW_MESSAGE => {
+                buf.extend_from_slice(&data);
+                held.absorb(credit);
+                Ok(())
+            }
+            _ => Err("trozo de mensaje fuera de sitio"),
+        }
+    }
+
+    /// Un `PostMessage`, `PortMessage` o envio de `BroadcastChannel` con sus datos enteros (los que
+    /// iban en trozos) y el sitio de la ventana que ocupa.
+    fn whole_message(&mut self, host_id: u32, mut m: ToBrowser) -> Result<(ToBrowser, delivery::Credit), &'static str> {
+        let (ToBrowser::PostMessage { page, doc, data, .. }
+        | ToBrowser::PortMessage { page, doc, data, .. }
+        | ToBrowser::Broadcast { page, doc, op: BroadcastOp::Post { data, .. }, .. }) = &mut m
+        else {
+            return Err("no es un mensaje de ventana");
+        };
+        let mut credit = self.accounts.receive(host_id, data.0.len() + rsm_protocol::limits::MESSAGE_COST, 1).ok_or(IGNORES_WINDOW)?;
+        // Los trozos pendientes son de este mensaje o de ninguno.
+        let parts = self.hosts.get_mut(&host_id).and_then(|h| h.parts.take());
+        if data.0.is_empty() {
+            let (at, whole, held) = parts.ok_or("mensaje sin datos")?;
+            if at != (*page, *doc) {
+                return Err("trozo de mensaje fuera de sitio");
+            }
+            data.0 = whole;
+            credit.absorb(held);
+        }
+        Ok((m, credit))
     }
 
     /// Peticion con `keepalive` (`sendBeacon`) del documento recien retirado de `page`: sale con
@@ -2176,7 +2365,7 @@ impl Processes {
     }
 
     /// Mensajes de pagina: la pagina debe ser de este renderer y el documento el actual.
-    fn on_page_message(&mut self, host_id: u32, m: ToBrowser, out: &mut Vec<PageEvent>) {
+    fn on_page_message(&mut self, host_id: u32, m: ToBrowser, credit: Option<delivery::Credit>, out: &mut Vec<PageEvent>) {
         use ToBrowser as B;
         // Aparte: su script esta esperando y todos se contestan.
         if matches!(m, B::Dialog { .. }) {
@@ -2192,6 +2381,7 @@ impl Processes {
             | B::ZoomWheel { page, .. }
             | B::FindResult { page, .. }
             | B::CancelFetch { page, .. }
+            | B::NetRead { page, .. }
             | B::ClipboardPixels { page, .. }
             | B::MediaCommand { page, .. }
             | B::MediaClose { page, .. }
@@ -2250,7 +2440,14 @@ impl Processes {
             | B::FormSubmitted { page, doc, .. } => (*page, Some(*doc)),
             B::FramePlacements { page, .. } => (*page, None),
             // Ya atendidos (los dialogos, al principio).
-            B::Hello { .. } | B::Pong { .. } | B::Waited { .. } | B::FontRequest { .. } | B::Dialog { .. } => return,
+            B::Hello { .. }
+            | B::Pong { .. }
+            | B::Waited { .. }
+            | B::FontRequest { .. }
+            | B::Dialog { .. }
+            | B::MessagePart { .. }
+            | B::BodyLater {}
+            | B::MessageBody { .. } => return,
         };
         let Some(p) = self.pages.get(&page) else {
             let known = self.hosts.get(&host_id).is_some_and(|h| h.closed_pages.contains(&page));
@@ -2350,12 +2547,12 @@ impl Processes {
             B::PostMessage { data, ports, .. } | B::PortMessage { data, ports, .. } if !rsm_webapi::validate_message(&data.0, ports.len()) => {
                 return self.violation(host_id, "mensaje entre ventanas mal formado".into(), out);
             }
-            B::PostMessage { target, target_origin, data, ports, .. } => return self.on_post_message(page, &target, &target_origin, data, &ports),
+            B::PostMessage { target, target_origin, data, ports, .. } => return self.on_post_message(page, &target, &target_origin, data, &ports, credit),
             B::Window { op, .. } => return self.on_window_op(page, op, out),
-            B::PortMessage { port, data, ports, .. } => return self.on_port_message(page, port, data, &ports),
+            B::PortMessage { port, data, ports, .. } => return self.on_port_message(page, port, data, &ports, credit),
             B::PortClose { port, .. } => return self.ports.close(page, port),
             B::Idb { doc, ctx, data, .. } => return self.on_idb(host_id, page, doc, ctx, &data.0, out),
-            B::Broadcast { doc, ctx, op, .. } => return self.on_broadcast(host_id, page, doc, ctx, op, out),
+            B::Broadcast { doc, ctx, op, .. } => return self.on_broadcast(host_id, page, doc, ctx, op, credit, out),
             B::Locks { doc, ctx, op, .. } => return self.on_locks(host_id, page, doc, ctx, op, out),
             B::Credentials { doc, op, .. } => return self.on_credentials(host_id, page, doc, op, out),
             B::CoordGone { doc, ctx, .. } => return self.on_coord_gone(host_id, page, doc, ctx),
@@ -2601,6 +2798,7 @@ impl Processes {
                 keepalive,
                 csp_src,
                 worker,
+                paced,
                 ..
             } => {
                 if p.fetches.contains_key(&request) {
@@ -2669,12 +2867,13 @@ impl Processes {
                 let fetch = p.net.client.fetch(req);
                 let (id, gone) = (self.keepalive.number(), Arc::new(Mutex::new(false)));
                 let beacon = keepalive.then(|| (size, Site::from_origin(&ctx.origin)));
-                p.fetches.insert(request, keepalive::PageFetch { id, cancel: fetch.canceller(), beacon, gone: gone.clone() });
+                let pace = paced.then(|| broker::Pace::new(h.unread.clone()));
+                p.fetches.insert(request, keepalive::PageFetch { id, cancel: fetch.canceller(), beacon, gone: gone.clone(), pace: pace.clone() });
                 let inbox = self.inbox.clone();
                 let spawned = std::thread::Builder::new().name("rsm-fetch".into()).stack_size(256 << 10).spawn(move || {
                     // Ocupa su sitio en las cuentas hasta que acaba.
                     let _thread = thread;
-                    broker::pump(fetch, chan, (page, request), csp, slot, log, &gone);
+                    broker::pump(fetch, chan, (page, request), csp, slot, log, &gone, pace);
                     inbox.push(HostMsg::FetchDone { page, request, id });
                 });
                 if spawned.is_err() {
@@ -2744,6 +2943,15 @@ impl Processes {
                 self.pip_dropped(page, player);
                 self.media.close(page, player);
             }
+            B::NetRead { request, bytes, .. } => {
+                if let Some(pace) = p.fetches.get(&request).and_then(|f| f.pace.as_ref()) {
+                    if bytes == u32::MAX {
+                        pace.release();
+                    } else {
+                        pace.consumed(bytes as usize);
+                    }
+                }
+            }
             B::CancelFetch { request, .. } => {
                 if let Some(f) = p.fetches.remove(&request) {
                     f.cancel.cancel();
@@ -2802,7 +3010,7 @@ impl Processes {
             B::Hello { .. } | B::Pong { .. } | B::Waited { .. } | B::FontRequest { .. } | B::Dialog { .. } => {}
             B::FrameNavigate { .. } | B::FrameDetach { .. } | B::FramePlacements { .. } | B::PostMessage { .. } | B::NavigateFrame { .. } => {}
             B::Window { .. } => {}
-            B::PortMessage { .. } | B::PortClose { .. } | B::FrameRendered { .. } | B::Idb { .. } | B::Cache { .. } | B::Gl { .. } => {}
+            B::PortMessage { .. } | B::MessagePart { .. } | B::PortClose { .. } | B::FrameRendered { .. } | B::Idb { .. } | B::Cache { .. } | B::Gl { .. } => {}
             B::Broadcast { .. }
             | B::Locks { .. }
             | B::CoordGone { .. }
@@ -2813,6 +3021,8 @@ impl Processes {
             | B::MediaPanel { .. }
             | B::FrameFullscreen { .. } => {}
             B::AutofillFocus { .. } | B::FormSubmitted { .. } => {}
+            // Se atienden antes (`on_message`).
+            B::BodyLater {} | B::MessageBody { .. } => {}
         }
     }
 }

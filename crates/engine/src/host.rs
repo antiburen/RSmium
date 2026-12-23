@@ -135,6 +135,8 @@ pub struct FetchRequest {
     pub keepalive: bool,
     /// Worker de la pagina que la pide (0: el documento; ver `ToBrowser::Fetch`).
     pub worker: u32,
+    /// El script avisa de lo que consume del cuerpo ([`Host::net_read`]).
+    pub paced: bool,
 }
 
 /// Cabecera de una respuesta. Las opacas llegan con `url` vacia y estado 0.
@@ -490,6 +492,10 @@ pub trait Host {
         let _ = (req, csp_src);
     }
     fn cancel_fetch(&mut self, id: RequestId);
+    /// La pagina consumio `bytes` del cuerpo de una peticion [`FetchRequest::paced`].
+    fn net_read(&mut self, id: RequestId, bytes: usize) {
+        let _ = (id, bytes);
+    }
     /// Abre el WebSocket `socket` (numero unico en el documento). Lo que llegue de el entra
     /// con [`crate::Page::ws_notice`].
     fn ws_open(&mut self, socket: u32, url: &str, protocols: &[String]) {

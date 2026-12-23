@@ -52,9 +52,9 @@ const MIN_WORKER_HEAP: usize = 16 << 20;
 pub const WORKER_STACK_BYTES: usize = 4 << 20;
 /// Bytes maximos de un mensaje.
 pub const MAX_MESSAGE_BYTES: usize = 128 << 20;
-/// Bytes de mensajes en cola en cada sentido: el worker espera; la ventana descarta y avisa.
+/// Bytes de mensajes de un worker sin leer por la ventana a partir de los que el worker espera.
 pub const MAX_QUEUED_BYTES: usize = 64 << 20;
-/// Mensajes en cola en cada sentido.
+/// Y mensajes.
 pub const MAX_QUEUED_MESSAGES: usize = 1 << 16;
 /// Mensajes del worker que la ventana atiende por tarea.
 const PUMP_BATCH: usize = 64;
@@ -681,13 +681,13 @@ pub(crate) fn port_send(cx: &Cx, rt: &mut Runtime, target: u64, data: Value, tra
             c.shared.up_count.fetch_add(1, Ordering::SeqCst);
             c.send(Up::Port(target, items, size));
         }
-        None => route_port(cx, 0, target, items, size),
+        None => route_port(cx, 0, target, items),
     }
     UNDEF
 }
 
 /// Lleva un mensaje de puerto a quien tenga ahora el puerto `target` (en la ventana).
-fn route_port(cx: &Cx, from: u32, target: u64, items: Vec<Item>, size: usize) {
+fn route_port(cx: &Cx, from: u32, target: u64, items: Vec<Item>) {
     if cx.wk.outside.borrow().contains(&target) {
         match export(cx, from, &items, crate::limits::MAX_WINDOW_MESSAGE) {
             Ok((data, ports)) => cx.host().port_message(target, data, ports),
@@ -710,9 +710,7 @@ fn route_port(cx: &Cx, from: u32, target: u64, items: Vec<Item>, size: usize) {
                 }
                 if dest != 0 {
                     if let Some(h) = p.workers.get(&dest).filter(|h| !h.shared.closing.load(Ordering::SeqCst)) {
-                        h.shared.down_bytes.fetch_add(size, Ordering::SeqCst);
-                        h.shared.down_count.fetch_add(1, Ordering::SeqCst);
-                        let _ = h.down.send(Down::Port(target, items, size));
+                        let _ = h.down.send(Down::Port(target, items));
                     }
                     return;
                 }
@@ -784,8 +782,7 @@ pub fn import(cx: &Cx, data: &[u8], ports: &[(u64, u64)]) -> Option<Vec<Item>> {
 #[doc(hidden)] // interno de rsm-webapi
 pub fn port_from_window(cx: &Cx, target: u64, data: &[u8], ports: &[(u64, u64)]) {
     let Some(items) = import(cx, data, ports) else { return };
-    let size = message_size(&items);
-    route_port(cx, 0, target, items, size);
+    route_port(cx, 0, target, items);
 }
 
 /// Se cerro un puerto de este hilo cuyo otro extremo es `peer`.
@@ -845,6 +842,7 @@ pub struct NetRequest {
     keepalive: bool,
     destination: Destination,
     csp_src: Vec<Vec<String>>,
+    paced: bool,
 }
 impl From<FetchRequest> for NetRequest {
     fn from(r: FetchRequest) -> Self {
@@ -862,6 +860,7 @@ impl From<FetchRequest> for NetRequest {
             keepalive: r.keepalive,
             destination: r.destination,
             csp_src: r.csp_src,
+            paced: r.paced,
         }
     }
 }
@@ -881,6 +880,7 @@ impl From<NetRequest> for FetchRequest {
             keepalive: r.keepalive,
             destination: r.destination,
             csp_src: r.csp_src,
+            paced: r.paced,
         }
     }
 }
@@ -890,6 +890,8 @@ impl From<NetRequest> for FetchRequest {
 pub enum Up {
     Fetch(u64, Box<NetRequest>),
     Abort(u64),
+    /// Lo que el worker consumio del cuerpo de una de sus peticiones.
+    NetRead(u64, usize),
     /// Conexiones WebSocket: la ventana las abre y reparte lo que llega.
     WsOpen(u64, crate::host::WsOpen),
     WsSend(u64, crate::host::WsData),
@@ -915,8 +917,8 @@ pub enum Up {
 /// De la ventana al worker.
 #[doc(hidden)] // interno de rsm-webapi
 pub enum Down {
-    Message(Vec<Item>, usize),
-    Port(u64, Vec<Item>, usize),
+    Message(Vec<Item>),
+    Port(u64, Vec<Item>),
     Head(u64, ResponseHead),
     /// Tiempos de Resource Timing de una respuesta y fin de su cuerpo.
     Timing(u64, crate::host::ResourceTiming),
@@ -938,11 +940,9 @@ pub enum Down {
 pub struct Shared {
     pub(crate) closing: AtomicBool,
     pub interrupt: Mutex<Option<InterruptHandle>>,
-    /// Bytes de mensajes en cola hacia la ventana y hacia el worker.
+    /// Bytes de mensajes en cola hacia la ventana.
     pub(crate) up_bytes: AtomicUsize,
     pub(crate) up_count: AtomicUsize,
-    pub down_bytes: AtomicUsize,
-    pub down_count: AtomicUsize,
     /// El hilo esta arrancando, ejecutando o esperando un temporizador cercano.
     pub busy: AtomicBool,
 }
@@ -1251,8 +1251,6 @@ fn worker_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         interrupt: Mutex::new(None),
         up_bytes: AtomicUsize::new(0),
         up_count: AtomicUsize::new(0),
-        down_bytes: AtomicUsize::new(0),
-        down_count: AtomicUsize::new(0),
         busy: AtomicBool::new(true),
     });
     let page = cx.page.borrow();
@@ -1347,21 +1345,16 @@ fn worker_post(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     need(cx, rt, call, 1, "postMessage")?;
     let transfer = transfer_arg(cx, rt, call.arg(1))?;
     let items = serialize(cx, rt, call.arg(0), transfer)?;
-    let size = message_size(&items);
     let p = cx.wk.parent.borrow();
     let Some(h) = p.as_ref().and_then(|p| p.workers.get(&id)) else { return UNDEF };
     if h.shared.closing.load(Ordering::SeqCst) {
         return UNDEF;
     }
-    if h.shared.down_bytes.load(Ordering::SeqCst) + size > MAX_QUEUED_BYTES || h.shared.down_count.load(Ordering::SeqCst) >= MAX_QUEUED_MESSAGES {
-        drop(p);
-        cx.console(ConsoleLevel::Warn, "A message to a worker was dropped: the worker is not reading its messages.");
-        return UNDEF;
-    }
-    h.shared.down_bytes.fetch_add(size, Ordering::SeqCst);
-    h.shared.down_count.fetch_add(1, Ordering::SeqCst);
+    // Sin tope, como los navegadores: lo que espera al worker es memoria de este proceso, y el que
+    // se pasa se cierra a la vista. Bloquear aqui podria no acabar (el worker puede estar
+    // esperando a la ventana).
     let ids: Vec<(u64, u64)> = port_ids(&items);
-    let _ = h.down.send(Down::Message(items, size));
+    let _ = h.down.send(Down::Message(items));
     drop(p);
     if !ids.is_empty()
         && let Some(p) = cx.wk.parent.borrow_mut().as_mut()
@@ -1477,6 +1470,12 @@ pub fn pump(cx: &Cx) -> bool {
                     }
                 }
             }
+            Up::NetRead(wid, bytes) => {
+                let rid = cx.wk.parent.borrow().as_ref().and_then(|p| p.routes.iter().find(|(_, v)| (v.0, v.1) == (id, wid)).map(|(k, _)| *k));
+                if let Some(r) = rid {
+                    cx.host().net_read(r, bytes);
+                }
+            }
             Up::Abort(wid) => {
                 let rid = {
                     let mut slot = cx.wk.parent.borrow_mut();
@@ -1570,7 +1569,7 @@ pub fn pump(cx: &Cx) -> bool {
                     h.shared.up_bytes.fetch_sub(size, Ordering::SeqCst);
                     h.shared.up_count.fetch_sub(1, Ordering::SeqCst);
                 }
-                route_port(cx, id, target, items, size);
+                route_port(cx, id, target, items);
             }
             Up::Message(items, size) => {
                 if let Some(p) = cx.wk.parent.borrow_mut().as_mut() {
@@ -1836,6 +1835,9 @@ impl Host for WorkerHost {
     fn abort_fetch(&mut self, id: RequestId) {
         self.child.send(Up::Abort(id));
     }
+    fn net_read(&mut self, id: RequestId, bytes: usize) {
+        self.child.send(Up::NetRead(id, bytes));
+    }
     fn idb_send(&mut self, _ctx: u32, data: Vec<u8>) {
         if !self.child.closing() {
             self.child.send(Up::Idb(data));
@@ -1932,6 +1934,7 @@ pub fn fetch_sync(
         keepalive: false,
         destination,
         csp_src,
+        paced: false,
     };
     child.send(Up::Fetch(id, Box::new(req)));
     let (mut status, mut ct, mut bytes, mut too_big) = (0u16, None::<String>, Vec::new(), false);

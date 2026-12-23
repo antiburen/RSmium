@@ -28,6 +28,10 @@ use std::time::{Duration, Instant};
 const MAX_REDIRECTS: usize = 20;
 /// Trozo maximo que se lee de un archivo local.
 const FILE_CHUNK: usize = 64 * 1024;
+/// El `deadline` de una peticion sin plazo total.
+const NO_DEADLINE: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
+/// Escritura atascada: el otro extremo no recoge nada en este tiempo.
+const WRITE_STALL: Duration = Duration::from_secs(60);
 /// Bytes maximos de la respuesta de un proxy a CONNECT.
 const MAX_PROXY_RESPONSE: usize = 16 * 1024;
 /// ALPN que se ofrece.
@@ -60,7 +64,7 @@ impl Sink {
 /// Punto de entrada desde el hilo de trabajo.
 pub(crate) fn run(inner: Arc<Inner>, req: Request, tx: SyncSender<Event>, cancel: Arc<AtomicBool>) {
     let sink = Sink { tx, cancel: cancel.clone() };
-    let total = req.timeout.unwrap_or(inner.config.total_timeout);
+    let total = req.timeout.or(inner.config.total_timeout).unwrap_or(NO_DEADLINE);
     let ctx = Ctx { cancel, idle: inner.config.read_timeout, deadline: Instant::now() + total };
     let mut f = Fetcher::new(inner.clone(), req, ctx);
     if let Err(e) = f.main(&sink)
@@ -747,7 +751,8 @@ impl Fetcher {
                 Acquired::H1(lease) => self.send_h1(lease, url, method, headers, body),
                 Acquired::Connect(permit) => {
                     let stream = self.open_stream(url)?;
-                    let is_h2 = stream.tls_info().is_some_and(|t| t.alpn.as_deref() == Some(b"h2"));
+                    let is_h2 = stream.tls_info().is_some_and(|t| t.alpn.as_deref() == Some(b"h2"))
+                        || crate::connect::h2_prior_knowledge(stream.tcp().peer_addr().ok());
                     if is_h2 {
                         let conn = H2Conn::start(stream, self.inner.config.idle_timeout)?;
                         self.inner.pool.add_h2(&key, conn.clone());
@@ -789,7 +794,7 @@ impl Fetcher {
         self.rec.connected(connect_start);
         // La conexion puede reutilizarse despues: recupera los plazos normales.
         let _ = tls.tcp().set_read_timeout(Some(cfg.connect_timeout));
-        let _ = tls.tcp().set_write_timeout(Some(cfg.read_timeout));
+        let _ = tls.tcp().set_write_timeout(Some(WRITE_STALL));
         Ok(tls)
     }
 

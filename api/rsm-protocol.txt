@@ -260,6 +260,7 @@ impl fmt::Debug for Bytes
 impl fmt::Display for DecodeError
 impl std::error::Error for DecodeError
 impl<'a> Reader<'a>
+limits: const MAX_ANNOUNCED: usize
 limits: const MAX_CACHE_CHUNK: usize
 limits: const MAX_CLIENT_CHANNELS: usize
 limits: const MAX_CLIENT_ID: usize
@@ -311,11 +312,16 @@ limits: const MAX_TO_BROWSER: usize
 limits: const MAX_TO_RENDERER: usize
 limits: const MAX_URL: usize
 limits: const MAX_VISITED_URL: usize
+limits: const MAX_WINDOW_MESSAGE: usize
 limits: const MAX_WINDOW_NAME: usize
 limits: const MAX_WS_MESSAGE: usize
 limits: const MAX_WS_PROTOCOLS: usize
 limits: const MAX_WS_REASON: usize
+limits: const MAX_WS_SEND: usize
 limits: const MAX_ZOOM: f32
+limits: const MESSAGE_COST: usize
+limits: const MESSAGE_WINDOW_BYTES: usize
+limits: const MESSAGE_WINDOW_COUNT: usize
 limits: const MIN_SCALE: f32
 limits: const MIN_ZOOM: f32
 limits: const TIMING_MARKS: usize
@@ -381,6 +387,7 @@ msg: ToBrowser::AudioOpen = 35 { page: PageId, doc: DocumentId, player: PlayerId
 msg: ToBrowser::AutofillFocus = 90 { page: PageId, doc: DocumentId, field: Option<AutofillField> }
 msg: ToBrowser::BeforeUnloadListeners = 57 { page: PageId, doc: DocumentId, any: bool }
 msg: ToBrowser::BeforeUnloadReply = 56 { page: PageId, doc: DocumentId, request: u32, wants: bool }
+msg: ToBrowser::BodyLater = 78 {}
 msg: ToBrowser::Broadcast = 410 { page: PageId, doc: DocumentId, ctx: u32, op: BroadcastOp }
 msg: ToBrowser::Cache = 400 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes }
 msg: ToBrowser::CancelFetch = 19 { page: PageId, request: RequestId }
@@ -394,7 +401,7 @@ msg: ToBrowser::Credentials = 500 { page: PageId, doc: DocumentId, op: Credentia
 msg: ToBrowser::CursorChanged = 6 { page: PageId, cursor: Cursor }
 msg: ToBrowser::Dialog = 9 { page: PageId, doc: DocumentId, dialog: u32, kind: DialogKind, message: String, default_text: String }
 msg: ToBrowser::FaviconChanged = 5 { page: PageId, doc: DocumentId, width: u32, height: u32, rgba: Bytes }
-msg: ToBrowser::Fetch = 18 { page: PageId, doc: DocumentId, request: RequestId, url: String, method: String, headers: Vec<(String, String)>, body: Option<Bytes>, destination: Destination, mode: RequestMode, credentials: Credentials, cache: CacheMode, redirect: RedirectMode, referrer_policy: ReferrerPolicy, keepalive: bool, csp_src: Vec<Vec<String>>, worker: u32 }
+msg: ToBrowser::Fetch = 18 { page: PageId, doc: DocumentId, request: RequestId, url: String, method: String, headers: Vec<(String, String)>, body: Option<Bytes>, destination: Destination, mode: RequestMode, credentials: Credentials, cache: CacheMode, redirect: RedirectMode, referrer_policy: ReferrerPolicy, keepalive: bool, csp_src: Vec<Vec<String>>, worker: u32, paced: bool }
 msg: ToBrowser::FindResult = 12 { page: PageId, find_id: u32, matches: u32, active: u32, final_update: bool }
 msg: ToBrowser::FontRequest = 20 { file: u32 }
 msg: ToBrowser::FormSubmitted = 91 { page: PageId, doc: DocumentId, form: SubmittedForm }
@@ -421,8 +428,11 @@ msg: ToBrowser::MediaMse = 33 { page: PageId, player: PlayerId, op: MseOp }
 msg: ToBrowser::MediaOpen = 27 { page: PageId, doc: DocumentId, player: PlayerId, url: String, cors: MediaCors, mime: String, csp_src: Vec<Vec<String>> }
 msg: ToBrowser::MediaOpenMse = 32 { page: PageId, doc: DocumentId, player: PlayerId }
 msg: ToBrowser::MediaPanel = 72 { page: PageId, doc: DocumentId, panel: Option<MediaPanelInfo> }
+msg: ToBrowser::MessageBody = 79 { page: PageId, doc: DocumentId, data: Bytes }
+msg: ToBrowser::MessagePart = 73 { page: PageId, doc: DocumentId, first: bool, data: Bytes }
 msg: ToBrowser::Navigate = 8 { page: PageId, doc: DocumentId, url: String, method: String, body: Option<Bytes>, content_type: Option<String>, disposition: Disposition, user_gesture: bool, replace: bool, referrer_policy: ReferrerPolicy, form: bool }
 msg: ToBrowser::NavigateFrame = 64 { page: PageId, doc: DocumentId, window: Option<WindowRef>, name: String, url: String, method: String, body: Option<Bytes>, content_type: Option<String>, user_gesture: bool, replace: bool, form: bool, opener: bool, referrer_policy: ReferrerPolicy }
+msg: ToBrowser::NetRead = 74 { page: PageId, request: RequestId, bytes: u32 }
 msg: ToBrowser::PermissionRequest = 17 { page: PageId, doc: DocumentId, request: RequestId, kind: PermissionKind }
 msg: ToBrowser::PictureInPicture = 70 { page: PageId, doc: DocumentId, player: PlayerId, ask: PipAsk, width: u32, height: u32 }
 msg: ToBrowser::PointerLock = 71 { page: PageId, doc: DocumentId, request: u32, on: bool, unadjusted: bool }
@@ -483,6 +493,8 @@ msg: ToRenderer::MediaButton = 72 { page: PageId, button: MediaButton, position_
 msg: ToRenderer::MediaEvent = 32 { page: PageId, doc: DocumentId, player: PlayerId, event: MediaEvent }
 msg: ToRenderer::MediaFormats = 33 { formats: Vec<String> }
 msg: ToRenderer::MediaMenu = 71 { page: PageId, action: MediaMenuAction }
+msg: ToRenderer::MessageCredit = 74 { bytes: u64, messages: u32 }
+msg: ToRenderer::MessagePart = 73 { page: PageId, first: bool, data: Bytes }
 msg: ToRenderer::NetBlocked = 35 { page: PageId, request: RequestId, blocked: String }
 msg: ToRenderer::NetData = 10 { page: PageId, request: RequestId, data: Bytes }
 msg: ToRenderer::NetEnd = 11 { page: PageId, request: RequestId, error: Option<NetErrorCode>, body: Option<BodyTiming> }
@@ -511,6 +523,7 @@ msg: ToRenderer::WsClosed = 104 { page: PageId, doc: DocumentId, socket: u32, co
 msg: ToRenderer::WsFailed = 103 { page: PageId, doc: DocumentId, socket: u32 }
 msg: ToRenderer::WsMessage = 101 { page: PageId, doc: DocumentId, socket: u32, binary: bool, data: Bytes }
 msg: ToRenderer::WsOpened = 100 { page: PageId, doc: DocumentId, socket: u32, protocol: String, extensions: String }
+msg: ToRenderer::WsPart = 105 { page: PageId, doc: DocumentId, socket: u32, data: Bytes }
 msg: ToRenderer::WsSent = 102 { page: PageId, doc: DocumentId, socket: u32, bytes: u32 }
 msg: ToRenderer::Zoom = 17 { page: PageId, factor: f32 }
 msg: enum ToBrowser

@@ -44,6 +44,8 @@ pub use client::{Client, Config, Proxy};
 pub use client_hints::ClientHints;
 pub use connect::address_space;
 #[cfg(feature = "pruebas")]
+pub use connect::test_h2c_port;
+#[cfg(feature = "pruebas")]
 pub use connect::test_public_port;
 pub use error::{BlockReason, CertErrorKind, NetError, TimeoutPhase};
 pub use headers::Headers;

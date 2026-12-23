@@ -718,6 +718,12 @@ impl Doc {
                 script::WsOp::Abort(id) => host.ws_abort(id as u32),
             }
         }
+        for (sid, bytes) in q.reads {
+            let id = self.fetches.iter().find(|(_, f)| matches!(f, Fetch::Script(s, ..) if *s == sid)).map(|(id, _)| *id);
+            if let Some(id) = id.filter(|&id| id < RequestId::MAX / 2) {
+                host.net_read(id, bytes);
+            }
+        }
         for sid in q.aborts {
             let of = |f: &Fetch| matches!(f, Fetch::Script(s, ..) if *s == sid);
             let id = self.fetches.iter().find(|(_, f)| of(f)).map(|(id, _)| *id);
@@ -883,7 +889,9 @@ impl Doc {
         }
         let blocks = r.destination == w::Destination::Script;
         let integrity = Some(r.integrity.clone()).filter(|i| !trim(i).is_empty());
-        let req = crate::host::FetchRequest { worker, ..script::fetch_request(&r) };
+        // Con `integrity` el script no ve nada hasta que llega entero: nadie avisaria de lo leido.
+        let paced = r.paced && integrity.is_none();
+        let req = crate::host::FetchRequest { worker, paced, ..script::fetch_request(&r) };
         if !r.csp_src.is_empty() {
             self.script_csp.insert(sid, r.csp_src.clone());
         }
@@ -897,7 +905,8 @@ impl Doc {
         {
             let doc = self.dom.doc();
             for &n in nodes {
-                if !doc.is_connected(n) {
+                // Ya visto: entro con todo lo que cuelga de el.
+                if seen.contains(&n) || !doc.is_connected(n) {
                     continue;
                 }
                 for d in std::iter::once(n).chain(doc.descendants(n)) {
@@ -958,6 +967,7 @@ impl Queue {
             && self.canvas_layers.is_empty()
             && self.fetches.is_empty()
             && self.aborts.is_empty()
+            && self.reads.is_empty()
             && self.ws.is_empty()
             && self.navigations.is_empty()
             && !self.reload

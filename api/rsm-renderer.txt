@@ -105,6 +105,7 @@ renderer::engine: EngineHost: fn media_open_mse(&mut self, player: PlayerId)
 renderer::engine: EngineHost: fn media_panel(&mut self, panel: Option<rsm_protocol::MediaPanelInfo>)
 renderer::engine: EngineHost: fn navigate(&mut self, req: NavigationRequest)
 renderer::engine: EngineHost: fn navigate_frame(&mut self, window: Option<rsm_protocol::WindowRef>, name: &str, req: NavigationRequest)
+renderer::engine: EngineHost: fn net_read(&mut self, id: RequestId, bytes: usize)
 renderer::engine: EngineHost: fn page(&self) -> PageId
 renderer::engine: EngineHost: fn picture_in_picture(&mut self, player: PlayerId, ask: rsm_protocol::PipAsk, width: u32, height: u32)
 renderer::engine: EngineHost: fn pointer_lock(&mut self, id: u32, on: bool, unadjusted: bool)
@@ -152,6 +153,7 @@ renderer::engine: FetchRequest.headers: Vec<(String, String)>
 renderer::engine: FetchRequest.keepalive: bool
 renderer::engine: FetchRequest.method: String
 renderer::engine: FetchRequest.mode: RequestMode
+renderer::engine: FetchRequest.paced: bool
 renderer::engine: FetchRequest.redirect: RedirectMode
 renderer::engine: FetchRequest.referrer_policy: ReferrerPolicy
 renderer::engine: FetchRequest.url: String

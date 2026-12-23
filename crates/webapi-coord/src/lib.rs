@@ -28,8 +28,8 @@ pub const MAX_NAME: usize = 1024;
 /// Canales abiertos por ventana o worker (el mismo tope que el navegador); los siguientes no
 /// oyen nada.
 pub const MAX_CHANNELS: u32 = 1000;
-/// Bytes de un mensaje ya serializado (el de `postMessage` entre ventanas).
-pub const MAX_MESSAGE: usize = 4 << 20;
+/// Bytes de un mensaje ya serializado: el mismo tope que `postMessage` entre ventanas.
+pub const MAX_MESSAGE: usize = rsm_webapi_core::limits::MAX_WINDOW_MESSAGE;
 /// Novedades que se atienden por tarea.
 const STEPS_PER_TASK: usize = 256;
 /// Novedades sin atender como mucho: el navegador ya limita lo que envia; esto es un tope de

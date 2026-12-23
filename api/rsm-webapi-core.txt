@@ -907,10 +907,12 @@ net: Guard::Request
 net: Guard::Response
 net: HeadersData.guard: Guard
 net: HeadersData.list: Vec<(String, String)>
+net: Inflight.acked: usize
 net: Inflight.boxed: bool
 net: Inflight.clones: Vec<Rooted>
 net: Inflight.keepalive: usize
 net: Inflight.promise: Option<Rooted>
+net: Inflight.received: usize
 net: Inflight.response: Option<Rooted>
 net: Inflight.signal: Option<Rooted>
 net: Inflight.url: String
@@ -1257,8 +1259,8 @@ worker: Down::Data(u64, Vec<u8>)
 worker: Down::Done(u64, bool)
 worker: Down::Head(u64, ResponseHead)
 worker: Down::Idb(Vec<u8>)
-worker: Down::Message(Vec<Item>, usize)
-worker: Down::Port(u64, Vec<Item>, usize)
+worker: Down::Message(Vec<Item>)
+worker: Down::Port(u64, Vec<Item>)
 worker: Down::Terminate
 worker: Down::Timing(u64, crate::host::ResourceTiming)
 worker: Down::Wake
@@ -1310,8 +1312,6 @@ worker: Item::Num(f64)
 worker: Item::Str(Vec<u16>)
 worker: Item::Undef
 worker: Shared.busy: AtomicBool
-worker: Shared.down_bytes: AtomicUsize
-worker: Shared.down_count: AtomicUsize
 worker: Shared.interrupt: Mutex<Option<InterruptHandle>>
 worker: Up::Abort(u64)
 worker: Up::Cache(Vec<u8>)
@@ -1323,6 +1323,7 @@ worker: Up::Fetch(u64, Box<NetRequest>)
 worker: Up::Idb(Vec<u8>)
 worker: Up::LoadError(String)
 worker: Up::Message(Vec<Item>, usize)
+worker: Up::NetRead(u64, usize)
 worker: Up::Port(u64, Vec<Item>, usize)
 worker: Up::WsAbort(u64)
 worker: Up::WsClose(u64, Option<u16>, String)

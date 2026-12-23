@@ -132,6 +132,12 @@ pub(crate) fn stream_hook(cx: &Cx, rt: &mut Runtime, name: &str, args: &[Value])
 pub(crate) fn host_stream(cx: &Cx, rt: &mut Runtime) -> HostResult {
     stream_hook(cx, rt, "hostStream", &[])
 }
+/// El cuerpo de ese flujo aun llega de la peticion `id`: lo que salga hacia quien lee y el que se
+/// cancele se cuentan a la red (`net.rs` pone `netTaken` y `netCancelled`).
+pub(crate) fn host_paced(cx: &Cx, rt: &mut Runtime, s: Value, id: Value) -> Res<()> {
+    let (taken, cancelled) = (cx.misc(rt, "netTaken"), cx.misc(rt, "netCancelled"));
+    stream_hook(cx, rt, "hostPaced", &[s, id, taken, cancelled]).map(|_| ())
+}
 /// Encola un trozo en el flujo; si la pagina ya lo cancelo, se pierde.
 pub(crate) fn stream_enqueue(cx: &Cx, rt: &mut Runtime, s: Value, chunk: Value) -> Res<()> {
     stream_hook(cx, rt, "hostEnqueue", &[s, chunk]).map(|_| ())

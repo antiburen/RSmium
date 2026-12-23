@@ -445,6 +445,7 @@ fn fetch_request(r: e::FetchRequest) -> FetchRequest {
     );
     req.method = r.method;
     req.keepalive = r.keepalive;
+    req.paced = r.paced;
     req.headers = r.headers;
     req.body = r.body;
     req.cache = match r.cache {
@@ -487,6 +488,9 @@ impl e::Host for Bridge<'_> {
     }
     fn cancel_fetch(&mut self, id: e::RequestId) {
         self.0.cancel_fetch(id);
+    }
+    fn net_read(&mut self, id: e::RequestId, bytes: usize) {
+        self.0.net_read(id, bytes);
     }
     fn set_title(&mut self, title: &str) {
         self.0.set_title(title);
@@ -1578,6 +1582,8 @@ fn coord_msg(op: rsm_webapi::CoordOp) -> Option<super::engine::CoordMsg> {
         O::Gone => M::Gone,
     };
     let ok = match &m {
+        // Los datos de un envio grande salen en trozos (`outbox`).
+        M::Broadcast(B::Post { data, .. }) => data.0.len() <= p::limits::MAX_WINDOW_MESSAGE,
         M::Broadcast(b) => b.is_valid(),
         M::Locks(l) => l.is_valid(),
         M::Gone => true,

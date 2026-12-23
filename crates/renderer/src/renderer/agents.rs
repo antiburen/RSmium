@@ -134,7 +134,7 @@ impl Process {
                 if let Some(at) = p.engine.return_peer(&mut p.ctx, now) {
                     p.next_tick = Some(p.next_tick.map_or(at, |t| t.min(at)));
                 }
-                Self::flush(&self.chan, &mut p.ctx);
+                Self::flush(&self.chan, &mut self.outbox, &mut p.ctx);
             }
         }
     }
@@ -154,7 +154,7 @@ impl Process {
             && !p.frozen
         {
             p.engine.unload_document(&mut p.ctx);
-            Self::flush(&self.chan, &mut p.ctx);
+            Self::flush(&self.chan, &mut self.outbox, &mut p.ctx);
         }
         self.give_back(page);
         self.leave_agent(page);

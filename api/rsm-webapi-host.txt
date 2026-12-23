@@ -384,6 +384,7 @@ host: FetchRequest.integrity: String
 host: FetchRequest.keepalive: bool
 host: FetchRequest.method: String
 host: FetchRequest.mode: String
+host: FetchRequest.paced: bool
 host: FetchRequest.redirect: String
 host: FetchRequest.referrer_policy: String
 host: FetchRequest.url: String
@@ -484,6 +485,7 @@ host: Host: fn modify_style_sheet(&mut self, id: u64, f: &mut dyn FnMut(&mut rsm
 host: Host: fn mse_webm(&mut self, mime: &str) -> bool
 host: Host: fn navigate(&mut self, request: NavigationRequest)
 host: Host: fn navigate_window(&mut self, target: WindowRef, url: &str, replace: bool, user_gesture: bool)
+host: Host: fn net_read(&mut self, id: RequestId, bytes: usize)
 host: Host: fn node_inserted(&mut self, doc: &Document, node: NodeId)
 host: Host: fn node_removed(&mut self, doc: &Document, parent: NodeId, node: NodeId, prev: Option<NodeId>, next: Option<NodeId>)
 host: Host: fn now(&mut self) -> f64

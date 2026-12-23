@@ -15,15 +15,18 @@ CacheHub:: fn set_waker(&mut self, w: Wake)
 CacheHub:: fn tick(&mut self)
 CacheHub:: fn usage(&self, incognito: bool) -> SharedUsage
 CacheHub:: fn with_incognito_quota(q: Quota) -> CacheHub
-CoordHub:: fn broadcast(&mut self, c: Client, key: &Key, op: BroadcastOp) -> Result<(), String>
+CoordHub:: fn broadcast(&mut self, c: Client, key: &Key, op: BroadcastOp, held: Option<Held>) -> Result<(), String>
+CoordHub:: fn forget_sender(&mut self, sender: u32)
 CoordHub:: fn gone(&mut self, f: impl Fn(&Client) -> bool)
 CoordHub:: fn has_out(&self) -> bool
 CoordHub:: fn locks(&mut self, c: Client, key: &Key, op: LockOp) -> Result<(), String>
 CoordHub:: fn new() -> CoordHub
 CoordHub:: fn pending_of(&self, host: u32) -> u64
+CoordHub:: fn post(&mut self, from: u32, targets: Vec<(Client, Vec<u32>)>, data: Vec<u8>, held: Option<Held>)
 CoordHub:: fn refuse_lock(&mut self, c: Client, id: u32)
 CoordHub:: fn returned(&mut self, c: Client, bytes: u64)
 CoordHub:: fn take_out(&mut self) -> Vec<Out>
+CoordHub:: fn targets(&mut self, c: Client, channel: u32) -> Vec<(Client, Vec<u32>)>
 DocContext:: fn features(&self) -> u32
 DocContext:: fn may_become(&self, url: &Url) -> bool
 DocContext:: fn network_url(&self) -> Option<Url>
@@ -154,6 +157,9 @@ Mixer:: fn set_tracks(&self, player: u32, audio: bool, video: bool)
 Mixer:: fn set_volume(&self, player: u32, volume: f32, muted: bool)
 NetLog:: fn begin(self: &Arc<Self>, method: &str, url: &str, initiator: String, destination: String) -> Entry
 NetLog:: fn create(path: &Path) -> std::io::Result<Arc<NetLog>>
+Pace:: fn consumed(&self, bytes: usize)
+Pace:: fn new(process: Arc<AtomicUsize>) -> Arc<Pace>
+Pace:: fn release(&self)
 Processes:: fn agent_of(&self, page: PageId) -> Option<u64>
 Processes:: fn autofill_fill(&mut self, page: PageId, doc: DocumentId, field: u32, origin: &Origin, values: Vec<(FieldRole, String)>) -> bool
 Processes:: fn background_at_create(&self, page: PageId) -> Option<bool>
@@ -299,11 +305,12 @@ coord: Key.incognito: bool
 coord: Key.origin: Origin
 coord: Key.partition: String
 coord: Out::Lock { to: Client, event: LockEvent }
-coord: Out::Message { to: Client, channels: Vec<u32>, data: Arc<Vec<u8>> }
+coord: Out::Message { to: Client, channels: Vec<u32>, data: Arc<Vec<u8>>, from: u32, held: Option<Held> }
 coord: enum Out
 coord: struct Client
 coord: struct CoordHub
 coord: struct Key
+coord: type Held = Arc<dyn std::any::Any + Send + Sync>
 embed: fn embedding_allowed(headers: &[(&str, &str)], url: &Url, ancestors: &[Origin]) -> Result<(), &'static str>
 embed: fn frame_src_allowed(policies: &[String], own: &Url, target: &Url) -> bool
 embed: fn object_src_allowed(policies: &[String], own: &Url, target: &Url) -> bool
@@ -524,6 +531,7 @@ idb: struct IdbHub
 impl Authenticator for Fake
 impl CacheHub
 impl CoordHub
+impl Credit
 impl Default for CacheHub
 impl Default for HostConfig
 impl Default for IdbHub
@@ -546,6 +554,7 @@ impl IdbHub
 impl MediaHub
 impl Mixer
 impl NetLog
+impl Pace
 impl Processes
 impl ScriptPolicy
 impl SharedUsage
@@ -579,6 +588,8 @@ network::broker: Reject::Policy(&'static str)
 network::broker: const MAX_FETCHES_PER_PAGE: usize
 network::broker: const MAX_FETCH_THREADS_PER_PAGE: usize
 network::broker: const MAX_FETCH_THREADS_PER_RENDERER: usize
+network::broker: const UNREAD_PER_PROCESS: usize
+network::broker: const UNREAD_PER_REQUEST: usize
 network::broker: enum Reject
 network::broker: fn build_request(doc: &DocContext, url: &str, method: &str, headers: &[(String, String)], body: Option<Vec<u8>>, dest: p::Destination, mode: p::RequestMode, credentials: p::Credentials, cache: p::CacheMode, redirect: p::RedirectMode, referrer: p::ReferrerPolicy) -> Result<Request, Reject>
 network::broker: fn destination(d: p::Destination) -> Destination
@@ -588,9 +599,10 @@ network::broker: fn form_navigation(method: &str, content_type: Option<&str>, bo
 network::broker: fn is_pdf_mime(content_type: &str) -> bool
 network::broker: fn mime_essence(content_type: &str) -> String
 network::broker: fn opaque_content_class(content_type: &str) -> String
-network::broker: fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, (page, request): (p::PageId, p::RequestId), csp: Option<Arc<std::sync::Mutex<Option<String>>>>, worker: Option<crate::csp::WorkerSlot>, mut log: Option<crate::netlog::Entry>, gone: &Mutex<bool>)
+network::broker: fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, (page, request): (p::PageId, p::RequestId), csp: Option<Arc<std::sync::Mutex<Option<String>>>>, worker: Option<crate::csp::WorkerSlot>, mut log: Option<crate::netlog::Entry>, gone: &Mutex<bool>, pace: Option<Arc<Pace>>)
 network::broker: fn to_document_head(h: &rsm_net::ResponseHead) -> p::ResponseHead
 network::broker: struct DocContext
+network::broker: struct Pace
 network::scripts: ScriptPolicy.enabled: bool
 network::scripts: ScriptPolicy.languages: Vec<String>
 network::scripts: ScriptPolicy.passkeys: bool

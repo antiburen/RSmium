@@ -6,7 +6,7 @@ use rsm_net::{Body, CacheMode, CredentialsMode, Destination, Event, Fetch, Metho
 use rsm_protocol as p;
 use rsm_sys::ipc::{AsyncChannel, IpcError, Patience};
 use rsm_url::{Origin, Site, Url};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -522,6 +522,70 @@ fn decided_head(mut head: p::ResponseHead, raw_type: &str, allow: bool) -> p::Re
     head
 }
 
+/// Bytes del cuerpo sin consumir que caben en el renderer por peticion y en total por proceso (el
+/// `data pipe` de Chrome es de 512 KiB por peticion).
+pub const UNREAD_PER_REQUEST: usize = 1 << 20;
+pub const UNREAD_PER_PROCESS: usize = 32 << 20;
+
+/// Lo enviado al renderer de una peticion y aun sin consumir ([`p::ToBrowser::NetRead`]).
+pub struct Pace {
+    unread: Mutex<usize>,
+    read: std::sync::Condvar,
+    /// La suma de las del mismo proceso.
+    process: Arc<AtomicUsize>,
+    /// La pagina espera el cuerpo entero: ya no se frena.
+    open: AtomicBool,
+}
+
+impl Pace {
+    pub fn new(process: Arc<AtomicUsize>) -> Arc<Pace> {
+        Arc::new(Pace { unread: Mutex::new(0), read: std::sync::Condvar::new(), process, open: AtomicBool::new(false) })
+    }
+
+    /// El renderer consumio `bytes`.
+    pub fn consumed(&self, bytes: usize) {
+        let mut unread = self.unread.lock().unwrap_or_else(PoisonError::into_inner);
+        let n = bytes.min(*unread);
+        *unread -= n;
+        self.process.fetch_sub(n, Ordering::Relaxed);
+        self.read.notify_all();
+    }
+
+    /// La pagina espera el cuerpo entero.
+    pub fn release(&self) {
+        self.open.store(true, Ordering::Relaxed);
+        self.finish();
+        self.read.notify_all();
+    }
+
+    /// Espera a que quepan `bytes` mas y los cuenta. `false`: la peticion ya no interesa. Sin nada
+    /// pendiente pasa siempre, para que las que la pagina no lee no paren a las demas.
+    fn admit(&self, bytes: usize, stopped: impl Fn() -> bool) -> bool {
+        if self.open.load(Ordering::Relaxed) {
+            return true;
+        }
+        let mut unread = self.unread.lock().unwrap_or_else(PoisonError::into_inner);
+        while *unread > 0
+            && !self.open.load(Ordering::Relaxed)
+            && (*unread + bytes > UNREAD_PER_REQUEST || self.process.load(Ordering::Relaxed) + bytes > UNREAD_PER_PROCESS)
+        {
+            if stopped() {
+                return false;
+            }
+            unread = self.read.wait_timeout(unread, Duration::from_millis(50)).unwrap_or_else(PoisonError::into_inner).0;
+        }
+        *unread += bytes;
+        self.process.fetch_add(bytes, Ordering::Relaxed);
+        true
+    }
+
+    /// La descarga acabo: lo que quede sin consumir ya no frena a las demas.
+    fn finish(&self) {
+        let left = std::mem::take(&mut *self.unread.lock().unwrap_or_else(PoisonError::into_inner));
+        self.process.fetch_sub(left, Ordering::Relaxed);
+    }
+}
+
 /// Bombea los eventos de una peticion hacia el renderer. Se ejecuta en su propio hilo.
 ///
 /// Las respuestas opacas pasan por ORB ([`rsm_net::orb`]): hasta decidir no se envia ni la cabecera, y si
@@ -533,6 +597,7 @@ fn decided_head(mut head: p::ResponseHead, raw_type: &str, allow: bool) -> p::Re
 /// `csp`: donde la comprobacion de las redirecciones deja el origen que nego, para avisar al
 /// renderer (`NetBlocked`) antes del `NetEnd`. Con `log`, deja la peticion en el registro de
 /// red de prueba al terminar.
+#[allow(clippy::too_many_arguments)]
 pub fn pump(
     fetch: Fetch,
     chan: Arc<AsyncChannel>,
@@ -541,6 +606,8 @@ pub fn pump(
     worker: Option<crate::csp::WorkerSlot>,
     mut log: Option<crate::netlog::Entry>,
     gone: &Mutex<bool>,
+    // La de una peticion cuyo renderer avisa de lo que consume del cuerpo.
+    pace: Option<Arc<Pace>>,
 ) {
     // Nada sale hacia el renderer una vez que el documento que la pidio se fue (`gone`).
     let send = |chan: &AsyncChannel, m: &p::ToRenderer, patience: &mut Option<Patience>| send_unless(chan, m, patience, Some(gone));
@@ -552,8 +619,20 @@ pub fn pump(
     // Hasta la cabecera no se entrega nada.
     let mut gate = Gate::Withhold;
     let mut patience = None;
+    // Las opacas no las lee nadie: su renderer no avisa de nada y no se frenan.
+    let paced = std::cell::Cell::new(true);
+    let stop = fetch.canceller();
     let data = |d: &[u8], patience: &mut Option<Patience>| {
-        d.chunks(p::limits::MAX_DATA_CHUNK).all(|c| send(&chan, &p::ToRenderer::NetData { page, request, data: p::Bytes(c.to_vec()) }, patience))
+        d.chunks(p::limits::MAX_DATA_CHUNK).all(|c| {
+            if let Some(pace) = pace.as_ref().filter(|_| paced.get()) {
+                // Mientras no haya sitio no se lee de la red: la conexion (y en HTTP/2 la ventana del
+                // flujo) se quedan llenas y el servidor deja de enviar.
+                if !pace.admit(c.len(), || stop.is_cancelled() || *gone.lock().unwrap_or_else(PoisonError::into_inner)) {
+                    return true;
+                }
+            }
+            send(&chan, &p::ToRenderer::NetData { page, request, data: p::Bytes(c.to_vec()) }, patience)
+        })
     };
     // Decide una respuesta en olfateo: envia la cabecera y, si pasa, lo retenido.
     let release = |gate: &mut Gate, allow: bool, patience: &mut Option<Patience>| -> bool {
@@ -617,6 +696,7 @@ pub fn pump(
             Event::Head(h) => {
                 worker.iter().for_each(|w| crate::csp::note_worker(w, &h.url, h.status, &h.headers));
                 let (head, _) = filter_head(&h);
+                paced.set(!matches!(head.kind, p::ResponseKind::Opaque | p::ResponseKind::OpaqueRedirect));
                 let raw_type = h.headers.get("content-type").unwrap_or("").chars().take(1024).collect::<String>();
                 let decision = match head.kind {
                     p::ResponseKind::OpaqueRedirect => rsm_net::orb::Start::Block,
@@ -707,6 +787,9 @@ pub fn pump(
             }
             break;
         }
+    }
+    if let Some(pace) = pace {
+        pace.finish();
     }
     if let Some(e) = log {
         e.finish();
@@ -882,5 +965,29 @@ mod tests {
         assert!(opaque_body_blocked("application/ld+json"));
         assert!(!opaque_body_blocked("image/png"));
         assert!(!opaque_body_blocked("image/svg+xml"));
+    }
+
+    #[test]
+    fn lo_que_no_se_lee_no_para_a_las_demas() {
+        let process = Arc::new(AtomicUsize::new(0));
+        // Peticiones sin leer hasta el tope del proceso.
+        let full: Vec<_> = (0..UNREAD_PER_PROCESS / UNREAD_PER_REQUEST)
+            .map(|_| {
+                let p = Pace::new(process.clone());
+                assert!(p.admit(UNREAD_PER_REQUEST, || true));
+                assert!(!p.admit(1, || true), "por encima del tope de la peticion");
+                p
+            })
+            .collect();
+        // Otra recibe su primer trozo, y no mas mientras no se lea.
+        let p = Pace::new(process.clone());
+        assert!(p.admit(1 << 16, || true));
+        assert!(!p.admit(1 << 16, || true));
+        p.consumed(1 << 16);
+        assert!(p.admit(1 << 16, || true));
+        // Avisar de mas no deja hueco para luego, y las que acaban dejan de contar.
+        p.consumed(usize::MAX);
+        full.iter().for_each(|f| f.finish());
+        assert_eq!(process.load(Ordering::Relaxed), 0);
     }
 }

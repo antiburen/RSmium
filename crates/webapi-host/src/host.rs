@@ -435,6 +435,9 @@ pub struct FetchRequest {
     /// Fuentes de `connect-src` (o `default-src`) de cada politica del documento, para que el
     /// integrador compruebe cada redireccion antes de seguirla. Vacio si no aplica.
     pub csp_src: Vec<Vec<String>>,
+    /// Quien la pide avisa de lo que consume del cuerpo ([`Host::net_read`]): el integrador no le
+    /// entrega mucho mas de lo consumido.
+    pub paced: bool,
 }
 
 /// Cabecera de la respuesta, tal como el integrador la deja ver al script
@@ -1128,6 +1131,11 @@ pub trait Host {
     fn fetch_from_worker(&mut self, request: FetchRequest, worker: u32) -> Option<RequestId> {
         let _ = worker;
         self.fetch(request)
+    }
+    /// La pagina consumio `bytes` del cuerpo de una peticion [`FetchRequest::paced`];
+    /// `usize::MAX`: lo quiere entero, sin esperar mas avisos.
+    fn net_read(&mut self, id: RequestId, bytes: usize) {
+        let _ = (id, bytes);
     }
     fn abort_fetch(&mut self, id: RequestId) {
         let _ = id;

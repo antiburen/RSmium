@@ -2,8 +2,9 @@
 //! navegador con lo que sabe del documento, y aqui se reparte lo que sale.
 
 use super::{DocContext, NetContext, PageEvent, Processes, delivery};
-use crate::coord::{Client, Key, Out};
-use rsm_protocol::{BroadcastOp, DocumentId, LockOp, PageId, ToRenderer};
+use crate::coord::{Client, Held, Key, Out};
+use rsm_protocol::{BroadcastOp, Bytes, DocumentId, LockOp, PageId, ToRenderer, limits};
+use std::sync::Arc;
 
 /// Ambito de un documento: su origen y la particion de `localStorage`, aparte en incognito.
 fn key(c: &DocContext, net: &NetContext) -> Key {
@@ -16,12 +17,23 @@ impl Processes {
         Some(key(p.ctx.as_ref()?, &p.net))
     }
 
-    pub(super) fn on_broadcast(&mut self, host: u32, page: PageId, doc: DocumentId, ctx: u32, op: BroadcastOp, out: &mut Vec<PageEvent>) {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn on_broadcast(
+        &mut self,
+        host: u32,
+        page: PageId,
+        doc: DocumentId,
+        ctx: u32,
+        op: BroadcastOp,
+        credit: Option<delivery::Credit>,
+        out: &mut Vec<PageEvent>,
+    ) {
         let Some(k) = self.coord_key(page) else { return };
-        if let Err(e) = self.coord.broadcast(Client { host, page, doc, ctx }, &k, op) {
+        let held = credit.map(|c| Arc::new(c) as Held);
+        if let Err(e) = self.coord.broadcast(Client { host, page, doc, ctx }, &k, op, held) {
             return self.violation(host, e, out);
         }
-        self.deliver_coord_from(Some(host));
+        self.deliver_coord();
     }
 
     pub(super) fn on_locks(&mut self, host: u32, page: PageId, doc: DocumentId, ctx: u32, op: LockOp, out: &mut Vec<PageEvent>) {
@@ -71,38 +83,61 @@ impl Processes {
         self.deliver_coord();
     }
 
-    /// Envia lo pendiente a los clientes que siguen vivos.
-    fn deliver_coord(&mut self) {
-        self.deliver_coord_from(None);
-    }
-
-    /// Con `sender`, los mensajes de `BroadcastChannel` son suyos (los paga el si esperan).
-    fn deliver_coord_from(&mut self, sender: Option<u32>) {
-        for o in self.coord.take_out() {
-            let (to, m) = match o {
-                Out::Message { to, channels, data } => {
-                    let data = rsm_protocol::Bytes(data.as_ref().clone());
-                    (to, ToRenderer::Broadcast { page: to.page, doc: to.doc, ctx: to.ctx, channels, data })
+    /// Envia lo pendiente a los clientes que siguen vivos. Lo de `BroadcastChannel` que espere lo
+    /// paga quien lo mando, como los mensajes entre ventanas.
+    pub(crate) fn deliver_coord(&mut self) {
+        // Lo que no se admite deja sitio a otros que esperaban: hasta que no quede nada.
+        loop {
+            let pending = self.coord.take_out();
+            if pending.is_empty() {
+                return;
+            }
+            for o in pending {
+                let (to, m) = match o {
+                    Out::Message { to, channels, data, from, held } => (to, Ok((channels, data, from, held))),
+                    Out::Lock { to, event } => (to, Err(event)),
+                };
+                if !self.pages.get(&to.page).is_some_and(|p| p.host == to.host && p.doc == to.doc) {
+                    continue;
                 }
-                Out::Lock { to, event } => (to, ToRenderer::Locks { page: to.page, doc: to.doc, ctx: to.ctx, event }),
-            };
-            if self.pages.get(&to.page).is_some_and(|p| p.host == to.host && p.doc == to.doc) {
-                let payer = match (&m, sender) {
-                    (ToRenderer::Broadcast { .. }, Some(s)) => delivery::Payer::Sender(s),
-                    _ => delivery::Payer::Receiver(to.host),
-                };
-                let bytes = match &m {
-                    ToRenderer::Broadcast { data, .. } => Some(data.0.len() as u64),
-                    _ => None,
-                };
-                // Lo que no se admite no queda pendiente de quien lo esperaba.
-                if !self.deliver(to.host, &m, payer)
-                    && let Some(n) = bytes
-                {
-                    self.coord.returned(to, n);
+                match m {
+                    Ok((channels, data, from, held)) => {
+                        let bytes = data.len() as u64;
+                        // Lo que no se admite no queda pendiente de quien lo esperaba.
+                        if !self.deliver_broadcast(to, channels, &data, from, held) {
+                            self.coord.returned(to, bytes);
+                        }
+                    }
+                    Err(event) => {
+                        let payer = delivery::Payer::Receiver(to.host);
+                        self.deliver(to.host, &ToRenderer::Locks { page: to.page, doc: to.doc, ctx: to.ctx, event }, payer);
+                    }
                 }
             }
         }
+    }
+
+    /// Los datos grandes van en trozos (`MessagePart`) delante del mensaje.
+    fn deliver_broadcast(&mut self, to: Client, channels: Vec<u32>, data: &[u8], from: u32, held: Option<Held>) -> bool {
+        let payer = delivery::Payer::Sender(from);
+        let whole = data.len() as u64;
+        let parts = data.len() > limits::MAX_MESSAGE;
+        let data = if parts {
+            for (i, part) in data.chunks(limits::MAX_MESSAGE).enumerate() {
+                if !self.deliver(to.host, &ToRenderer::MessagePart { page: to.page, first: i == 0, data: Bytes(part.to_vec()) }, payer) {
+                    return false;
+                }
+            }
+            Bytes(Vec::new())
+        } else {
+            Bytes(data.to_vec())
+        };
+        let m = ToRenderer::Broadcast { page: to.page, doc: to.doc, ctx: to.ctx, channels, data };
+        let sent = self.deliver_credited(to.host, &m, payer, held);
+        if parts {
+            self.queued_broadcast_bytes(to.host, whole);
+        }
+        sent
     }
 }
 

@@ -41,6 +41,7 @@ pub(crate) mod pointerlock;
 pub(crate) mod ports;
 pub mod storage_access;
 
+use crate::host::delivery::Credit;
 use crate::host::isolation::Isolation;
 use crate::host::{GoneReason, HostMsg, PageEvent, PageNavigation, PageOptions, Processes, SiteKey, embed, image_bytes_mut, push_console};
 use crate::network::broker::{self, DocContext};
@@ -281,6 +282,29 @@ fn pump_events(fetch: &mut Fetch, inbox: &crate::inbox::Inbox<HostMsg>, frame: F
             return;
         }
     }
+}
+
+/// A donde va un mensaje de ventana, puerto o `BroadcastChannel`, decidido con el documento que
+/// lo manda aun presente.
+pub(crate) enum Route {
+    /// El destino no esta o el origen no coincide: los datos se descartan.
+    Nowhere,
+    Frame {
+        to: PageId,
+        doc: DocumentId,
+        source: WindowRef,
+        origin: String,
+        ports: Vec<(u64, u64)>,
+    },
+    Port {
+        to: PageId,
+        doc: DocumentId,
+        port: u64,
+        ports: Vec<(u64, u64)>,
+    },
+    Broadcast {
+        targets: Vec<(crate::coord::Client, Vec<u32>)>,
+    },
 }
 
 impl Processes {
@@ -1223,16 +1247,32 @@ impl Processes {
 
     /// `postMessage` entre ventanas. El origen que ve el destino es el que el navegador
     /// conoce del remitente, y el destino solo lo recibe si su origen es el exigido.
-    pub(crate) fn on_post_message(&mut self, page: PageId, target: &WindowRef, target_origin: &str, data: Bytes, ports: &[(u64, u64)]) {
-        let Some(to) = self.resolve(page, target) else { return };
+    pub(crate) fn on_post_message(&mut self, page: PageId, target: &WindowRef, target_origin: &str, data: Bytes, ports: &[(u64, u64)], credit: Option<Credit>) {
+        let route = self.post_route(page, target, target_origin, ports);
+        let Some(sender) = self.pages.get(&page).map(|p| p.host) else { return };
+        self.send_route(sender, route, data, credit);
+    }
+
+    /// Mensaje para un puerto que esta en otra ventana. Solo llega si el navegador dio ese
+    /// puerto (o su par) a `page`.
+    pub(crate) fn on_port_message(&mut self, page: PageId, port: u64, data: Bytes, ports: &[(u64, u64)], credit: Option<Credit>) {
+        let route = self.port_route(page, port, ports);
+        let Some(sender) = self.pages.get(&page).map(|p| p.host) else { return };
+        self.send_route(sender, route, data, credit);
+    }
+
+    /// A donde va un `postMessage` del documento actual de `page`. Los puertos que lleva cambian
+    /// de manos ya.
+    pub(crate) fn post_route(&mut self, page: PageId, target: &WindowRef, target_origin: &str, ports: &[(u64, u64)]) -> Route {
+        let Some(to) = self.resolve(page, target) else { return Route::Nowhere };
         // Si esta en otra ventana, como la conoce el destino.
         let other = self.window_source(page, to);
-        let (Some(from), Some(dest)) = (self.pages.get(&page).and_then(|p| p.ctx.as_ref()), self.pages.get(&to)) else { return };
-        let Some(dctx) = dest.ctx.as_ref() else { return };
+        let (Some(from), Some(dest)) = (self.pages.get(&page).and_then(|p| p.ctx.as_ref()), self.pages.get(&to)) else { return Route::Nowhere };
+        let Some(dctx) = dest.ctx.as_ref() else { return Route::Nowhere };
         if target_origin != "*" {
             let wanted = Url::parse(target_origin).map(|u| u.origin());
             if !wanted.is_ok_and(|o| !o.is_opaque() && o.same_origin(&dctx.origin)) {
-                return;
+                return Route::Nowhere;
             }
         }
         // Como ve el destino a quien se lo envia.
@@ -1258,19 +1298,32 @@ impl Processes {
         // Dentro del agente el destino alcanza al documento que envia: lo nombra por su pagina.
         let source = if self.same_agent(page, to) { WindowRef::Member { page } } else { source };
         let (doc, origin) = (dest.doc, from.origin.serialize());
-        let Some(ports) = self.ports.translate(page, to, ports) else { return };
-        let Some(sender_host) = self.pages.get(&page).map(|p| p.host) else { return };
-        self.send_page_from(sender_host, to, ToRenderer::FrameMessage { page: to, doc, source, origin, data, ports });
+        let Some(ports) = self.ports.translate(page, to, ports) else { return Route::Nowhere };
+        Route::Frame { to, doc, source, origin, ports }
     }
 
-    /// Mensaje para un puerto que esta en otra ventana. Solo llega si el navegador dio ese
-    /// puerto (o su par) a `page`.
-    pub(crate) fn on_port_message(&mut self, page: PageId, port: u64, data: Bytes, ports: &[(u64, u64)]) {
-        let Some((to, port)) = self.ports.target(page, port) else { return };
-        let Some(doc) = self.pages.get(&to).map(|p| p.doc) else { return };
-        let Some(ports) = self.ports.translate(page, to, ports) else { return };
-        let Some(sender_host) = self.pages.get(&page).map(|p| p.host) else { return };
-        self.send_page_from(sender_host, to, ToRenderer::PortMessage { page: to, doc, port, data, ports });
+    pub(crate) fn port_route(&mut self, page: PageId, port: u64, ports: &[(u64, u64)]) -> Route {
+        let Some((to, port)) = self.ports.target(page, port) else { return Route::Nowhere };
+        let Some(doc) = self.pages.get(&to).map(|p| p.doc) else { return Route::Nowhere };
+        let Some(ports) = self.ports.translate(page, to, ports) else { return Route::Nowhere };
+        Route::Port { to, doc, port, ports }
+    }
+
+    /// Entrega lo que mando el proceso `sender` a donde se decidio.
+    pub(crate) fn send_route(&mut self, sender: u32, route: Route, data: Bytes, credit: Option<Credit>) {
+        match route {
+            Route::Nowhere => {}
+            Route::Frame { to, doc, source, origin, ports } => {
+                self.send_message_from(sender, to, data, credit, |data| ToRenderer::FrameMessage { page: to, doc, source, origin, data, ports });
+            }
+            Route::Port { to, doc, port, ports } => {
+                self.send_message_from(sender, to, data, credit, |data| ToRenderer::PortMessage { page: to, doc, port, data, ports });
+            }
+            Route::Broadcast { targets } => {
+                self.coord.post(sender, targets, data.0, credit.map(|c| std::sync::Arc::new(c) as crate::coord::Held));
+                self.deliver_coord();
+            }
+        }
     }
 
     // ---- sonido ----

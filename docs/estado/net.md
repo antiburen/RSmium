@@ -31,8 +31,10 @@ conexión, cada mensaje acotado por separado) o sin él, y elegir `server_max_wi
 cliente nunca comprime lo que envía. Si el servidor cierra el flujo con un bloque final, el siguiente mensaje empieza otro
 sin la ventana anterior (no se ha visto en la práctica). Los parámetros entre comillas deben cerrarlas, y uno repetido es un fallo, como en Chrome. Mismas políticas que `fetch`: contenido mixto, puertos vetados,
 HSTS, protección de red local sobre la IP resuelta, cookies con sus reglas de terceros (también se guardan las de
-`Set-Cookie` del 101) y `ws:` solo hacia loopback o hosts que el usuario autorizó. Límites: 16 MiB por mensaje (ya
-descomprimido: tope contra bombas) y por trama (la longitud declarada se compara antes de reservar nada), 16 MiB en cola de
+`Set-Cookie` del 101) y `ws:` solo hacia loopback o hosts que el usuario autorizó. Límites: 128 MiB por mensaje recibido
+(ya descomprimido: tope contra bombas) y por trama (la longitud declarada se compara antes de reservar nada), 512 MiB
+recibidos y sin entregar entre todas las conexiones del cliente (pasado eso, la que está a medias de más de 1 MiB falla),
+16 MiB en cola de
 salida y de entrada (con la de entrada llena se deja de leer del socket), 512 conexiones, 30 s para una trama a medias,
 5 s de espera del cierre y plazos de DNS, conexión y respuesta de `Config`. Probado contra un servidor local propio con
 tramas hostiles (enmascaradas, reservadas, longitudes absurdas, UTF-8 inválido, cierre inválido, bomba de descompresión).
@@ -41,6 +43,19 @@ El intermediario de `rsm-host` junta los trozos del cuerpo que llegan seguidos a
 256 KB o lo que llegue en 4 ms. El primer trozo, y el que llega tras una pausa, sale enseguida, así que una respuesta que
 llega poco a poco (eventos del servidor) no espera más que eso; lo juntado sale antes del fin o de un error, y la contrapresión del
 canal es la de siempre.
+
+Plazos: ninguna petición tiene plazo total (`total_timeout` queda para quien lo pida, como `keepalive`); Chrome tampoco
+corta una respuesta que no llega ni un cuerpo parado (comprobado hasta 35 minutos) y descubre las conexiones muertas con
+el keepalive de TCP. La biblioteca estándar no lo ofrece: sin él, esperar la cabecera o bytes del cuerpo se abandona a la
+hora (en HTTP/2, además, un `PING` antes de reutilizar una conexión callada). La apertura de un WebSocket, a los 240 s; una
+escritura atascada, a los 60 s. Una petición en espera ocupa su hilo: hasta 256, y como mucho 8 descargas a la vez.
+
+Quien no lee una respuesta deja de recibirla: el socket (HTTP/1.1) o la ventana de su flujo (HTTP/2) se llenan.
+En HTTP/2 la ventana de la conexión se devuelve al recibir, así que unos cuerpos sin leer no paran a los demás. Lo
+guardado por conexión queda en unos 15 MiB (la sesión de Chrome): cada flujo se anuncia con 64 KiB y sube hasta 1 MiB
+mientras quede sitio, reservada la base de 100 flujos (no se abren más a la vez). El coste: con unos 9 cuerpos parados a
+la vez, los demás de esa conexión van con 64 KiB de ventana (lento con mucha latencia) hasta que se lean o se cierren.
+Los flujos ya acabados y sin leer cuentan también; en el peor caso se pasa del tope en 64 KiB por cada uno.
 
 ORB (Opaque Response Blocking, `rsm_net::orb`, aplicado por el intermediario de `rsm-host` en la ruta de los renderers):
 una respuesta opaca solo llega a un renderer si puede ser un script, una hoja de estilo o una imagen. Se decide con la

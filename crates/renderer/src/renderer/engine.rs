@@ -99,6 +99,8 @@ pub struct FetchRequest {
     pub keepalive: bool,
     /// Worker de la pagina que la pide (0: el documento; ver `ToBrowser::Fetch`).
     pub worker: u32,
+    /// Se avisara de lo que se consuma del cuerpo (ver `ToBrowser::Fetch`).
+    pub paced: bool,
 }
 
 impl FetchRequest {
@@ -117,6 +119,7 @@ impl FetchRequest {
             csp_src: Vec::new(),
             keepalive: false,
             worker: 0,
+            paced: false,
         }
     }
 }
@@ -165,6 +168,10 @@ pub trait EngineHost {
         let _ = any;
     }
     fn cancel_fetch(&mut self, id: RequestId);
+    /// La pagina consumio `bytes` del cuerpo de una peticion `paced`.
+    fn net_read(&mut self, id: RequestId, bytes: usize) {
+        let _ = (id, bytes);
+    }
     /// WebSocket `socket` del documento actual: abrir, enviar, cerrar y cortar.
     fn ws_open(&mut self, socket: u32, url: &str, protocols: Vec<String>) {
         let _ = (socket, url, protocols);

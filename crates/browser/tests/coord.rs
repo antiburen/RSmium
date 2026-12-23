@@ -39,6 +39,27 @@ c.postMessage(location.host);
 document.title = 'enviado';
 </script>";
 
+/// Escucha en el canal `c` 41 mensajes numerados y comprueba el orden y el ultimo, de 6 MiB.
+const LISTEN_MANY: &str = "<!DOCTYPE html><title>empezando</title><script>
+const c = new BroadcastChannel('c');
+let n = 0, mal = '';
+c.onmessage = e => {
+  if (e.data.i !== n) mal += ' orden ' + e.data.i + '/' + n;
+  if (e.data.i === 40 && (e.data.d.length !== 6 << 20 || e.data.d[(6 << 20) - 1] !== 7)) mal += ' datos';
+  if (++n === 20) document.title = 'veinte';
+  if (n === 41) document.title = 'recibidos' + mal;
+};
+navigator.locks.query().then(() => { document.title = 'escuchando'; });
+</script>";
+
+/// Envia de una vez mas de lo que cabe en vuelo hacia quien escucha, y un mensaje de 6 MiB.
+const SEND_MANY: &str = "<!DOCTYPE html><title>empezando</title><script>
+const c = new BroadcastChannel('c');
+for (let i = 0; i < 40; i++) c.postMessage({ i, d: new Uint8Array(1 << 20) });
+c.postMessage({ i: 40, d: new Uint8Array(6 << 20).fill(7) });
+document.title = 'enviado';
+</script>";
+
 /// Toma el lock `l` y no lo suelta nunca.
 const HOLD: &str = "<!DOCTYPE html><title>empezando</title><script>
 navigator.locks.request('l', () => { document.title = 'tomado'; return new Promise(() => {}); });
@@ -77,6 +98,8 @@ fn server() -> u16 {
                 let body = match path.as_str() {
                     "/escucha" => LISTEN,
                     "/emite" => SEND,
+                    "/escucha-muchos" => LISTEN_MANY,
+                    "/emite-muchos" => SEND_MANY,
                     "/bloquea" => HOLD,
                     "/mira" => PROBE,
                     _ => "<!DOCTYPE html><title>vacia</title>",
@@ -188,6 +211,29 @@ fn broadcast_stays_within_origin_and_profile() {
     };
     assert_eq!(seen(&t, listen), ["escuchando".to_string(), format!("recibido 127.0.0.1:{port}")], "solo su origen y su perfil");
     assert_eq!(seen(&t, private_listen), ["escuchando".to_string(), format!("recibido 127.0.0.1:{port}")]);
+    assert!(t.p.violations.is_empty(), "{:?}", t.p.violations);
+}
+
+/// Lo que pasa de lo que puede haber en vuelo hacia una pestana espera: llega todo, en orden,
+/// tambien lo mayor que un mensaje del canal entre el navegador y el renderer, y aunque la pestana
+/// que lo mando se cierre antes de que salga.
+#[test]
+fn broadcast_beyond_the_window_all_arrives() {
+    let port = server();
+    let mut t = Tabs { p: processes(), titles: HashMap::new() };
+    let a = format!("http://127.0.0.1:{port}");
+    let listen = t.load(&net(false), &format!("{a}/escucha-muchos"));
+    t.wait(listen, "escuchando");
+    let send = t.load(&net(false), &format!("{a}/emite-muchos"));
+    // Los datos del vigesimo mensaje van despues de anunciar todos los que esperan: cuando llega,
+    // el navegador ya sabe a quien van los que faltan.
+    let end = Instant::now() + Duration::from_secs(30);
+    while !t.titles.get(&listen).is_some_and(|v| v.iter().any(|s| s == "veinte")) {
+        assert!(Instant::now() < end, "titulos: {:?}; violaciones: {:?}", t.titles, t.p.violations);
+        t.pump();
+    }
+    t.p.close_page(send);
+    t.wait(listen, "recibidos");
     assert!(t.p.violations.is_empty(), "{:?}", t.p.violations);
 }
 

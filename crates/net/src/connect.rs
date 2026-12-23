@@ -60,6 +60,28 @@ pub fn test_public_port(port: u16) {
     }
 }
 
+/// Solo pruebas (caracteristica `pruebas`): al servidor de 127.0.0.1 en `port` se le habla
+/// HTTP/2 sin TLS, para probar de punta a punta con un servidor propio.
+#[cfg(any(test, feature = "pruebas"))]
+pub fn test_h2c_port(port: u16) {
+    if let Ok(mut g) = H2C_PORTS.lock() {
+        g.push(port);
+    }
+}
+
+#[cfg(any(test, feature = "pruebas"))]
+static H2C_PORTS: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
+
+/// Si la conexion con `addr` habla HTTP/2 sin negociarlo (solo pruebas; ver `test_h2c_port`).
+pub(crate) fn h2_prior_knowledge(addr: Option<SocketAddr>) -> bool {
+    #[cfg(any(test, feature = "pruebas"))]
+    if let Some(a) = addr {
+        return a.ip().is_loopback() && H2C_PORTS.lock().map(|g| g.contains(&a.port())).unwrap_or(false);
+    }
+    let _ = addr;
+    false
+}
+
 fn v4_space(ip: Ipv4Addr) -> AddressSpace {
     let o = ip.octets();
     if ip.is_loopback() || o[0] == 0 {

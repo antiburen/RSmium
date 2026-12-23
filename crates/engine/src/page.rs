@@ -663,6 +663,7 @@ impl Page {
     pub fn fetch_response(&mut self, host: &mut dyn Host, id: RequestId, head: &ResponseHead) {
         if let Some(d) = &mut self.doc {
             d.response(host, id, head);
+            d.drain(host);
         }
     }
 
@@ -691,9 +692,12 @@ impl Page {
         }
     }
 
-    pub fn fetch_data(&mut self, _host: &mut dyn Host, id: RequestId, data: &[u8]) {
+    pub fn fetch_data(&mut self, host: &mut dyn Host, id: RequestId, data: &[u8]) {
         if let Some(d) = &mut self.doc {
             d.body(id, data);
+            // Lo que sus scripts pidieron al recibirlo sale ya: sin ello, lo consumido de un cuerpo
+            // no se avisaria hasta el siguiente `tick`, que puede no llegar.
+            d.drain(host);
         }
     }
 

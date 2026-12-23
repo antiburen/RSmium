@@ -162,6 +162,12 @@ wire_enum! {
         WindowState = 68 { page: PageId, doc: DocumentId, state: WindowState },
         /// Mensaje para el puerto `port` de este documento, enviado desde otra ventana.
         PortMessage = 63 { page: PageId, doc: DocumentId, port: u64, data: Bytes, ports: Vec<(u64, u64)> },
+        /// Trozo de un `FrameMessage` o `PortMessage` grande, que llega despues sin datos. `first`
+        /// empieza otro mensaje: lo que hubiera a medias se descarta.
+        MessagePart = 73 { page: PageId, first: bool, data: Bytes },
+        /// El navegador saco de su cola `bytes` bytes y `messages` mensajes de ventana o puerto de
+        /// este renderer: puede mandar otros tantos (ver `limits::MESSAGE_WINDOW_BYTES`).
+        MessageCredit = 74 { bytes: u64, messages: u32 },
         /// El documento que contiene a este marco dejo de mostrarlo (o volvio a hacerlo).
         FrameRendered = 64 { page: PageId, rendered: bool },
         /// Los marcos de las ventanas ajenas que el documento puede tocar: los nombres, en orden,
@@ -209,6 +215,9 @@ wire_enum! {
         /// La conexion fallo; va seguido de `WsClosed`.
         WsFailed = 103 { page: PageId, doc: DocumentId, socket: u32 },
         WsClosed = 104 { page: PageId, doc: DocumentId, socket: u32, code: u16, reason: String, clean: bool },
+        /// Principio de un mensaje de mas de `limits::MAX_MESSAGE`, en orden; el resto llega en el
+        /// `WsMessage` que lo sigue.
+        WsPart = 105 { page: PageId, doc: DocumentId, socket: u32, data: Bytes },
         /// Rellena el formulario del campo `field` de `doc` con lo que eligio el usuario.
         AutofillFill = 90 { page: PageId, doc: DocumentId, field: u32, values: Vec<(FieldRole, String)> },
         /// Bloque 200-299: modo de prueba y diagnostico. Solo en el modo de prueba (`--prueba`):
@@ -277,8 +286,14 @@ wire_enum! {
             /// navegador aplica la CSP de la respuesta de su script principal (la que conoce); con
             /// uno que no conoce (`blob:`, `data:`), la del documento.
             worker: u32,
+            /// El renderer avisa de lo que consume del cuerpo (`NetRead`): el navegador deja de
+            /// leer de la red por encima de un tope de bytes sin consumir.
+            paced: bool,
         },
         CancelFetch = 19 { page: PageId, request: RequestId },
+        /// Bytes del cuerpo de una peticion `paced` que la pagina ya consumio; `u32::MAX`: lo espera
+        /// entero y ya no hay que frenarlo.
+        NetRead = 74 { page: PageId, request: RequestId, bytes: u32 },
         FontRequest = 20 { file: u32 },
         /// Escribir en el portapapeles. Con `command_id` distinto de 0, la respuesta a un `Edit` de
         /// copiar o cortar (solo se acepta la de ese). Sin el, lo pide un script y hace falta una
@@ -351,6 +366,16 @@ wire_enum! {
         },
         /// Mensaje para un puerto que este documento entrego a otra ventana (o cuyo par recibio).
         PortMessage = 65 { page: PageId, doc: DocumentId, port: u64, data: Bytes, ports: Vec<(u64, u64)> },
+        /// Trozo de un `PostMessage` o `PortMessage` de mas de `limits::MAX_MESSAGE`, que llega
+        /// despues sin datos. Como `ToRenderer::MessagePart`.
+        MessagePart = 73 { page: PageId, doc: DocumentId, first: bool, data: Bytes },
+        /// El `PostMessage`, `PortMessage` o envio de `BroadcastChannel` que sigue, sin datos ni
+        /// puertos, aun espera sitio en la ventana: el navegador decide ya a quien va, y sus datos
+        /// llegan despues en `MessageBody`, aunque entretanto su documento se haya ido.
+        BodyLater = 78 {},
+        /// Los datos del anuncio (`BodyLater`) mas antiguo que no los tiene; los grandes van antes
+        /// en `MessagePart` y aqui van vacios.
+        MessageBody = 79 { page: PageId, doc: DocumentId, data: Bytes },
         /// Nadie queda en este documento al otro lado del puerto `port`.
         PortClose = 66 { page: PageId, doc: DocumentId, port: u64 },
         /// `window.open`, `close`, `focus` y `opener = null`.
@@ -603,6 +628,7 @@ impl ToRenderer {
                 check(data.0.len() <= limits::MAX_MESSAGE && ports.len() <= limits::MAX_MESSAGE_PORTS, "mensaje")
             }
             PortMessage { data, ports, .. } => check(data.0.len() <= limits::MAX_MESSAGE && ports.len() <= limits::MAX_MESSAGE_PORTS, "mensaje"),
+            MessagePart { data, .. } => check(data.0.len() <= limits::MAX_MESSAGE && !data.0.is_empty(), "trozo de mensaje"),
             Gl { data, .. } => check(data.0.len() <= limits::MAX_GL_MESSAGE, "webgl"),
             Idb { data, .. } => check(data.0.len() <= limits::MAX_IDB_CHUNK && !data.0.is_empty(), "indexeddb"),
             Broadcast { channels, data, .. } => {
@@ -615,7 +641,7 @@ impl ToRenderer {
                 max_len(protocol, 1024, "subprotocolo")?;
                 max_len(extensions, 1024, "extensiones")
             }
-            WsMessage { data, .. } => check(data.0.len() <= limits::MAX_WS_MESSAGE, "mensaje de WebSocket"),
+            WsMessage { data, .. } | WsPart { data, .. } => check(data.0.len() <= limits::MAX_MESSAGE, "mensaje de WebSocket"),
             WsClosed { reason, .. } => max_len(reason, limits::MAX_WS_REASON, "motivo de cierre"),
             AutofillFill { values, .. } => check(crate::autofill::valid_fill(values), "autorrelleno"),
             FontData { file, shared } => {
@@ -749,6 +775,8 @@ impl ToBrowser {
                 check(data.0.len() <= limits::MAX_MESSAGE && ports.len() <= limits::MAX_MESSAGE_PORTS, "mensaje")
             }
             PortMessage { data, ports, .. } => check(data.0.len() <= limits::MAX_MESSAGE && ports.len() <= limits::MAX_MESSAGE_PORTS, "mensaje"),
+            MessagePart { data, .. } => check(data.0.len() <= limits::MAX_MESSAGE && !data.0.is_empty(), "trozo de mensaje"),
+            MessageBody { data, .. } => check(data.0.len() <= limits::MAX_MESSAGE, "datos de mensaje"),
             Gl { ctx, data, .. } => check(data.0.len() <= limits::MAX_GL_MESSAGE && (*ctx != 0 || data.0.is_empty()), "webgl"),
             Idb { data, .. } => check(data.0.len() <= limits::MAX_IDB_CHUNK && !data.0.is_empty(), "indexeddb"),
             Broadcast { op, .. } => check(op.is_valid(), "BroadcastChannel"),
@@ -776,7 +804,7 @@ impl ToBrowser {
                     "subprotocolos",
                 )
             }
-            WsSend { data, .. } => check(data.0.len() <= limits::MAX_WS_MESSAGE, "mensaje de WebSocket"),
+            WsSend { data, .. } => check(data.0.len() <= limits::MAX_WS_SEND, "mensaje de WebSocket"),
             WsClose { code, reason, .. } => {
                 check(code.is_none_or(|c| c == 1000 || (3000..=4999).contains(&c)), "codigo de cierre")?;
                 max_len(reason, limits::MAX_WS_REASON, "motivo de cierre")

@@ -14,10 +14,18 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Ventana de recepcion por flujo que anunciamos.
+/// Ventana de recepcion de un flujo cuando la conexion tiene sitio: lo que el servidor puede mandar
+/// antes de que se consuma.
 const STREAM_WINDOW: u32 = 1024 * 1024;
-/// Ventana de recepcion de la conexion.
-const CONN_WINDOW: u32 = 8 * 1024 * 1024;
+/// La que se anuncia (`SETTINGS_INITIAL_WINDOW_SIZE`), que todo flujo tiene siempre: con ella
+/// avanza cualquiera aunque los cuerpos que nadie lee ocupen el resto.
+const BASE_WINDOW: u32 = frame::DEFAULT_WINDOW as u32;
+/// Bytes sin consumir que una conexion deja que se acumulen (la ventana de sesion de Chrome),
+/// contando lo que cada flujo puede aun mandar. Las ventanas por encima de [`BASE_WINDOW`] salen
+/// de lo que queda tras reservar la base de [`DEFAULT_MAX_CONCURRENT`] flujos.
+const CONN_CAP: usize = 15 * 1024 * 1024;
+/// Ventana de recepcion de la conexion. Se devuelve al recibir: el tope lo ponen las de los flujos.
+const CONN_WINDOW: u32 = CONN_CAP as u32;
 /// Tabla HPACK que permitimos al servidor.
 const HEADER_TABLE: u32 = 4096;
 /// Tamano maximo descomprimido de un bloque de cabeceras.
@@ -218,8 +226,10 @@ struct StreamState {
     recv_window: i64,
     /// Bytes consumidos aun no devueltos con WINDOW_UPDATE.
     unacked: u32,
-    /// Bytes recibidos que la peticion aun no ha consumido.
-    buffered: usize,
+    /// Ventana concedida: cota de lo que puede quedar sin consumir (en camino o entregado).
+    limit: u32,
+    /// Bytes entregados a la peticion y aun sin consumir.
+    buffered: u32,
     got_head: bool,
     informational: u32,
     end_remote: bool,
@@ -253,6 +263,11 @@ struct Worker {
     conn_send_window: i64,
     conn_recv_window: i64,
     conn_unacked: u32,
+    /// Suma de lo que las ventanas de los flujos abiertos pasan de [`BASE_WINDOW`].
+    extra: usize,
+    /// Bytes sin consumir de flujos ya cerrados, por clave, y su suma.
+    ended: HashMap<u64, u32>,
+    ended_bytes: usize,
     block: Option<HeaderBlock>,
     goaway_last: Option<u32>,
     got_settings: bool,
@@ -304,6 +319,9 @@ impl Worker {
             peer_max_frame: frame::DEFAULT_MAX_FRAME as usize,
             conn_send_window: frame::DEFAULT_WINDOW,
             conn_recv_window: CONN_WINDOW as i64,
+            extra: 0,
+            ended: HashMap::new(),
+            ended_bytes: 0,
             conn_unacked: 0,
             block: None,
             goaway_last: None,
@@ -328,7 +346,7 @@ impl Worker {
             (frame::SETTINGS_HEADER_TABLE_SIZE, HEADER_TABLE),
             (frame::SETTINGS_ENABLE_PUSH, 0),
             (frame::SETTINGS_MAX_CONCURRENT_STREAMS, 100),
-            (frame::SETTINGS_INITIAL_WINDOW_SIZE, STREAM_WINDOW),
+            (frame::SETTINGS_INITIAL_WINDOW_SIZE, BASE_WINDOW),
             (frame::SETTINGS_MAX_HEADER_LIST_SIZE, MAX_HEADER_LIST as u32),
         ]);
         frame::write_frame(&mut out, frame::SETTINGS, 0, 0, &settings);
@@ -424,38 +442,21 @@ impl Worker {
                 Ok(open @ Cmd::Open { .. }) => {
                     self.pending.push_back(open);
                 }
-                Ok(Cmd::Consumed { key, n }) => {
-                    if let Some(&id) = self.keys.get(&key) {
-                        let mut update = None;
-                        if let Some(s) = self.streams.get_mut(&id) {
-                            s.buffered = s.buffered.saturating_sub(n);
-                            s.unacked = s.unacked.saturating_add(n as u32);
-                            if !s.end_remote && s.unacked >= STREAM_WINDOW / 2 {
-                                update = Some(s.unacked);
-                                s.recv_window += s.unacked as i64;
-                                s.unacked = 0;
-                            }
-                        }
-                        if let Some(inc) = update {
-                            frame::write_window_update(&mut self.wbuf, id, inc);
-                        }
-                        // Solo se acredita si el flujo sigue vivo: al cerrarlo ya se devolvio lo pendiente.
-                        if self.streams.contains_key(&id) {
-                            self.credit_conn(n);
-                        }
-                    }
-                }
+                Ok(Cmd::Consumed { key, n }) => self.consumed(key, n),
                 Ok(Cmd::Reset { key }) => {
                     if let Some(id) = self.keys.remove(&key) {
                         if let Some(s) = self.streams.remove(&id) {
                             if !s.end_remote {
                                 frame::write_rst(&mut self.wbuf, id, ErrorCode::Cancel);
                             }
-                            // Lo que la peticion no llego a consumir vuelve a la ventana de la conexion.
-                            self.credit_conn(s.buffered);
+                            // Quien esperaba lo suyo se fue: nada queda guardado.
+                            self.extra -= (s.limit - BASE_WINDOW) as usize;
                             self.stream_closed();
                         }
                     } else {
+                        if let Some(n) = self.ended.remove(&key) {
+                            self.ended_bytes -= n as usize;
+                        }
                         self.pending.retain(|c| !matches!(c, Cmd::Open { key: k, .. } if *k == key));
                     }
                 }
@@ -467,6 +468,51 @@ impl Worker {
                     return Ok(());
                 }
             }
+        }
+    }
+
+    /// La peticion consumio `n` bytes: se devuelven a la ventana de su flujo, que se amplia hasta
+    /// [`STREAM_WINDOW`] si la conexion tiene sitio.
+    fn consumed(&mut self, key: u64, n: usize) {
+        let n = n.min(u32::MAX as usize) as u32;
+        let Some(&id) = self.keys.get(&key) else {
+            if let Some(left) = self.ended.get_mut(&key) {
+                let n = n.min(*left);
+                *left -= n;
+                self.ended_bytes -= n as usize;
+                if *left == 0 {
+                    self.ended.remove(&key);
+                }
+            }
+            return;
+        };
+        let spare = self.spare();
+        let Some(s) = self.streams.get_mut(&id) else { return };
+        s.buffered = s.buffered.saturating_sub(n);
+        s.unacked = s.unacked.saturating_add(n);
+        if !s.end_remote && s.unacked >= s.limit / 2 {
+            let grow = STREAM_WINDOW.saturating_sub(s.limit).min(spare);
+            s.limit += grow;
+            self.extra += grow as usize;
+            let inc = s.unacked + grow;
+            s.recv_window += inc as i64;
+            s.unacked = 0;
+            frame::write_window_update(&mut self.wbuf, id, inc);
+        }
+    }
+
+    /// Lo que aun se puede conceder por encima de las ventanas base.
+    fn spare(&self) -> u32 {
+        let pool = CONN_CAP - DEFAULT_MAX_CONCURRENT * BASE_WINDOW as usize;
+        pool.saturating_sub(self.extra + self.ended_bytes).min(u32::MAX as usize) as u32
+    }
+
+    /// El flujo de `s` deja de existir: de su ventana solo sigue ocupado lo que aun no se consumio.
+    fn release(&mut self, s: &StreamState) {
+        self.extra -= (s.limit - BASE_WINDOW) as usize;
+        if s.buffered > 0 {
+            self.ended.insert(s.key, s.buffered);
+            self.ended_bytes += s.buffered as usize;
         }
     }
 
@@ -506,6 +552,12 @@ impl Worker {
             }
             sent.store(true, Ordering::Release);
             self.write_headers(id, &block, end_stream);
+            // El principio de la respuesta va con la ventana entera si hay sitio.
+            let grow = (STREAM_WINDOW - BASE_WINDOW).min(self.spare());
+            if grow > 0 {
+                frame::write_window_update(&mut self.wbuf, id, grow);
+                self.extra += grow as usize;
+            }
             self.streams.insert(
                 id,
                 StreamState {
@@ -514,8 +566,9 @@ impl Worker {
                     body,
                     body_sent: 0,
                     send_window: self.peer_initial_window,
-                    recv_window: STREAM_WINDOW as i64,
+                    recv_window: (BASE_WINDOW + grow) as i64,
                     unacked: 0,
+                    limit: BASE_WINDOW + grow,
                     buffered: 0,
                     got_head: false,
                     informational: 0,
@@ -653,10 +706,10 @@ impl Worker {
                 let code = ErrorCode::from_u32(u32::from_be_bytes([p[0], p[1], p[2], p[3]]));
                 if let Some(s) = self.streams.remove(&h.stream) {
                     self.keys.remove(&s.key);
+                    self.release(&s);
                     let retryable = code == ErrorCode::RefusedStream;
                     let error = NetError::Protocol(format!("flujo reiniciado: {code:?}"));
                     let _ = s.events.send(StreamEvent::Error { error, retryable });
-                    self.credit_conn(s.buffered);
                     self.stream_closed();
                 }
                 Ok(())
@@ -687,9 +740,9 @@ impl Worker {
                 for id in doomed {
                     if let Some(s) = self.streams.remove(&id) {
                         self.keys.remove(&s.key);
+                        self.release(&s);
                         let error = NetError::Protocol(format!("GOAWAY {code:?}"));
                         let _ = s.events.send(StreamEvent::Error { error, retryable: true });
-                        self.credit_conn(s.buffered);
                     }
                 }
                 self.stream_closed();
@@ -752,7 +805,7 @@ impl Worker {
                 frame::SETTINGS_ENABLE_PUSH if v > 1 => {
                     return Err(ConnError(ErrorCode::Protocol, "ENABLE_PUSH".into()));
                 }
-                frame::SETTINGS_MAX_CONCURRENT_STREAMS => self.peer_max_concurrent = (v as usize).min(1000),
+                frame::SETTINGS_MAX_CONCURRENT_STREAMS => self.peer_max_concurrent = (v as usize).min(DEFAULT_MAX_CONCURRENT),
                 frame::SETTINGS_INITIAL_WINDOW_SIZE => {
                     if v as i64 > frame::MAX_WINDOW {
                         return Err(ConnError(ErrorCode::FlowControl, "INITIAL_WINDOW_SIZE".into()));
@@ -784,8 +837,8 @@ impl Worker {
         frame::write_rst(&mut self.wbuf, id, code);
         if let Some(s) = self.streams.remove(&id) {
             self.keys.remove(&s.key);
+            self.release(&s);
             let _ = s.events.send(StreamEvent::Error { error: NetError::Protocol(format!("HTTP/2: {why}")), retryable: false });
-            self.credit_conn(s.buffered);
             self.stream_closed();
         }
     }
@@ -799,6 +852,10 @@ impl Worker {
             return Err(ConnError(ErrorCode::FlowControl, "ventana de conexion excedida".into()));
         }
         self.conn_recv_window -= len;
+        // La ventana de la conexion se devuelve al recibir: lo que frena a quien no lee es la de su
+        // flujo. Devolviendola al consumir, unos pocos cuerpos sin leer la agotaban y paraban todos
+        // los demas de la conexion.
+        self.credit_conn(p.len());
         let (data, pad) = frame::strip_padding(h.flags, p).ok_or_else(|| ConnError(ErrorCode::Protocol, "relleno".into()))?;
         let end = h.flags & frame::FLAG_END_STREAM != 0;
         if data.is_empty() && !end {
@@ -808,34 +865,29 @@ impl Worker {
             if h.stream >= self.next_id {
                 return Err(ConnError(ErrorCode::Protocol, "DATA en flujo inactivo".into()));
             }
-            // Flujo ya cerrado por nosotros: se devuelve la ventana y se ignora.
-            self.credit_conn(p.len());
+            // Flujo ya cerrado por nosotros: se ignora.
             return Ok(());
         };
         if !s.got_head || s.end_remote {
-            self.credit_conn(p.len());
             self.reset_stream(h.stream, ErrorCode::Protocol, "DATA fuera de lugar");
             return Ok(());
         }
         if len > s.recv_window {
-            self.credit_conn(p.len());
             self.reset_stream(h.stream, ErrorCode::FlowControl, "ventana de flujo excedida");
             return Ok(());
         }
         s.recv_window -= len;
         s.received_len += data.len() as u64;
-        s.buffered += data.len();
         // El relleno no llega a la peticion: se devuelve enseguida.
-        let pad_credit = pad;
         s.unacked += pad as u32;
         if let Some(exp) = s.expected_len
             && (s.received_len > exp || (end && s.received_len != exp))
         {
-            self.credit_conn(pad_credit);
             self.reset_stream(h.stream, ErrorCode::Protocol, "content-length no coincide");
             return Ok(());
         }
         if !data.is_empty() {
+            s.buffered += data.len() as u32;
             // Si la peticion ya no escucha, llegara un Reset por su lado.
             let _ = s.events.send(StreamEvent::Data(data.to_vec()));
         }
@@ -844,7 +896,6 @@ impl Worker {
             let _ = s.events.send(StreamEvent::End { trailers: Headers::new() });
             self.finish_stream(h.stream);
         }
-        self.credit_conn(pad_credit);
         Ok(())
     }
 
@@ -853,9 +904,7 @@ impl Worker {
             if s.end_remote && s.body_sent >= s.body.len() {
                 if let Some(s) = self.streams.remove(&id) {
                     self.keys.remove(&s.key);
-                    // Lo que aun este en la cola de la peticion se devolvera con Consumed... pero
-                    // la clave ya no existe: se acredita ahora a la conexion.
-                    self.credit_conn(s.buffered);
+                    self.release(&s);
                 }
                 self.stream_closed();
             } else if s.end_remote {
@@ -863,7 +912,7 @@ impl Worker {
                 frame::write_rst(&mut self.wbuf, id, ErrorCode::NoError);
                 if let Some(s) = self.streams.remove(&id) {
                     self.keys.remove(&s.key);
-                    self.credit_conn(s.buffered);
+                    self.release(&s);
                 }
                 self.stream_closed();
             }
@@ -1408,6 +1457,87 @@ pub(crate) mod tests {
             }
         }
         assert!(got_err);
+    }
+
+    /// Los cuerpos que nadie lee llenan la ventana de su flujo, no la de la conexion: los demas
+    /// siguen llegando, y entre todos no pasan de [`CONN_CAP`]. Al soltarlos, otro vuelve a tener
+    /// la ventana entera.
+    #[test]
+    fn unread_streams_do_not_stall_the_others_and_are_capped() {
+        const UNREAD: usize = 40;
+        let (report, reported) = mpsc::channel();
+        let addr = h2_server(move |s, r| {
+            // Las ventanas de cada flujo, segun lo que anuncia el cliente.
+            let mut initial = frame::DEFAULT_WINDOW as usize;
+            let mut windows: HashMap<u32, usize> = HashMap::new();
+            let mut ids = Vec::new();
+            let mut track = |h: frame::FrameHeader, p: &[u8], windows: &mut HashMap<u32, usize>, ids: &mut Vec<u32>| match h.kind {
+                frame::SETTINGS => {
+                    for c in p.chunks(6) {
+                        if u16::from_be_bytes([c[0], c[1]]) == frame::SETTINGS_INITIAL_WINDOW_SIZE {
+                            initial = u32::from_be_bytes([c[2], c[3], c[4], c[5]]) as usize;
+                        }
+                    }
+                }
+                frame::HEADERS => {
+                    ids.push(h.stream);
+                    windows.insert(h.stream, initial);
+                }
+                frame::WINDOW_UPDATE if h.stream != 0 => {
+                    if let Some(w) = windows.get_mut(&h.stream) {
+                        *w += u32::from_be_bytes([p[0], p[1], p[2], p[3]]) as usize;
+                    }
+                }
+                _ => {}
+            };
+            while ids.len() <= UNREAD {
+                let (h, p) = r.frame(s).unwrap();
+                track(h, &p, &mut windows, &mut ids);
+            }
+            let chunk = vec![0u8; 16384];
+            let mut out = Vec::new();
+            for &id in &ids {
+                frame::write_frame(&mut out, frame::HEADERS, frame::FLAG_END_HEADERS, id, &resp_headers("200", &[]));
+            }
+            // Cada uno de los primeros, todo lo que puede (la mitad acaba); despues, el que se lee.
+            let mut total = 0;
+            for (i, &id) in ids[..UNREAD].iter().enumerate() {
+                let mut left = windows[&id];
+                total += left;
+                while left > 0 {
+                    let n = left.min(chunk.len());
+                    left -= n;
+                    let flags = if left == 0 && i % 2 == 0 { frame::FLAG_END_STREAM } else { 0 };
+                    frame::write_frame(&mut out, frame::DATA, flags, id, &chunk[..n]);
+                }
+            }
+            frame::write_frame(&mut out, frame::DATA, frame::FLAG_END_STREAM, ids[UNREAD], b"leido");
+            let _ = s.write_all(&out);
+            let _ = report.send(total);
+            // El siguiente que se abre: su ventana.
+            let before = ids.len();
+            while let Some((h, p)) = r.frame(s) {
+                let new = ids.len() > before && h.kind == frame::WINDOW_UPDATE && h.stream == ids[before];
+                track(h, &p, &mut windows, &mut ids);
+                if new {
+                    let _ = report.send(windows[&ids[before]]);
+                    break;
+                }
+            }
+            hasta_que_cierre(s);
+        });
+        let c = client(addr);
+        let ctx = ctx();
+        let mut streams: Vec<_> = (0..=UNREAD).map(|_| c.open(req(), Arc::from(&b""[..])).unwrap()).collect();
+        let mut last = streams.pop().unwrap();
+        assert!(last.wait_head(&ctx, Duration::from_secs(5)).is_ok());
+        assert_eq!(last.next_chunk(&ctx).unwrap().unwrap(), b"leido");
+        let total = reported.recv_timeout(Duration::from_secs(60)).unwrap();
+        assert!(total <= CONN_CAP, "{total}");
+        assert!(total > CONN_CAP / 2, "con sitio, los primeros van con la ventana entera: {total}");
+        drop(streams);
+        let _new = c.open(req(), Arc::from(&b""[..])).unwrap();
+        assert_eq!(reported.recv_timeout(Duration::from_secs(60)).unwrap(), STREAM_WINDOW as usize);
     }
 
     #[test]

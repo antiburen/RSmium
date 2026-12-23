@@ -76,7 +76,7 @@ pub const MAX_INSERTED: usize = 200_000;
 /// Marcos (`<iframe>`) con contenido por documento; los demas se quedan vacios.
 pub const MAX_FRAMES: usize = 256;
 /// Bytes de un mensaje entre ventanas (`postMessage`), ya serializado.
-pub const MAX_MESSAGE: usize = 4 << 20;
+pub const MAX_MESSAGE: usize = rsm_webapi::limits::MAX_WINDOW_MESSAGE;
 /// Bytes del atributo `srcdoc` de un marco.
 pub const MAX_SRCDOC: usize = 4 << 20;
 /// Nodos que recorre `Range.getClientRects()`.

@@ -13,6 +13,7 @@ mod dialogs;
 pub mod engine;
 pub mod fonts;
 mod formats;
+mod outbox;
 pub mod page;
 mod passkeys;
 use crate::pdf_view;
@@ -21,6 +22,7 @@ pub mod webgl;
 
 use compositor::{Msg, Positions};
 use engine::{EngineFactory, EngineHost, EngineInit, Environment, FetchRequest, NavigationRequest, PageEngine, ScriptContext};
+use outbox::Outbox;
 use rsm_engine::host::{Clipboard, WsNotice};
 use rsm_protocol::{
     Bytes, ColorScheme, ConsoleLevel, ContextMenuInfo, Cursor, DocumentId, InputEvent, LoadState, MediaCommand, MediaCors, PROTOCOL_VERSION, PageId,
@@ -241,6 +243,7 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
         environment: Arc::default(),
         formats: Vec::new(),
         agents: Vec::new(),
+        outbox: Outbox::default(),
     };
     // Lo recibido y aun sin atender: la entrada del usuario se adelanta al resto (ver `next`).
     let mut backlog: VecDeque<Wake> = VecDeque::new();
@@ -391,6 +394,7 @@ impl PageCtx {
             // politicas de las que caben, una lista vacia, que lo niega todo.
             csp_src: csp_within_limits(req.csp_src),
             worker: req.worker,
+            paced: req.paced,
         });
         request
     }
@@ -425,13 +429,16 @@ impl EngineHost for PageCtx {
     fn cancel_fetch(&mut self, id: RequestId) {
         self.out.push(ToBrowser::CancelFetch { page: self.id, request: id });
     }
+    fn net_read(&mut self, id: RequestId, bytes: usize) {
+        let bytes = u32::try_from(bytes).unwrap_or(u32::MAX);
+        self.out.push(ToBrowser::NetRead { page: self.id, request: id, bytes });
+    }
     fn ws_open(&mut self, socket: u32, url: &str, protocols: Vec<String>) {
         self.out.push(ToBrowser::WsOpen { page: self.id, doc: self.doc, socket, url: url.into(), protocols });
     }
     fn ws_send(&mut self, socket: u32, binary: bool, data: Vec<u8>) {
-        if data.len() <= limits::MAX_WS_MESSAGE {
-            self.out.push(ToBrowser::WsSend { page: self.id, doc: self.doc, socket, binary, data: Bytes(data) });
-        }
+        // `send` no admite mas de lo que el protocolo deja mandar (`limits::MAX_WS_SEND`).
+        self.out.push(ToBrowser::WsSend { page: self.id, doc: self.doc, socket, binary, data: Bytes(data) });
     }
     fn ws_close(&mut self, socket: u32, code: Option<u16>, reason: &str) {
         self.out.push(ToBrowser::WsClose { page: self.id, doc: self.doc, socket, code, reason: reason.into() });
@@ -550,9 +557,7 @@ impl EngineHost for PageCtx {
         self.out.push(ToBrowser::FrameRendered { page: self.id, doc: self.doc, frame, rendered });
     }
     fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>) {
-        if data.len() <= limits::MAX_MESSAGE {
-            self.out.push(ToBrowser::PortMessage { page: self.id, doc: self.doc, port, data: Bytes(data), ports });
-        }
+        self.out.push(ToBrowser::PortMessage { page: self.id, doc: self.doc, port, data: Bytes(data), ports });
     }
     fn port_close(&mut self, port: u64) {
         self.out.push(ToBrowser::PortClose { page: self.id, doc: self.doc, port });
@@ -581,7 +586,9 @@ impl EngineHost for PageCtx {
         });
     }
     fn post_message(&mut self, target: rsm_protocol::WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>) {
-        if data.len() <= limits::MAX_MESSAGE && !target_origin.is_empty() && target_origin.len() <= limits::MAX_ORIGIN {
+        // Un origen mas largo no es el de ninguna ventana. El tamano de los datos ya lo comprobo
+        // quien los serializo.
+        if !target_origin.is_empty() && target_origin.len() <= limits::MAX_ORIGIN {
             self.out.push(ToBrowser::PostMessage { page: self.id, doc: self.doc, target, target_origin: target_origin.into(), data: Bytes(data), ports });
         }
     }
@@ -673,6 +680,10 @@ struct Page {
     group: Option<u64>,
     member: Option<agents::Membership>,
     claim: agents::Claim,
+    /// Trozos de un mensaje de ventana o puerto que aun no llego entero.
+    parts: Vec<u8>,
+    /// Lo mismo para cada WebSocket (`WsPart`).
+    ws_parts: HashMap<u32, Vec<u8>>,
 }
 
 struct Process {
@@ -688,6 +699,8 @@ struct Process {
     /// Formatos de medios del sistema, cuando se conozcan.
     formats: Vec<String>,
     agents: Vec<agents::Group>,
+    /// Lo que sale hacia otras ventanas.
+    outbox: Outbox,
 }
 
 impl Process {
@@ -709,7 +722,7 @@ impl Process {
                     self.lend(page);
                     if let Some(p) = self.pages.get_mut(&page) {
                         p.engine.scrolled(&mut p.ctx, to, serial);
-                        Self::flush(&self.chan, &mut p.ctx);
+                        Self::flush(&self.chan, &mut self.outbox, &mut p.ctx);
                     }
                     self.give_back(page);
                 }
@@ -719,7 +732,7 @@ impl Process {
                 self.lend(page);
                 if let Some(p) = self.pages.get_mut(&page) {
                     p.engine.wheel_seen(&mut p.ctx, &event);
-                    Self::flush(&self.chan, &mut p.ctx);
+                    Self::flush(&self.chan, &mut self.outbox, &mut p.ctx);
                 }
                 self.give_back(page);
                 true
@@ -743,9 +756,11 @@ impl Process {
         let _ = self.chan.send(&m.encode());
     }
 
-    fn flush(chan: &Channel, ctx: &mut PageCtx) {
+    fn flush(chan: &Channel, outbox: &mut Outbox, ctx: &mut PageCtx) {
         for m in ctx.out.drain(..) {
-            let _ = chan.send(&m.encode());
+            outbox.push(m, &mut |m| {
+                let _ = chan.send(&m.encode());
+            });
         }
     }
 
@@ -759,6 +774,24 @@ impl Process {
                 return true;
             }
             T::Init { .. } | T::FontData { .. } | T::Gl { .. } => return true,
+            T::MessageCredit { bytes, messages } => {
+                let chan = &self.chan;
+                self.outbox.credit(*bytes, *messages, &mut |m| {
+                    let _ = chan.send(&m.encode());
+                });
+                return true;
+            }
+            T::MessagePart { page, first, data } => {
+                if let Some(p) = self.pages.get_mut(page) {
+                    if *first {
+                        p.parts.clear();
+                    }
+                    if p.parts.len() + data.0.len() <= limits::MAX_WINDOW_MESSAGE {
+                        p.parts.extend_from_slice(&data.0);
+                    }
+                }
+                return true;
+            }
             T::Environment { reduced_motion, time_zone, languages, pdf_viewer } => {
                 self.environment = Arc::new(Environment {
                     reduced_motion: *reduced_motion,
@@ -832,6 +865,8 @@ impl Process {
                         group: None,
                         member: None,
                         claim: Default::default(),
+                        parts: Vec::new(),
+                        ws_parts: HashMap::new(),
                     },
                 );
                 return true;
@@ -845,7 +880,7 @@ impl Process {
                     && !p.frozen
                 {
                     p.engine.unload_document(&mut p.ctx);
-                    Self::flush(&self.chan, &mut p.ctx);
+                    Self::flush(&self.chan, &mut self.outbox, &mut p.ctx);
                 }
                 return true;
             }
@@ -901,6 +936,7 @@ impl Process {
             | T::FrameFullscreen { page, .. }
             | T::WsOpened { page, .. }
             | T::WsMessage { page, .. }
+            | T::WsPart { page, .. }
             | T::WsSent { page, .. }
             | T::WsFailed { page, .. }
             | T::WsClosed { page, .. }
@@ -934,7 +970,7 @@ impl Process {
             self.lend(id);
             if let Some(p) = self.pages.get_mut(&id) {
                 f(p);
-                Self::flush(&self.chan, &mut p.ctx);
+                Self::flush(&self.chan, &mut self.outbox, &mut p.ctx);
             }
             self.give_back(id);
         }
@@ -971,7 +1007,9 @@ impl Process {
         let (e, h) = (&mut p.engine, &mut p.ctx);
         match m {
             T::LoadDocument { doc, response, secure_context, .. } => {
-                start_document(e.as_mut(), h, doc, &response, secure_context, |h| Self::flush(&self.chan, h));
+                p.parts = Vec::new();
+                p.ws_parts = HashMap::new();
+                start_document(e.as_mut(), h, doc, &response, secure_context, |h| Self::flush(&self.chan, &mut self.outbox, h));
             }
             T::DocumentData { doc, data, .. } if doc == h.doc => e.document_data(h, &data.0),
             T::DocumentEnd { doc, error, .. } if doc == h.doc => e.document_end(h, error),
@@ -1029,13 +1067,26 @@ impl Process {
             T::StorageReply { request, result, .. } => e.storage_reply(h, request, &result),
             T::MediaEvent { doc, player, event, .. } => media_event(e.as_mut(), h, doc, player, event),
             T::WsOpened { doc, socket, protocol, extensions, .. } if doc == h.doc => e.ws_notice(h, socket, WsNotice::Opened { protocol, extensions }),
-            T::WsMessage { doc, socket, binary, data, .. } if doc == h.doc => {
+            T::WsPart { doc, socket, data, .. } if doc == h.doc => {
+                let buf = p.ws_parts.entry(socket).or_default();
+                if buf.len() + data.0.len() <= limits::MAX_WS_MESSAGE {
+                    buf.extend_from_slice(&data.0);
+                }
+            }
+            T::WsMessage { doc, socket, binary, mut data, .. } if doc == h.doc => {
+                if let Some(mut whole) = p.ws_parts.remove(&socket) {
+                    whole.extend_from_slice(&data.0);
+                    data.0 = whole;
+                }
                 let n = if binary { WsNotice::Binary(data.0) } else { WsNotice::Text(String::from_utf8_lossy(&data.0).into_owned()) };
                 e.ws_notice(h, socket, n)
             }
             T::WsSent { doc, socket, bytes, .. } if doc == h.doc => e.ws_notice(h, socket, WsNotice::Sent(bytes as usize)),
             T::WsFailed { doc, socket, .. } if doc == h.doc => e.ws_notice(h, socket, WsNotice::Error),
-            T::WsClosed { doc, socket, code, reason, clean, .. } if doc == h.doc => e.ws_notice(h, socket, WsNotice::Closed { code, reason, clean }),
+            T::WsClosed { doc, socket, code, reason, clean, .. } if doc == h.doc => {
+                p.ws_parts.remove(&socket);
+                e.ws_notice(h, socket, WsNotice::Closed { code, reason, clean })
+            }
             T::RestoreSameDocument { doc, url, index, .. } if doc == h.doc => e.restore_same_document(h, &url, index),
             T::BeforeUnload { page, request } => {
                 let wants = !p.frozen && e.before_unload(h);
@@ -1069,7 +1120,10 @@ impl Process {
                 }
             }
             T::FrameLoaded { doc, frame, .. } if doc == h.doc => e.frame_loaded(h, frame),
-            T::FrameMessage { doc, source, origin, data, ports, .. } if doc == h.doc => e.frame_message(h, source, &origin, &data.0, &ports),
+            T::FrameMessage { doc, source, origin, data, ports, .. } if doc == h.doc => {
+                let data = joined(&mut p.parts, data);
+                e.frame_message(h, source, &origin, &data.0, &ports)
+            }
             T::FrameTree { doc, self_index, top, parent, children, same_top, same_parent, same_siblings, same_children, same_grandchildren, .. }
                 if doc == h.doc =>
             {
@@ -1077,11 +1131,15 @@ impl Process {
                     rsm_engine::host::FrameTree { self_index, top, parent, children, same_top, same_parent, same_siblings, same_children, same_grandchildren };
                 e.frame_tree(h, tree)
             }
-            T::PortMessage { doc, port, data, ports, .. } if doc == h.doc => e.port_message(h, port, &data.0, &ports),
+            T::PortMessage { doc, port, data, ports, .. } if doc == h.doc => {
+                let data = joined(&mut p.parts, data);
+                e.port_message(h, port, &data.0, &ports)
+            }
             T::WindowState { doc, state, .. } => e.window_state(h, doc, state),
             T::Idb { doc, ctx, data, .. } if doc == h.doc => e.idb_message(h, ctx, &data.0),
             T::Cache { doc, ctx, data, .. } if doc == h.doc => e.cache_message(h, ctx, &data.0),
             T::Broadcast { doc, ctx, channels, data, .. } if doc == h.doc => {
+                let data = joined(&mut p.parts, data);
                 e.coord_event(h, ctx, rsm_webapi::CoordEvent::Message { channels, data: data.0 });
             }
             T::Locks { doc, ctx, event, .. } if doc == h.doc => e.coord_event(h, ctx, page::lock_event(event)),
@@ -1133,7 +1191,7 @@ impl Process {
             }
             _ => {}
         }
-        Self::flush(&self.chan, &mut p.ctx);
+        Self::flush(&self.chan, &mut self.outbox, &mut p.ctx);
     }
 
     fn next_deadline(&self) -> Option<Instant> {
@@ -1170,7 +1228,7 @@ impl Process {
                         p.ctx.raf = false;
                     }
                     p.next_tick = p.engine.tick(&mut p.ctx, now);
-                    Self::flush(&self.chan, &mut p.ctx);
+                    Self::flush(&self.chan, &mut self.outbox, &mut p.ctx);
                 }
                 if p.visible && p.ctx.dirty && p.in_flight.is_none_or(|t| now >= t + COMMIT_TIMEOUT) {
                     p.ctx.dirty = false;
@@ -1180,7 +1238,7 @@ impl Process {
                         p.in_flight = Some(now);
                         let _ = self.comp.send(Msg::Commit { page: id, doc: p.ctx.doc, frame: c.frame, order: c.order });
                     }
-                    Self::flush(&self.chan, &mut p.ctx);
+                    Self::flush(&self.chan, &mut self.outbox, &mut p.ctx);
                 }
             }
             self.give_back(id);
@@ -1211,6 +1269,13 @@ fn csp_within_limits(lists: Vec<Vec<String>>) -> Vec<Vec<String>> {
         return vec![Vec::new()];
     }
     lists.into_iter().map(|l| l.into_iter().filter(|s| !s.is_empty() && s.len() <= limits::MAX_CSP_SOURCE).take(limits::MAX_CSP_SOURCES).collect()).collect()
+}
+
+/// Los datos de un mensaje de ventana o puerto: los que trae o, si llego sin ellos, los de sus
+/// trozos.
+fn joined(parts: &mut Vec<u8>, data: Bytes) -> Bytes {
+    let held = std::mem::take(parts);
+    if data.0.is_empty() { Bytes(held) } else { data }
 }
 
 /// Cambia de documento. `send` envia lo pendiente: lo que el viejo dejo al irse (sus ultimas
@@ -1729,6 +1794,7 @@ mod tests {
             environment: Arc::default(),
             formats: Vec::new(),
             agents: Vec::new(),
+            outbox: Outbox::default(),
         };
         (p, rx, comp_rx)
     }

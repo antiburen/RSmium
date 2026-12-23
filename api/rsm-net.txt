@@ -11,6 +11,7 @@ CachedResponse:: fn has_validator(&self) -> bool
 CachedResponse:: fn is_fresh(&self, now: i64, req_cc: &CacheControl) -> bool
 CachedResponse:: fn updated_with(&self, fresh: &Headers, request_time: i64, response_time: i64) -> Option<CachedResponse>
 Canceller:: fn cancel(&self)
+Canceller:: fn is_cancelled(&self) -> bool
 ClearFilter:: fn all() -> ClearFilter
 ClearFilter:: fn is_everything(&self) -> bool
 ClearFilter:: fn since(since: i64) -> ClearFilter
@@ -189,13 +190,14 @@ client: Config.max_connections_per_host: usize
 client: Config.max_idle_connections: usize
 client: Config.max_queued: usize
 client: Config.max_workers: usize
+client: Config.max_ws_held: usize
 client: Config.memory_cache_bytes: usize
 client: Config.own_tls13: bool
 client: Config.profile_dir: Option<PathBuf>
 client: Config.proxy: Option<Proxy>
 client: Config.read_timeout: Duration
 client: Config.response_timeout: Duration
-client: Config.total_timeout: Duration
+client: Config.total_timeout: Option<Duration>
 client: Config.user_agent: String
 client: Proxy.host: String
 client: Proxy.port: u16
@@ -208,6 +210,7 @@ client_hints: ClientHints.full_version_list: String
 client_hints: ClientHints.platform_version: String
 client_hints: struct ClientHints
 connect: fn address_space(ip: IpAddr) -> AddressSpace
+connect: fn test_h2c_port(port: u16)
 connect: fn test_public_port(port: u16)
 cookies: Cookie.creation: i64
 cookies: Cookie.domain: String
@@ -566,6 +569,7 @@ use clear::ClearFilter
 use client::{Client, Config, Proxy}
 use client_hints::ClientHints
 use connect::address_space
+use connect::test_h2c_port
 use connect::test_public_port
 use error::{BlockReason, CertErrorKind, NetError, TimeoutPhase}
 use headers::Headers

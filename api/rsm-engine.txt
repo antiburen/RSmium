@@ -37,7 +37,7 @@ Page:: fn document_timing(&mut self, b: rsm_webapi::BodyTiming)
 Page:: fn edit(&mut self, host: &mut dyn Host, command: EditCommand, command_id: u32, data: Option<&Clipboard>)
 Page:: fn eval(&mut self, host: &mut dyn Host, source: &str) -> Option<Result<String, String>>
 Page:: fn fetch_blocked(&mut self, host: &mut dyn Host, id: RequestId, blocked: &str)
-Page:: fn fetch_data(&mut self, _host: &mut dyn Host, id: RequestId, data: &[u8])
+Page:: fn fetch_data(&mut self, host: &mut dyn Host, id: RequestId, data: &[u8])
 Page:: fn fetch_end(&mut self, host: &mut dyn Host, id: RequestId, ok: bool)
 Page:: fn fetch_response(&mut self, host: &mut dyn Host, id: RequestId, head: &ResponseHead)
 Page:: fn find(&mut self, host: &mut dyn Host, find_id: u32, text: &str, forward: bool, match_case: bool, next: bool)
@@ -280,6 +280,7 @@ host: FetchRequest.headers: Vec<(String, String)>
 host: FetchRequest.keepalive: bool
 host: FetchRequest.method: String
 host: FetchRequest.mode: RequestMode
+host: FetchRequest.paced: bool
 host: FetchRequest.redirect: RedirectMode
 host: FetchRequest.referrer_policy: Option<ReferrerPolicy>
 host: FetchRequest.url: String
@@ -338,6 +339,7 @@ host: Host: fn media_panel(&mut self, panel: Option<MediaPanel>)
 host: Host: fn media_source(&mut self, player: u32, request: MseRequest)
 host: Host: fn navigate(&mut self, req: NavigationRequest)
 host: Host: fn navigate_frame(&mut self, window: Option<WindowRef>, name: &str, req: NavigationRequest)
+host: Host: fn net_read(&mut self, id: RequestId, bytes: usize)
 host: Host: fn picture_in_picture(&mut self, player: u32, ask: PictureInPictureAsk, width: u32, height: u32)
 host: Host: fn pointer_lock(&mut self, id: u32, on: bool, unadjusted: bool)
 host: Host: fn port_close(&mut self, port: u64)
