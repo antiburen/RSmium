@@ -156,7 +156,10 @@ No soportado o pendiente:
   sitios que se borran al salir. Tampoco van a disco los valores que parecen números de tarjeta (13 a 19 dígitos que
   cumplen Luhn; con ellos se queda fuera su formulario entero), los campos cuyo `name` o `id` dicen `cvc`, `cvv`, `csc`
   o `iban`, ni lo escrito en páginas con `Cache-Control: no-store`.
-  Faltan los formularios de marcos, los del árbol en sombra y los elementos propios; `contenteditable` no, como en
+  Incluye los controles de árboles en sombra (abiertos o cerrados), identificados además por sus anfitriones; lo que
+  diga un anfitrión (`autocomplete`, un formulario con `off` a su alrededor, `cvc` en su nombre) vale para lo de dentro,
+  y un número de tarjeta en un campo suelto o en sombra deja fuera del disco todos los sueltos y los de sombra. Faltan
+  los formularios de marcos y los elementos propios; `contenteditable` no, como en
   Chrome. El
   desplazamiento vuelve también al recargar y al recorrer el historial, salvo con `history.scrollRestoration = "manual"`.
   Tras restaurar (y en una pestaña duplicada), atrás y adelante entre entradas de un mismo documento no lo vuelven a

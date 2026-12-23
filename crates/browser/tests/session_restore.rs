@@ -83,6 +83,10 @@ fn server() -> (u16, Asked) {
         origin === 'null' ? 'opaco' : 'sitio', history.state ? history.state.p : '-', location.pathname.split('/').pop()].join('_') } \
         onpopstate = function () { ver('pop') }; ver('carga')</script>";
     const POSTS: &str = "<!doctype html><title>publica</title><form method=post action='/?enviado'><input name=a value=1></form>";
+    // Un campo arriba a la izquierda dentro de un arbol en sombra. En el titulo, lo que tiene.
+    const SHADOW: &str = "<!doctype html><title>sombra</title><body style='margin:0'><x-campo><template shadowrootmode=open>\
+        <input name=q style='position:absolute;left:0;top:0;width:300px;height:30px'></template></x-campo><script>\
+        setInterval(function () { document.title = 's_' + document.querySelector('x-campo').shadowRoot.querySelector('input').value }, 20)</script>";
     // Pone en el titulo las cookies que ve.
     const COOKIE: &str = "<!doctype html><title>galleta</title><script>document.title = 'c_' + (document.cookie || 'ninguna')</script>";
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -140,6 +144,8 @@ fn server() -> (u16, Asked) {
                         DOC
                     } else if asks("/caja") || asks("/caja/dos") {
                         CAGE
+                    } else if asks("/sombra") {
+                        SHADOW
                     } else if asks("/publica") {
                         POSTS
                     } else if asks("/alta") || asks("/alta/dos") {
@@ -936,5 +942,21 @@ fn an_entry_left_by_push_state_keeps_where_it_was_at_that_moment() {
         ]
         .concat(),
     );
+    b.remove();
+}
+
+#[test]
+fn text_typed_inside_a_shadow_tree_comes_back_with_the_session() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let b = Browser::new("sombra");
+    let first = [
+        "orden inicio_continuar\n".to_string(),
+        format!("navegar http://127.0.0.1:{}/sombra\nesperar_carga\nesperar_titulo s_ 180\n", b.port),
+        "clic 50 100\nteclear Ana\nesperar_titulo s_Ana 180\nesperar_formulario Ana 180\nsalir\n".into(),
+    ];
+    b.run(&first.concat());
+    b.run("esperar_titulo s_Ana 180\nsalir\n");
     b.remove();
 }

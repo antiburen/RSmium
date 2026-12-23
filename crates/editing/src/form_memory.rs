@@ -23,6 +23,8 @@ pub const MAX_CONTROLS: usize = 512;
 const MAX_SCANNED: usize = 10_000;
 /// Nombres de controles que entran en la firma de un formulario (`kNamedControlsToBeRecorded`).
 const NAMED_IN_SIGNATURE: usize = 2;
+/// Anfitriones que entran en la identidad de un control dentro de arboles en sombra.
+const MAX_DEPTH: usize = 8;
 
 /// El estado de un control.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -94,9 +96,26 @@ fn signature(doc: &Document, base: &Url, form: NodeId, names: &[String]) -> Stri
     out + "]"
 }
 
+/// Los anfitriones de los arboles en sombra que contienen a `n`, del mas cercano al de fuera.
+fn hosts(doc: &Document, n: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+    let up = |n: NodeId| doc.containing_shadow_root(n).and_then(|r| doc.shadow_host(r));
+    std::iter::successors(up(n), move |&h| up(h))
+}
+
+/// Lo que delante de la firma dice en que arbol en sombra esta: `<x-a><x-b> `; nada fuera de ellos.
+fn shadow_path(doc: &Document, n: NodeId) -> String {
+    let mut names: Vec<String> = hosts(doc, n).take(MAX_DEPTH).filter_map(|h| doc.element(h).map(|e| format!("<{}>", e.name.as_str()))).collect();
+    if names.is_empty() {
+        return String::new();
+    }
+    names.reverse();
+    names.concat() + " "
+}
+
 fn slots(doc: &Document, forms: &Forms, base: &Url) -> Vec<Slot> {
+    // Tambien lo de los arboles en sombra, en el orden del documento con ellos (como Chrome).
     let controls: Vec<(NodeId, Kind, Option<NodeId>)> = doc
-        .descendants(doc.root())
+        .shadow_including_inclusive_descendants(doc.root())
         .filter_map(|n| Some((n, forms.kind(n)?)))
         .filter(|(_, k)| !k.is_button())
         .take(MAX_SCANNED)
@@ -113,8 +132,8 @@ fn slots(doc: &Document, forms: &Forms, base: &Url) -> Vec<Slot> {
     // Formularios iguales se distinguen por su orden.
     let mut keys: HashMap<NodeId, String> = HashMap::new();
     let mut same: HashMap<String, u32> = HashMap::new();
-    for form in doc.descendants(doc.root()).filter(|&n| doc.element(n).is_some_and(|e| e.is_html("form"))) {
-        let sig = signature(doc, base, form, names.get(&form).map_or(&[][..], Vec::as_slice));
+    for form in doc.shadow_including_inclusive_descendants(doc.root()).filter(|&n| doc.element(n).is_some_and(|e| e.is_html("form"))) {
+        let sig = shadow_path(doc, form) + &signature(doc, base, form, names.get(&form).map_or(&[][..], Vec::as_slice));
         let index = same.entry(sig.clone()).or_default();
         keys.insert(form, format!("{sig} #{index}"));
         *index += 1;
@@ -123,7 +142,7 @@ fn slots(doc: &Document, forms: &Forms, base: &Url) -> Vec<Slot> {
     controls
         .into_iter()
         .map(|(node, kind, owner)| {
-            let form = owner.and_then(|f| keys.get(&f).cloned()).unwrap_or_else(|| "No owner".into());
+            let form = owner.and_then(|f| keys.get(&f).cloned()).unwrap_or_else(|| shadow_path(doc, node) + "No owner");
             let name = doc.attr(node, "name").unwrap_or("").to_string();
             let ty = type_name(doc, node, kind);
             let next = count.entry((form.clone(), name.clone(), ty.clone())).or_default();
@@ -143,10 +162,15 @@ fn excluded(doc: &Document, forms: &Forms, n: NodeId, kind: Kind) -> bool {
             || t.eq_ignore_ascii_case("new-password")
             || t.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("cc-"))
     };
+    // Lo que diga el anfitrion de un arbol en sombra, o el formulario que lo contiene, vale para lo
+    // de dentro.
+    let kept_out = |x: NodeId| {
+        doc.attr(x, "autocomplete").is_some_and(|a| a.split_ascii_whitespace().any(secret))
+            || forms::owner(doc, x).is_some_and(|f| doc.attr(f, "autocomplete").is_some_and(|a| a.trim().eq_ignore_ascii_case("off")))
+    };
     matches!(kind, Kind::Password | Kind::Hidden | Kind::File)
         || forms.was_password(n)
-        || doc.attr(n, "autocomplete").is_some_and(|a| a.split_ascii_whitespace().any(secret))
-        || forms::owner(doc, n).is_some_and(|f| doc.attr(f, "autocomplete").is_some_and(|a| a.trim().eq_ignore_ascii_case("off")))
+        || std::iter::once(n).chain(hosts(doc, n)).any(kept_out)
         || forms::disabled(doc, n)
         || doc.attr(n, "readonly").is_some() && matches!(kind, Kind::Text | Kind::Area)
 }
@@ -213,7 +237,8 @@ pub fn save(doc: &Document, forms: &Forms, base: &Url) -> Vec<SavedControl> {
             continue;
         }
         let Some(values) = state(doc, forms, s.node, s.kind) else { continue };
-        let card_code = ["name", "id"].iter().any(|a| doc.attr(s.node, a).is_some_and(names_card_code));
+        let named_so = |x: NodeId| ["name", "id"].iter().any(|a| doc.attr(x, a).is_some_and(names_card_code));
+        let card_code = std::iter::once(s.node).chain(hosts(doc, s.node)).any(named_so);
         let saved = SavedControl { form: s.form, name: s.name, kind: s.ty, nth: s.nth, values, card_code };
         if saved.values.iter().any(|v| v.len() > MAX_VALUE) || total + saved.size() > MAX_TOTAL {
             continue;

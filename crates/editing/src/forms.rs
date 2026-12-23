@@ -211,7 +211,9 @@ pub fn disabled(doc: &Document, n: NodeId) -> bool {
 pub fn owner(doc: &Document, n: NodeId) -> Option<NodeId> {
     let is_form = |f: &NodeId| doc.element(*f).is_some_and(|e| e.is_html("form"));
     if let Some(id) = doc.attr(n, "form") {
-        return doc.element_by_id(id).filter(is_form);
+        // El atributo busca en el arbol del control: dentro de una sombra, en ella.
+        let found = doc.containing_shadow_root(n).map_or_else(|| doc.element_by_id(id), |root| doc.element_by_id_in(root, id));
+        return found.filter(is_form);
     }
     doc.ancestors(n).find(is_form).or_else(|| doc.parser_form_owner(n))
 }
@@ -503,8 +505,8 @@ impl Forms {
         for n in &mine {
             self.controls.remove(n);
         }
-        // En orden de documento: el ultimo boton de opcion marcado gana.
-        let all: Vec<NodeId> = doc.descendants(doc.root()).filter(|n| mine.contains(n)).collect();
+        // En orden de documento (tambien dentro de sombras): el ultimo boton de opcion marcado gana.
+        let all: Vec<NodeId> = doc.shadow_including_inclusive_descendants(doc.root()).filter(|n| mine.contains(n)).collect();
         for n in &all {
             self.register(doc, *n);
         }
@@ -818,6 +820,22 @@ mod tests {
 
     fn form(doc: &Document) -> NodeId {
         doc.descendants(doc.root()).find(|n| doc.element(*n).is_some_and(|e| e.is_html("form"))).unwrap()
+    }
+
+    #[test]
+    fn resetting_a_form_inside_a_shadow_tree_keeps_its_controls() {
+        let doc = rsm_html::parse_document("<x-a><template shadowrootmode=open><form><input name=q value=a></form></template></x-a>", Default::default());
+        let mut f = Forms::default();
+        let all: Vec<NodeId> = doc.shadow_including_inclusive_descendants(doc.root()).collect();
+        for &n in &all {
+            f.register(&doc, n);
+        }
+        let find = |tag: &str| all.iter().copied().find(|&n| doc.element(n).is_some_and(|e| e.is_html(tag))).unwrap();
+        let (form, input) = (find("form"), find("input"));
+        f.get_mut(input).unwrap().edit.set("b".into());
+        assert_eq!(f.reset(&doc, form), [input]);
+        assert_eq!(f.value(&doc, input), "a");
+        assert_eq!(f.kind(input), Some(Kind::Text));
     }
 
     #[test]

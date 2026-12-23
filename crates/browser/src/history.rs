@@ -173,8 +173,10 @@ impl Tab {
         if let Some(old) = old.filter(|old| reload && old.url == e.url) {
             e.state.scroll = old.state.scroll;
             // El documento que se cargue sigue siendo el de las entradas que compartian el suyo
-            // solo si llega con el mismo origen: con otro, o uno opaco, estrena grupo.
-            if same_origin(old, e) {
+            // solo si llega con el mismo origen: con otro, o uno opaco, estrena grupo. `file:` es
+            // opaco, pero sin `sandbox` la misma direccion es el mismo documento, como en Chrome.
+            let file = e.url.scheme() == "file" && old.state.origin.is_none() && e.state.origin.is_none();
+            if same_origin(old, e) || file {
                 e.state.group = old.state.group;
             }
             // Lo escrito, al recorrer el historial y al cargar una entrada restaurada o
@@ -622,6 +624,23 @@ mod tests {
             // Lo que se dijo al documento es lo que queda apuntado.
             assert_eq!(t.entries[0].doc == t.entries[1].doc, joins);
             assert_eq!(t.entries[0].state.group == t.entries[1].state.group, joins);
+        }
+    }
+
+    /// `file:` es opaco, pero la misma direccion sin `sandbox` es el mismo documento (como en Chrome).
+    #[test]
+    fn a_reloaded_file_keeps_its_entries_unless_it_comes_back_sandboxed() {
+        let sandboxed = Some(Url::parse("data:text/html,x").unwrap().origin());
+        for (after, joins) in [(None, true), (sandboxed, false)] {
+            let mut t = tab(&["file:///c:/doc.html"]);
+            t.page = Some(1);
+            let pushed = t.same_document_entry(Url::parse("file:///c:/doc.html#b").unwrap(), false, EntryState::default());
+            t.commit_entry(pushed, Transition::Link, false);
+            let mut e = entry("file:///c:/doc.html#b", 9);
+            e.state.origin = after;
+            t.prepare_entry(&mut e, Transition::Reload, false);
+            t.commit_entry(e, Transition::Reload, false);
+            assert_eq!(t.entries[0].doc == t.entries[1].doc, joins);
         }
     }
 

@@ -135,3 +135,74 @@ fn oversized_values_are_dropped_and_the_rest_kept() {
     let saved = save(&doc, &f, &base());
     assert_eq!(names(&saved), ["ok", "a", "b", "c", "fin"]);
 }
+
+/// Como `setup`, con los controles de los arboles en sombra.
+fn setup_shadow(html: &str) -> (Document, Forms) {
+    let doc = rsm_html::parse_document(html, rsm_html::ParserOptions::default());
+    let mut f = Forms::default();
+    for n in doc.shadow_including_inclusive_descendants(doc.root()) {
+        f.register(&doc, n);
+    }
+    (doc, f)
+}
+
+/// Los elementos con ese `name`, tambien los de dentro de arboles en sombra.
+fn all_named(doc: &Document, name: &str) -> Vec<NodeId> {
+    doc.shadow_including_inclusive_descendants(doc.root()).filter(|&n| doc.attr(n, "name") == Some(name)).collect()
+}
+
+#[test]
+fn controls_in_shadow_trees_are_kept_and_told_apart() {
+    let html = "<input name=q><x-a><template shadowrootmode=open><input name=q><form action=/f><input name=r></form></template></x-a>
+        <x-b><template shadowrootmode=closed><x-c><template shadowrootmode=open><input name=q><input name=s form=g><form id=g action=/g></form>
+        </template></x-c></template></x-b><form id=g action=/luz></form>";
+    let (doc, mut f) = setup_shadow(html);
+    let q = all_named(&doc, "q");
+    assert_eq!(q.len(), 3);
+    for (i, &n) in q.iter().chain(&all_named(&doc, "r")).chain(&all_named(&doc, "s")).enumerate() {
+        f.get_mut(n).unwrap().edit.set(format!("v{i}"));
+        f.edited(&doc, n);
+    }
+    let saved = save(&doc, &f, &base());
+    let got: Vec<(&str, &str, &str)> = saved.iter().map(|c| (c.form.as_str(), c.name.as_str(), c.values[0].as_str())).collect();
+    assert_eq!(
+        got,
+        [
+            ("No owner", "q", "v0"),
+            ("<x-a> No owner", "q", "v1"),
+            ("<x-a> https://e.org/f [r ] #0", "r", "v3"),
+            ("<x-b><x-c> No owner", "q", "v2"),
+            // El atributo `form` busca en su propio arbol.
+            ("<x-b><x-c> https://e.org/g [s ] #0", "s", "v4"),
+        ]
+    );
+    let (doc, f) = setup_shadow(html);
+    let (restore, left) = matches(&doc, &f, &base(), saved);
+    assert!(left.is_empty());
+    let mut got: Vec<(NodeId, Restore)> = restore;
+    let q = all_named(&doc, "q");
+    let want = [(q[0], "v0"), (q[1], "v1"), (all_named(&doc, "r")[0], "v3"), (q[2], "v2"), (all_named(&doc, "s")[0], "v4")];
+    assert_eq!(got.len(), want.len());
+    for ((n, value), (node, restored)) in want.into_iter().zip(got.drain(..)) {
+        assert_eq!((node, restored), (n, Restore::Value(value.into())));
+    }
+}
+
+#[test]
+fn shadow_controls_follow_the_privacy_of_what_holds_them() {
+    let (doc, mut f) = setup_shadow(
+        "<x-a autocomplete=cc-number><template shadowrootmode=open><input name=tarjeta></template></x-a>
+         <form autocomplete=off><x-b><template shadowrootmode=open><input name=apagado></template></x-b></form>
+         <x-c autocomplete=off><template shadowrootmode=open><x-d><template shadowrootmode=open><input name=hondo></template></x-d></template></x-c>
+         <x-e><template shadowrootmode=open><input type=password name=clave><input autocomplete=one-time-code name=codigo><input name=bien></template></x-e>
+         <x-f name=cvc><template shadowrootmode=open><input name=valor></template></x-f>",
+    );
+    for name in ["tarjeta", "apagado", "hondo", "clave", "codigo", "bien", "valor"] {
+        let n = all_named(&doc, name)[0];
+        f.get_mut(n).unwrap().edit.set("secreto".into());
+        f.edited(&doc, n);
+    }
+    let saved = save(&doc, &f, &base());
+    let got: Vec<(&str, bool)> = saved.iter().map(|c| (c.name.as_str(), c.card_code)).collect();
+    assert_eq!(got, [("bien", false), ("valor", true)]);
+}
