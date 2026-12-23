@@ -72,7 +72,7 @@ pub fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
         .eval(
             "(function (install, names) { 'use strict'; const g = globalThis, dp = Object.defineProperty, p = Object.getPrototypeOf(g); if (p === null || p === Object.prototype) return;\
              for (let i = 0; i < names.length; i++) { const n = names[i]; if (n === 'DOMStringList' && typeof g.DOMStringList === 'function') continue;\
-               dp(p, n, { get() { install(); return g[n]; }, set(v) { dp(g, n, { value: v, writable: true, configurable: true, enumerable: n === 'indexedDB' }); },\
+               dp(p, n, { get() { install(); return g[n]; }, set(v) { dp(g, n, { __proto__: null, value: v, writable: true, configurable: true, enumerable: n === 'indexedDB' }); },\
                  enumerable: n === 'indexedDB', configurable: true }); } })",
             "rsm:idb-boot",
         )
@@ -283,7 +283,7 @@ fn dispatch(cx: &Rc<Cx>, rt: &mut Runtime, call: &rsm_js::CallInfo) -> Res<Value
     let parents = list_from(cx, rt, call.arg(5), 8)?;
     let mut path = vec![target];
     path.extend(parents);
-    if !crate::events::anyone_listens(cx, rt, &path, &ty) {
+    if !path.iter().all(|&v| crate::events::own_object(cx, rt, v)) || !crate::events::anyone_listens(cx, rt, &path, &ty) {
         return Ok(Value::number(0.0));
     }
     let (ev, d) = crate::events::new_event(cx, rt, class, &ty, bubbles, cancelable)?;

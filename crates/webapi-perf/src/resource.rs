@@ -195,7 +195,7 @@ fn limit(cx: &Cx, rt: &mut Runtime) -> Res<u32> {
 /// Entradas de recursos del bufer.
 pub fn entries(cx: &Cx, rt: &mut Runtime) -> Res<Vec<Value>> {
     let buf = global_array(cx, rt, "perfResources")?;
-    list_from(cx, rt, buf, MAX_BUFFER as usize)
+    own_list(cx, rt, buf)
 }
 
 /// `responseEnd` de la ultima entrada de `url` en el bufer, o 0.
@@ -247,7 +247,7 @@ fn buffer_full(cx: &Cx, rt: &mut Runtime) -> Res<()> {
         }
         // Lo que quepa del secundario pasa al bufer, en orden.
         let sec = global_array(cx, rt, "perfSecondary")?;
-        let items = list_from(cx, rt, sec, MAX_BUFFER as usize)?;
+        let items = own_list(cx, rt, sec)?;
         let buf = global_array(cx, rt, "perfResources")?;
         let room = limit(cx, rt)?.saturating_sub(len(cx, rt, buf)?) as usize;
         let moved = room.min(items.len());

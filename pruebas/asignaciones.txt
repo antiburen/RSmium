@@ -1,0 +1,7 @@
+# Usos de `set_property` y `set_index` (un `[[Set]]`, que la pagina puede interceptar) que se
+# admiten: `ruta | codigo | por que no le da nada a la pagina`. Lo comprueba `cargo x comprobar`.
+# La lista solo encoge: un objeto nuevo se rellena con `define_property`.
+crates/webapi-canvas/src/canvas2d.rs | rt.set_property(stack, "length" | `length` propia de un array interno
+crates/webapi-cssom/src/rules.rs | rt.set_property(a, "length" | `length` propia de un array interno
+crates/webapi-cssom/src/rules.rs | rt.set_property(o, name, v) | `[PutForwards=cssText]`: la norma manda un [[Set]] con lo que asigno la pagina
+crates/webapi-cssom/src/style.rs | b.set_property(&name, value | es el de un bloque de CSS, no un objeto de JavaScript

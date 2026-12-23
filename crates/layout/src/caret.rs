@@ -121,6 +121,10 @@ impl Layout {
     pub fn caret_rect(&self, pos: TextPosition) -> Option<Rect> {
         let b = self.tree.box_of(pos.node).filter(|&b| self.tree.b(b).part == Part::Text)?;
         let host = self.tree.b(b).host;
+        // El blanco entre filas y celdas de una tabla tiene caja pero ninguna linea.
+        if host == NONE {
+            return None;
+        }
         let c = self.tree.b(host).inline.as_ref()?;
         let at = c.at_dom(b, pos.offset)?;
         let mut fallback: Option<(u32, Rect)> = None;
@@ -159,6 +163,10 @@ impl Layout {
             return out;
         };
         let host = self.tree.b(b).host;
+        // El blanco entre filas y celdas de una tabla tiene caja pero ninguna linea.
+        if host == NONE {
+            return out;
+        }
         let Some(c) = self.tree.b(host).inline.as_ref() else {
             return out;
         };

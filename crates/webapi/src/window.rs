@@ -229,7 +229,7 @@ impl Window {
             cx.page.borrow_mut().cross_origin_isolated = real;
             let (v, _) = r.map_err(|e| error_text(rt, e))?;
             let g = rt.global_object();
-            rt.set_property(g, "got", v).map_err(|e| e.to_string())
+            rt.define_property(g, "got", v, true).map_err(|e| e.to_string())
         })
         .ok_or("sin ejecutar")?
     }

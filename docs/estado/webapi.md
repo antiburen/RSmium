@@ -257,7 +257,7 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   pregunta al usuario; escribir pide una pulsación de los últimos 5 s. Faltan: formatos `web ` (se rechazan), más de un
   `ClipboardItem` por escritura, `read({unsanitized})`, `onclipboardchange` y SVG. Copiar una selección de la página con el
   teclado escribe texto y HTML (etiquetas de formato y enlaces, sin estilos calculados; el texto oculto no se copia;
-  entre bloques va un salto y tras cada `<p>` una línea en blanco, como Chrome; `getSelection().toString()` cuenta los
+  entre bloques va un salto, tras cada `<p>` una línea en blanco y en las tablas un tabulador entre celdas, como Chrome; `getSelection().toString()` cuenta los
   `<br>` pero no los saltos entre bloques);
   `execCommand('copy')` escribe solo texto. La página recibe `keydown`/`keyup` de Ctrl+C, X, V, A, Z e Y y puede
   cancelarlos; los atajos del navegador no le llegan. Una escritura cuyos datos tardan más de 5 s en resolverse falla.
@@ -272,8 +272,9 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   `insertBrOnReturn`, `insertButton` y demás controles.
 - Los scripts internos (`editing.js`, portapapeles, `DataTransfer`, almacenamiento, bloqueos) no llaman a nada que la
   página pueda cambiar: toman las funciones de fábrica al crear la ventana, y las órdenes de edición corren en un realm
-  propio. `streams.js`, `eventsource.js` y `animations.js` todavía buscan métodos de los prototipos al usarlos: sus
-  métodos se pueden interceptar, aunque no dan a la página datos que no tenga.
+  propio. Las listas internas y las animaciones (también las de sombras cerradas) no pasan por los iteradores, `Set` ni
+  `WeakMap` de la página, y los eventos de confianza que piden los scripts solo van a sus propios objetos. `streams.js` y
+  `animations.js` aún buscan otros métodos al usarlos: se pueden interceptar, sin dar datos que la página no tenga.
 - Escribir en `contenteditable` y `designMode` (también `plaintext-only`): texto, Intro, Mayús+Intro, borrar (con Ctrl,
   la palabra), deshacer y rehacer, Ctrl+B/I/U, composición con IME y pegar y cortar (el HTML pegado se limpia de lo que
   se ejecuta), con `beforeinput`/`input`, `inputType` y `getTargetRanges()` como Chrome. La selección de `getSelection()`

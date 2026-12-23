@@ -53,21 +53,27 @@ const COUNTED: [&str; 36] = [
 /// Eventos esperando su refresco como mucho.
 const MAX_WAITING: u32 = 512;
 
-fn counts(cx: &Cx, rt: &mut Runtime) -> Res<Value> {
+fn counts(cx: &Cx, rt: &mut Runtime) -> Value {
+    cx.misc(rt, "perfEventCounts")
+}
+
+/// El `Map` de las cuentas, hecho antes que la pagina y con sus metodos como propios: cambiar
+/// `Map` o su prototipo no le da el mapa ni cambia lo que se cuenta.
+fn new_counts(cx: &Cx, rt: &mut Runtime) -> Res<()> {
     let g = rt.global_object();
-    let v = cx.slot_get(rt, g, "perfEventCounts")?;
-    if v.is_object() {
-        return Ok(v);
-    }
     let m = get(cx, rt, g, "Map")?;
     let m = rt.construct_object(m, &[]).map_err(|e| cx.jerr(e))?;
+    cx.set_misc(rt, "perfEventCounts", m);
+    for name in ["get", "set", "has", "entries", "keys", "values", "forEach"] {
+        let f = get(cx, rt, m, name)?;
+        rt.define_property(m, name, f, false).map_err(|e| cx.jerr(e))?;
+    }
     let set = get(cx, rt, m, "set")?;
     for t in COUNTED {
         let k = rt.string(t)?;
         call(cx, rt, set, m, &[k, Value::number(0.0)])?;
     }
-    cx.slot_set(rt, g, "perfEventCounts", m)?;
-    Ok(m)
+    Ok(())
 }
 
 fn waiting(cx: &Cx, rt: &mut Runtime) -> Res<Value> {
@@ -116,7 +122,7 @@ pub fn dispatching(cx: &Cx, rt: &mut Runtime, ty: &str, queued: f64) -> Res<Opti
     if !COUNTED.contains(&ty) {
         return Ok(None);
     }
-    let map = counts(cx, rt)?;
+    let map = counts(cx, rt);
     let key = rt.string(ty)?;
     let get_count = get(cx, rt, map, "get")?;
     let n = call(cx, rt, get_count, map, &[key])?.as_number().unwrap_or(0.0);
@@ -147,7 +153,7 @@ pub fn dispatched(cx: &Cx, rt: &mut Runtime, entry: Value, target: Value, cancel
 /// duracion.
 pub fn presented(cx: &Cx, rt: &mut Runtime) -> Res<()> {
     let list = waiting(cx, rt)?;
-    let items = list_from(cx, rt, list, MAX_WAITING as usize)?;
+    let items = own_list(cx, rt, list)?;
     if items.is_empty() {
         return Ok(());
     }
@@ -213,7 +219,7 @@ pub(crate) fn event_counts(cx: &Cx, rt: &mut Runtime) -> HostResult {
     }
     let c = cx.c().get("EventCounts");
     let v = cx.new_obj(rt, c, crate::obj::ObjData::Plain)?;
-    let map = counts(cx, rt)?;
+    let map = counts(cx, rt);
     cx.slot_set(rt, v, "map", map)?;
     cx.slot_set(rt, g, "perfEventCountsObject", v)?;
     Ok(v)
@@ -222,6 +228,7 @@ pub(crate) fn event_counts(cx: &Cx, rt: &mut Runtime) -> HostResult {
 /// `PerformanceEventTiming` y `EventCounts`.
 pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
     let attributes = ["processingStart", "processingEnd", "cancelable", "target", "interactionId"];
+    new_counts(cx, rt)?;
     let mut keys = BASE_KEYS.to_vec();
     keys.extend(["interactionId", "processingStart", "processingEnd", "cancelable"]);
     let mut class = Cls::new(cx, "PerformanceEventTiming").parent(reg.get("PerformanceEntry"));

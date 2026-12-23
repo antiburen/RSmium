@@ -590,6 +590,13 @@ fn dispatch_event(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     boolean(r)
 }
 
+/// Si `v` no es la ventana ni un nodo. Los scripts internos solo piden eventos de confianza para
+/// sus objetos, pero con el `super()` cambiado la pagina elige cual es el objeto.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn own_object(cx: &Cx, rt: &mut Runtime, v: Value) -> bool {
+    !rt.strict_equals(v, rt.global_object()) && cx.node_of(rt, v).is_none()
+}
+
 /// `Tgt` de un objeto JS.
 #[doc(hidden)] // interno de rsm-webapi
 pub fn target_of(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Tgt> {
