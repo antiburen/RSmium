@@ -595,19 +595,7 @@ impl Window {
     /// Como [`Window::finish_parsing`], con lo ultimo que inserto el parser: sus registros se
     /// encolan en la tarea de `readystatechange` y llegan tras ella, como en Chrome.
     pub fn finish_parsing_with(&mut self, last: Vec<rsm_html::Insertion>) {
-        {
-            let mut slot = self.cx.doc.borrow_mut();
-            if let DocSlot::Parsing(_) = &*slot {
-                let old = std::mem::replace(&mut *slot, DocSlot::Owned(Box::new(Document::new())));
-                if let DocSlot::Parsing(p) = old {
-                    // La codificacion que decidio el parser queda como la del documento.
-                    if let Some(e) = p.encoding() {
-                        self.cx.page.borrow_mut().charset = e.name().into();
-                    }
-                    *slot = DocSlot::Owned(Box::new(p.into_document()));
-                }
-            }
-        }
+        close_parser(&self.cx);
         self.cx.page.borrow_mut().scripts.parsing = false;
         self.set_ready_state("interactive", last);
         self.run(|cx, rt| {
@@ -669,6 +657,7 @@ impl Window {
             crate::events::dispatch(cx, rt, crate::events::Tgt::Window, g, ev, d)?;
             Ok::<(), Value>(())
         });
+        self.cx.page.borrow_mut().completely_loaded = true;
         // Las funciones compiladas por adelantado que la carga no uso ya no compensan su memoria.
         if let Some(rt) = self.rt.0.as_deref_mut() {
             rt.drop_precompiled();
@@ -1143,10 +1132,24 @@ impl Window {
         });
     }
     /// El usuario detuvo la carga: la navegacion interceptada se abandona.
-    pub fn navigation_stop(&mut self) {
+    /// El boton de parar: lo que `window.stop()` hace en el acto.
+    pub fn stop_document(&mut self) {
         self.run(|cx, rt| {
-            let _ = history::stopped(cx, rt);
+            let _ = history::stopped(cx, rt).and_then(|_| stop_parsing(cx, rt));
         });
+    }
+    /// Se abandonan cargas del documento: queda completo, sin `load`.
+    pub fn stop_loads(&mut self) {
+        self.cx.page.borrow_mut().completely_loaded = true;
+        if self.cx.page.borrow().ready_state != "complete" {
+            self.set_ready_state("complete", Vec::new());
+        }
+    }
+    /// La peticion `id` se abandona por `window.stop()` o el boton de parar.
+    pub fn fetch_stopped(&mut self, id: crate::RequestId) {
+        if self.run(move |cx, rt| matches!(rsm_webapi_core::net::on_stopped(cx, rt, id), Ok(true))) != Some(true) {
+            self.fetch_finished(id, false);
+        }
     }
     /// El historial volvio a la entrada `index` de este documento (0, la que lo cargo), con `url`.
     pub fn history_traversed(&mut self, url: &str, index: u32, list: Option<HistoryList>) {
@@ -1712,7 +1715,7 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     navigation_to: rsm_webapi_navigation::document::navigate_own,
     navigation_form: rsm_webapi_navigation::document::form_navigation,
     navigation_reload: rsm_webapi_navigation::document::reload,
-    window_stop: rsm_webapi_navigation::document::window_stop,
+    window_stop,
     perf_request: rsm_webapi_perf::resource::request,
     csp_violation: crate::violation::fire,
     fonts_install: rsm_webapi_fonts::install,
@@ -1760,6 +1763,41 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     dom_register: rsm_webapi_dom::register,
     dom_members: rsm_webapi_dom::dom_members,
 };
+
+/// El documento pasa del analizador a ser de la ventana.
+fn close_parser(cx: &Cx) {
+    let mut slot = cx.doc.borrow_mut();
+    if let DocSlot::Parsing(_) = &*slot {
+        let old = std::mem::replace(&mut *slot, DocSlot::Owned(Box::new(Document::new())));
+        if let DocSlot::Parsing(p) = old {
+            // La codificacion que decidio el parser queda como la del documento.
+            if let Some(e) = p.encoding() {
+                cx.page.borrow_mut().charset = e.name().into();
+            }
+            *slot = DocSlot::Owned(Box::new(p.into_document()));
+        }
+    }
+}
+
+/// Lo que `stop()` hace con el documento en el acto: cuenta como cargado y, si aun se estaba
+/// analizando, se queda como esta, completo y sin `load`.
+fn stop_parsing(cx: &Cx, rt: &mut Runtime) -> rsm_webapi_core::cx::Res<()> {
+    cx.page.borrow_mut().completely_loaded = true;
+    if !rsm_webapi_core::scripts::abort_parser(cx) {
+        return Ok(());
+    }
+    close_parser(cx);
+    cx.page.borrow_mut().ready_state = "complete";
+    let root = cx.doc().root();
+    crate::events::fire(cx, rt, crate::events::Tgt::Node(root), "readystatechange", false, false, true)?;
+    Ok(())
+}
+
+/// `window.stop()`: primero la navegacion en curso y despues la carga del documento, como pide HTML.
+fn window_stop(cx: &Cx, rt: &mut Runtime) -> rsm_webapi_core::cx::Res<()> {
+    rsm_webapi_navigation::document::window_stop(cx, rt)?;
+    stop_parsing(cx, rt)
+}
 
 /// El tipo (y si es cancelable) de un evento del usuario que cuenta para Event Timing.
 fn input_timing(event: &crate::TrustedEvent) -> Option<(&str, bool)> {

@@ -1186,7 +1186,7 @@ fn submit_form(cx: &Cx, rt: &mut Runtime, form: NodeId, submitter: Option<NodeId
             content_type: Some(ct),
             target,
             user_gesture,
-            replace: false,
+            replace: crate::page::replaces_entry(cx),
             form: true,
             source: Some(form),
         }
@@ -1201,7 +1201,7 @@ fn submit_form(cx: &Cx, rt: &mut Runtime, form: NodeId, submitter: Option<NodeId
             content_type: None,
             target,
             user_gesture,
-            replace: false,
+            replace: crate::page::replaces_entry(cx),
             form: true,
             source: Some(form),
         }

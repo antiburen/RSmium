@@ -1794,8 +1794,10 @@ impl Processes {
         self.tab_changed(page);
     }
 
+    /// El boton de parar: la pagina y sus marcos dejan de cargar.
     pub fn stop(&mut self, page: PageId) {
         self.send_page(page, ToRenderer::Stop { page });
+        self.stop_frames(page, 0);
     }
 
     /// Orden `js` del modo de prueba: el renderer evalua `code` en el documento activo.
@@ -2576,7 +2578,7 @@ impl Processes {
             | B::ScrollPosition { page, doc, .. }
             | B::HistoryTraverse { page, doc, .. }
             | B::HistoryTraverseCanceled { page, doc, .. }
-            | B::HistoryStop { page, doc }
+            | B::HistoryStop { page, doc, .. }
             | B::HistoryNavigationState { page, doc, .. }
             | B::Frozen { page, doc, .. }
             | B::BeforeUnloadReply { page, doc, .. }
@@ -3193,10 +3195,11 @@ impl Processes {
                     out.push(PageEvent::HistoryTraverseCanceled { page, key });
                 }
             }
-            B::HistoryStop { .. } => {
-                if !framed {
+            B::HistoryStop { frame, .. } => {
+                if frame == 0 && !framed {
                     out.push(PageEvent::StopNavigation { page });
                 }
+                self.stop_frames(page, frame);
             }
             B::ScrollPosition { x, y, .. } => {
                 if !framed {

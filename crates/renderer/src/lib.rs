@@ -10,6 +10,7 @@
 // Textos de la interfaz con su ruta de siempre (`crate::strings`).
 use rsm_strings as strings;
 
+mod clipboard;
 pub mod fonts;
 mod history;
 pub mod identity;

@@ -49,6 +49,10 @@ impl Dom {
     pub fn scripted(&self) -> bool {
         self.script.is_some()
     }
+    /// El documento aun tiene analizador.
+    pub fn parsing(&mut self) -> bool {
+        self.tree.parser().is_some()
+    }
 
     /// Presta el arbol a la ventana mientras dura `f`.
     pub fn lend<R>(&mut self, f: impl FnOnce(&mut Script) -> R) -> Option<R> {

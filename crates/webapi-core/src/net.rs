@@ -330,6 +330,8 @@ pub struct NetState {
     /// Ultimas balizas (`sendBeacon`) enviadas: nadie espera su respuesta, pero una redireccion
     /// negada por la CSP se avisa igual.
     pub beacons: std::collections::VecDeque<(RequestId, usize)>,
+    /// Peticiones abandonadas con `window.stop()`: un `EventSource` que cae por eso no reintenta.
+    pub stops: u32,
 }
 
 /// Balizas que se recuerdan para avisar de sus redirecciones negadas.
@@ -1058,6 +1060,28 @@ fn fail_body(cx: &Cx, rt: &mut Runtime, resp: Value, reason: Value) -> Res<()> {
         rt.reject_promise_with(p, reason).map_err(|e| cx.jerr(e))?;
     }
     Ok(())
+}
+
+/// `window.stop()` abandona la peticion `id`: un XHR la da por abortada (`abort` y `loadend`,
+/// como Chrome) y devuelve `true`; lo demas es un fallo de red, que reparte quien llama.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn on_stopped(cx: &Cx, rt: &mut Runtime, id: RequestId) -> Res<bool> {
+    cx.page.borrow_mut().net.stops += 1;
+    let xhr = cx.page.borrow().net.inflight.get(&id).and_then(|i| i.xhr.as_ref().map(|x| x.get(rt)));
+    let Some(x) = xhr else { return Ok(false) };
+    cx.page.borrow_mut().net.inflight.remove(&id);
+    if let Some(d) = xhr_of(cx, rt, x) {
+        with_xhr(cx, d, |r| {
+            (r.send_flag, r.request, r.status) = (false, None, 0);
+            r.status_text.clear();
+            r.body.clear();
+            r.response_headers.clear();
+        });
+        set_state(cx, rt, x, 4)?;
+        xhr_progress(cx, rt, x, "abort", 0, 0)?;
+        xhr_progress(cx, rt, x, "loadend", 0, 0)?;
+    }
+    Ok(true)
 }
 
 #[doc(hidden)] // interno de rsm-webapi

@@ -175,6 +175,9 @@ wire_enum! {
         MediaButton = 72 { page: PageId, button: MediaButton, position_ms: u64 },
         /// El marco `frame` del documento termino de cargar (bien o mal: no se dice cual).
         FrameLoaded = 61 { page: PageId, doc: DocumentId, frame: u32 },
+        /// Lo pedido para el marco `frame` no cambio su documento (204, descarga o `stop()`): no se
+        /// espera mas y el elemento no recibe `load`.
+        FrameKept = 83 { page: PageId, doc: DocumentId, frame: u32 },
         /// `postMessage` de otra ventana. `origin` lo pone el navegador: es el del documento
         /// que lo envio de verdad.
         FrameMessage = 62 { page: PageId, doc: DocumentId, source: WindowRef, origin: String, data: Bytes, ports: Vec<(u64, u64)> },
@@ -346,8 +349,9 @@ wire_enum! {
         HistoryTraverse = 80 { page: PageId, doc: DocumentId, key: String },
         /// La pagina cancelo el recorrido que se le pidio.
         HistoryTraverseCanceled = 76 { page: PageId, doc: DocumentId, key: String },
-        /// `window.stop()`: cancela la navegacion a otro documento que hubiera pedido.
-        HistoryStop = 81 { page: PageId, doc: DocumentId },
+        /// `window.stop()`: cancela la navegacion a otro documento que hubiera pedido y lo que
+        /// cargaban sus marcos; con `frame` (distinto de 0), solo la carga de ese marco.
+        HistoryStop = 81 { page: PageId, doc: DocumentId, frame: u32 },
         /// Estado de la Navigation API de la navegacion entre documentos que pide a continuacion.
         HistoryNavigationState = 77 { page: PageId, doc: DocumentId, state: Bytes },
         TextInputState = 23 { page: PageId, editable: bool, caret: Rect },

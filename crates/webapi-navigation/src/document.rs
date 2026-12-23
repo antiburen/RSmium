@@ -128,7 +128,7 @@ pub fn user_navigation(cx: &Cx, rt: &mut Runtime, url: Url, source: NodeId, post
 /// interceptada, el cambio ya esta hecho.
 fn other_document(cx: &Cx, rt: &mut Runtime, url: Url, source: Option<NodeId>, form: Option<&[(String, String)]>, user: bool) -> Res<bool> {
     let cur = page::doc_url(cx);
-    let kind = if url == cur { NavKind::Replace } else { NavKind::Push };
+    let kind = if url == cur || page::replaces_entry(cx) { NavKind::Replace } else { NavKind::Push };
     let mut a = Announce::new(kind, url.as_str());
     a.user_initiated = user;
     a.can_intercept = history::rewritable(&cur, &url);

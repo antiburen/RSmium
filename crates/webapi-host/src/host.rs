@@ -727,8 +727,11 @@ pub enum HistoryCommand {
     Traversed { url: String, index: u32 },
     /// Estado de la Navigation API de la navegacion entre documentos que se pide a continuacion.
     NavigationState { state: Vec<u8> },
-    /// `window.stop()`: la navegacion a otro documento ya pedida se cancela.
+    /// `window.stop()`: se abandona la navegacion pedida y lo que el documento aun cargaba.
     Stop,
+    /// `stop()` en la ventana en blanco de un marco que aun carga: se abandona la carga del marco
+    /// `frame`.
+    StopFrame { frame: u32 },
     /// Desplazamiento pendiente de un recorrido o una navegacion interceptada.
     Scroll(HistoryScroll),
 }

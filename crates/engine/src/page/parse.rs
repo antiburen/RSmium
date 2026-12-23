@@ -133,6 +133,7 @@ impl Doc {
             scoped_sheets: 0,
             fetches: HashMap::new(),
             script_csp: HashMap::new(),
+            keepalive: Default::default(),
             queue: VecDeque::new(),
             blank_queue: VecDeque::new(),
             blank_flying: 0,

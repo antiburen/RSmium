@@ -23,7 +23,9 @@ use rsm_js::{RealmId, Runtime, Value};
 use rsm_webapi_core::blank::{Child, adopt, children, close, forward, in_realm, is_blank_frame, is_retired, kid, kid_nodes, up};
 use rsm_webapi_core::cx::{Cx, DocSlot, Res};
 use rsm_webapi_core::global::Install;
-use rsm_webapi_host::host::{ConsoleLevel, Destination, FetchRequest, Host, ImageState, NavigationRequest, RequestId, StorageError, StorageKind, WindowRef};
+use rsm_webapi_host::host::{
+    ConsoleLevel, Destination, FetchRequest, HistoryCommand, Host, ImageState, NavigationRequest, RequestId, StorageError, StorageKind, WindowRef,
+};
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
@@ -277,6 +279,13 @@ impl Host for BlankHost {
     }
     fn blank_changed(&mut self) {
         self.with((), |h| h.blank_changed());
+    }
+    /// `stop()` en el documento inicial de un marco que aun carga: deja de cargarse.
+    fn history_command(&mut self, command: HistoryCommand) {
+        let key = self.me.borrow().upgrade().and_then(|cx| cx.page.borrow().frame.forward);
+        if let Some(frame) = key.filter(|_| command == HistoryCommand::Stop) {
+            self.with((), |h| h.history_command(HistoryCommand::StopFrame { frame }));
+        }
     }
     /// Solo scripts (los que escribe `document.write` o inserta la pagina): los pide quien lo
     /// contiene, y la respuesta le llega a el. Una ventana ya retirada no pide nada.

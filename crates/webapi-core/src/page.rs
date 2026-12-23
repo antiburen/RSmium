@@ -77,6 +77,8 @@ pub struct PageState {
     /// Las entradas del historial que ve el documento, y si ya se pidieron al integrador.
     pub history: rsm_webapi_host::history::SessionHistory,
     pub history_loaded: bool,
+    /// El documento termino de cargar (tras `load` y `pageshow`) o se paro con `stop()`.
+    pub completely_loaded: bool,
     pub net: crate::net::NetState,
     pub ws: crate::websocket::WsState,
     pub media: crate::areas::Pending,
@@ -140,6 +142,7 @@ impl PageState {
             scroll_restoration_manual: false,
             history: Default::default(),
             history_loaded: false,
+            completely_loaded: false,
             net: Default::default(),
             ws: Default::default(),
             media: Default::default(),
@@ -170,6 +173,13 @@ impl PageState {
 pub fn transient_activation(cx: &Cx) -> bool {
     let pg = cx.page.borrow();
     pg.user_activation || pg.last_activation.is_some_and(|t| t.elapsed() < ACTIVATION_EXPIRY)
+}
+
+/// Antes de que el documento termine de cargar, lo que navega sin que lo pida el usuario sustituye
+/// su entrada del historial (HTML, como Chrome): asi "atras" no vuelve a una pagina que redirige.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn replaces_entry(cx: &Cx) -> bool {
+    !cx.page.borrow().completely_loaded && !transient_activation(cx)
 }
 
 /// Consume la activacion transitoria (`window.open`): la persistente sigue.

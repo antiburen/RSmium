@@ -430,6 +430,8 @@ pub trait PageEngine {
     fn frame_context(&mut self, host: &mut dyn EngineHost, ctx: FrameContext) {}
     /// El marco `frame` del documento termino de cargar.
     fn frame_loaded(&mut self, host: &mut dyn EngineHost, frame: u32) {}
+    /// El marco `frame` del documento se queda como estaba.
+    fn frame_kept(&mut self, host: &mut dyn EngineHost, frame: u32) {}
     /// Los marcos de las ventanas ajenas que el documento puede tocar; llega tras su
     /// `load_document` y cada vez que cambian.
     fn frame_tree(&mut self, host: &mut dyn EngineHost, tree: rsm_engine::host::FrameTree) {}

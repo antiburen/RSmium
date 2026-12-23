@@ -161,6 +161,8 @@ pub(crate) struct Doc {
     pub(crate) fetches: HashMap<RequestId, Fetch>,
     /// `connect-src` de las peticiones de scripts que aun no salieron, por su numero en la ventana.
     pub(crate) script_csp: HashMap<u64, Vec<Vec<String>>>,
+    /// Peticiones de scripts con `keepalive`: `window.stop()` no las corta.
+    pub(crate) keepalive: std::collections::HashSet<u64>,
     pub(crate) queue: VecDeque<(FetchRequest, Fetch, Option<CspLists>)>,
     /// Cargas de documentos en blanco de marcos que esperan turno, y las que estan en vuelo.
     /// Van aparte: pueden ser muchas y no deben dejar detras las de la pagina.
@@ -419,6 +421,15 @@ impl Page {
     pub fn frame_loaded(&mut self, host: &mut dyn Host, key: u32) {
         if let Some(d) = &mut self.doc {
             d.frame_loaded(key);
+            d.report(host);
+        }
+        self.sync(host);
+    }
+
+    /// Lo pedido para el marco `key` no cambio su documento: no se espera mas, sin `load`.
+    pub fn frame_kept(&mut self, host: &mut dyn Host, key: u32) {
+        if let Some(d) = &mut self.doc {
+            d.frame_kept(key);
             d.report(host);
         }
         self.sync(host);
@@ -1033,10 +1044,8 @@ impl Page {
     /// El usuario detuvo la carga.
     pub fn stop(&mut self, host: &mut dyn Host) {
         if let Some(d) = &mut self.doc {
-            d.cancel_all(host);
-            d.js(|w| w.navigation_stop());
-            d.stopped = true;
-            d.refresh = None;
+            d.js(|w| w.stop_document());
+            d.stop_loading(host);
             d.finish(host);
         }
         self.sync(host);

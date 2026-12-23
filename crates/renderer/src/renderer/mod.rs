@@ -7,7 +7,7 @@
 
 mod agents;
 mod autofill;
-mod clipboard;
+use crate::clipboard;
 pub mod compositor;
 mod dialogs;
 pub mod engine;
@@ -547,7 +547,8 @@ impl EngineHost for PageCtx {
         self.out.push(match command {
             C::Traverse { key } => ToBrowser::HistoryTraverse { page, doc, key },
             C::CancelTraverse { key } => ToBrowser::HistoryTraverseCanceled { page, doc, key },
-            C::Stop => ToBrowser::HistoryStop { page, doc },
+            C::Stop => ToBrowser::HistoryStop { page, doc, frame: 0 },
+            C::StopFrame { frame } => ToBrowser::HistoryStop { page, doc, frame },
             C::NavigationState { state } => ToBrowser::HistoryNavigationState { page, doc, state: rsm_protocol::Bytes(state) },
             // La vista la mueve el motor, y el recorrido aplazado ya lo sabe el navegador.
             C::Scroll(_) | C::Traversed { .. } => return,
@@ -970,6 +971,7 @@ impl Process {
             | T::BeforeUnload { page, .. }
             | T::FrameContext { page, .. }
             | T::FrameLoaded { page, .. }
+            | T::FrameKept { page, .. }
             | T::FrameMessage { page, .. }
             | T::WindowState { page, .. }
             | T::FrameTree { page, .. }
@@ -1182,6 +1184,7 @@ impl Process {
                 }
             }
             T::FrameLoaded { doc, frame, .. } if doc == h.doc => e.frame_loaded(h, frame),
+            T::FrameKept { doc, frame, .. } if doc == h.doc => e.frame_kept(h, frame),
             T::FrameMessage { doc, source, origin, data, ports, .. } if doc == h.doc => {
                 let data = joined(&mut p.parts, data);
                 e.frame_message(h, source, &origin, &data.0, &ports)

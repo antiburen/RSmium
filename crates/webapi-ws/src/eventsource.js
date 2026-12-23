@@ -22,7 +22,8 @@
   const setT = g.setTimeout, clearT = g.clearTimeout;
   const gopn = Object.getOwnPropertyDescriptor, setProto = Object.setPrototypeOf, toStringTag = Symbol.toStringTag;
   // El cuerpo se lee con un enganche de los flujos: tomar aqui sus metodos cargaria su modulo.
-  const nativeFire = g.__rsm_fire, nativeResolve = g.__rsm_resolve, nativeReader = g.__rsm_reader;
+  const nativeFire = g.__rsm_fire, nativeResolve = g.__rsm_resolve, nativeReader = g.__rsm_reader, nativeStops = g.__rsm_stops;
+  delete g.__rsm_stops;
   delete g.__rsm_reader;
   delete g.__rsm_fire;
   delete g.__rsm_resolve;
@@ -121,13 +122,15 @@
         if (s.ready === CLOSED) return;
       }
       if (s.ac !== ac || s.ready === CLOSED) return;
-      reestablish(es, s);
+      if (nativeStops() !== s.stops) fail(es, s);
+      else reestablish(es, s);
     };
 
     const connect = (es, s) => {
       if (s.ready === CLOSED) return;
       const ac = new AC();
       s.ac = ac;
+      s.stops = nativeStops();
       s.buf = ''; s.data = ''; s.type = ''; s.idBuf = s.lastId; s.skipLF = false;
       const headers = { __proto__: null, 'Accept': 'text/event-stream' };
       if (s.lastId !== '') headers['Last-Event-ID'] = utf8Header(s.lastId);
@@ -143,8 +146,8 @@
       let resp;
       try { resp = await plain(p); } catch (e) {
         if (s.ac !== ac || s.ready === CLOSED) return;
-        // Negada por la CSP (`connect-src`): no se reintenta.
-        if (e && e.message === refused) { fail(es, s); return; }
+        // Negada por la CSP (`connect-src`) o parada con `window.stop()`: no se reintenta.
+        if ((e && e.message === refused) || nativeStops() !== s.stops) { fail(es, s); return; }
         reestablish(es, s);
         return;
       }
@@ -177,7 +180,7 @@
         let u;
         try { u = new URLc(resolved === null ? Str(url) : resolved); } catch (e) { throw new DE("Failed to construct 'EventSource': Cannot parse URL '" + Str(url) + "'.", 'SyntaxError'); }
         const scheme = protocolOf(u);
-        const s = { url: href(u), origin: originOf(u), creds, ready: CONNECTING, retry: DEFAULT_RETRY, lastId: '', idBuf: '', ac: null, timer: null, buf: '', data: '', type: '', skipLF: false, handlers: { __proto__: null, open: null, message: null, error: null }, wired: { __proto__: null } };
+        const s = { url: href(u), origin: originOf(u), creds, ready: CONNECTING, retry: DEFAULT_RETRY, lastId: '', idBuf: '', ac: null, stops: 0, timer: null, buf: '', data: '', type: '', skipLF: false, handlers: { __proto__: null, open: null, message: null, error: null }, wired: { __proto__: null } };
         setState(ST, this, s);
         // Solo http(s), data y blob se piden; lo demas es un error de red, sin reintentos.
         if (scheme !== 'http:' && scheme !== 'https:' && scheme !== 'data:' && scheme !== 'blob:') {

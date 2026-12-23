@@ -49,6 +49,9 @@ pub(crate) enum Outgoing {
     Op(w::WindowOp),
 }
 
+/// Llamadas a `window.stop()` de un mismo turno que separan lo pedido; las demas no.
+const MAX_STOPS: usize = 4;
+
 /// Lo que los scripts pidieron y aun no se ha atendido.
 #[derive(Default)]
 pub(crate) struct Queue {
@@ -73,6 +76,9 @@ pub(crate) struct Queue {
     pub history_titles: Vec<(usize, String)>,
     /// Lo que la Navigation API pide al historial, en orden.
     pub history_commands: Vec<w::HistoryCommand>,
+    /// Lo pedido antes de cada `window.stop()` de este turno: sale y se abandona, y lo de
+    /// despues sigue.
+    pub stops: Vec<Queue>,
     pub go: Vec<i32>,
     /// Mensajes a otras ventanas y sus puertos, en orden. No se descartan y no tienen tope: son
     /// memoria del renderer como los datos que envian, y el que se pasa se cierra a la vista.
@@ -1130,6 +1136,11 @@ impl w::Host for Bridge {
             q.navigations_first = None;
             q.submitted.clear();
             q.reload = false;
+            if q.stops.len() < MAX_STOPS {
+                let mut stops = std::mem::take(&mut q.stops);
+                stops.push(q.take());
+                q.stops = stops;
+            }
         }
         if q.history_commands.len() < 64 {
             q.history_commands.push(command);

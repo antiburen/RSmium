@@ -306,6 +306,8 @@ struct Tab {
     /// Lo que falta por cargar, una navegacion por pestana: se atiende despues de los demas
     /// eventos, como en el navegador (que la pide aparte y la pagina aun puede detenerla).
     pending: BTreeMap<u64, Pending>,
+    /// Lo que una pagina pidio y la deja, mientras contestan sus oyentes de `beforeunload`.
+    leaving: HashMap<u32, PageEvent>,
 }
 
 struct Pending {
@@ -412,6 +414,27 @@ impl Tab {
             }
         }
         self.pending.insert(tab, Pending { request: Request::navigate(url), transition: Transition::BackForward(j), replace: false });
+    }
+
+    /// Como la aplicacion: antes de hacer lo que deja la pagina se le pregunta con `beforeunload`,
+    /// y mientras contesta no se atiende lo demas que pida. Verdadero si `event` queda esperando.
+    fn waits(&mut self, event: &PageEvent) -> bool {
+        let page = match event {
+            PageEvent::Navigate { page, nav } if nav.disposition == rsm_protocol::Disposition::CurrentTab => *page,
+            PageEvent::HistoryGo { page, .. } | PageEvent::HistoryTraverse { page, .. } | PageEvent::Reload { page } => *page,
+            _ => return false,
+        };
+        if self.tab_of(page).is_none() {
+            return false;
+        }
+        if self.leaving.contains_key(&page) {
+            return true;
+        }
+        let asked = self.procs.before_unload(page);
+        if asked {
+            self.leaving.insert(page, event.clone());
+        }
+        asked
     }
 
     /// Lo que la pagina de una pestana pide de su historial. Devuelve `false` si es otra cosa.
@@ -540,7 +563,7 @@ fn run_ours(server: &Server, job: &Job, options: &Options, fonts: &Arc<FontShare
     let mut procs = Processes::new(cfg, fonts.clone(), Arc::new(|| {}));
     let url = Url::parse(&format!("{ORIGIN}{}", job.url)).map_err(|_| "url invalida")?;
     let page = procs.create_page(Tab::options(&net, SiteKey::for_url(&url, false)))?;
-    let mut tab = Tab { procs, net, page, popups: HashMap::new(), sessions: HashMap::new(), pending: BTreeMap::new() };
+    let mut tab = Tab { procs, net, page, popups: HashMap::new(), sessions: HashMap::new(), pending: BTreeMap::new(), leaving: HashMap::new() };
     let started = Instant::now();
     tab.load(MAIN_TAB, Request::navigate(url), Transition::Typed, false)?;
     let mut clicked = HashSet::new();
@@ -552,7 +575,19 @@ fn run_ours(server: &Server, job: &Job, options: &Options, fonts: &Arc<FontShare
     loop {
         let mut out = Vec::new();
         tab.procs.poll(&mut out);
-        for event in out {
+        let mut queue: VecDeque<(PageEvent, bool)> = out.into_iter().map(|e| (e, false)).collect();
+        while let Some((event, answered)) = queue.pop_front() {
+            // La respuesta a `beforeunload`: la aplicacion preguntaria al usuario, y aqui sale.
+            if let PageEvent::BeforeUnload { page, frame: false, .. } = event {
+                if let Some(held) = tab.leaving.remove(&page) {
+                    queue.push_front((held, true));
+                }
+                continue;
+            }
+            if !answered && tab.waits(&event) {
+                events += 1;
+                continue;
+            }
             if tab.history_event(&event) {
                 events += 1;
                 continue;

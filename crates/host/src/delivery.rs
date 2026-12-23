@@ -114,6 +114,7 @@ fn is_control(m: &ToRenderer) -> bool {
         | R::AutofillFill { .. }
         | R::TestEval { .. }
         | R::FrameLoaded { .. }
+        | R::FrameKept { .. }
         | R::FrameMessage { .. }
         | R::PortMessage { .. }
         // En orden con el mensaje del que es trozo.
@@ -198,6 +199,7 @@ fn page_of(m: &ToRenderer) -> Option<PageId> {
         | R::AutofillFill { page, .. }
         | R::TestEval { page, .. }
         | R::FrameLoaded { page, .. }
+        | R::FrameKept { page, .. }
         | R::FrameMessage { page, .. }
         | R::PortMessage { page, .. }
         | R::MessagePart { page, .. }

@@ -539,6 +539,83 @@ impl Server {
                     r.set("Access-Control-Allow-Credentials", "true");
                 }
             }
+            ("/html/browsers/browsing-the-web/navigating-across-documents/resources/", "redirect.py") => {
+                r = Reply::new(302, "Found");
+                r.set("Location", q("location").unwrap_or_default());
+            }
+            ("/common/", "refresh.py") => {
+                r.set("Content-Type", "text/html");
+                r.set("Refresh", format!("0; URL={}", q("location").unwrap_or_default()));
+            }
+            ("/html/browsers/browsing-the-web/navigating-across-documents/resources/", "no-cache-single-redirect.py") => {
+                let key = q("uuid").unwrap_or_default();
+                // Una vez redirige y la siguiente contesta, por turnos.
+                if self.stash.borrow_mut().remove(&key).is_none() {
+                    self.stash.borrow_mut().insert(key, String::new());
+                    r = Reply::new(302, "Found");
+                    r.set("Location", q("location").unwrap_or_default());
+                } else {
+                    r.set("Content-Type", "text/html");
+                    r.body = b"No redirect".to_vec();
+                }
+                r.set("Cache-Control", "no-store");
+            }
+            ("/html/browsers/browsing-the-web/history-traversal/resources/", "unset_context_name_stash.py")
+            | ("/html/browsers/windows/resources/", "window-name-stash.py") => {
+                let key = q("id").unwrap_or_default();
+                r.body = if method == "POST" {
+                    self.stash.borrow_mut().insert(key, q("value").unwrap_or_default());
+                    b"OK".to_vec()
+                } else {
+                    self.stash.borrow_mut().remove(&key).unwrap_or_else(|| "NONE".into()).into_bytes()
+                };
+            }
+            ("/navigation-api/navigation-methods/return-value/resources/", "204-205-download-on-second-visit.py") => {
+                let key = q("id").unwrap_or_default();
+                if method == "POST" {
+                    self.stash.borrow_mut().insert(key, q("action").unwrap_or_default());
+                    r = Reply::new(204, "No Content");
+                } else {
+                    match self.stash.borrow_mut().remove(&key).as_deref() {
+                        Some("204") => r = Reply::new(204, "No Content"),
+                        Some("205") => r = Reply::new(205, "Reset Content"),
+                        Some("download") => {
+                            r.set("Content-Type", "text/plain");
+                            r.set("Content-Disposition", "attachment");
+                            r.body = b"some text to download".to_vec();
+                        }
+                        _ => {
+                            r.set("Content-Type", "text/html");
+                            r.set("Cache-Control", "no-store");
+                            r.body = b"initial page".to_vec();
+                        }
+                    }
+                }
+            }
+            // La primera visita contesta; las siguientes redirigen.
+            ("/navigation-api/navigation-history-entry/resources/", "redirect-on-second-visit.py")
+            | ("/navigation-api/navigate-event/resources/", "cross-origin-redirect-on-second-visit.py") => {
+                let key = q("key").unwrap_or_default();
+                if self.stash.borrow().contains_key(&key) {
+                    let (status, location) = match q("remote_origin") {
+                        Some(origin) => (301, format!("{origin}/common/blank.html")),
+                        None => (302, q("location").unwrap_or_default()),
+                    };
+                    r = Reply::new(status, "Found");
+                    r.set("Location", location);
+                    r.body = b"redirect_body".to_vec();
+                } else {
+                    self.stash.borrow_mut().insert(key, String::new());
+                    r.body = b"<!doctype html><body>first visit</body>".to_vec();
+                }
+                r.set("Content-Type", "text/html");
+                r.set("Cache-Control", "no-cache, no-store, must-revalidate");
+                r.set("Pragma", "no-cache");
+            }
+            ("/html/browsers/history/the-location-interface/resources/", "reload_post_1-1.py") => {
+                r.set("Content-Type", "text/html");
+                r.body = b"<script>onload = function() {opener.next()}\ndocument.write(Math.random());</script><form method=\"POST\" action=\"\"><input type=hidden name=test value=test><input type=submit></form><button onclick=\"location.reload()\">Reload</button>".to_vec();
+            }
             ("/fetch/api/resources/", "redirect.py") => return Some(self.fetch_redirect(req)),
             ("/fetch/api/resources/", "clean-stash.py") => {
                 let taken = q("token").and_then(|t| self.stash.borrow_mut().remove(&t));
