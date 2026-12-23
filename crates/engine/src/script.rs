@@ -897,7 +897,7 @@ impl w::Host for Bridge {
     fn computed_style(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>) -> Option<Rc<rsm_css::ComputedStyle>> {
         // Los valores computados no dependen del layout: no hace falta esperarlo.
         self.view(None, |v, now| {
-            v.flush_style(doc, now);
+            v.flush_style(doc, now, node);
             match pseudo {
                 None => v.styles.style(node),
                 Some(p) => {

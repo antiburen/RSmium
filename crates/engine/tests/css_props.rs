@@ -364,3 +364,54 @@ fn a_table_is_not_a_size_container() {
     assert_eq!(t.js(&format!("document.getElementById('c').style.display = 'table'; {z}")), "1");
     assert_eq!(t.js(&format!("document.getElementById('c').style.display = ''; {z}")), "2");
 }
+
+#[test]
+fn computed_style_lays_out_only_under_a_query_container() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><style>#c { width: 200px; container-type: inline-size } @container (min-width: 100px) { p { position: relative; z-index: 2 } } \
+     </style><div id=c><p id=p></p></div><div id=o></div>",
+    )
+    .settle();
+    let read = "[getComputedStyle(document.getElementById('p')).zIndex, getComputedStyle(document.getElementById('o')).zIndex].join(' ')";
+    assert_eq!(t.js(read), "2 auto");
+    // Estrechar el contenedor cambia lo de dentro al momento, aunque antes se lea lo de fuera.
+    let narrow = format!("document.getElementById('c').style.width = '50px'; document.getElementById('o').style.zIndex = 1; {read}");
+    assert_eq!(t.js(&narrow), "auto 1");
+}
+
+#[test]
+fn transitions_of_an_element_without_style_start_from_starting_style() {
+    let mut t = Test::scripted();
+    // Con `steps(2, start)` el valor salta a la mitad del camino en cuanto empieza.
+    t.load(
+        "<!DOCTYPE html><style>.d { position: relative; z-index: 6 } .a { position: relative; z-index: 10; transition: z-index 100s steps(2, start) } \
+         @starting-style { .a { z-index: 0 } #s .a { z-index: 4 } } .b .c { z-index: inherit; position: relative } \
+         .i { z-index: 8; position: relative; transition: z-index 100s steps(2, start); @starting-style { z-index: 2 } }</style>\
+         <div id=p class=a></div><div id=q class='a' hidden></div><div id=s></div><div id=n class=i></div><div id=m class=d></div>",
+    )
+    .settle();
+    // Cambia la pagina, deja pasar un fotograma y lee los `z-index`.
+    let mut z = |change: &str, ids: &str| {
+        t.js(&format!("var $ = id => document.getElementById(id); {change}"));
+        t.tick(100);
+        t.js(&format!("'{ids}'.split(' ').map(id => getComputedStyle($(id)).zIndex).join(' ')"))
+    };
+    // Al cargar la pagina, con sus reglas anidadas; lo que no alcanza ninguna regla, sin ella.
+    assert_eq!(z("", "p n m"), "5 5 6");
+    // Al mostrarse lo que no se mostraba.
+    assert_eq!(z("$('q').hidden = false; $('q').offsetWidth", "q"), "5");
+    // Al insertarse; por especificidad manda otra regla de partida.
+    assert_eq!(z("var e = document.createElement('div'); e.className = 'a'; e.id = 'e'; $('s').appendChild(e); e.offsetWidth", "e"), "7");
+    // Quitado y puesto de nuevo tras una pasada de estilos, vuelve a no tener estilo anterior.
+    assert_eq!(z("var p = $('p'); p.remove(); $('q').offsetWidth; document.body.appendChild(p)", "p"), "5");
+    // Un cambio posterior parte del estilo que habia, no del de partida.
+    assert_eq!(z("$('m').className = 'a'; $('m').offsetWidth", "m"), "8");
+    // Lo que se oculta no transiciona: su estilo es ya el final.
+    t.js("var e = document.getElementById('m'); e.hidden = true; e.style.zIndex = 3");
+    t.tick(100);
+    assert_eq!(t.js("getComputedStyle(document.getElementById('m')).zIndex"), "3");
+    let rule = "var r = [...document.styleSheets[0].cssRules].find(r => r instanceof CSSStartingStyleRule); \
+        [r instanceof CSSGroupingRule, r.cssRules.length, r.cssText.split('\\n')[0]].join(';')";
+    assert_eq!(t.js(rule), "true;2;@starting-style {");
+}

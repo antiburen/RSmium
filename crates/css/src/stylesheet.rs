@@ -44,6 +44,11 @@ pub enum CssRule {
         rules: Vec<CssRule>,
     },
     Scope(ScopeRule),
+    /// `@starting-style`: sus reglas de estilo solo cuentan para el estilo de partida de las
+    /// transiciones de un elemento que no tenia ninguno.
+    StartingStyle {
+        rules: Vec<CssRule>,
+    },
     Import(ImportRule),
     Namespace {
         prefix: Box<str>,
@@ -465,6 +470,10 @@ impl SheetParser<'_> {
                 let enabled = condition(pre, self.opts).unwrap_or(false);
                 let rules = self.group(b, parent, in_style);
                 Some(CssRule::Supports { condition: prelude_text, enabled, rules })
+            }
+            ("starting-style", Some(b)) => {
+                pre.finish()?;
+                Some(CssRule::StartingStyle { rules: self.group(b, parent, in_style) })
             }
             ("container", Some(b)) => {
                 let condition = ContainerCondition::parse(pre)?.into();
@@ -958,6 +967,7 @@ impl CssRule {
             | Self::Supports { rules, .. }
             | Self::Layer { rules, .. }
             | Self::Container { rules, .. }
+            | Self::StartingStyle { rules }
             | Self::Scope(ScopeRule { rules, .. }) => rules,
             _ => &[],
         }
@@ -971,6 +981,7 @@ impl CssRule {
             | Self::Supports { rules, .. }
             | Self::Layer { rules, .. }
             | Self::Container { rules, .. }
+            | Self::StartingStyle { rules }
             | Self::Scope(ScopeRule { rules, .. }) => Some(rules),
             _ => None,
         }
@@ -1054,6 +1065,7 @@ fn write_rule(rule: &CssRule, indent: usize, out: &mut String) {
         CssRule::Container { condition, rules } => {
             group(&format!("@container {}", condition.text), rules, out);
         }
+        CssRule::StartingStyle { rules } => group("@starting-style", rules, out),
         CssRule::Scope(s) => {
             let mut head = String::from("@scope ");
             if let Some(l) = &s.start {

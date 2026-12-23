@@ -45,6 +45,8 @@ pub(crate) struct Rule {
     pub at_root: bool,
     pub has_normal: bool,
     pub has_important: bool,
+    /// Dentro de `@starting-style`: solo para el estilo de partida.
+    pub starting: bool,
 }
 
 impl Rule {
@@ -982,6 +984,8 @@ pub(crate) struct Stylist {
     pub containers: Vec<Vec<Rc<ContainerCondition>>>,
     /// Alguna condicion usa unidades relativas al contenedor.
     pub relative_containers: bool,
+    /// Hay reglas de `@starting-style`.
+    pub has_starting: bool,
     pub keyframes: HashMap<Rc<str>, Rc<KeyframesRule>>,
     pub font_faces: Vec<Rc<FontFaceRule>>,
     /// Reglas `@property`, de menor a mayor prioridad.
@@ -1014,13 +1018,16 @@ struct Walk<'a> {
     /// El `@scope` que se esta recorriendo (0 fuera de todos) y la posicion de su hoja.
     scope: u32,
     sheet: u32,
+    /// Se esta dentro de un `@starting-style`.
+    starting: bool,
 }
 
 impl Stylist {
     pub fn build(sheets: &[(Rc<StyleSheet>, Origin)], device: &Device) -> Self {
         let mut st = Self { containers: vec![Vec::new()], sheets: sheets.len() as u32, ..Self::default() };
         for origin in [Origin::UserAgent, Origin::User, Origin::Author] {
-            let mut walk = Walk { device, origin, layers: Layers::default(), rule_layers: Vec::new(), properties: Vec::new(), scope: 0, sheet: 0 };
+            let mut walk =
+                Walk { device, origin, layers: Layers::default(), rule_layers: Vec::new(), properties: Vec::new(), scope: 0, sheet: 0, starting: false };
             for (position, (sheet, _)) in sheets.iter().enumerate().filter(|s| s.1.1 == origin) {
                 walk.sheet = position as u32;
                 let active = !sheet.disabled && sheet.media.matches(device);
@@ -1051,7 +1058,8 @@ impl Stylist {
         }
         let start = self.rules.len();
         let layers = Layers::default();
-        let mut walk = Walk { device, origin: Origin::Author, layers, rule_layers: Vec::new(), properties: Vec::new(), scope: 0, sheet: self.sheets };
+        let mut walk =
+            Walk { device, origin: Origin::Author, layers, rule_layers: Vec::new(), properties: Vec::new(), scope: 0, sheet: self.sheets, starting: false };
         self.sheets += 1;
         let active = !sheet.disabled && sheet.media.matches(device);
         self.media_results.push(active);
@@ -1183,7 +1191,9 @@ impl Stylist {
                 at_root: walk.scope != 0 && crate::scope::requires_root(sel),
                 has_normal,
                 has_important,
+                starting: walk.starting,
             });
+            self.has_starting |= walk.starting;
         }
     }
 
@@ -1231,6 +1241,11 @@ impl Stylist {
                     self.containers.push(chain);
                     let c = (self.containers.len() - 1) as u32;
                     self.walk(rules, walk, parent, layer, c, import_depth);
+                }
+                CssRule::StartingStyle { rules } => {
+                    let outer = std::mem::replace(&mut walk.starting, true);
+                    self.walk(rules, walk, parent, layer, container, import_depth);
+                    walk.starting = outer;
                 }
                 CssRule::Scope(s) => {
                     let outer = walk.scope;
@@ -1316,7 +1331,9 @@ fn uses_layers(rules: &[CssRule], depth: usize) -> bool {
         CssRule::Layer { .. } | CssRule::LayerStatement(_) => true,
         CssRule::Import(i) => i.layer.is_some() || (depth < MAX_IMPORT_DEPTH && i.sheet.as_ref().is_some_and(|s| uses_layers(&s.rules, depth + 1))),
         CssRule::Style(s) => uses_layers(&s.rules, depth),
-        CssRule::Media { rules, .. } | CssRule::Supports { rules, .. } | CssRule::Container { rules, .. } => uses_layers(rules, depth),
+        CssRule::Media { rules, .. } | CssRule::Supports { rules, .. } | CssRule::Container { rules, .. } | CssRule::StartingStyle { rules } => {
+            uses_layers(rules, depth)
+        }
         CssRule::Scope(s) => uses_layers(&s.rules, depth),
         _ => false,
     })

@@ -14,12 +14,12 @@
 //! Las propiedades personalizadas registradas se interpolan segun su sintaxis; las demas
 //! cambian de golpe a la mitad.
 //!
-//! No soportado: `animation-composition` distinto de `replace`, transiciones en pseudoelementos
-//! y `@starting-style`.
+//! No soportado: `animation-composition` distinto de `replace` ni transiciones en
+//! pseudoelementos.
 
 use crate::limits::MAX_ANIMATIONS;
 use rsm_css::values::{
-    AnimationDirection, AnimationFillMode, AnimationName, AnimationPlayState, Easing, IterationCount, TransitionBehavior, TransitionProperty,
+    AnimationDirection, AnimationFillMode, AnimationName, AnimationPlayState, Display, Easing, IterationCount, TransitionBehavior, TransitionProperty,
 };
 use rsm_css::{
     AnimatedCustom, ComputedStyle, DeclId, DeclarationBlock, ElementState, Keyframe, KeyframesRule, LonghandId, ParseOptions, PropertyId, PropertyValue,
@@ -157,6 +157,7 @@ impl Animations {
     /// animaciones. En YouTube recorrer el documento entero tras cada pasada se notaba.
     pub fn detect_in(&mut self, doc: &Document, styles: &mut StyleEngine, state: &dyn ElementState, now: Instant, changed: Option<Vec<NodeId>>) {
         let initial = ComputedStyle::initial();
+        let shown = |s: &Rc<ComputedStyle>| s.layout.display != Display::None;
         let (nodes, mut old) = match changed {
             Some(mut v) => {
                 // Un cambio de `@keyframes` no recalcula a quien las usa: se miran los que tienen
@@ -193,8 +194,19 @@ impl Animations {
                 continue;
             }
             let a = &st.animation;
-            if a.transition_duration.iter().zip(0..).any(|(d, i)| d.0 + a.transition_delay.cycle(i).map_or(0.0, |t| t.0) > 0.0) {
-                if let Some(old) = prev
+            // Lo que deja de mostrarse no transiciona (y cancela lo que tuviera), salvo que sea
+            // el propio `display` el que transicione hacia `none`.
+            if a.transition_duration.iter().zip(0..).any(|(d, i)| d.0 + a.transition_delay.cycle(i).map_or(0.0, |t| t.0) > 0.0)
+                && (shown(&st) || self.leaving(n, prev.as_ref().filter(|p| shown(p)).is_some(), a))
+            {
+                // Un elemento nuevo o que no se mostraba no tiene estilo anterior: parte, si lo
+                // hay, del de `@starting-style`.
+                let old = match prev.filter(shown) {
+                    Some(old) => Some(old),
+                    None if shown(&st) && styles.has_starting_styles() => styles.starting_style(doc, state, n).filter(shown),
+                    None => None,
+                };
+                if let Some(old) = old
                     && !Rc::ptr_eq(&old, &st)
                 {
                     self.transition(n, old.clone(), &st, now);
@@ -227,7 +239,11 @@ impl Animations {
 
     /// Elementos animados que ya no estan en el documento. Quitarlos puede no recalcular ningun
     /// estilo: hay que pasarlos a [`Self::detect_in`] para que sus animaciones se cancelen.
-    pub fn disconnected(&self, doc: &Document) -> Vec<NodeId> {
+    pub fn disconnected(&mut self, doc: &Document, styles: &StyleEngine) -> Vec<NodeId> {
+        // Con `@starting-style`, lo que sale del documento vuelve sin estilo anterior.
+        if styles.has_starting_styles() {
+            self.before.retain(|n, _| doc.is_connected(*n));
+        }
         self.targets.keys().copied().filter(|n| !doc.is_connected(*n)).collect()
     }
 
@@ -308,6 +324,20 @@ impl Animations {
             Some(i) => self.scripted[i].anim = anim,
             None => self.scripted.push(Scripted { node: n, id, anim }),
         }
+    }
+
+    /// Si `n`, que pasa a `display: none`, sigue mostrandose mientras dura la transicion de
+    /// `display` (con `allow-discrete`): la que ya corre, o la que empieza si se mostraba.
+    fn leaving(&self, n: NodeId, was_shown: bool, a: &rsm_css::Animation) -> bool {
+        if self.targets.get(&n).is_some_and(|t| t.transitions.contains_key(&LonghandId::display)) {
+            return true;
+        }
+        let index = a.transition_property.iter().enumerate().rev().find(|(_, p)| match p {
+            TransitionProperty::All => true,
+            TransitionProperty::None => false,
+            TransitionProperty::Named(name) => PropertyId::parse(&name.0).is_some_and(|p| p.longhands().contains(&LonghandId::display)),
+        });
+        was_shown && index.is_some_and(|(i, _)| a.transition_behavior.cycle(i) == Some(&TransitionBehavior::AllowDiscrete))
     }
 
     fn transition(&mut self, n: NodeId, old: Rc<ComputedStyle>, new: &Rc<ComputedStyle>, now: Instant) {

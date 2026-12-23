@@ -291,6 +291,9 @@ struct Pass<'a> {
     /// Resultado de las condiciones relativas en esta pasada, por contenedor y condicion: evaluarlas
     /// vuelve a leer su texto.
     relative_results: RefCell<FastMap<(NodeId, usize), bool>>,
+    /// Se aplican las reglas de `@starting-style`, y si alguna alcanzo al elemento.
+    starting: bool,
+    matched_starting: bool,
     animated: &'a FastMap<NodeId, Rc<[PropertyValue]>>,
     animated_custom: &'a FastMap<NodeId, Rc<[AnimatedCustom]>>,
     extra_hints: &'a FastMap<NodeId, Vec<(&'static str, String)>>,
@@ -505,6 +508,9 @@ impl<'a> Pass<'a> {
             if self.use_filter && !self.filter.may_match(&rule.hashes) {
                 continue;
             }
+            if rule.starting && !self.starting {
+                continue;
+            }
             if rule.container != 0 {
                 let chain = &stylist.containers[rule.container as usize];
                 if !chain.iter().all(|c| self.container_matches(data, node, c)) {
@@ -524,6 +530,7 @@ impl<'a> Pass<'a> {
                     None => continue,
                 }
             };
+            self.matched_starting |= rule.starting;
             self.matched.push((rule.pseudo, i, stylist, depth, proximity));
         }
         cx.set_shadow_scope(None);
@@ -1642,6 +1649,12 @@ impl StyleEngine {
         self.stylist.as_ref().is_some_and(|s| s.containers.len() > 1)
     }
 
+    /// Si el estilo de `node` puede depender del layout: hay consultas de contenedor y un
+    /// contenedor por encima.
+    pub fn depends_on_layout(&self, doc: &Document, node: NodeId) -> bool {
+        self.uses_container_queries() && doc.ancestors(node).any(|a| self.data.get(&a).is_some_and(|d| d.style.layout.container_type != ContainerType::Normal))
+    }
+
     pub fn set_container_size(&mut self, node: NodeId, size: Option<(f32, f32)>) {
         let changed = match size {
             Some(s) => self.containers.insert(node, s) != Some(s),
@@ -1849,6 +1862,8 @@ impl StyleEngine {
             inline: &mut self.inline,
             containers: &self.containers,
             relative_results: RefCell::default(),
+            starting: false,
+            matched_starting: false,
             animated: &self.animated,
             animated_custom: &self.animated_custom,
             extra_hints: &self.extra_hints,
@@ -2198,8 +2213,32 @@ impl StyleEngine {
         node: NodeId,
         extra: Option<&Rc<DeclarationBlock>>,
     ) -> Option<Rc<ComputedStyle>> {
+        self.one_off_style(doc, state, node, extra, false)
+    }
+
+    /// Hay reglas de `@starting-style` en alguna hoja.
+    pub fn has_starting_styles(&self) -> bool {
+        self.stylist.as_ref().is_some_and(|s| s.has_starting) || self.scoped.built.values().any(|s| s.has_starting)
+    }
+
+    /// El estilo del que parten las transiciones de `node` cuando no tenia ninguno: la cascada
+    /// con las reglas de `@starting-style`, heredando del padre sin animaciones. `None` si no le
+    /// alcanza ninguna.
+    pub fn starting_style(&mut self, doc: &Document, state: &dyn ElementState, node: NodeId) -> Option<Rc<ComputedStyle>> {
+        self.one_off_style(doc, state, node, None, true)
+    }
+
+    fn one_off_style(
+        &mut self,
+        doc: &Document,
+        state: &dyn ElementState,
+        node: NodeId,
+        extra: Option<&Rc<DeclarationBlock>>,
+        starting: bool,
+    ) -> Option<Rc<ComputedStyle>> {
         doc.element(node)?;
         if extra.is_none()
+            && !starting
             && let Some(d) = self.data.get(&node)
         {
             return Some(d.style.clone());
@@ -2213,6 +2252,8 @@ impl StyleEngine {
         self.resolve_implicit_roots(doc, &stylist);
         // Ancestros sin estilo, del mas lejano al propio nodo (en el arbol aplanado).
         let mut chain = vec![node];
+        // Sin animaciones: para un fotograma clave y para el estilo de partida.
+        let plain = extra.is_some() || starting;
         let mut cur = doc.flat_parent(node);
         while let Some(a) = cur {
             if doc.element(a).is_none() || self.data.contains_key(&a) {
@@ -2250,6 +2291,8 @@ impl StyleEngine {
             inline: &mut self.inline,
             containers: &self.containers,
             relative_results: RefCell::default(),
+            starting: false,
+            matched_starting: false,
             animated: &self.animated,
             animated_custom: &self.animated_custom,
             extra_hints: &self.extra_hints,
@@ -2259,11 +2302,11 @@ impl StyleEngine {
             scratch: Scratch::default(),
             candidates: Vec::new(),
             matched: Vec::new(),
-            root_font: root.and_then(|r| self.data.get(&r)).map(|d| match extra {
-                Some(_) => d.base.as_ref().unwrap_or(&d.style).font.clone(),
-                None => d.style.font.clone(),
+            root_font: root.and_then(|r| self.data.get(&r)).map(|d| match plain {
+                true => d.base.as_ref().unwrap_or(&d.style).font.clone(),
+                false => d.style.font.clone(),
             }),
-            root_base_font: root.filter(|_| extra.is_none()).and_then(|r| self.data.get(&r)).and_then(root_base_font),
+            root_base_font: root.filter(|_| !plain).and_then(|r| self.data.get(&r)).and_then(root_base_font),
             stats: RestyleStats::default(),
             names: Names::get(),
         };
@@ -2271,7 +2314,7 @@ impl StyleEngine {
         // Una declaracion de mas (un fotograma clave) se resuelve sin animaciones, tampoco las
         // heredadas.
         let mut parents = match doc.flat_parent(top).and_then(|p| self.data.get(&p)) {
-            Some(d) if extra.is_some() => ParentStyles { style: Some(d.base.as_ref().unwrap_or(&d.style).clone()), ..ParentStyles::default() },
+            Some(d) if plain => ParentStyles { style: Some(d.base.as_ref().unwrap_or(&d.style).clone()), ..ParentStyles::default() },
             Some(d) => ParentStyles { style: Some(d.style.clone()), base: d.base.clone(), visited: None },
             None => ParentStyles::default(),
         };
@@ -2279,6 +2322,7 @@ impl StyleEngine {
         for n in chain.into_iter().rev() {
             let e = doc.element(n)?;
             let block = extra.filter(|_| n == node);
+            pass.starting = starting && n == node;
             let d = pass.compute(&self.data, n, e, &parents, block);
             parents.style = Some(d.style.clone());
             parents.base = d.base;
@@ -2289,7 +2333,7 @@ impl StyleEngine {
                 *self.sibling_parents.entry(p).or_insert(0) |= bits;
             }
         }
-        result
+        result.filter(|_| !starting || pass.matched_starting)
     }
 
     /// El estilo de un trozo de un subtitulo de `video` (`::cue` y `::cue(...)`), hijo de
@@ -2332,6 +2376,8 @@ impl StyleEngine {
             inline: &mut inline,
             containers: &self.containers,
             relative_results: RefCell::default(),
+            starting: false,
+            matched_starting: false,
             animated: &self.animated,
             animated_custom: &self.animated_custom,
             extra_hints: &self.extra_hints,

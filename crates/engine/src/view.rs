@@ -1061,10 +1061,10 @@ impl View {
 
     // --- Calculo ---
 
-    /// Pone al dia solo los estilos, para leerlos (`getComputedStyle`) sin esperar al layout. Con
-    /// consultas de contenedor, que dependen del layout, lo pone todo al dia.
-    pub fn flush_style(&mut self, doc: &Document, now: Instant) {
-        if !self.laid_out || self.styles.uses_container_queries() {
+    /// Pone al dia solo los estilos, para leer el de `node` (`getComputedStyle`) sin esperar al
+    /// layout; si depende de un contenedor de consultas, lo pone todo al dia.
+    pub fn flush_style(&mut self, doc: &Document, now: Instant, node: NodeId) {
+        if !self.laid_out {
             return self.flush(doc, now);
         }
         // Un `<style>` recien puesto o cambiado cuenta ya para `getComputedStyle`.
@@ -1073,10 +1073,10 @@ impl View {
         self.sync_shadow(doc);
         if self.restyle_step(doc, now) != StyleChange::None {
             self.style_pending = true;
-            // La primera regla `@container` solo se conoce al recalcular.
-            if self.styles.uses_container_queries() {
-                self.flush(doc, now);
-            }
+        }
+        // Se mira despues de recalcular: la primera regla `@container` se conoce entonces.
+        if self.styles.depends_on_layout(doc, node) {
+            self.flush(doc, now);
         }
     }
 
@@ -1100,7 +1100,7 @@ impl View {
             if s.elements > 0 {
                 change = StyleChange::Unknown;
             }
-            let gone = if std::mem::take(&mut self.nodes_removed) { self.anims.disconnected(doc) } else { Vec::new() };
+            let gone = if std::mem::take(&mut self.nodes_removed) { self.anims.disconnected(doc, &self.styles) } else { Vec::new() };
             if passed || !gone.is_empty() {
                 let changed = match passed {
                     true => self.styles.restyled_since(before).map(|c| c.iter().copied().chain(gone).collect()),

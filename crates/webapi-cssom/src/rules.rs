@@ -373,6 +373,7 @@ fn class_of(item: ItemRef<'_>) -> (&'static str, u16) {
         CssRule::Supports { .. } => ("CSSSupportsRule", 12),
         CssRule::Container { .. } => ("CSSContainerRule", 0),
         CssRule::Scope(_) => ("CSSScopeRule", 0),
+        CssRule::StartingStyle { .. } => ("CSSStartingStyleRule", 0),
         CssRule::Layer { .. } => ("CSSLayerBlockRule", 0),
         CssRule::LayerStatement(_) => ("CSSLayerStatementRule", 0),
         CssRule::Import(_) => ("CSSImportRule", 3),
@@ -1269,6 +1270,7 @@ fn register_rules(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
         .getter("start", |cx, rt, call| scope_limit(cx, rt, call, false))
         .getter("end", |cx, rt, call| scope_limit(cx, rt, call, true))
         .obj(rt, reg);
+    Cls::new(cx, "CSSStartingStyleRule").parent(group).obj(rt, reg);
     Cls::new(cx, "CSSLayerBlockRule")
         .parent(group)
         .getter("name", |cx, rt, call| {
