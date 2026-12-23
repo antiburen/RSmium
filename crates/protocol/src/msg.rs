@@ -157,7 +157,7 @@ wire_enum! {
         /// decide el navegador). `tab` agrupa los documentos de una pestana que
         /// comparten proceso, para sus limites.
         /// `look`: lo que el elemento del marco dice de como se ve (`scrolling`, margenes).
-        FrameContext = 60 { page: PageId, doc: DocumentId, tab: PageId, depth: u8, origin: String, base: String, name: String, cookies_blocked: bool, look: FrameLook },
+        FrameContext = 60 { page: PageId, doc: DocumentId, tab: PageId, depth: u8, ancestors: Vec<String>, origin: String, base: String, name: String, cookies_blocked: bool, look: FrameLook },
         /// Pantalla completa del documento `doc`. `request` distinto de cero contesta a su
         /// peticion: concedida o negada (`on`), o hecha la salida. Cero: el navegador saca el
         /// documento de la pantalla completa (Esc, otra pestana, un dialogo...).
@@ -693,8 +693,10 @@ impl ToRenderer {
             }
             MediaEvent { event, .. } => check(event.is_valid(), "evento de medios"),
             MediaFormats { formats } => check(formats.len() <= 64 && formats.iter().all(|f| f.len() <= 64), "formatos de medios"),
-            FrameContext { origin, base, name, depth, look, .. } => {
+            FrameContext { origin, ancestors, base, name, depth, look, .. } => {
                 max_len(origin, limits::MAX_ORIGIN, "origen")?;
+                let fits = |o: &String| o.len() <= limits::MAX_ORIGIN;
+                check(ancestors.len() <= limits::MAX_FRAME_DEPTH as usize + 1 && ancestors.iter().all(fits), "antepasados del marco")?;
                 max_len(base, limits::MAX_URL, "url base")?;
                 max_len(name, limits::MAX_WINDOW_NAME, "nombre de marco")?;
                 check(u32::from(*depth) <= limits::MAX_FRAME_DEPTH && look.is_valid(), "marco")

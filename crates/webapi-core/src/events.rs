@@ -519,7 +519,8 @@ fn modifier_state(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     boolean(with_event(cx, d, |e| e.num(field) != 0.0).unwrap_or(false))
 }
 
-fn init_event(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+/// `initEvent`: tambien lo primero que hacen los `init*Event` de las areas.
+pub fn init_event(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let d = this_event(cx, rt, call)?;
     need(cx, rt, call, 1, "initEvent")?;
     let ty = arg_str(cx, rt, call, 0)?;
@@ -1912,6 +1913,7 @@ pub(crate) fn create_event(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostRe
         "storageevent" => "StorageEvent",
         "errorevent" => "ErrorEvent",
         "compositionevent" => "CompositionEvent",
+        "textevent" => "TextEvent",
         "dragevent" => "DragEvent",
         "beforeunloadevent" => "BeforeUnloadEvent",
         "progressevent" => "ProgressEvent",

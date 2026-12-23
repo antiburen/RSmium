@@ -121,6 +121,7 @@ pub fn child(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<Option<Child>> {
             time_origin: p.time_origin,
             cross_origin_isolated: p.cross_origin_isolated,
             frame_depth: p.frame.depth + 1,
+            ancestor_origins: std::iter::once(p.origin().serialize()).chain(p.frame.ancestor_origins.iter().cloned()).collect(),
             frame_name: name,
             budget: cx.wk.budget.borrow().clone(),
             canvas_noise: !cx.cv.no_noise.get(),

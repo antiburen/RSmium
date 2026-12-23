@@ -42,7 +42,7 @@ rsm:window-members | crates/engine/tests/internal.rs | asignar_un_atributo_de_la
 rsm:window-own | crates/engine/tests/internal.rs | asignar_un_atributo_de_la_ventana_no_usa_nada_de_la_pagina
 rsm:atributos | - | solo corre al instalar
 rsm:colecciones | - | solo corre al instalar
-rsm:compat | - | solo corre al instalar: captura `defineProperty`
+rsm:compat | - | solo corre al instalar: captura `defineProperty` y el iterador de los arrays
 rsm:cssom | - | al instalar; el iterador recorre la lista con los metodos que ya usa la pagina
 rsm:eval | - | no es un guion interno: evalua lo que pide quien maneja la pagina
 rsm:extras | - | solo corre al instalar: captura `defineProperty`

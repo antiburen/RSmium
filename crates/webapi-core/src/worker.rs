@@ -2284,6 +2284,7 @@ const WORKER_GLOBALS: &[&str] = &[
     "PromiseRejectionEvent",
     "ProgressEvent",
     "DOMException",
+    "DOMStringList",
     "AbortController",
     "AbortSignal",
     "MessageChannel",

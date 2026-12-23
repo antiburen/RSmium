@@ -169,6 +169,7 @@ renderer::engine: FetchRequest.redirect: RedirectMode
 renderer::engine: FetchRequest.referrer_policy: ReferrerPolicy
 renderer::engine: FetchRequest.url: String
 renderer::engine: FetchRequest.worker: u32
+renderer::engine: FrameContext.ancestors: Vec<String>
 renderer::engine: FrameContext.base: String
 renderer::engine: FrameContext.cookies_blocked: bool
 renderer::engine: FrameContext.depth: u8

@@ -49,7 +49,6 @@ const NAMES: &[&str] = &[
     "IDBCursorWithValue",
     "IDBKeyRange",
     "IDBRecord",
-    "DOMStringList",
 ];
 
 /// Nombre global de IndexedDB (tambien existe en los workers).
@@ -71,8 +70,7 @@ pub fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     let boot = rt
         .eval_internal(
             "(function (install, names) { 'use strict'; const g = globalThis, dp = Object.defineProperty, p = Object.getPrototypeOf(g); if (p === null || p === Object.prototype) return;\
-             for (let i = 0; i < names.length; i++) { const n = names[i]; if (n === 'DOMStringList' && typeof g.DOMStringList === 'function') continue;\
-               dp(p, n, { get() { install(); return g[n]; }, set(v) { dp(g, n, { __proto__: null, value: v, writable: true, configurable: true, enumerable: n === 'indexedDB' }); },\
+             for (let i = 0; i < names.length; i++) { const n = names[i]; dp(p, n, { get() { install(); return g[n]; }, set(v) { dp(g, n, { __proto__: null, value: v, writable: true, configurable: true, enumerable: n === 'indexedDB' }); },\
                  enumerable: n === 'indexedDB', configurable: true }); } })",
             "rsm:idb-boot",
         )
@@ -196,6 +194,9 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
         let v = rt.new_function(name, arity, move |rt, call| f(&c, rt, call));
         rt.define_property(n, name, v, false).map_err(|e| cx.jerr(e))?;
     }
+    // Las `DOMStringList` son las de la ventana (hay una sola interfaz).
+    let list = cx.misc(rt, "stringList");
+    rt.define_property(n, "stringList", list, false).map_err(|e| cx.jerr(e))?;
     let originals = cx.misc(rt, "originals");
     let originals = call(cx, rt, originals, Value::UNDEFINED, &[])?;
     let api = call(cx, rt, init, Value::UNDEFINED, &[n, originals])?;

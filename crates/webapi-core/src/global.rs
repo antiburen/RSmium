@@ -46,6 +46,9 @@ pub struct WindowOptions {
     pub cross_origin_isolated: bool,
     /// Profundidad en el arbol de marcos: 0 en la ventana de nivel superior.
     pub frame_depth: u8,
+    /// `location.ancestorOrigins`: los origenes de quienes contienen al documento, del mas cercano
+    /// al de la pestana (`null` los opacos).
+    pub ancestor_origins: Vec<String>,
     /// `window.name` inicial (el atributo `name` del marco).
     pub frame_name: String,
     /// Origen serializado que el navegador fijo para el documento, si no es el de su URL
@@ -85,6 +88,7 @@ impl Default for WindowOptions {
             sandboxed_origin: false,
             sandbox_navigation: None,
             frame_depth: 0,
+            ancestor_origins: Vec::new(),
             frame_name: String::new(),
             origin: None,
             base_url: None,
@@ -342,6 +346,7 @@ fn install_held(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: D
     page.cookies_allowed = o.cookies_allowed;
     page.data_blocked = o.data_blocked;
     page.frame.depth = o.frame_depth;
+    page.frame.ancestor_origins = o.ancestor_origins.clone();
     page.window_name = o.frame_name.clone();
     page.frame.base = o.base_url.as_deref().and_then(|b| Url::parse(b).ok());
     page.frame.origin = o.origin.as_deref().map(|s| Url::parse(s).map_or_else(|_| rsm_url::Origin::new_opaque(), |u| u.origin()));

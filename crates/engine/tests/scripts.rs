@@ -107,6 +107,18 @@ fn geometry_scroll_and_media_queries() {
     assert_eq!(t.js("mq.matches + '|' + cambios"), "true|1");
 }
 
+/// `styleMedia.matchMedium` evalua como `matchMedia`, con los valores de Chrome 159 para lo que no
+/// es una consulta.
+#[test]
+fn style_media_uses_the_real_media_queries() {
+    let mut t = Test::scripted();
+    t.load_as("https://example.test/", "text/html", b"<!DOCTYPE html><p>x</p>");
+    assert_eq!(
+        t.js("[[], [''], [null], [undefined], ['all'], ['not print'], ['screen and (min-width:1px)'], ['screen and (max-width:1px)']].map(a => styleMedia.matchMedium(...a)).join()"),
+        "false,true,false,false,true,true,true,false"
+    );
+}
+
 #[test]
 fn user_events_come_before_default_actions() {
     let mut t = Test::scripted();

@@ -240,6 +240,7 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
             doc: 9,
             tab: 1,
             depth: 1,
+            ancestors: vec!["null".into(), "https://a.example".into()],
             origin: "https://b.example".into(),
             base: String::new(),
             name: "mapa".into(),
@@ -577,6 +578,29 @@ fn semantic_validation() {
     for m in bad {
         let b = m.encode();
         assert!(ToBrowser::decode(&b).is_err(), "{m:?}");
+    }
+}
+
+/// Los antepasados de un marco: como mucho los de la profundidad maxima, y cada uno un origen.
+#[test]
+fn frame_ancestors_are_bounded() {
+    let m = |ancestors| ToRenderer::FrameContext {
+        page: 1,
+        doc: 1,
+        tab: 1,
+        depth: 1,
+        ancestors,
+        origin: "null".into(),
+        base: String::new(),
+        name: String::new(),
+        cookies_blocked: false,
+        look: FrameLook::default(),
+    };
+    let most = limits::MAX_FRAME_DEPTH as usize + 1;
+    let good = m(vec!["null".into(); most]);
+    assert_eq!(ToRenderer::decode(&good.encode()).unwrap(), good);
+    for bad in [m(vec!["null".into(); most + 1]), m(vec!["x".repeat(limits::MAX_ORIGIN + 1)])] {
+        assert!(ToRenderer::decode(&bad.encode()).is_err());
     }
 }
 

@@ -1164,6 +1164,7 @@ impl PageEngine for Engine {
             origin = Some(rsm_url::Url::parse(&f.origin).map_or_else(|_| rsm_url::Origin::new_opaque(), |u| u.origin()));
             self.page.set_frame(e::FrameOptions {
                 depth: f.depth,
+                ancestor_origins: f.ancestors,
                 origin: f.origin,
                 base: f.base,
                 name: f.name,
