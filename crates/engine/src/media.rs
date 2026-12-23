@@ -74,9 +74,12 @@ enum Order {
         url: String,
         cors: MediaCors,
         mime: String,
+        object: Option<u64>,
     },
     Command(u32, Command),
     Close(u32, NodeId),
+    /// Cierra el reproductor de un elemento que se queda sin datos.
+    Release(u32),
     /// Datos del `MediaSource` adjunto.
     Mse(u32, w::MseRequest),
     /// La ventana flotante, para ese reproductor; el tamano natural del video.
@@ -115,6 +118,8 @@ pub(crate) struct Media {
     overlay: bool,
     /// El reproductor es de un `MediaSource` de la pagina; su duracion la lleva este.
     mse: bool,
+    /// `srcObject`: el numero de su `MediaSourceHandle`. Manda sobre `src` y los `<source>`.
+    object: Option<u64>,
     mse_duration: i64,
     /// La misma, exacta en segundos (la de la pagina).
     mse_seconds: f64,
@@ -262,9 +267,18 @@ impl Medias {
             let url = e.attr("src").and_then(resolve).filter(|_| formats.worth_trying(&mime));
             Some(Source { url, mime })
         };
+        let object = self.map.get(&n).and_then(|m| m.object);
         Markup {
-            src: e.attr("src").map(|s| Source { url: resolve(s), mime: String::new() }),
-            sources: doc.children(n).filter_map(source).take(rsm_media::element::MAX_SOURCES).collect(),
+            // Con `srcObject` la fuente es el objeto: una direccion propia que solo sirve para
+            // que la maquina de estados distinga uno de otro (no se pide a nadie).
+            src: match object {
+                Some(id) => Some(Source { url: Some(format!("blob:object/{id}")), mime: String::new() }),
+                None => e.attr("src").map(|s| Source { url: resolve(s), mime: String::new() }),
+            },
+            sources: match object {
+                Some(_) => Vec::new(),
+                None => doc.children(n).filter_map(source).take(rsm_media::element::MAX_SOURCES).collect(),
+            },
             autoplay: e.attr("autoplay").is_some(),
             looping: e.attr("loop").is_some(),
             preload_none: e.attr("preload").is_some_and(|p| trim(p).eq_ignore_ascii_case("none")),
@@ -300,6 +314,7 @@ impl Medias {
             loop_sent: None,
             overlay: false,
             mse: false,
+            object: None,
             mse_duration: -1,
             mse_seconds: f64::INFINITY,
             mse_meta: false,
@@ -361,7 +376,7 @@ impl Medias {
                     (m.started, m.watched) = (false, true);
                     m.pool.clear();
                     (m.mse, m.mse_duration, m.mse_seconds, m.mse_meta) = (false, -1, f64::INFINITY, false);
-                    self.orders.push(Order::Open { player: self.next, node: n, url, cors, mime });
+                    self.orders.push(Order::Open { player: self.next, node: n, url, cors, mime, object: m.object });
                 }
                 Out::Close => {
                     if let Some(p) = m.player.take() {
@@ -400,6 +415,12 @@ impl Medias {
                 let ranges = ranges.iter().map(|r| (rsm_media::to_ticks(r.0), rsm_media::to_ticks(r.1))).collect();
                 self.with(doc, n, base, |e, mk, activated, clock| e.update(Update::Buffered { ranges, done: false }, mk, activated, clock));
             }
+            w::MseRequest::Gone => {
+                self.with(doc, n, base, |e, _, _, clock| e.abandon(clock));
+                // El reproductor se cierra, y con el lo que guarda. El elemento sigue con su
+                // fuente: lo que era suyo lo suelta la siguiente carga.
+                self.orders.push(Order::Release(player));
+            }
             w::MseRequest::Error(code, message) => {
                 self.with(doc, n, base, |e, mk, activated, clock| e.update(Update::Error { code, message }, mk, activated, clock));
             }
@@ -427,9 +448,14 @@ impl Medias {
 
     /// Orden de un script. `false` si el valor no se admite.
     pub fn action(&mut self, doc: &Document, n: NodeId, base: &Url, a: w::MediaAction) -> bool {
+        if let w::MediaAction::Object(object) = a {
+            let Some(m) = self.entry(doc, n) else { return false };
+            m.object = object;
+        }
         self.with(doc, n, base, |e, m, activated, clock| {
             match a {
-                w::MediaAction::Load => e.load(m, clock),
+                // El objeto ya se anoto antes de leer el marcado.
+                w::MediaAction::Load | w::MediaAction::Object(_) => e.load(m, clock),
                 w::MediaAction::Source => e.source_changed(m, clock),
                 w::MediaAction::Play { promise } => e.play(m, Some(promise), activated, clock),
                 w::MediaAction::Pause => e.pause(m, clock),
@@ -801,7 +827,19 @@ impl Doc {
         }
         for o in orders {
             match o {
-                Order::Open { player, node, url, cors, mime } => {
+                Order::Open { player, node, object: Some(object), .. } => {
+                    // El `MediaSource` de un worker: no es una direccion que la CSP juzgue.
+                    if self.dom.scripted() && self.js(|w| w.media_object_attach(object, node)).unwrap_or(false) {
+                        if let Some(m) = self.view.shared.media.borrow_mut().map.get_mut(&node) {
+                            m.mse = true;
+                        }
+                        host.media_open_mse(player);
+                    } else {
+                        let error = Update::Error { code: 4, message: "The MediaSourceHandle cannot be attached.".into() };
+                        self.media_event(player, MediaUpdate::State(error));
+                    }
+                }
+                Order::Open { player, node, url, cors, mime, object: None } => {
                     // `media-src`, tambien de un `MediaSource`: lo negado falla como una fuente
                     // que no se puede usar.
                     let Some(lists) = self.media_csp(host, &url) else {
@@ -827,6 +865,7 @@ impl Doc {
                         self.js(|w| w.media_source_detach(node));
                     }
                 }
+                Order::Release(p) => host.media_close(p),
                 Order::Mse(p, r) => host.media_source(p, r),
                 Order::Pip(p, ask, (width, height)) => host.picture_in_picture(p, ask, width, height),
             }

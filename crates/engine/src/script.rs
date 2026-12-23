@@ -420,6 +420,9 @@ impl w::ThreadServices for Threads {
     fn can_play_type(&self, mime: &str) -> &'static str {
         self.formats.can_play_type(mime)
     }
+    fn mse_webm(&self, mime: &str) -> bool {
+        self.formats.mse_webm(mime)
+    }
 }
 
 impl Bridge {

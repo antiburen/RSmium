@@ -244,6 +244,8 @@ pub enum MseRequest {
     Buffered(Vec<(f64, f64)>),
     /// `endOfStream("network")` (2) o `"decode"` (3), o un segmento que no se pudo usar.
     Error(u8, String),
+    /// Termino el worker dueno del `MediaSource`: no llegara nada mas y lo guardado se suelta.
+    Gone,
 }
 
 /// Estado de un elemento `<audio>` o `<video>`, tal como lo ven los scripts.
@@ -323,6 +325,9 @@ pub enum MediaAction {
     Volume(f64),
     Muted(bool),
     PreservesPitch(bool),
+    /// `srcObject` pasa a ser el `MediaSourceHandle` con ese numero (o deja de tener objeto): el
+    /// elemento vuelve a cargar.
+    Object(Option<u64>),
 }
 
 /// Lo que el integrador cuenta a los scripts de un elemento multimedia (ver
@@ -1521,6 +1526,11 @@ pub trait ThreadServices: Send + Sync {
     /// Un worker dejo algo para la pagina: el integrador debe volver a consultar
     /// [`crate::Window::next_wakeup`] (y ejecutar sus tareas) cuanto antes.
     fn wake(&self);
+    /// `MediaSource.isTypeSupported` para WebM (como [`Host::mse_webm`]).
+    fn mse_webm(&self, mime: &str) -> bool {
+        let _ = mime;
+        false
+    }
     /// Lienzo para un `OffscreenCanvas` del worker.
     fn canvas_backend(&self) -> Option<Box<dyn crate::CanvasBackend>> {
         None

@@ -177,6 +177,9 @@ impl Window {
         let cx = &self.cx;
         self.rt
             .hold_values(|rt| {
+                if !crate::worker::is_worker(cx) {
+                    rsm_webapi_media::remote::hide_in_window(cx, rt);
+                }
                 crate::canvas::hide_if_unsupported(cx, rt)?;
                 crate::webgl::hide_disabled(cx, rt)?;
                 crate::subtle::hide_if_insecure(cx, rt)
@@ -1256,9 +1259,23 @@ impl Window {
         self.run(move |cx, rt| crate::mse::attach(cx, rt, &url, node)).unwrap_or(false)
     }
 
+    /// Adjunta a `node` el `MediaSource` de worker de su `srcObject` (el `MediaSourceHandle` con
+    /// ese numero). `false` si ya se uso o su worker no esta.
+    pub fn media_object_attach(&mut self, object: u64, node: NodeId) -> bool {
+        self.run(move |cx, rt| rsm_webapi_media::remote::attach(cx, rt, object, node)).unwrap_or(false)
+    }
+
     /// `node` deja de usar su `MediaSource`, si tenia.
     pub fn media_source_detach(&mut self, node: NodeId) {
-        self.run(move |cx, rt| crate::mse::detach(cx, rt, node));
+        self.run(move |cx, rt| {
+            crate::mse::detach(cx, rt, node);
+            rsm_webapi_media::remote::detach(cx, rt, node);
+        });
+    }
+
+    /// En un worker: lo que dice la ventana sobre el `MediaSource` de un handle.
+    pub(crate) fn media_down(&mut self, m: crate::worker::MediaDown) {
+        self.queue_task(Box::new(move |cx, rt| rsm_webapi_media::remote::down(cx, rt, m)));
     }
 
     /// El navegador respondio a `document.requestStorageAccess()` (la peticion `id` que paso
@@ -1361,6 +1378,9 @@ impl Window {
 
     pub fn media_notice(&mut self, node: NodeId, notice: crate::MediaNotice) {
         self.run(move |cx, rt| {
+            if matches!(notice, crate::MediaNotice::Fire("timeupdate" | "seeking")) {
+                rsm_webapi_media::remote::tick(cx, rt, node);
+            }
             let _ = crate::media::notice(cx, rt, node, notice);
         });
     }
@@ -1573,6 +1593,11 @@ impl Window {
 const AREAS: crate::areas::Areas = crate::areas::Areas {
     media_register: crate::media::register,
     mse_register: crate::mse::register,
+    media_handle_is: rsm_webapi_media::remote::is_handle,
+    media_handle_export: rsm_webapi_media::remote::export,
+    media_handle_import: rsm_webapi_media::remote::import,
+    media_up: rsm_webapi_media::remote::up,
+    media_gone: rsm_webapi_media::remote::gone,
     webgl_register: crate::webgl::register,
     canvas_register: rsm_webapi_canvas::canvas2d::register,
     canvas_install: rsm_webapi_canvas::canvas2d::install,

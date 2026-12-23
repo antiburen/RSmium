@@ -710,6 +710,8 @@ impl e::Host for Bridge<'_> {
     fn media_source(&mut self, player: u32, r: e::MseRequest) {
         use e::MseRequest as R;
         match r {
+            // Se queda en el motor, que cierra el reproductor.
+            R::Gone => {}
             R::Tracks(t) => {
                 let tracks = t
                     .into_iter()

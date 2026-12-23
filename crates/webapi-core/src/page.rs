@@ -8,6 +8,19 @@ use rsm_url::Url;
 /// Cuanto dura la activacion transitoria tras un gesto del usuario (la de Chrome).
 pub const ACTIVATION_EXPIRY: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// Lo que la ventana sabe de un `MediaSource` de un worker.
+#[derive(Default)]
+#[doc(hidden)] // interno de rsm-webapi
+pub struct RemoteMedia {
+    /// Elemento al que esta adjunto ahora.
+    pub node: Option<NodeId>,
+    /// Ya se adjunto una vez: no vale para otra.
+    pub used: bool,
+    pub duration: Option<f64>,
+    pub buffered: Vec<(f64, f64)>,
+    pub live: Option<(f64, f64)>,
+}
+
 #[doc(hidden)] // interno de rsm-webapi
 pub struct PageState {
     pub url: Url,
@@ -61,6 +74,10 @@ pub struct PageState {
     pub blob_urls: std::collections::HashMap<String, (String, std::rc::Rc<[u8]>)>,
     /// URL `blob:` de cada `MediaSource` (la URL lo mantiene vivo hasta revocarla).
     pub media_sources: std::collections::HashMap<String, rsm_js::Rooted>,
+    /// En la ventana: los `MediaSourceHandle` recibidos de workers, por su numero.
+    pub media_handles: std::collections::HashMap<u64, RemoteMedia>,
+    /// En un worker: el `MediaSource` de cada `handle` que ha dado.
+    pub handle_sources: std::collections::HashMap<u64, rsm_js::Rooted>,
     /// Lugar de la ventana en el arbol de marcos y las otras ventanas que conoce.
     pub frame: crate::frames::FrameState,
     /// Promesas de `document.requestStorageAccess()` que esperan al navegador, y el ultimo numero.
@@ -112,6 +129,8 @@ impl PageState {
             media: Default::default(),
             blob_urls: Default::default(),
             media_sources: Default::default(),
+            media_handles: Default::default(),
+            handle_sources: Default::default(),
             frame: Default::default(),
             storage_access: Default::default(),
             fullscreen: Default::default(),

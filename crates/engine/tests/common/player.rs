@@ -255,7 +255,7 @@ impl Players {
                         }
                         MseRequest::Ended(e) => p.ended_stream = e,
                         MseRequest::Duration(d) => p.duration = if d.is_finite() { rsm_media::to_ticks(d) } else { -1 },
-                        MseRequest::Buffered(_) | MseRequest::Error(..) => {}
+                        MseRequest::Buffered(_) | MseRequest::Error(..) | MseRequest::Gone => {}
                     }
                 }
                 Call::Command { player, command } => {

@@ -56,6 +56,8 @@ pub const MAX_MESSAGE_BYTES: usize = 128 << 20;
 pub const MAX_QUEUED_BYTES: usize = 64 << 20;
 /// Y mensajes.
 pub const MAX_QUEUED_MESSAGES: usize = 1 << 16;
+/// Con tantos mensajes en cola hacia un worker ya no se le mandan mas instantes de un elemento.
+const MAX_QUEUED_TIMES: usize = 1024;
 /// Mensajes del worker que la ventana atiende por tarea.
 const PUMP_BATCH: usize = 64;
 
@@ -111,6 +113,9 @@ pub enum HostItem {
     SharedBuffer(Arc<rsm_shmem::SharedMemory>),
     /// `WebAssembly.Module` o `WebAssembly.Memory` compartida (el area de WebAssembly lo entiende).
     Wasm(WasmShared),
+    /// `MediaSourceHandle` transferido: su numero, con el worker de su `MediaSource` en la mitad
+    /// alta. Solo vale entre ese worker y su ventana.
+    MediaHandle(u64),
 }
 
 /// Objeto de WebAssembly que viaja en un mensaje dentro del grupo de agentes.
@@ -179,6 +184,7 @@ impl Item {
             Item::Host(HostItem::Blob { bytes, ty, file }) => bytes.len() + ty.len() + file.as_ref().map_or(0, |f| f.0.len()),
             Item::Host(HostItem::ImageData { rgba, .. }) => rgba.len(),
             Item::Host(HostItem::Port { pending, .. }) => pending.iter().map(|m| message_size(m)).sum(),
+            Item::Host(HostItem::MediaHandle(_)) => 8,
             _ => 0,
         }
     }
@@ -407,6 +413,10 @@ fn kind_of(cx: &Cx, rt: &Runtime, v: Value) -> i32 {
     if kind == -1 && (crate::areas::areas().crypto_key_of)(cx, rt, v).is_some() {
         return 1;
     }
+    // `MediaSourceHandle` (area multimedia): solo se transfiere.
+    if kind == -1 && (crate::areas::areas().media_handle_is)(cx, rt, v) {
+        return 5;
+    }
     kind
 }
 
@@ -521,6 +531,9 @@ fn host_item(cx: &Cx, rt: &mut Runtime, v: Value, transferred: bool) -> Res<Host
     if let Some(k) = (crate::areas::areas().crypto_key_of)(cx, rt, v) {
         return Ok(HostItem::CryptoKey(k));
     }
+    if (crate::areas::areas().media_handle_is)(cx, rt, v) {
+        return (crate::areas::areas().media_handle_export)(cx, rt, v).map(HostItem::MediaHandle);
+    }
     Err(dom_err(cx, rt, "DataCloneError", "The object could not be cloned."))
 }
 
@@ -617,6 +630,7 @@ pub fn deserialize_ports(cx: &Cx, rt: &mut Runtime, items: Vec<Item>) -> Res<(Va
                 Item::Host(HostItem::CryptoKey(k)) => (crate::areas::areas().crypto_wrap_key)(cx, rt, k)?,
                 Item::Host(HostItem::SharedBuffer(m)) => shared_buffer_import(cx, rt, m)?,
                 Item::Host(HostItem::Wasm(w)) => wasm_import(cx, rt, w)?,
+                Item::Host(HostItem::MediaHandle(h)) => (crate::areas::areas().media_handle_import)(cx, rt, h)?,
                 Item::Host(HostItem::Offscreen { backend, width, height, clean, placeholder }) => {
                     crate::canvas::adopt_offscreen(cx, rt, backend, width, height, clean, placeholder)?
                 }
@@ -911,7 +925,27 @@ pub enum Up {
     Cache(Vec<u8>),
     /// `BroadcastChannel` y Web Locks.
     Coord(crate::host::CoordOp),
+    /// Del `MediaSource` del worker a su elemento, con los bytes que cuentan en la cola.
+    Media(Box<MediaUp>, usize),
     Exited,
+}
+
+/// Lo que un `MediaSource` de un worker manda al elemento de la ventana (por su numero de
+/// `MediaSourceHandle`).
+#[doc(hidden)] // interno de rsm-webapi
+pub enum MediaUp {
+    Request(u64, crate::host::MseRequest),
+    /// `setLiveSeekableRange` y `clearLiveSeekableRange`.
+    Live(u64, Option<(f64, f64)>),
+}
+
+/// Lo que la ventana manda al `MediaSource` de un worker.
+#[doc(hidden)] // interno de rsm-webapi
+pub enum MediaDown {
+    Attach(u64),
+    Detach(u64),
+    /// Instante del elemento (para la expulsion por cuota).
+    Time(u64, f64),
 }
 
 /// De la ventana al worker.
@@ -932,7 +966,44 @@ pub enum Down {
     Ws(u64, crate::host::WsNotice),
     /// Una espera de `Atomics.waitAsync` del worker tiene respuesta.
     Wake,
+    Media(MediaDown),
     Terminate,
+}
+
+/// Manda `m` a la ventana. Los bytes que lleva cuentan en la misma cola que sus mensajes: si la
+/// ventana no lee, el worker espera. Un anadido mayor que toda la cola pasa cuando esta vacia.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn media_up(cx: &Cx, m: MediaUp, bytes: usize) {
+    let Some(c) = child(cx) else { return };
+    let size = bytes.min(MAX_QUEUED_BYTES);
+    if wait_room(cx, &c, size).is_err() {
+        return;
+    }
+    c.shared.up_bytes.fetch_add(size, Ordering::SeqCst);
+    c.shared.up_count.fetch_add(1, Ordering::SeqCst);
+    c.send(Up::Media(Box::new(m), size));
+}
+
+/// Manda `m` al worker dueno del `MediaSourceHandle` `handle`. `false` si ya no esta.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn media_down(cx: &Cx, handle: u64, m: MediaDown) -> bool {
+    let worker = (handle >> 32) as u32;
+    let parent = cx.wk.parent.borrow();
+    let live = parent.as_ref().and_then(|p| p.workers.get(&worker)).filter(|h| !h.shared.closing.load(Ordering::SeqCst));
+    live.is_some_and(|h| {
+        // Un worker que no lee no acumula instantes: basta con los ultimos que ya tiene en cola.
+        if matches!(m, MediaDown::Time(..)) && h.shared.down_count.load(Ordering::SeqCst) >= MAX_QUEUED_TIMES {
+            return true;
+        }
+        h.shared.down_count.fetch_add(1, Ordering::SeqCst);
+        h.down.send(Down::Media(m)).is_ok()
+    })
+}
+
+/// Numero de este worker (0 en la ventana).
+#[doc(hidden)] // interno de rsm-webapi
+pub fn own_worker_id(cx: &Cx) -> u32 {
+    cx.wk.child.borrow().as_ref().map_or(0, |c| c.id)
 }
 
 /// Estado de un worker compartido entre su hilo y la ventana.
@@ -1399,6 +1470,7 @@ fn terminate(cx: &Cx, id: u32) {
         cx.host().ws_abort(s);
     }
     drop(obj);
+    (crate::areas::areas().media_gone)(cx, id);
 }
 
 /// Termina todos los workers de un documento que se retira.
@@ -1630,7 +1702,15 @@ pub fn pump(cx: &Cx) -> bool {
                     }),
                 );
             }
+            Up::Media(m, size) => {
+                if let Some(h) = cx.wk.parent.borrow().as_ref().and_then(|p| p.workers.get(&id)) {
+                    h.shared.up_bytes.fetch_sub(size, Ordering::SeqCst);
+                    h.shared.up_count.fetch_sub(1, Ordering::SeqCst);
+                }
+                (crate::areas::areas().media_up)(cx, id, *m);
+            }
             Up::Exited => {
+                (crate::areas::areas().media_gone)(cx, id);
                 let mut gone = None;
                 let coord_gone;
                 let aborts = {
@@ -1719,6 +1799,9 @@ pub(crate) fn finalized(cx: &Cx, data: &[u64]) {
         Some(p) => p.workers.iter().filter(|(_, h)| h.obj.is_none() && data.contains(&h.data)).map(|(k, _)| *k).collect(),
         None => return,
     };
+    // El que alimenta a un elemento sigue: el video no se queda sin datos porque nadie lo mire.
+    let feeds = |id: u32| cx.page.borrow().media_handles.iter().any(|(h, m)| m.node.is_some() && (*h >> 32) as u32 == id);
+    let ids: Vec<u32> = ids.into_iter().filter(|id| !feeds(*id)).collect();
     for id in ids {
         terminate(cx, id);
     }
@@ -1817,6 +1900,9 @@ pub struct WorkerHost {
 impl Host for WorkerHost {
     fn can_play_type(&mut self, mime: &str) -> &'static str {
         self.child.services.can_play_type(mime)
+    }
+    fn mse_webm(&mut self, mime: &str) -> bool {
+        self.child.services.mse_webm(mime)
     }
     fn now(&mut self) -> f64 {
         self.start.elapsed().as_secs_f64() * 1000.0
@@ -2153,6 +2239,11 @@ const WORKER_GLOBALS: &[&str] = &[
     "Blob",
     "File",
     "FileReader",
+    "MediaSource",
+    "MediaSourceHandle",
+    "SourceBuffer",
+    "SourceBufferList",
+    "TimeRanges",
     "URL",
     "URLSearchParams",
     "Origin",

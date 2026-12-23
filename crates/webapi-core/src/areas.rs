@@ -60,6 +60,14 @@ pub struct Areas {
     /// Imagen actual de un lienzo con contexto WebGL, si lo tiene.
     pub webgl_snapshot: fn(&Cx, &mut Runtime, Value) -> Res<Option<crate::Bitmap>>,
     pub webgl_is_global: fn(&str) -> bool,
+    /// `MediaSourceHandle` (area multimedia): si lo es, sacarlo para transferirlo y
+    /// reconstruirlo al llegar.
+    pub media_handle_is: fn(&Cx, &Runtime, Value) -> bool,
+    pub media_handle_export: fn(&Cx, &mut Runtime, Value) -> Res<u64>,
+    pub media_handle_import: fn(&Cx, &mut Runtime, u64) -> Res<Value>,
+    /// Lo que el `MediaSource` de un worker manda, y aviso de que ese worker ya no esta.
+    pub media_up: fn(&Cx, u32, crate::worker::MediaUp),
+    pub media_gone: fn(&Cx, u32),
     /// APIs que se instalan la primera vez que se tocan (IndexedDB, `BroadcastChannel`, Web
     /// Locks): sus nombres globales (que tambien existen en los workers) y la instalacion.
     pub lazy_is_global: fn(&str) -> bool,
@@ -234,6 +242,11 @@ static SIN_AREAS: Areas = Areas {
     idl_apply: |_, _, _| Ok(()),
     webgl_context: |_, _, _, _, _, _, _, _| Ok(Value::NULL),
     webgl_snapshot: |_, _, _| Ok(None),
+    media_handle_is: |_, _, _| false,
+    media_handle_export: |_, _, _| Ok(0),
+    media_handle_import: |_, _, _| Ok(Value::NULL),
+    media_up: |_, _, _| {},
+    media_gone: |_, _| {},
     webgl_is_global: |_| false,
     lazy_is_global: |_| false,
     lazy_install: |_, _| Ok(()),

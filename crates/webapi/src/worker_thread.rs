@@ -187,6 +187,10 @@ fn event_loop(w: &mut crate::Window, child: &Rc<Child>, net_module: bool) {
                 Down::Cache(data) => w.cache_message(0, &data),
                 Down::Coord(ev) => w.coord_event(0, ev),
                 Down::Ws(id, n) => w.ws_notice(id, n),
+                Down::Media(m) => {
+                    child.shared.down_count.fetch_sub(1, Ordering::SeqCst);
+                    w.media_down(m);
+                }
             }
         }
         if child.closing() {
