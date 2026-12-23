@@ -9,7 +9,7 @@
 use crate::{blank, written};
 use rsm_dom::NodeId;
 use rsm_js::{Runtime, Value};
-use rsm_webapi_core::blank::{kid, note_javascript, up};
+use rsm_webapi_core::blank::{frame_sandbox, kid, note_javascript, up};
 use rsm_webapi_core::csp::{Trusted, requires_trusted, trusted_text};
 use rsm_webapi_core::cx::{Cx, DocSlot, Res};
 use rsm_webapi_core::eventloop;
@@ -30,7 +30,7 @@ fn wanted(cx: &Cx, n: NodeId) -> Option<String> {
     if e.attr("srcdoc").is_some() {
         return None;
     }
-    if let Some(s) = e.attr("sandbox") {
+    if let Some(s) = frame_sandbox(cx, n) {
         let has = |want: &str| s.split_ascii_whitespace().any(|t| t.eq_ignore_ascii_case(want));
         if !has("allow-scripts") || !has("allow-same-origin") {
             return None;
@@ -130,7 +130,7 @@ fn sandbox_allows(from: &Rc<Cx>, to: &Rc<Cx>) -> bool {
     // Los marcos en blanco, por su atributo; el documento de verdad, por lo que dice el navegador.
     let mut w = from.clone();
     while let Some((p, n)) = up(&w) {
-        if let Some(s) = p.doc().element(n).and_then(|e| e.attr("sandbox")) {
+        if let Some(s) = frame_sandbox(&p, n) {
             let has = |want: &str| s.split_ascii_whitespace().any(|t| t.eq_ignore_ascii_case(want));
             narrow(has("allow-top-navigation"), has("allow-top-navigation-by-user-activation"));
         }

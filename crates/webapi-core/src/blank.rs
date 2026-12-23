@@ -29,6 +29,9 @@ pub struct Blank {
     forwarded: RefCell<HashMap<RequestId, Child>>,
     /// En un documento en blanco: el `sandbox` de su elemento cuando se creo.
     sandbox: Cell<BlankSandbox>,
+    /// Marcos cuyo `sandbox` cambio con su documento ya puesto: el que tenian entonces, que es el
+    /// que lo rige, y si despues se pidio otro documento.
+    frozen: RefCell<HashMap<NodeId, (Option<String>, bool)>>,
     /// URL `javascript:` que ya ejecuto cada marco.
     javascript: RefCell<HashMap<NodeId, String>>,
     /// En un documento en blanco: elementos cuyo recurso hay que pedir (`true`: aunque no
@@ -39,6 +42,53 @@ pub struct Blank {
     /// En la ventana de verdad: las peticiones en vuelo de sus documentos en blanco (la ultima
     /// clave dada y, por clave, el documento, el elemento y la URL).
     loads: RefCell<(u32, HashMap<u32, (RealmId, NodeId, String)>)>,
+}
+
+/// El `sandbox` que rige el documento del marco `n`: como en Chrome, el que tenia su elemento al
+/// insertarse (o al pedirse el documento), aunque el atributo cambie despues.
+#[doc(hidden)] // para rsm-webapi-frames
+pub fn frame_sandbox(cx: &Cx, n: NodeId) -> Option<String> {
+    match cx.blank.frozen.borrow().get(&n) {
+        Some((then, _)) => then.clone(),
+        None => cx.doc().element(n).and_then(|e| e.attr("sandbox")).map(str::to_string),
+    }
+}
+
+/// El atributo `name` de `n` acaba de cambiar; valia `old`.
+pub(crate) fn frame_attribute_changed(cx: &Cx, n: NodeId, name: &str, old: Option<&str>) {
+    let d = cx.doc();
+    let Some(e) = d.element(n).filter(|e| e.is_html("iframe") && d.is_connected(n)) else { return };
+    let mut frozen = cx.blank.frozen.borrow_mut();
+    match name {
+        "sandbox" => {
+            frozen.entry(n).or_insert_with(|| (old.map(str::to_string), false));
+        }
+        "src" | "srcdoc" => {
+            if let Some(f) = frozen.get_mut(&n).filter(|_| !(name == "src" && runs_in_place(e))) {
+                f.1 = true;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// El `src` del elemento es una URL `javascript:`: corre en el documento que hay, no pide otro.
+fn runs_in_place(e: &rsm_dom::Element) -> bool {
+    e.attr("src").is_some_and(|s| s.trim_start().get(..11).is_some_and(|p| p.eq_ignore_ascii_case("javascript:")))
+}
+
+/// El marco `n` termino de cargar; `again`, no es su primera carga. Con un documento nuevo rige el
+/// `sandbox` de ahora: `true` si no es el que regia.
+#[doc(hidden)] // para rsm-webapi-frames
+pub fn renew_sandbox(cx: &Cx, n: NodeId, again: bool) -> bool {
+    let d = cx.doc();
+    let Some(e) = d.element(n) else { return false };
+    let mut frozen = cx.blank.frozen.borrow_mut();
+    if !frozen.get(&n).is_some_and(|f| f.1 || again && !runs_in_place(e)) {
+        return false;
+    }
+    let then = frozen.remove(&n).and_then(|f| f.0);
+    then.as_deref() != e.attr("sandbox")
 }
 
 /// Elementos que un documento en blanco puede tener esperando a pedirse.
@@ -158,6 +208,8 @@ fn drop_child(rt: &mut Runtime, c: Child) {
 /// Retira las ventanas de los marcos de esta ventana que han salido del documento.
 pub(crate) fn close_disconnected(cx: &Cx, rt: &mut Runtime) {
     detach_members(cx);
+    // Vuelto a insertar, el marco toma el `sandbox` que tenga entonces.
+    cx.blank.frozen.borrow_mut().retain(|&n, _| cx.doc().is_connected(n));
     let gone: Vec<NodeId> = {
         let kids = cx.blank.kids.borrow();
         if kids.is_empty() {

@@ -1,7 +1,7 @@
 # Interfaz publica de rsm-webapi-frames (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
 blank: fn child(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<Option<Child>>
 blank: fn content_document(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<Value>
-blank: fn loaded(cx: &Cx, rt: &mut Runtime, n: NodeId)
+blank: fn loaded(cx: &Cx, rt: &mut Runtime, n: NodeId, again: bool)
 blank: fn prepare_paint(cx: &Cx)
 blank: fn prune(cx: &Cx, rt: &mut Runtime)
 frames: fn content_window(cx: &Cx, rt: &mut Runtime, n: NodeId) -> HostResult

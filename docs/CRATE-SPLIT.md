@@ -190,6 +190,9 @@ Order: mediaproc (depends on nothing in the crate) -> renderer -> profile -> hos
 `fieldtext`, `forms`, `selection`), in layer 4, with no JavaScript, web API or networking (`prohibido`). Their limits go
 with them and `rsm_engine::limits` re-exports them. The engine drops from 19 900 to about 16 800 lines.
 
+**Done later (move only):** `rsm-compose` (`compose` and `display`, on gfx, layout and text), in layer 4; the engine
+re-exports it as `rsm_engine::compose`, and `limits` re-exports `MAX_FRAMES`.
+
 **Phase 2 (designed, not executed; changes code):**
 - `rsm-svg` (done, about 3 600 lines): the view is behind a small trait (`Resources`: base URL, the page's
   images and the sprites of `<use href=file#id>`) that the engine implements; `hit::refine` and the box
@@ -209,7 +212,7 @@ Measured: `canvas2d` depends on nothing in the crate; `anim` only on `limits`; `
 | `rsm-svg` | `svg/` (done) | gfx, css, dom, html, image, layout, text, url |
 | `rsm-editing` | `edit`, `fieldtext`, `forms`, `selection` | text, layout |
 | `rsm-resources` | `images`, `fonts`, `pictures`, `preload`, `pool` | image, text, svg, url |
-| `rsm-engine` (facade) | `page`, `view`, `paint/`, `script`, `scripted`, `input`, `controls`, `media`, `mediaui`, `compose`, `display`, `frames`, `dom`, `autofill`, `host` | all |
+| `rsm-engine` (facade) | `page`, `view`, `paint/`, `script`, `scripted`, `input`, `controls`, `media`, `mediaui`, `frames`, `dom`, `autofill`, `host` | all |
 
 Order: canvas -> anim -> editing -> svg -> resources. `page.rs` (1 968) is split into modules (loading, resources,
 timers) in a separate change.

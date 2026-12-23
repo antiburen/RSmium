@@ -35,7 +35,9 @@ y su referente), resuelto desde el marco: `_self` es el marco, `_parent` la pág
 `referrerpolicy` y el `form-action` de su CSP, y un enlace que quita su marco al pulsarlo no navega nada. Con `sandbox` en el
 elemento: `_parent` y `_top` piden `allow-top-navigation` (o `-by-user-activation`; `_parent` solo si la página es la pestaña),
 las ventanas nuevas `allow-popups` y `allow-popups-to-escape-sandbox`, los formularios `allow-forms`, y un nombre no navega
-marcos ni ventanas que ya existan.
+marcos ni ventanas que ya existan. Como en Chrome, al documento en blanco lo rige el `sandbox` que había al insertar el marco
+(o al pedir ese documento con `src` o `srcdoc`): cambiar el atributo no lo cambia hasta que llegue otro, y uno `javascript:`
+corre en el que hay.
 
 **Todavía no**: el foco, el teclado, los controles de formulario, la selección y la edición; `_self` en un marco en blanco
 dentro de otro; y el ajuste de `scroll-snap` tras un gesto de panel táctil. En estos documentos no actúa el autorrelleno ni
