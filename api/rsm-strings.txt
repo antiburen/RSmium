@@ -24,6 +24,7 @@ const ADDR_PHONE: &Text
 const ADDR_POSTAL: &Text
 const ADDR_REGION: &Text
 const ADDR_STREET: &Text
+const ADDR_UNREAD: &Text
 const ADVANCED: &Text
 const ALL: &[(&str, &Text)]
 const ALLOW: &Text
@@ -230,6 +231,7 @@ const PW_SEARCH: &Text
 const PW_SHOW: &Text
 const PW_SUGGEST: &Text
 const PW_SUGGEST_DETAIL: &Text
+const PW_UNREAD: &Text
 const PW_UPDATE: &Text
 const PW_UPDATE_TITLE: &Text
 const PW_USERNAME: &Text

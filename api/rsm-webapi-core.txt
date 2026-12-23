@@ -329,9 +329,11 @@ blank: fn is_blank_frame(cx: &Cx) -> bool
 blank: fn is_retired(cx: &Cx) -> bool
 blank: fn kid(cx: &Cx, n: NodeId) -> Option<Child>
 blank: fn kid_nodes(cx: &Cx) -> Vec<NodeId>
+blank: fn note_frame_request(cx: &Cx, n: NodeId)
 blank: fn note_javascript(cx: &Cx, n: NodeId, url: &str) -> bool
 blank: fn owner_of(cx: &Cx, rt: &Runtime, this: Value) -> Option<(Rc<Cx>, RealmId)>
 blank: fn renew_sandbox(cx: &Cx, n: NodeId, again: bool) -> bool
+blank: fn requested_sandbox(cx: &Cx, n: NodeId) -> Option<String>
 blank: fn resource(cx: &Cx, n: NodeId) -> Option<ImageState>
 blank: fn sandbox(cx: &Cx) -> BlankSandbox
 blank: fn set_resource(cx: &Cx, n: NodeId, state: ImageState)

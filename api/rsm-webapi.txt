@@ -89,6 +89,7 @@ Window:: fn new(host: Box<dyn Host>, options: WindowOptions) -> Result<Window, S
 Window:: fn new_in(agent: &mut Agent, page: u32, host: Box<dyn Host>, o: WindowOptions, parser: Parser) -> Result<NewIn, String>
 Window:: fn next_wakeup(&self) -> Option<f64>
 Window:: fn node_count(&self) -> usize
+Window:: fn note_frame_request(&self, node: NodeId)
 Window:: fn open_link(&mut self, url: &str, link: NodeId)
 Window:: fn page_transition(&mut self, show: bool, persisted: bool)
 Window:: fn parser(&self) -> Option<RefMut<'_, Parser>>
@@ -108,6 +109,7 @@ Window:: fn preload_module(&mut self, link: NodeId)
 Window:: fn prepare_blank_frames(&mut self)
 Window:: fn present_webgl(&mut self)
 Window:: fn report_csp(&mut self, directive: &str, blocked: &str, original: &str, report_only: bool)
+Window:: fn requested_sandbox(&self, node: NodeId) -> Option<String>
 Window:: fn resized(&mut self)
 Window:: fn resolve_blob_url(&self, url: &str) -> Option<(String, std::rc::Rc<[u8]>)>
 Window:: fn resource_finished(&mut self, key: u64, ok: bool)

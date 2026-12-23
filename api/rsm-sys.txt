@@ -210,6 +210,7 @@ SharedMemory:: fn read(&self, offset: usize, dst: &mut [u8]) -> io::Result<()>
 SharedMemory:: fn share_with(&self, process: BorrowedHandle<'_>, access: SharedAccess) -> io::Result<SharedHandle>
 SharedMemory:: fn write(&self, offset: usize, src: &[u8]) -> io::Result<()>
 SingleInstance:: fn acquire(app_id: &str) -> io::Result<Option<SingleInstance>>
+Stored:: fn value(self) -> Option<T>
 SurfaceProducer:: fn back_buffer(&self) -> io::Result<Texture>
 SurfaceProducer:: fn handle(&self) -> BorrowedHandle<'_>
 SurfaceProducer:: fn new(device: &Device, width: u32, height: u32) -> io::Result<SurfaceProducer>
@@ -743,6 +744,7 @@ impl<T> Clone for Sender<T>
 impl<T> Drop for Sender<T>
 impl<T> Receiver<T>
 impl<T> Sender<T>
+impl<T> Stored<T>
 ipc: use channel::{AsyncChannel, Channel, IpcError, Limits, Patience}
 ipc: use shm::{FrozenMemory, SharedAccess, SharedHandle, SharedMemory}
 ipc::channel: IpcError::Broken
@@ -912,9 +914,19 @@ process: fn set_realtime_media(process: BorrowedHandle<'_>) -> io::Result<()>
 process: fn system_busy_time() -> io::Result<std::time::Duration>
 process: struct MemoryUsage
 process: struct Process
+replace: Bad::Damaged
+replace: Bad::Unread
+replace: Stored::Damaged
+replace: Stored::Missing
+replace: Stored::Unread
+replace: Stored::Value(T)
+replace: enum Bad
+replace: enum Stored<T>
 replace: fn exists(path: &Path) -> bool
-replace: fn read<T>(path: &Path, max: u64, parse: impl Fn(&[u8]) -> Option<T>) -> Option<T>
+replace: fn load<T>(path: &Path, max: u64, parse: impl Fn(&[u8]) -> Result<T, Bad>) -> Stored<T>
+replace: fn purge(path: &Path) -> bool
 replace: fn remove(path: &Path) -> io::Result<()>
+replace: fn set_aside(path: &Path) -> io::Result<()>
 replace: fn write(path: &Path, data: &[u8]) -> io::Result<()>
 sandbox: MediaProfile::Extensions
 sandbox: MediaProfile::Strict

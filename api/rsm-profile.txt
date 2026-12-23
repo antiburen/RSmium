@@ -8,6 +8,8 @@ AddressBook:: fn add(&mut self, a: Address) -> bool
 AddressBook:: fn open(dir: Option<&Path>) -> AddressBook
 AddressBook:: fn remove(&mut self, i: usize)
 AddressBook:: fn save(&mut self)
+AddressBook:: fn unread(&self) -> bool
+Backoff:: fn ready(&mut self) -> bool
 History:: fn add_visit(&mut self, url: &str, title: &str, typed: bool)
 History:: fn clear_since(&mut self, since: i64)
 History:: fn entries(&self) -> &[HistoryEntry]
@@ -48,6 +50,7 @@ PasswordStore:: fn save(&mut self)
 PasswordStore:: fn search(&self, query: &str) -> Vec<usize>
 PasswordStore:: fn set_never(&mut self, origin: &str, never: bool)
 PasswordStore:: fn set_pref(&mut self, bit: u32, on: bool)
+PasswordStore:: fn unread(&self) -> bool
 PasswordStore:: fn upsert(&mut self, origin: &Origin, username: &str, password: &str) -> bool
 PasswordStore:: fn used(&mut self, i: usize)
 Profile:: fn download_dir(&self, custom_profile: bool) -> PathBuf
@@ -92,6 +95,7 @@ downloads: fn suggested_name(content_disposition: Option<&str>, url: &rsm_url::U
 downloads: fn unique_path(dir: &Path, name: &str) -> PathBuf
 impl Address
 impl AddressBook
+impl Backoff
 impl Clipboard for System
 impl Default for PasswordStore
 impl Default for Settings
@@ -120,6 +124,7 @@ mod passwords::clipboard
 mod passwords::csv
 mod passwords::generator
 mod passwords::store
+mod pending
 mod profile
 mod storage
 passwords: use store::{Credential, Offer, PasswordStore}
@@ -175,6 +180,8 @@ passwords::store: enum Offer
 passwords::store: fn display_origin(origin: &str) -> String
 passwords::store: struct Credential
 passwords::store: struct PasswordStore
+pending: fn set_aside(path: &Path) -> bool
+pending: struct Backoff
 profile: Bookmark.added: i64
 profile: Bookmark.title: String
 profile: Bookmark.url: String
@@ -271,6 +278,7 @@ profile: const THEME_SYSTEM: u8
 profile: fn default_dir() -> Option<PathBuf>
 profile: fn load_file(path: &Path, entropy: Option<&[u8]>) -> Option<Vec<u8>>
 profile: fn now() -> i64
+profile: fn read_file(path: &Path, entropy: Option<&[u8]>) -> Stored<Vec<u8>>
 profile: fn save_file(path: &Path, entropy: Option<&[u8]>, payload: &[u8]) -> std::io::Result<()>
 profile: struct Bookmark
 profile: struct DownloadRecord
