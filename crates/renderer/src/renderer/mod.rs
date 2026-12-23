@@ -8,7 +8,6 @@
 mod agents;
 mod autofill;
 use crate::clipboard;
-pub mod compositor;
 mod dialogs;
 pub mod engine;
 mod formats;
@@ -18,8 +17,8 @@ pub use crate::provisional;
 use crate::{fonts, pdf_view};
 pub mod webgl;
 
+use crate::compositor::{self, Msg, Positions};
 use crate::outbox::Outbox;
-use compositor::{Msg, Positions};
 use engine::{EngineFactory, EngineHost, EngineInit, Environment, FetchRequest, NavigationRequest, PageEngine, ScriptContext};
 use rsm_engine::host::{Clipboard, WsNotice};
 use rsm_protocol::{

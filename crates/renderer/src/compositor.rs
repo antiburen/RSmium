@@ -9,7 +9,7 @@
 //! disponible, de modo que el primer fotograma sale sin esperar. El `requestAnimationFrame`
 //! de las paginas sigue los mismos avisos.
 
-use super::Wake;
+use crate::renderer::Wake;
 use rsm_engine::compose::{Composer, Frame, ScrollOrder};
 use rsm_gfx::{IRect, Part};
 use rsm_protocol::{ConsoleLevel, DocumentId, InputEvent, PageId, Rect, SurfaceLayout, ToBrowser, ToRenderer};
