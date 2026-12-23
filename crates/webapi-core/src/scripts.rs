@@ -526,7 +526,12 @@ pub(crate) fn spawn_compile(
         }
         services.wake();
     };
-    let ok = rsm_js::spawn_compile(Box::new(job));
+    // Lo de un documento que no se ve (pestana de fondo, marco oculto) no compite con lo demas.
+    let ok = if cx.wk.on_screen.load(std::sync::atomic::Ordering::Relaxed) {
+        rsm_js::spawn_compile(Box::new(job))
+    } else {
+        rsm_js::spawn_background_compile(Box::new(job))
+    };
     if ok {
         cx.page.borrow_mut().scripts.compiling += 1;
     }

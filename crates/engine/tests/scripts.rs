@@ -1057,6 +1057,29 @@ fn a_long_run_of_ready_scripts_does_not_stall_the_parser() {
     assert_eq!(t.logs(), ["1000"]);
 }
 
+/// Abortar deja sitio entre las peticiones en curso: las que esperaban turno salen sin que tenga
+/// que terminar otra, y las abortadas en la espera no llegan a salir.
+#[test]
+fn aborting_fetches_starts_the_queued_ones() {
+    let mut t = Test::scripted();
+    t.page.load_document(&mut t.host, &head("https://example.test/dir/page.html", "text/html; charset=utf-8"), t.script.clone());
+    t.page.document_data(
+        &mut t.host,
+        b"<!DOCTYPE html><script>const running = new AbortController(), waiting = new AbortController();\
+          for (let i = 0; i < 64; i++) fetch('a' + i, { signal: running.signal }).catch(() => {});\
+          fetch('dropped', { signal: waiting.signal }).catch(() => {});\
+          fetch('queued').catch(() => {});\
+          setTimeout(() => { waiting.abort(); running.abort(); }, 1);</script>",
+    );
+    t.page.document_end(&mut t.host, false);
+    t.tick(0);
+    let sent = |t: &Test, end: &str| t.urls().iter().any(|u| u.ends_with(end));
+    assert!(!sent(&t, "/queued") && !sent(&t, "/dropped"), "{:?}", t.urls());
+    t.tick(5);
+    assert!(sent(&t, "/queued"), "{:?}", t.urls());
+    assert!(!sent(&t, "/dropped"), "{:?}", t.urls());
+}
+
 /// Cache de ida y vuelta: `pagehide` y `pageshow` con `persisted`, y lo que la impide.
 #[test]
 fn freeze_and_thaw_fire_page_transition_events() {

@@ -155,7 +155,7 @@ pub(crate) struct Doc {
     pub(crate) fetches: HashMap<RequestId, Fetch>,
     /// `connect-src` de las peticiones de scripts que aun no salieron, por su numero en la ventana.
     pub(crate) script_csp: HashMap<u64, Vec<Vec<String>>>,
-    queue: VecDeque<(FetchRequest, Fetch, Option<CspLists>)>,
+    pub(crate) queue: VecDeque<(FetchRequest, Fetch, Option<CspLists>)>,
     buffers: HashMap<RequestId, (ResponseHead, Vec<u8>)>,
     /// Recursos pedidos y terminados, para el progreso.
     counts: (u32, u32),

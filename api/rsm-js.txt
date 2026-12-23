@@ -231,6 +231,7 @@ api: type BudgetClock = fn() -> Option<Duration>
 api: type HostResult = Result<Value, Value>
 eval: fn compile_threads() -> bool
 eval: fn set_compile_thread_init(f: Box<dyn Fn() + Send + Sync>)
+eval: fn spawn_background_compile(job: Box<dyn FnOnce() + Send>) -> bool
 eval: fn spawn_compile(job: Box<dyn FnOnce() + Send>) -> bool
 eval: struct LazyWork
 eval: struct Prepared
@@ -273,7 +274,7 @@ runtime: struct Limits
 runtime: struct Runtime
 runtime: type CodeForEval = Rc<dyn Fn(&mut Runtime, Value) -> Option<Value>>
 use api::{ BudgetClock, CallInfo, ClassBuilder, ClassId, ErrorKind, ErrorType, HeapStats, HostArgs, HostResult, InterruptHandle, JsError, RealmId, Rooted, ValueType, WasmLoan, WasmLoans }
-use eval::{LazyWork, Prepared, compile_threads, set_compile_thread_init, spawn_compile}
+use eval::{LazyWork, Prepared, compile_threads, set_compile_thread_init, spawn_background_compile, spawn_compile}
 use modules::{DynamicImport, ModuleId, ModuleRequest}
 use runtime::{CodeForEval, Limits, MAX_REALMS, Runtime}
 use value::Value
