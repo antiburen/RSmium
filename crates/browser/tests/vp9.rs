@@ -14,7 +14,7 @@ use rsm_sys::gpu::{Device, Driver, HwCodec, HwDecoder, hw_buffer};
 /// `eprintln!` lo retiene el arnes y una omitida pasaria por verde. `cargo x probar` las lista.
 fn omitida(motivo: impl std::fmt::Display) {
     let prueba = std::thread::current().name().unwrap_or("?").to_string();
-    let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("OMITIDA {prueba}: {motivo}\n"));
+    let _ = std::io::Write::write_all(&mut std::io::stderr(), format!("OMITIDA {prueba}: {motivo}\n").as_bytes());
 }
 
 fn md5(bytes: &[&[u8]]) -> String {
