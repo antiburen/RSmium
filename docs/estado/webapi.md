@@ -29,7 +29,10 @@ marcha y fuera de sus scripts (un temporizador, por ejemplo) no hace nada, en ve
 Un `<meta http-equiv=content-security-policy>` que un script pone o cambia bajo un `<head>` del documento rige desde ese
 momento (scripts, `eval`, red y lo que pide y pinta el motor) y quitarlo no lo retira, como en Chrome; en el cuerpo o en
 un árbol de sombra no cuenta. Diferencias: lo que el motor pide en el mismo turno, antes de ponerlo, también se juzga con
-él; con más de 64 políticas acumuladas, el documento lo niega todo. `frame-src` de un `<meta>` no se aplica.
+él; con más de 64 políticas acumuladas, el documento lo niega todo. El navegador recibe cada una: su `frame-src` (o
+`child-src`, o `default-src`) decide qué entra en los marcos, y los marcos `srcdoc`, `blob:` y `data:` la heredan si
+estaba puesta al crearlos (los `about:blank` ya lo hacían). `sandbox`, `frame-ancestors` y `report-uri` no cuentan en un
+`<meta>`.
 
 Custom elements y Shadow DOM, medidos con web-platform-tests (`custom-elements`, `shadow-dom` y `dom`), antes y después
 de incorporarlos: `custom-elements` del 0,4 % al 70,2 % (3 169 de 4 514 subpruebas), `shadow-dom` del 2,7 % al 34 % (366 de 1 078) y `dom`

@@ -4,7 +4,7 @@
 //! Con scripts ([`ScriptOptions`]), el documento pasa a ser de la ventana de `rsm-webapi` y
 //! este modulo solo lo lee; lo que los scripts provocan se atiende en `scripted.rs`.
 //!
-//! No soportado: `frame-src` de un `<meta>` de `Content-Security-Policy`, `<embed>` y `<object>` salvo con imagenes (`pictures.rs`) o con un PDF (los marcos, `<iframe>`, `<frame>` y los PDF incrustados, estan en `frames.rs`), `<meta name=viewport>` (el viewport es siempre el de la ventana), hojas
+//! No soportado: `<embed>` y `<object>` salvo con imagenes (`pictures.rs`) o con un PDF (los marcos, `<iframe>`, `<frame>` y los PDF incrustados, estan en `frames.rs`), `<meta name=viewport>` (el viewport es siempre el de la ventana), hojas
 //! alternativas y el icono implicito `/favicon.ico`, que la pagina no pide.
 
 use crate::compose::{Frame, ScrollOrder};
@@ -186,6 +186,7 @@ pub(crate) struct Doc {
     entry_scroll: HashMap<u32, (f32, f32)>,
     /// Desplazamiento al que hay que volver y, tras el primer intento, donde quedo.
     pub(crate) restore_scroll: Option<(f32, f32)>,
+    pub(crate) form_restore: Option<crate::form_memory::FormRestore>,
     restored_at: Option<(f32, f32)>,
     /// Ya recibio `pagehide` (al intentar congelarlo): al retirarlo no se repite.
     pub(crate) hid: bool,
@@ -272,6 +273,8 @@ pub struct Page {
     window_context: Option<WindowState>,
     /// Desplazamiento al que volver en el proximo documento.
     restore_scroll: Option<(f32, f32)>,
+    /// Lo que devolver a los formularios del proximo documento.
+    pub(crate) form_restore: Option<crate::form_memory::FormRestore>,
     pub(crate) doc: Option<Doc>,
     /// El agente del documento, prestado por el integrador mientras lo atiende, y la pagina de
     /// esta en el.
@@ -355,6 +358,7 @@ impl Page {
             frame_tree: None,
             window_context: None,
             restore_scroll: None,
+            form_restore: None,
             doc: None,
             agent: None,
             laid: None,
@@ -686,6 +690,7 @@ impl Page {
         let mut d = Doc::new(self.env.clone(), head, script, None, self.clock, self.frame.clone(), agent);
         d.visited = self.visited.clone();
         d.restore_scroll = self.restore_scroll.take();
+        d.form_restore = self.form_restore.take();
         self.doc = Some(d);
         self.frame_tree = None;
         self.apply_window_context();
@@ -707,7 +712,7 @@ impl Page {
     fn restart_with(&mut self, host: &mut dyn Host, enc: Encoding) {
         let Some(mut d) = self.doc.take() else { return };
         let (head, raw, script) = (d.head(), d.raw.take().unwrap_or_default(), d.script_options.take());
-        let restore = d.restore_scroll;
+        let (restore, form_restore) = (d.restore_scroll, d.form_restore.take());
         d.cancel_all(host);
         d.media_close(host);
         d.detach_all_frames(host);
@@ -716,6 +721,7 @@ impl Page {
         let mut n = Doc::new(self.env.clone(), &head, script, Some(enc), self.clock, self.frame.clone(), agent);
         n.visited = self.visited.clone();
         n.restore_scroll = restore;
+        n.form_restore = form_restore;
         n.begin(host, &head);
         n.data(host, &raw);
         self.doc = Some(n);
@@ -1034,6 +1040,7 @@ impl Page {
     pub fn stop(&mut self, host: &mut dyn Host) {
         if let Some(d) = &mut self.doc {
             d.cancel_all(host);
+            d.js(|w| w.navigation_stop());
             d.stopped = true;
             d.refresh = None;
             d.finish(host);

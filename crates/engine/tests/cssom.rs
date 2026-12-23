@@ -433,3 +433,19 @@ fn the_style_of_a_font_face_rule_is_read_only() {
         r.style.fontWeight = 'bold'; [typeof d.get, typeof d.set, r.style === r.style, r.style.fontWeight].join(' ')";
     assert_eq!(t.js(script), "function undefined true bold");
 }
+
+/// Como Chrome: un `line-height` en numero se lee ya multiplicado por el cuerpo de la letra.
+#[test]
+fn computed_line_height_is_in_pixels() {
+    let mut t = page("body{font:16px Arial}#a{line-height:1.5;font-size:20px}");
+    let read = |t: &mut Test, prop: &str| t.js(&format!("getComputedStyle(a).{prop}"));
+    assert_eq!(read(&mut t, "lineHeight"), "30px");
+    assert!(read(&mut t, "font").starts_with("20px / 30px "), "{}", read(&mut t, "font"));
+    for (value, computed) in [("150%", "30px"), ("2em", "40px"), ("normal", "normal")] {
+        t.js(&format!("a.style.lineHeight = '{value}'"));
+        assert_eq!(read(&mut t, "lineHeight"), computed, "{value}");
+    }
+    // El numero se hereda como numero.
+    t.js("a.style.lineHeight = ''; a.innerHTML = '<span style=font-size:10px>x</span>'");
+    assert_eq!(t.js("getComputedStyle(a.firstChild).lineHeight"), "15px");
+}

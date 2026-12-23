@@ -89,16 +89,24 @@ Shared:: fn ctx(&self, incognito: bool) -> &NetContext
 Shared:: fn dark(&self) -> bool
 Shared:: fn download_progress(&self, incognito: bool) -> Option<f32>
 Shared:: fn has_downloads(&self, incognito: bool) -> bool
+Tab:: fn ask_traversal(&mut self, to: usize, user: bool) -> bool
 Tab:: fn can_back(&self) -> bool
 Tab:: fn can_forward(&self) -> bool
+Tab:: fn cancel_traversal(&mut self, key: &str) -> Option<Url>
 Tab:: fn commit_entry(&mut self, mut e: Entry, transition: Transition, replace: bool)
+Tab:: fn commit_same_document(&mut self, url: Url, replace: bool, state: crate::history::EntryState)
 Tab:: fn display_url(&self) -> Option<&Url>
 Tab:: fn entry(&self) -> Option<&Entry>
 Tab:: fn entry_mut(&mut self) -> Option<&mut Entry>
+Tab:: fn entry_with_key(&self, key: &str) -> Option<usize>
 Tab:: fn favicon(&self) -> Option<&Arc<rsm_gfx::Image>>
+Tab:: fn history_view_after(&self, e: &Entry, transition: Transition, replace: bool) -> HistoryView
+Tab:: fn history_view_at(&self, j: usize) -> HistoryView
+Tab:: fn hold_navigation_state(&mut self, state: Vec<u8>)
 Tab:: fn is_internal(&self) -> Option<Internal>
 Tab:: fn length_after(&self, transition: Transition, replace: bool) -> u32
 Tab:: fn new(id: u64) -> Tab
+Tab:: fn prepare_entry(&self, e: &mut Entry, transition: Transition, replace: bool)
 Tab:: fn same_document_index(&self, j: usize) -> Option<(PageId, DocumentId, u32)>
 Tab:: fn title(&self) -> String
 Tab:: fn url(&self) -> Option<&Url>
@@ -288,7 +296,7 @@ app::tab: Tab.dialog: Option<PageDialog>
 app::tab: Tab.download_click: Option<u64>
 app::tab: Tab.download_gesture: Option<u64>
 app::tab: Tab.download_prompt: Option<DownloadPrompt>
-app::tab: Tab.entries: Vec<Entry>
+app::tab: Tab.entries: crate::history::Entries
 app::tab: Tab.find_id: u32
 app::tab: Tab.find_result: (u32, u32)
 app::tab: Tab.held: Option<(Arc<rsm_gfx::Image>, Instant)>
@@ -689,6 +697,7 @@ history: PendingTraversal.key: String
 history: PendingTraversal.to: usize
 history: PendingTraversal.user: bool
 history: const MAX_ENTRIES: usize
+history: struct Entries
 history: struct EntryState
 history: struct PendingTraversal
 identity: UaVariant::Chrome
@@ -703,8 +712,11 @@ identity: use rsm_renderer::identity::{ClientHints, ENV_CLIENT_HINTS, ENV_USER_A
 impl App
 impl AutofillState
 impl BrowserWindow
+impl Deref for Entries
+impl DerefMut for Entries
 impl Download
 impl DownloadPrompt
+impl Entries
 impl Floating
 impl Fonts
 impl Internal

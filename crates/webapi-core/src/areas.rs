@@ -67,6 +67,8 @@ pub struct Areas {
     pub media_handle_is: fn(&Cx, &Runtime, Value) -> bool,
     pub media_handle_export: fn(&Cx, &mut Runtime, Value) -> Res<u64>,
     pub media_handle_import: fn(&Cx, &mut Runtime, u64) -> Res<Value>,
+    /// Un `MediaSourceHandle` recogido sin usar: su numero.
+    pub media_handle_dropped: fn(&crate::obj::ObjData) -> Option<u64>,
     /// Lo que el `MediaSource` de un worker manda, y aviso de que ese worker ya no esta.
     pub media_up: fn(&Cx, u32, crate::worker::MediaUp),
     pub media_gone: fn(&Cx, u32),
@@ -133,6 +135,8 @@ pub struct Areas {
     pub navigation_form: fn(&Cx, &mut Runtime, rsm_url::Url, rsm_dom::NodeId, Option<&[(String, String)]>) -> Res<bool>,
     /// `location.reload()` e `history.go(0)`.
     pub navigation_reload: fn(&Cx, &mut Runtime) -> Res<()>,
+    /// `window.stop()`.
+    pub window_stop: fn(&Cx, &mut Runtime) -> Res<()>,
     /// Empieza una peticion que tendra su entrada de Resource Timing (URL y `initiatorType`).
     pub perf_request: fn(&Cx, &mut Runtime, crate::host::RequestId, &str, &'static str) -> Res<()>,
     /// `securitypolicyviolation`: directiva, lo negado, la politica, la muestra y si es de solo aviso.
@@ -260,6 +264,7 @@ static SIN_AREAS: Areas = Areas {
     media_handle_is: |_, _, _| false,
     media_handle_export: |_, _, _| Ok(0),
     media_handle_import: |_, _, _| Ok(Value::NULL),
+    media_handle_dropped: |_| None,
     media_up: |_, _, _| {},
     media_gone: |_, _| {},
     webgl_is_global: |_| false,
@@ -296,6 +301,7 @@ static SIN_AREAS: Areas = Areas {
     navigation_register: |_, _, _| Ok(()),
     navigation_to: |_, _, _, _, _| Ok(true),
     navigation_form: |_, _, _, _, _| Ok(true),
+    window_stop: |_, _| Ok(()),
     navigation_reload: |cx, _| {
         cx.host().reload();
         Ok(())

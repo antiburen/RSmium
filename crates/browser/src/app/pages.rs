@@ -90,6 +90,15 @@ impl Pg<'_, '_, '_> {
         let kx = if on { sw.right() - 16.0 } else { sw.x + 2.0 };
         self.p.circle(kx + 7.0, sw.y + 9.0, 7.0, if on { t.on_accent } else { t.menu });
     }
+    /// Un interruptor que ahora no se puede tocar.
+    fn toggle_disabled(&mut self, r: Rect, label: &str, on: bool) {
+        let t = self.t;
+        self.p.text_in(label, Rect::new(r.x + 16.0, r.y, r.w - 80.0, r.h), 13.0, t.icon_disabled, false, Align::Left);
+        let sw = Rect::new(r.right() - 52.0, r.y + (r.h - 18.0) / 2.0, 34.0, 18.0);
+        self.p.rrect(sw, 9.0, t.separator);
+        let kx = if on { sw.right() - 16.0 } else { sw.x + 2.0 };
+        self.p.circle(kx + 7.0, sw.y + 9.0, 7.0, t.icon_disabled);
+    }
     pub(crate) fn radio(&mut self, r: Rect, label: &str, on: bool, a: PageAction) {
         let hot = self.act(r, a);
         let t = self.t;
@@ -421,7 +430,7 @@ fn settings(g: &mut Pg, w: &BrowserWindow, sh: &Shared) {
         ry += 44.0;
     }
     // Al iniciar.
-    let card = section(g, x, &mut y, cw, s::SET_STARTUP, 2);
+    let card = section(g, x, &mut y, cw, s::SET_STARTUP, 4);
     g.radio(
         Rect::new(card.x, card.y + 4.0, cw, 44.0),
         s::STARTUP_NEW_TAB,
@@ -434,6 +443,13 @@ fn settings(g: &mut Pg, w: &BrowserWindow, sh: &Shared) {
         st.startup == profile::STARTUP_CONTINUE,
         PageAction::Setting(SettingChange::Startup(profile::STARTUP_CONTINUE)),
     );
+    let (row, keep) = (Rect::new(card.x, card.y + 92.0, cw, 44.0), sh.profile.keep_form_text);
+    if st.startup == profile::STARTUP_CONTINUE {
+        g.toggle(row, s::SET_KEEP_FORM_TEXT, keep, PageAction::Setting(SettingChange::FormText(!keep)));
+    } else {
+        g.toggle_disabled(row, s::SET_KEEP_FORM_TEXT, keep);
+    }
+    g.text(s::SET_KEEP_FORM_TEXT_HINT, Rect::new(card.x + 16.0, card.y + 136.0, cw - 32.0, 32.0), 12.0, t.text_dim, false);
     // Descargas.
     let card = section(g, x, &mut y, cw, s::DOWNLOADS, 3);
     let dir = sh.profile.download_dir(sh.custom_profile).display().to_string();

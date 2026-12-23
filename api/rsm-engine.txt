@@ -345,6 +345,7 @@ host: Host: fn media_open_csp(&mut self, player: u32, url: &str, cors: MediaCors
 host: Host: fn media_open_mse(&mut self, player: u32)
 host: Host: fn media_panel(&mut self, panel: Option<MediaPanel>)
 host: Host: fn media_source(&mut self, player: u32, request: MseRequest)
+host: Host: fn meta_policy(&mut self, policy: &str)
 host: Host: fn navigate(&mut self, req: NavigationRequest)
 host: Host: fn navigate_frame(&mut self, window: Option<WindowRef>, name: &str, req: NavigationRequest)
 host: Host: fn net_read(&mut self, id: RequestId, bytes: usize)

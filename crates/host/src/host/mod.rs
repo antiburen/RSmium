@@ -413,6 +413,11 @@ pub enum PageEvent {
         data: rsm_sys::window::clipboard::Contents,
         reply: Option<(PageId, DocumentId, u32)>,
     },
+    /// Lo escrito sin enviar en los formularios del documento (ver `ToBrowser::FormState`).
+    Form {
+        page: PageId,
+        state: Box<rsm_protocol::FormState>,
+    },
     /// Desplazamiento del documento (ver `ToBrowser::ScrollPosition`).
     Scrolled {
         page: PageId,
@@ -438,6 +443,10 @@ pub enum PageEvent {
     HistoryTraverseCanceled {
         page: PageId,
         key: String,
+    },
+    /// `window.stop()` de la pagina.
+    StopNavigation {
+        page: PageId,
     },
     /// Estado de la Navigation API de la navegacion que la pagina pide a continuacion.
     NavigationState {
@@ -1409,7 +1418,7 @@ impl Processes {
     /// Las entradas cambiaron sin recorrerlas (el documento vuelve de la cache de ida y vuelta).
     pub fn history_listed(&mut self, page: PageId, doc: DocumentId, history: rsm_protocol::HistoryView) {
         if self.pages.get(&page).is_some_and(|p| p.doc == doc) {
-            self.send_page(page, ToRenderer::HistoryList { page, doc, history });
+            self.send_page(page, ToRenderer::HistoryList { page, doc, history: Box::new(history) });
         }
     }
 
@@ -1581,7 +1590,18 @@ impl Processes {
         if let Some(c) = p.ctx.as_mut() {
             c.url = url.clone();
         }
-        self.send_page(page, ToRenderer::RestoreSameDocument { page, doc, url: url.as_str().into(), index, history, user: by.user, cancelable: by.cancelable })
+        self.send_page(
+            page,
+            ToRenderer::RestoreSameDocument {
+                page,
+                doc,
+                url: url.as_str().into(),
+                index,
+                history: Box::new(history),
+                user: by.user,
+                cancelable: by.cancelable,
+            },
+        )
     }
 
     /// El recorrido se cancelo: la direccion del documento vuelve a ser `url`.
@@ -2570,12 +2590,15 @@ impl Processes {
             | B::Reload { page, doc, .. }
             | B::SameDocumentNavigation { page, doc, .. }
             | B::ScrollPosition { page, doc, .. }
+            | B::FormState { page, doc, .. }
             | B::HistoryTraverse { page, doc, .. }
             | B::HistoryTraverseCanceled { page, doc, .. }
+            | B::HistoryStop { page, doc }
             | B::HistoryNavigationState { page, doc, .. }
             | B::Frozen { page, doc, .. }
             | B::BeforeUnloadReply { page, doc, .. }
             | B::BeforeUnloadListeners { page, doc, .. }
+            | B::MetaPolicy { page, doc, .. }
             | B::FrameNavigate { page, doc, .. }
             | B::FrameDetach { page, doc, .. }
             | B::PostMessage { page, doc, .. }
@@ -2669,6 +2692,7 @@ impl Processes {
                     | B::Navigate { .. }
                     | B::HistoryGo { .. }
                     | B::HistoryTraverse { .. }
+                    | B::HistoryStop { .. }
                     | B::Reload { .. }
                     | B::Window { .. }
             )
@@ -2713,6 +2737,12 @@ impl Processes {
         match m {
             B::FrameNavigate { frame, url, srcdoc, name, sandbox, referrer_policy, look, allow, allowfullscreen, .. } => {
                 return self.on_frame_navigate(page, frame, &url, srcdoc, (name, look), (allow, allowfullscreen), sandbox, referrer_policy);
+            }
+            B::MetaPolicy { policy, .. } => {
+                if let Some(p) = self.pages.get_mut(&page) {
+                    crate::csp::add_meta_policy(&mut p.tree.meta_csp, &policy);
+                }
+                return;
             }
             B::FrameDetach { frame, .. } => return self.on_frame_detach(page, frame, out),
             B::FramePlacements { frames, .. } => return self.on_placements(page, frames, out),
@@ -3187,6 +3217,16 @@ impl Processes {
                     out.push(PageEvent::HistoryTraverseCanceled { page, key });
                 }
             }
+            B::HistoryStop { .. } => {
+                if !framed {
+                    out.push(PageEvent::StopNavigation { page });
+                }
+            }
+            B::FormState { state, .. } => {
+                if !framed {
+                    out.push(PageEvent::Form { page, state });
+                }
+            }
             B::ScrollPosition { x, y, .. } => {
                 if !framed {
                     out.push(PageEvent::Scrolled { page, x, y });
@@ -3224,6 +3264,7 @@ impl Processes {
             B::BeforeUnloadReply { .. } => {}
             B::Hello { .. } | B::Pong { .. } | B::Waited { .. } | B::FontRequest { .. } | B::Dialog { .. } => {}
             B::FrameNavigate { .. } | B::FrameDetach { .. } | B::FramePlacements { .. } | B::PostMessage { .. } | B::NavigateFrame { .. } => {}
+            B::MetaPolicy { .. } => {}
             B::Window { .. } => {}
             B::PortMessage { .. }
             | B::MessagePart { .. }

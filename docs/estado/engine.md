@@ -51,7 +51,7 @@ No soportado o pendiente:
   cascada; `scroll` solo se avisa para el documento; `IntersectionObserver` descuenta los recortes de los bloques contenedores, pero no `clip-path` ni `scrollMargin`; los valores usados de
   `getComputedStyle` solo cubren `width` y `height`; el aviso de validación nativo no sale si el envío lo inicia un clic.
 - `Content-Security-Policy` (cabecera y `<meta>`, también el que pone un script) restringe scripts, imágenes, estilos,
-  fuentes y medios; `frame-src` de un `<meta>` no se aplica.
+  fuentes y medios.
 - Al abrir un menú desplegable hecho con scripts puede quedar una franja sin repintar junto a él.
 - Pendiente en el coste por pasada: cambiar `transform` vuelve a colocar la cadena de ancestros (Blink solo
   recalcula el desbordamiento), las cajas con barra de desplazamiento propia se colocan dos veces y no hay límites de

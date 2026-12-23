@@ -173,6 +173,8 @@ pub struct Runner {
     wait_storage: Option<(String, Instant)>,
     /// `esperar_desplazamiento`: el que el navegador tiene anotado de la entrada activa, y plazo.
     wait_scroll: Option<(f32, Instant)>,
+    /// `esperar_formulario`: el valor que se espera en lo anotado de la entrada actual.
+    wait_form: Option<(String, Instant)>,
     /// `esperar_sesion` y `esperar_pestanas`: hasta que la sesion guardada, o las ventanas
     /// abiertas, se describan asi.
     wait_tabs: Option<(String, bool, Instant)>,
@@ -239,6 +241,7 @@ impl Runner {
             wait_permission: None,
             wait_storage: None,
             wait_scroll: None,
+            wait_form: None,
             wait_tabs: None,
             wait_hung: None,
             wait_notice: None,
@@ -726,6 +729,19 @@ impl Runner {
                 return true;
             }
         }
+        if let Some((value, limit)) = &self.wait_form {
+            let w = self.window.min(app.windows.len().saturating_sub(1));
+            let form = app.windows.get(w).and_then(|x| x.tab().entry()).and_then(|e| e.state.form.as_deref());
+            let have = form.is_some_and(|f| f.controls.iter().any(|c| c.values.iter().any(|v| v == value)));
+            if !have && now < *limit {
+                return false;
+            }
+            let missing = (!have).then(|| format!("lo anotado de los formularios no tiene {value:?}"));
+            self.wait_form = None;
+            if missing.is_some_and(|m| self.gave_up(&m)) {
+                return true;
+            }
+        }
         if let Some((want, open, limit)) = &self.wait_tabs {
             let have = if *open {
                 open_tabs(app)
@@ -976,6 +992,14 @@ impl Runner {
                     self.wait_scroll = Some((y, now + Duration::from_secs(secs)));
                     return false;
                 }
+                "esperar_formulario" => {
+                    // `esperar_formulario <valor> [segundos]`: hasta que el renderer haya dicho que un
+                    // control de la entrada actual tiene ese valor.
+                    let value = args.first().copied().unwrap_or("").to_string();
+                    let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
+                    self.wait_form = Some((value, now + Duration::from_secs(secs)));
+                    return false;
+                }
                 "esperar_almacen" => {
                     // `esperar_almacen <valor> [segundos]`: hasta que el `sessionStorage` de la pestana
                     // (el que guarda el navegador) tenga ese valor.
@@ -1133,6 +1157,8 @@ impl Runner {
                         "borrar_datos" => Some(Cmd::Page(PageAction::DoClear)),
                         "inicio_nueva" => Some(Cmd::Page(PageAction::Setting(SettingChange::Startup(crate::profile::STARTUP_NEW_TAB)))),
                         "inicio_continuar" => Some(Cmd::Page(PageAction::Setting(SettingChange::Startup(crate::profile::STARTUP_CONTINUE)))),
+                        "guardar_formularios" => Some(Cmd::Page(PageAction::Setting(SettingChange::FormText(true)))),
+                        "no_guardar_formularios" => Some(Cmd::Page(PageAction::Setting(SettingChange::FormText(false)))),
                         _ => None,
                     };
                     match c {

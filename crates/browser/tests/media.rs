@@ -304,6 +304,15 @@ const TRABAJADOR: &str = "onmessage = m => {
   const modo = m.data;
   if (modo === 'cierra') return close();
   const ms = new MediaSource();
+  if (modo === 'video') {
+    ms.addEventListener('sourceopen', async () => {
+      const sb = ms.addSourceBuffer('video/mp4; codecs=\"avc1.640028\"');
+      sb.addEventListener('updateend', () => ms.endOfStream(), { once: true });
+      sb.appendBuffer(await (await fetch('/fragv.mp4')).arrayBuffer());
+    }, { once: true });
+    const h = ms.handle;
+    return postMessage({ handle: h }, [h]);
+  }
   ms.addEventListener('sourceclose', () => postMessage('sourceclose ' + ms.sourceBuffers.length));
   ms.addEventListener('sourceopen', async () => {
     const datos = await (await fetch('/opus.webm')).arrayBuffer();
@@ -750,12 +759,51 @@ fn html(path: &str) -> Option<String> {
              v.srcObject = h; await when('error'); say('tarde ' + v.error.code);
              say('FIN');",
         ),
+        // Video en un worker que muere a mitad del segundo 1.
+        "/trabajador-video" => page(
+            "<video muted width=320 height=180></video>",
+            "const w = new Worker('/trabajador.js');
+             w.onmessage = e => { v.srcObject = e.data.handle; };
+             w.postMessage('video');
+             await when('loadedmetadata');
+             say('meta ' + v.videoWidth + 'x' + v.videoHeight + ' ' + v.duration.toFixed(1));
+             await v.play();
+             while (v.currentTime < 1.2) await new Promise(r => setTimeout(r, 10));
+             const seen = [];
+             for (const n of ['timeupdate', 'pause', 'ended', 'error', 'emptied', 'waiting']) v.addEventListener(n, () => seen.push(n));
+             w.terminate();
+             await when('ended');
+             await new Promise(r => setTimeout(r, 200));
+             say('muerto ' + [v.paused, v.ended, v.currentTime === v.duration, v.readyState, v.networkState, v.error, v.videoWidth, v.buffered.length, v.seekable.length].join(' '));
+             say('eventos ' + seen.slice(-3).join(' '));
+             say('FIN');",
+        ),
         // La pagina se va con el worker anadiendo sin parar a un elemento que suena.
         "/trabajador-bucle" => page(
             "<video muted></video>",
             "const w = new Worker('/trabajador.js');
              w.onmessage = async e => { if (e.data.handle) { v.srcObject = e.data.handle; await when('loadedmetadata'); v.play(); say('LISTO'); } };
              w.postMessage('bucle');",
+        ),
+        // Quitar y anadir sin pausa, y luego alternar el fin del medio sin esperar a nada.
+        "/inundacion" => page(
+            "<audio></audio>",
+            "const ms = new MediaSource(); v.src = URL.createObjectURL(ms);
+             await new Promise(r => ms.addEventListener('sourceopen', r, { once: true }));
+             const sb = ms.addSourceBuffer('audio/webm; codecs=\"opus\"');
+             const data = await (await fetch('/opus.webm')).arrayBuffer();
+             const op = f => new Promise(r => { sb.addEventListener('updateend', r, { once: true }); f(); });
+             await op(() => sb.appendBuffer(data));
+             let ticks = 0, frames = 0; setInterval(() => ticks++, 50);
+             const frame = () => { frames++; requestAnimationFrame(frame); }; requestAnimationFrame(frame);
+             for (let i = 0; i < 1000; i++) {
+               await op(() => sb.remove(0, 1000)); sb.timestampOffset = 0; await op(() => sb.appendBuffer(data));
+               if (i % 100 === 99) say('vuelta ' + (i + 1));
+             }
+             say('vivo ' + (ticks > 10) + ' ' + (frames > 10) + ' ' + sb.buffered.length);
+             for (let i = 0; i < 2000; i++) { ms.endOfStream(); sb.appendBuffer(new Uint8Array(1)); sb.abort(); }
+             await new Promise(r => setTimeout(r, 100));
+             say('FIN ' + ms.readyState);",
         ),
         "/mse-opus" => page(
             "<audio></audio>",
@@ -1094,15 +1142,27 @@ fn open_gpu(path: &str, composed: bool) -> Run {
 
 /// `incognito`: el perfil de la pagina (sus formatos, su proceso de GPU y su red).
 fn open_site(path: &str, extensions: bool, incognito: bool, gpu: rsmium::host::gpu::GpuConfig, ready: impl FnOnce(&mut Processes)) -> Run {
+    open_host(path, extensions, incognito, gpu, |_| {}, ready)
+}
+
+fn open_host(
+    path: &str,
+    extensions: bool,
+    incognito: bool,
+    gpu: rsmium::host::gpu::GpuConfig,
+    tune: impl FnOnce(&mut HostConfig),
+    ready: impl FnOnce(&mut Processes),
+) -> Run {
     static FONTS: OnceLock<Arc<FontShare>> = OnceLock::new();
     let server = server();
     let args = |entry: &str| [entry, "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect::<Vec<_>>();
-    let cfg = HostConfig {
+    let mut cfg = HostConfig {
         launch_args: args("engine_child_entry"),
         media: MediaConfig { null_audio: true, launch_args: Some(args("media_child_entry")), extensions, ..MediaConfig::default() },
         gpu,
         ..HostConfig::default()
     };
+    tune(&mut cfg);
     let mut p = Processes::new(cfg, FONTS.get_or_init(|| Arc::new(FontShare::system())).clone(), Arc::new(|| {}));
     // Los formatos del sistema, antes de que ningun script pregunte.
     let end = Instant::now() + Duration::from_secs(30);
@@ -2104,8 +2164,9 @@ fn media_source_opus() {
 }
 
 /// `MediaSource` en un worker dedicado, como en Chrome: el handle se transfiere y se adjunta una
-/// sola vez, `src` y `currentSrc` siguen vacios y suena hasta el final. Si el worker termina, el
-/// elemento se queda donde esta, sin datos, sin eventos ni error, y su reproductor se cierra.
+/// sola vez, `src` y `currentSrc` siguen vacios y suena hasta el final. Si el worker termina
+/// mientras suena algo de duracion conocida, el elemento pasa al final sin error y sin datos, y
+/// como no tiene imagen su reproductor se cierra.
 #[test]
 fn media_source_in_a_worker() {
     let mut r = open("/trabajador");
@@ -2124,15 +2185,32 @@ fn media_source_in_a_worker() {
         "otro 4 null",
         "recarga 4",
         "worker sourceclose 0",
-        "muerto true 2 null false nada nada",
+        // Sonando y con la duracion conocida, al morir su worker pasa al final, como en Chrome.
+        "muerto true 2 null true nada nada",
         "quieto true false",
-        "eventos ",
-        "cerrado true null false nada",
+        "eventos pause,ended",
+        "cerrado true null true nada",
         "tarde 4",
     ] {
         assert!(said.iter().any(|s| s == line), "falta «{line}»: {said:?}");
     }
     r.settle("sin reproductores", |r| r.p.media.meters(r.page).is_empty());
+    assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
+}
+
+/// Video de verdad en un worker: se ve, y al morir el worker mientras suena el elemento pasa al
+/// final como en Chrome, con la ultima imagen que se vio y sin reproductor que guarde datos.
+#[test]
+fn video_from_a_worker_keeps_its_last_picture_when_the_worker_dies() {
+    let mut r = open("/trabajador-video");
+    let said = r.until("FIN");
+    println!("{said:#?}");
+    for line in ["meta 320x180 3.0", "muerto true true true 4 2  320 0 0", "eventos timeupdate pause ended"] {
+        assert!(said.iter().any(|s| s == line), "falta «{line}»: {said:?}");
+    }
+    r.run_for(Duration::from_millis(300));
+    let gray = shown(luma(1));
+    assert!(near(r.light(160, 90), gray), "luz {} esperada {gray} ({said:?})", r.light(160, 90));
     assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
 }
 
@@ -2150,6 +2228,18 @@ fn leaving_a_page_whose_worker_is_appending_leaves_nothing_behind() {
     r.p.document_data(r.page, doc, &body);
     r.p.document_end(r.page, doc, None);
     r.until("anadido");
+    assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
+}
+
+/// Una pagina que quita y anade sin pausa no se cierra por inundar al navegador: es ella la que
+/// espera. Con un cupo pequeno en el navegador, para que sin esa espera cayera enseguida.
+#[test]
+fn a_page_that_removes_and_appends_without_pause_stays_alive() {
+    let tune = |cfg: &mut HostConfig| (cfg.message_burst, cfg.message_rate) = (1500, 500);
+    let mut r = open_host("/inundacion", false, true, gpu_off(), tune, |_| {});
+    let said = r.until("FIN");
+    assert!(said.iter().any(|s| s == "vivo true true 1"), "{said:?}");
+    assert_eq!(said.last().map(String::as_str), Some("FIN open"));
     assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
 }
 

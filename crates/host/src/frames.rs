@@ -128,6 +128,8 @@ pub(crate) struct Node {
     placements: Vec<FramePlacement>,
     /// Cabeceras `Content-Security-Policy` de su documento, y las de sus workers de red.
     pub(crate) csp: Vec<String>,
+    /// Las de sus `<meta>` (ver `crate::csp::add_meta_policy`).
+    pub(crate) meta_csp: Vec<String>,
     pub(crate) workers: crate::csp::Workers,
     /// Ultimo cursor que pidio.
     cursor: Option<Cursor>,
@@ -149,6 +151,13 @@ pub(crate) struct Node {
     // --- En cualquier pagina ---
     /// Esta sonando.
     pub(crate) audible: bool,
+}
+
+impl Node {
+    /// Las politicas de su documento: las de sus cabeceras y las de sus `<meta>`.
+    fn policies(&self) -> Vec<String> {
+        crate::csp::inheritable(&self.csp, &self.meta_csp)
+    }
 }
 
 pub(crate) enum FrameEv {
@@ -647,7 +656,7 @@ impl Processes {
         let Some(pctx) = pp.ctx.as_ref() else { return };
         // La politica de quien lo escribio rige tambien para el: si no, un `srcdoc` inyectado
         // serviria para saltarsela.
-        let csp = pp.tree.csp.clone();
+        let csp = pp.tree.policies();
         let head = rsm_protocol::ResponseHead {
             url: url.as_str().into(),
             status: 200,
@@ -727,7 +736,7 @@ impl Processes {
             }
             Source::Srcdoc(text) => self.load_written(id, Url::parse("about:srcdoc").expect("valida"), text),
             Source::Blob { url, text } => {
-                if !embed::frame_src_allowed(&pp.tree.csp, &pctx.network_url().unwrap_or_else(|| pctx.url.clone()), &url) {
+                if !embed::frame_src_allowed(&pp.tree.policies(), &pctx.network_url().unwrap_or_else(|| pctx.url.clone()), &url) {
                     return self.block_frame(id, url.as_str(), "frame-src");
                 }
                 self.load_written(id, url, text);
@@ -749,7 +758,7 @@ impl Processes {
                 if seen >= 2 {
                     return self.block_frame(id, url.as_str(), "se contiene a si mismo");
                 }
-                if !embed::frame_src_allowed(&pp.tree.csp, &pctx.network_url().unwrap_or_else(|| pctx.url.clone()), &url) {
+                if !embed::frame_src_allowed(&pp.tree.policies(), &pctx.network_url().unwrap_or_else(|| pctx.url.clone()), &url) {
                     return self.block_frame(id, url.as_str(), "frame-src");
                 }
                 let mut r = Request::navigate(url.clone());
@@ -900,6 +909,7 @@ impl Processes {
         p.doc = doc;
         p.pending_edits.clear();
         p.tree.csp = csp;
+        p.tree.meta_csp.clear();
         p.ctx = Some(ctx);
         let agent = self.agent_for(top, page);
         self.set_agent(page, agent);
@@ -1063,7 +1073,7 @@ impl Processes {
                     return self.block_frame(id, url.as_str(), why);
                 }
                 // Tras una redireccion, la politica de quien incrusta vale para el destino final.
-                let parent_csp = self.pages.get(&parent).map(|p| p.tree.csp.clone()).unwrap_or_default();
+                let parent_csp = self.pages.get(&parent).map(|p| p.tree.policies()).unwrap_or_default();
                 if head.url_list.len() > 1
                     && !self
                         .pages
@@ -1964,6 +1974,7 @@ impl Processes {
     pub(crate) fn set_csp(&mut self, page: PageId, csp: Vec<String>) {
         if let Some(p) = self.pages.get_mut(&page) {
             p.tree.csp = csp;
+            p.tree.meta_csp.clear();
         }
     }
 

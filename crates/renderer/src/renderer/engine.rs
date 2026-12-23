@@ -203,6 +203,14 @@ pub trait EngineHost {
     fn zoom_wheel(&mut self, zoom_in: bool);
     fn set_hover_link(&mut self, url: Option<&str>);
     fn navigate(&mut self, req: NavigationRequest);
+    /// Si el documento ha pedido navegar desde la llamada anterior.
+    fn take_navigated(&mut self) -> bool {
+        false
+    }
+    /// Lo que hay escrito sin enviar en los formularios, si ha cambiado.
+    fn form_state(&mut self, state: &rsm_protocol::FormState) {
+        let _ = state;
+    }
     fn context_menu(&mut self, info: ContextMenuInfo);
     fn load_state(&mut self, state: LoadState, progress: f32);
     fn find_result(&mut self, find_id: u32, matches: u32, active: u32, final_update: bool);
@@ -239,6 +247,8 @@ pub trait EngineHost {
     /// Carga algo en el marco `frame` del documento.
     fn frame_navigate(&mut self, frame: u32, req: FrameNavigation);
     fn frame_detach(&mut self, frame: u32);
+    /// La CSP de un `<meta>` del documento.
+    fn meta_policy(&mut self, policy: &str);
     /// `postMessage` a otra ventana del arbol de marcos.
     fn post_message(&mut self, target: rsm_protocol::WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>);
     /// Mensaje para un puerto que esta en otra ventana.

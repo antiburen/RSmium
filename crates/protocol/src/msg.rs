@@ -74,10 +74,10 @@ wire_enum! {
         /// `user`: lo pidio el usuario desde la interfaz; `cancelable`: la pagina puede
         /// cancelarlo (`HistoryTraverseCanceled`).
         RestoreSameDocument = 25 {
-            page: PageId, doc: DocumentId, url: String, index: u32, history: HistoryView, user: bool, cancelable: bool,
+            page: PageId, doc: DocumentId, url: String, index: u32, history: Box<HistoryView>, user: bool, cancelable: bool,
         },
         /// Las entradas cambiaron sin recorrerlas (el documento vuelve de la cache de ida y vuelta).
-        HistoryList = 75 { page: PageId, doc: DocumentId, history: HistoryView },
+        HistoryList = 75 { page: PageId, doc: DocumentId, history: Box<HistoryView> },
         /// El usuario deja `doc` desde la interfaz hacia la entrada `key` de su historial, que es
         /// de otro documento: `navigate` no cancelable antes de irse.
         TraversalLeaving = 76 { page: PageId, doc: DocumentId, key: String },
@@ -299,6 +299,8 @@ wire_enum! {
         Storage = 15 { page: PageId, doc: DocumentId, request: RequestId, op: StorageOp },
         /// Desplazamiento del documento, para volver a el desde el historial o al restaurar la sesion.
         ScrollPosition = 38 { page: PageId, doc: DocumentId, x: f32, y: f32 },
+        /// Lo que hay escrito sin enviar en los formularios del documento (ver [`FormState`]).
+        FormState = 37 { page: PageId, doc: DocumentId, state: Box<FormState> },
         /// Escritura en el `sessionStorage` del documento superior (solo si su `ScriptContext` lo
         /// traia), sin respuesta.
         SessionStorage = 39 { page: PageId, doc: DocumentId, op: StorageOp },
@@ -346,6 +348,8 @@ wire_enum! {
         HistoryTraverse = 80 { page: PageId, doc: DocumentId, key: String },
         /// La pagina cancelo el recorrido que se le pidio.
         HistoryTraverseCanceled = 76 { page: PageId, doc: DocumentId, key: String },
+        /// `window.stop()`: cancela la navegacion a otro documento que hubiera pedido.
+        HistoryStop = 81 { page: PageId, doc: DocumentId },
         /// Estado de la Navigation API de la navegacion entre documentos que pide a continuacion.
         HistoryNavigationState = 77 { page: PageId, doc: DocumentId, state: Bytes },
         TextInputState = 23 { page: PageId, editable: bool, caret: Rect },
@@ -381,6 +385,9 @@ wire_enum! {
         PictureInPicture = 70 { page: PageId, doc: DocumentId, player: PlayerId, ask: PipAsk, width: u32, height: u32 },
         /// Cambio lo que suena en el documento; `None`, ya nada.
         MediaPanel = 72 { page: PageId, doc: DocumentId, panel: Option<MediaPanelInfo> },
+        /// La `Content-Security-Policy` de un `<meta>` del documento, para lo que decide el navegador
+        /// (que entra en sus marcos y que heredan los que no vienen de la red). Solo restringe.
+        MetaPolicy = 82 { page: PageId, doc: DocumentId, policy: String },
         /// Carga `url` (o `srcdoc`) en el marco `frame` del documento, creandolo si no existia.
         FrameNavigate = 60 {
             page: PageId, doc: DocumentId, frame: u32, url: String, srcdoc: Option<String>, name: String,
@@ -846,6 +853,7 @@ impl ToBrowser {
             MediaCommand { command, .. } => check(command.is_valid(), "orden de medios"),
             MediaMse { op, .. } => check(op.is_valid(), "MediaSource"),
             AudioOpen { sample_rate, .. } => check((MIN_AUDIO_RATE..=MAX_AUDIO_RATE).contains(sample_rate), "frecuencia de audio"),
+            MetaPolicy { policy, .. } => max_len(policy, limits::MAX_META_CSP, "politica"),
             FrameNavigate { url, srcdoc, name, sandbox, look, allow, .. } => {
                 check_url(url)?;
                 check(srcdoc.as_ref().is_none_or(|s| s.len() <= limits::MAX_SRCDOC), "srcdoc")?;
@@ -931,6 +939,7 @@ impl ToBrowser {
             HistoryTraverse { key, .. } | HistoryTraverseCanceled { key, .. } => max_len(key, limits::MAX_HISTORY_KEY, "historial"),
             HistoryNavigationState { state, .. } => check(state.0.len() <= limits::MAX_HISTORY_STATE, "historial"),
             ScrollPosition { x, y, .. } => check(x.is_finite() && y.is_finite(), "desplazamiento"),
+            FormState { state, .. } => check(state.is_valid(), "formularios"),
             HistoryGo { delta, .. } => check(delta.abs() <= 1000, "historial"),
             TextInputState { caret, .. } => check(caret.is_sane(), "cursor de texto"),
             AutofillFocus { field, .. } => check(field.as_ref().is_none_or(|f| f.rect.is_sane()), "campo de autorrelleno"),

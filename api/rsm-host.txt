@@ -464,6 +464,7 @@ host: PageEvent::PopupBlocked { page: PageId, url: Url, sandbox: u32 }
 host: PageEvent::Reload { page: PageId }
 host: PageEvent::SameDocument { page: PageId, url: Url, replace: bool, key: String, id: String, state: Vec<u8>, history_state: Vec<u8> }
 host: PageEvent::Scrolled { page: PageId, x: f32, y: f32 }
+host: PageEvent::StopNavigation { page: PageId }
 host: PageEvent::StorageAccess { page: PageId, frame: PageId, request: RequestId, origin: Origin }
 host: PageEvent::TextInput { page: PageId, editable: bool, caret: Rect }
 host: PageEvent::Title { page: PageId, title: String }

@@ -490,6 +490,7 @@ host: Granularity::Word
 host: HistoryCommand::CancelTraverse { key: String }
 host: HistoryCommand::NavigationState { state: Vec<u8> }
 host: HistoryCommand::Scroll(HistoryScroll)
+host: HistoryCommand::Stop
 host: HistoryCommand::Traverse { key: String }
 host: HistoryCommand::Traversed { url: String, index: u32 }
 host: HistoryScroll::Fragment

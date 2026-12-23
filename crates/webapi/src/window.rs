@@ -1142,6 +1142,12 @@ impl Window {
             let _ = history::leaving(cx, rt, &key);
         });
     }
+    /// El usuario detuvo la carga: la navegacion interceptada se abandona.
+    pub fn navigation_stop(&mut self) {
+        self.run(|cx, rt| {
+            let _ = history::stopped(cx, rt);
+        });
+    }
     /// El historial volvio a la entrada `index` de este documento (0, la que lo cargo), con `url`.
     pub fn history_traversed(&mut self, url: &str, index: u32, list: Option<HistoryList>) {
         let url = url.to_string();
@@ -1509,6 +1515,13 @@ impl Window {
             let _ = crate::forms::set_value_from_user(cx, rt, node, &v);
         });
     }
+    /// Devuelve a un control lo que el usuario dejo en el (vuelta atras o sesion restaurada),
+    /// sin eventos.
+    pub fn restore_control(&mut self, node: NodeId, value: Option<String>, checked: Option<bool>, selected: Option<Vec<NodeId>>) {
+        self.run(move |cx, rt| {
+            let _ = crate::forms::restore_state(cx, rt, node, value.as_deref(), checked, selected.as_deref());
+        });
+    }
     /// Valor, marca y opciones elegidas de un control (`input`, `textarea`, `select`) segun los
     /// scripts. Los cambios se avisan con [`Host::attribute_changed`] de nombre vacio.
     pub fn control_state(&self, node: NodeId) -> Option<ControlState> {
@@ -1600,6 +1613,11 @@ impl Window {
             self.cx.collect(rt);
         }
     }
+    /// Elementos alimentados ahora por el `MediaSource` de un worker.
+    #[doc(hidden)] // para las pruebas
+    pub fn media_handle_count(&self) -> usize {
+        self.cx.page.borrow().media_handles.len()
+    }
     /// Nodos vivos en la arena (incluidos los separados).
     pub fn node_count(&self) -> usize {
         self.cx.doc().len()
@@ -1634,6 +1652,7 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     media_handle_is: rsm_webapi_media::remote::is_handle,
     media_handle_export: rsm_webapi_media::remote::export,
     media_handle_import: rsm_webapi_media::remote::import,
+    media_handle_dropped: rsm_webapi_media::remote::dropped,
     media_up: rsm_webapi_media::remote::up,
     media_gone: rsm_webapi_media::remote::gone,
     webgl_register: crate::webgl::register,
@@ -1700,6 +1719,7 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     navigation_to: rsm_webapi_navigation::document::navigate_own,
     navigation_form: rsm_webapi_navigation::document::form_navigation,
     navigation_reload: rsm_webapi_navigation::document::reload,
+    window_stop: rsm_webapi_navigation::document::window_stop,
     perf_request: rsm_webapi_perf::resource::request,
     csp_violation: crate::violation::fire,
     fonts_install: rsm_webapi_fonts::install,

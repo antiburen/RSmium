@@ -1126,6 +1126,13 @@ impl w::Host for Bridge {
     }
     fn history_command(&mut self, command: w::HistoryCommand) {
         let mut q = self.q.borrow_mut();
+        // `window.stop()`: lo pedido antes a otro documento ya no sale.
+        if matches!(command, w::HistoryCommand::Stop) {
+            q.navigations.clear();
+            q.navigations_first = None;
+            q.submitted.clear();
+            q.reload = false;
+        }
         if q.history_commands.len() < 64 {
             q.history_commands.push(command);
         }

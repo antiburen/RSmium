@@ -331,6 +331,11 @@ pub fn traversed(cx: &Cx, rt: &mut Runtime, url: &str, index: u32, list: Option<
     Ok(())
 }
 
+/// Se abandona la navegacion en curso (ver `window.stop()`).
+pub fn stopped(cx: &Cx, rt: &mut Runtime) -> Res<()> {
+    crate::stop(cx, rt)
+}
+
 /// El usuario deja el documento desde la interfaz hacia la entrada `key`: `navigate`, sin
 /// poder impedirlo. De una entrada que no ve (de otro origen) no se entera.
 pub fn leaving(cx: &Cx, rt: &mut Runtime, key: &str) -> Res<()> {

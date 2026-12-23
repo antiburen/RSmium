@@ -91,6 +91,7 @@ fn build(init: EngineInit) -> Engine {
         quota: (now, OUT_BURST),
         listeners: None,
         scroll: Default::default(),
+        forms: Default::default(),
     }
 }
 
@@ -124,6 +125,7 @@ struct Engine {
     /// Lo ultimo que se dijo al navegador de los oyentes de `beforeunload`: (documento, hay).
     listeners: Option<(p::DocumentId, bool)>,
     scroll: crate::history::Scroll,
+    forms: crate::history::Forms,
 }
 
 /// Presupuesto de workers y lienzos de una pestana: el mismo para todos sus documentos que
@@ -757,7 +759,7 @@ impl e::Host for Bridge<'_> {
                     self.0.media_mse(player, p::MseOp::Frames { track, frames });
                 }
             }
-            R::Remove { track, start, end } => self.0.media_mse(player, p::MseOp::Remove { track, start, end: end.max(start) }),
+            R::Remove { track, start, end } => self.0.media_mse(player, remove_op(track, start, end)),
             R::Ended(ended) => self.0.media_mse(player, p::MseOp::End { ended }),
             R::Duration(_) | R::Buffered(_) | R::Error(..) => {}
         }
@@ -823,6 +825,9 @@ impl e::Host for Bridge<'_> {
     fn frame_detach(&mut self, key: u32) {
         self.0.frame_detach(key);
     }
+    fn meta_policy(&mut self, policy: &str) {
+        self.0.meta_policy(policy);
+    }
     fn frame_rendered(&mut self, key: u32, rendered: bool) {
         self.0.frame_rendered(key, rendered);
     }
@@ -884,6 +889,13 @@ impl e::Host for Bridge<'_> {
         };
         self.0.window_op(op);
     }
+}
+
+/// Un `remove` hasta el infinito llega con tics que el protocolo no admite, y la orden entera se
+/// perdia: el reproductor seguia con lo quitado.
+fn remove_op(track: u32, start: i64, end: i64) -> p::MseOp {
+    let start = start.clamp(-p::MAX_MEDIA_TICKS, p::MAX_MEDIA_TICKS);
+    p::MseOp::Remove { track, start, end: end.clamp(start, p::MAX_MEDIA_TICKS) }
 }
 
 fn window_ref(w: e::WindowRef) -> p::WindowRef {
@@ -951,6 +963,8 @@ impl Engine {
             self.listeners = Some((doc, any));
         }
         self.scroll.report(&mut self.page, host);
+        let leaving = host.take_navigated();
+        self.forms.report(&self.page, host, leaving);
         let now = Instant::now();
         let mut s = self.services.borrow_mut();
         let (at, left) = self.quota;
@@ -1167,6 +1181,7 @@ impl PageEngine for Engine {
         self.doc = doc;
         self.page.set_window_context(self.opened.take().filter(|w| w.0 == doc).map(|w| w.1));
         self.scroll.load(&mut self.page, ctx.as_ref().and_then(|c| c.history.scroll));
+        self.forms.load(&mut self.page, ctx.as_ref().map(|c| c.history.form.clone()).unwrap_or_default());
         let script = {
             let mut s = self.services.borrow_mut();
             s.gl = (host.page(), doc);
@@ -1385,6 +1400,9 @@ impl PageEngine for Engine {
         self.page.timer_due()
     }
     fn set_visible(&mut self, host: &mut dyn EngineHost, visible: bool) {
+        if !visible {
+            self.forms.report(&self.page, host, true);
+        }
         self.page.set_visible(&mut Bridge(host), visible);
     }
     fn set_gl_layers(&mut self, host: &mut dyn EngineHost, on: bool) {
@@ -1477,6 +1495,7 @@ impl PageEngine for Engine {
         self.page.traverse(&mut Bridge(host), url, index, Some(crate::history::list(history)), user, cancelable);
     }
     fn traversal_leaving(&mut self, host: &mut dyn EngineHost, key: &str) {
+        self.forms.report(&self.page, host, true);
         self.page.leaving(&mut Bridge(host), key);
     }
     fn history_listed(&mut self, host: &mut dyn EngineHost, history: rsm_protocol::HistoryView) {
@@ -1494,7 +1513,7 @@ impl PageEngine for Engine {
         let next = self.page.tick(&mut Bridge(host), now);
         self.note_complete(host);
         self.flush(host);
-        [next, self.pending()].into_iter().flatten().min()
+        [next, self.pending(), self.forms.due()].into_iter().flatten().min()
     }
     fn commit(&mut self, host: &mut dyn EngineHost) -> Option<rsm_engine::Commit> {
         let out = self.page.commit(&mut Bridge(host));
@@ -1609,6 +1628,14 @@ mod tests {
         assert_eq!(apply_cookie("a=1", "suelta"), "a=1; suelta");
         assert!(is_partitioned("c=1; Secure; partitioned") && is_partitioned("c=1;Partitioned=x"));
         assert!(!is_partitioned("Partitioned=1; Secure") && !is_partitioned("c=Partitioned"));
+    }
+
+    #[test]
+    fn an_endless_remove_still_reaches_the_player() {
+        for (start, end) in [(0, i64::MAX), (i64::MIN, i64::MAX), (7, 3), (0, 10_000_000_000_000_000)] {
+            assert!(remove_op(1, start, end).is_valid(), "{start} {end}");
+        }
+        assert_eq!(remove_op(1, 5, 9), p::MseOp::Remove { track: 1, start: 5, end: 9 });
     }
 
     #[test]

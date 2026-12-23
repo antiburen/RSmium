@@ -14,7 +14,12 @@ fn history_view() -> HistoryView {
         from: Some(item),
         kind: 3,
         scroll: Some((0.0, 240.0)),
+        form: FormState { url: "https://a.example/".into(), controls: vec![control()] },
     }
+}
+
+fn control() -> SavedControl {
+    SavedControl { form: "No owner".into(), name: "q".into(), kind: "text".into(), nth: 1, values: vec!["hola".into()] }
 }
 
 fn mods() -> Modifiers {
@@ -183,11 +188,11 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
             doc: 9,
             url: "https://example.org/#x".into(),
             index: 2,
-            history: history_view(),
+            history: Box::new(history_view()),
             user: true,
             cancelable: true,
         },
-        ToRenderer::HistoryList { page: 1, doc: 9, history: history_view() },
+        ToRenderer::HistoryList { page: 1, doc: 9, history: Box::new(history_view()) },
         ToRenderer::TraversalLeaving { page: 1, doc: 9, key: "k".into() },
         ToRenderer::SetColorScheme { scheme: ColorScheme::Light },
         ToRenderer::Ping { seq: 5 },
@@ -346,6 +351,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
         ToBrowser::Storage { page: 1, doc: 2, request: 1, op: StorageOp::Set { key: "k".into(), value: "v".into() } },
         ToBrowser::SessionStorage { page: 1, doc: 2, op: StorageOp::Remove { key: "k".into() } },
         ToBrowser::ScrollPosition { page: 1, doc: 2, x: 0.0, y: 240.5 },
+        ToBrowser::FormState { page: 1, doc: 2, state: Box::new(FormState { url: "https://a.example/".into(), controls: vec![control()] }) },
         ToBrowser::Console { page: 1, doc: 2, level: ConsoleLevel::Warning, message: "m".into(), source: "s".into(), line: 3 },
         ToBrowser::PermissionRequest { page: 1, doc: 2, request: 1, kind: PermissionKind::Geolocation },
         ToBrowser::Fetch {
@@ -386,6 +392,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
         },
         ToBrowser::HistoryTraverse { page: 1, doc: 2, key: "k".into() },
         ToBrowser::HistoryTraverseCanceled { page: 1, doc: 2, key: "k".into() },
+        ToBrowser::HistoryStop { page: 1, doc: 2 },
         ToBrowser::HistoryNavigationState { page: 1, doc: 2, state: Bytes(vec![3]) },
         ToBrowser::TextInputState { page: 1, editable: true, caret: Rect::new(1, 2, 1, 16) },
         ToBrowser::HistoryGo { page: 1, doc: 2, delta: -1 },
@@ -409,6 +416,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
             allow: "fullscreen; cross-origin-isolated".into(),
             allowfullscreen: true,
         },
+        ToBrowser::MetaPolicy { page: 1, doc: 2, policy: "frame-src 'none'".into() },
         ToBrowser::Fullscreen { page: 1, doc: 2, request: 3, on: true },
         ToBrowser::PointerLock { page: 1, doc: 2, request: 3, on: true, unadjusted: false },
         ToBrowser::ZoomWheel { page: 1, zoom_in: true },
@@ -700,6 +708,9 @@ fn surface_layout() {
 
 #[test]
 fn frame_messages_are_bounded() {
+    let meta = |len: usize| ToBrowser::MetaPolicy { page: 1, doc: 1, policy: "a".repeat(len) };
+    assert!(meta(limits::MAX_META_CSP).validate().is_ok());
+    assert!(meta(limits::MAX_META_CSP + 1).validate().is_err());
     let nav = |name: &str, sandbox: u32| ToBrowser::FrameNavigate {
         page: 1,
         doc: 1,

@@ -391,6 +391,9 @@ pub const SET_SEARCH_HINT: &Text = &Text::new(
     "Search engine used in the address bar. What you type doesn't leave your computer until you press Enter.",
 );
 pub const SET_STARTUP: &Text = &Text::new("Al iniciar", "On startup");
+pub const SET_KEEP_FORM_TEXT: &Text = &Text::new("Guardar también el texto a medio escribir en formularios", "Also keep text typed into forms");
+pub const SET_KEEP_FORM_TEXT_HINT: &Text =
+    &Text::new("Se guarda cifrado en este equipo; las contraseñas, nunca.", "Saved encrypted on this computer; passwords are never saved.");
 pub const STARTUP_NEW_TAB: &Text = &Text::new("Abrir la página Nueva pestaña", "Open the New tab page");
 pub const STARTUP_CONTINUE: &Text = &Text::new("Seguir donde lo dejaste", "Continue where you left off");
 pub const PROFILE_HUNG: &Text = &Text::new(
@@ -733,6 +736,8 @@ pub const ALL: &[(&str, &Text)] = &[
     ("SET_SEARCH", SET_SEARCH),
     ("SET_SEARCH_HINT", SET_SEARCH_HINT),
     ("SET_STARTUP", SET_STARTUP),
+    ("SET_KEEP_FORM_TEXT", SET_KEEP_FORM_TEXT),
+    ("SET_KEEP_FORM_TEXT_HINT", SET_KEEP_FORM_TEXT_HINT),
     ("STARTUP_NEW_TAB", STARTUP_NEW_TAB),
     ("STARTUP_CONTINUE", STARTUP_CONTINUE),
     ("PROFILE_HUNG", PROFILE_HUNG),

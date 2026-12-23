@@ -171,6 +171,7 @@ fn keeps_order(m: &ToBrowser) -> bool {
             | B::Window { .. }
             | B::Navigate { .. }
             | B::NavigateFrame { .. }
+            | B::MetaPolicy { .. }
             | B::FrameNavigate { .. }
             | B::FrameDetach { .. }
             | B::Reload { .. }

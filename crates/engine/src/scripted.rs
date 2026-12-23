@@ -627,7 +627,7 @@ impl Doc {
         // Antes que nada: la politica de un `<meta>` rige tambien lo que se pidio en este turno
         // (en Chrome las cargas salen despues de que el script acabe).
         if !q.csp.is_empty() {
-            self.add_meta_csp(&q.csp);
+            self.add_meta_csp(host, &q.csp);
         }
         // La cancelacion de un recorrido, o el que se aplazo y ya se hizo, salen antes que nada: el
         // titulo y lo que la pagina cambie despues son de la entrada en la que queda.

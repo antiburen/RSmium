@@ -57,6 +57,19 @@ fn server() -> (u16, Asked) {
     const TALL: &str = "<!doctype html><title>alta</title><body style='height:5000px'><script>setInterval(function () { \
         var e = navigation.currentEntry, s = history.state; document.title = [s ? s.n : 'nada', Math.round(scrollY), \
         navigation.entries().length, e.getState() || '-', s && s.k === e.key ? 'k' : '-'].join('_') }, 20)</script>";
+    // Un formulario con un campo arriba a la izquierda, lo que nunca se guarda y uno que fue de
+    // contrasena. En el titulo, lo que tienen.
+    const FORM: &str = "<!doctype html><title>formulario</title><body style='margin:0'>\
+        <form action=/enviar><input name=nombre style='position:absolute;left:0;top:0;width:300px;height:30px'>\
+        <br><br><textarea name=nota></textarea><input type=checkbox name=casilla><input type=radio name=r value=a checked>\
+        <input type=radio name=r value=b><select name=lista><option value=1>uno<option value=2>dos</select>\
+        <input type=password name=clave><input type=password name=vista><input name=apagado autocomplete=off>\
+        <input name=tarjeta autocomplete=cc-number><input name=codigo autocomplete=one-time-code>\
+        <input autocomplete=new-password name=nueva><input type=hidden name=oculto></form>\
+        <form autocomplete=off><input name=en_apagado></form><input name=suelto><script>\
+        function q(n) { return document.querySelector('[name=' + n + ']') } q('vista').type = 'text'; addEventListener('unload', function () {}); \
+        setInterval(function () { document.title = ['f', q('nombre').value, q('nota').value, +q('casilla').checked, \
+        document.querySelector('[name=r]:checked').value, q('lista').value, q('suelto').value, q('clave').value + q('vista').value].join('_') }, 20)</script>";
     // Pone en el titulo las cookies que ve.
     const COOKIE: &str = "<!doctype html><title>galleta</title><script>document.title = 'c_' + (document.cookie || 'ninguna')</script>";
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -93,6 +106,8 @@ fn server() -> (u16, Asked) {
                         FIXED
                     } else if asks("/almacen/ver") {
                         STORED
+                    } else if asks("/formulario") {
+                        FORM
                     } else if asks("/alta") || asks("/alta/dos") {
                         TALL
                     } else {
@@ -691,6 +706,50 @@ fn restoring_brings_back_the_history_of_each_tab() {
     b.run(&third.concat());
     b.run("esperar_titulo nada_300_1_-_- 180\norden inicio_nueva\nsalir\n");
     // Sin «continuar», el atras y adelante no se deja en disco.
+    assert!(!file.exists());
+    b.remove();
+}
+
+/// Lo escrito a medias en un formulario vuelve al restaurar la sesion y al volver atras, cifrado en
+/// disco, sin nada de lo que no se guarda, y se va al apagar el ajuste.
+#[test]
+fn typed_form_text_comes_back_without_secrets() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let b = Browser::new("formularios");
+    let perfil = b.dir.join("perfil");
+    let file = perfil.join("sesion-formularios.bin");
+    let fill = "js q('nota').value = 'hola'; q('casilla').checked = true; document.querySelectorAll('[name=r]')[1].checked = true; \
+        q('lista').value = '2'; for (var n of ['clave', 'vista', 'apagado', 'tarjeta', 'codigo', 'nueva', 'oculto', 'en_apagado']) \
+        q(n).value = 'SECRETO'; q('suelto').value = 'ultimo'\n";
+    let filled = "esperar_titulo f_Ana_hola_1_b_2_ultimo_SECRETOSECRETO 180\n";
+    // Tras volver, lo que no se guarda esta vacio.
+    let back = "esperar_titulo f_Ana_hola_1_b_2_ultimo_ 180\n";
+    let first = [
+        "orden inicio_continuar\n".to_string(),
+        format!("navegar http://127.0.0.1:{}/formulario\nesperar_carga\nesperar_titulo f___0_a_1__ 180\n", b.port),
+        format!("clic 50 100\nteclear Ana\n{fill}{filled}esperar_formulario ultimo 180\nesperar_formulario Ana 180\nsalir\n"),
+    ];
+    b.run(&first.concat());
+    let kept = format!("{:?}", Profile::open(&perfil).read_session_forms());
+    assert!(["Ana", "hola", "ultimo", "\"on\""].iter().all(|v| kept.contains(v)) && !kept.contains("SECRETO"), "{kept}");
+    let bytes = std::fs::read(&file).unwrap();
+    assert!(!bytes.windows(6).any(|w| w == b"ultimo"), "en claro");
+    // Restaurada, y luego yendo a otra pagina y volviendo.
+    let second = [back, &b.go("otra"), "tecla alt+left\n", back, "salir\n"];
+    b.run(&second.concat());
+    // Borrar los datos de navegacion lo quita del disco.
+    assert!(file.exists());
+    b.run(&[back, "orden borrar_datos\nsalir\n"].concat());
+    assert!(!file.exists());
+    // Escrito otra vez, al apagar el ajuste se borra, y la sesion vuelve sin ello.
+    let again = "esperar_titulo f___0_a_1__ 180\nclic 50 100\nteclear Eva\nesperar_formulario Eva 180\nsalir\n";
+    b.run(again);
+    assert!(file.exists());
+    b.run("esperar_titulo f_Eva__0_a_1__ 180\norden no_guardar_formularios\nsalir\n");
+    assert!(!file.exists());
+    b.run("esperar_titulo f___0_a_1__ 180\nsalir\n");
     assert!(!file.exists());
     b.remove();
 }

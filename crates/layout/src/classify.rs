@@ -170,6 +170,14 @@ pub(crate) fn maybe_replaced(e: &Element) -> bool {
     }
 }
 
+/// Una casilla o un boton de radio sin aspecto nativo: como en Chrome, una caja corriente, con
+/// sus `::before` y `::after`.
+pub(crate) fn plain_toggle(e: &Element, st: &ComputedStyle) -> bool {
+    st.misc.appearance == Appearance::None
+        && e.is_html("input")
+        && e.attr("type").is_some_and(|t| t.eq_ignore_ascii_case("checkbox") || t.eq_ignore_ascii_case("radio"))
+}
+
 /// Texto de los `<input>` que se comportan como botones.
 pub(crate) fn button_label(e: &Element) -> Option<String> {
     if !e.is_html("input") {
@@ -209,6 +217,14 @@ pub(crate) fn classify(e: &Element, st: &ComputedStyle, replaced: bool, in_flex:
     }
     match &*e.name.as_str() {
         "br" => return (Kind::Br, INLINE_LEVEL),
+        // Aun con `display: inline` son cajas atomicas, y no centran su contenido como un boton.
+        "input" if plain_toggle(e, st) && matches!(kind, Kind::Inline | Kind::Block) => {
+            if kind == Kind::Inline {
+                flags |= INLINE_LEVEL;
+            }
+            kind = Kind::Block;
+            flags |= BFC;
+        }
         "wbr" => return (Kind::Wbr, INLINE_LEVEL),
         "button" | "input" if matches!(kind, Kind::Inline | Kind::Block) => {
             if kind == Kind::Inline {

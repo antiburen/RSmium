@@ -6,7 +6,7 @@
 //! perfil en disco: nada de esto se escribe.
 
 use rsm_protocol::wire::{DecodeError, Reader, Wire, Writer};
-use rsm_protocol::{Bytes, wire_struct};
+use rsm_protocol::{Bytes, FormState, wire_struct};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -42,6 +42,14 @@ pub fn save_file(path: &Path, entropy: Option<&[u8]>, payload: &[u8]) -> std::io
         }
     }
     rsm_sys::system::write_atomic(path, &out)
+}
+
+/// Escribe un archivo cifrado o, sin nada que guardar, lo borra; si el disco queda asi.
+fn put_file(path: &Path, entropy: &[u8], data: Option<Vec<u8>>) -> bool {
+    match data {
+        Some(data) => save_file(path, Some(entropy), &data).is_ok(),
+        None => std::fs::remove_file(path).map_or_else(|e| e.kind() == std::io::ErrorKind::NotFound, |()| true),
+    }
 }
 
 /// Lee un archivo del perfil; `None` si falta, esta danado, es de otra version o de otro usuario.
@@ -363,6 +371,29 @@ wire_struct! {
 }
 
 wire_struct! {
+    /// Lo escrito en los formularios de una entrada del atras y adelante: de la pestana `tab` de
+    /// la ventana `window`, cuya direccion actual es `tab_url`, y de la entrada de clave `key`.
+    pub struct SessionForm {
+        pub window: u32,
+        pub tab: u32,
+        pub tab_url: String,
+        pub key: String,
+        pub form: FormState,
+    }
+}
+
+wire_struct! {
+    /// Donde esta desplazada la entrada actual de la pestana `tab` de la ventana `window`, que
+    /// esta en `url`: lo que mas cambia, aparte para no rehacer el historial.
+    pub struct SessionScroll {
+        pub window: u32,
+        pub tab: u32,
+        pub url: String,
+        pub at: (f32, f32),
+    }
+}
+
+wire_struct! {
     /// Atras y adelante de la pestana `tab` de la ventana `window` de la sesion, que estaba en
     /// `url`: la entrada `current`.
     pub struct SessionBack {
@@ -401,12 +432,16 @@ pub struct Profile {
     pub bookmarks: Vec<Bookmark>,
     pub downloads: Vec<DownloadRecord>,
     pub session: Vec<SessionWindow>,
+    /// La ultima escritura de `session` no se pudo.
+    pub session_unsaved: bool,
     /// El atras y adelante y el `sessionStorage` de las pestanas de la sesion van en archivos aparte
-    /// que no se quedan en memoria: solo se leen al restaurar. Resumen de lo escrito del primero,
-    /// para no reescribirlo igual (`None`: no hay archivo).
-    session_back_sum: Option<u64>,
-    /// Hay archivo del segundo.
+    /// que no se quedan en memoria: solo se leen al restaurar. Si hay cada uno.
+    session_back_file: bool,
     session_storage_file: bool,
+    session_forms_file: bool,
+    /// Guardar tambien lo escrito a medias en formularios. Apagado es una marca en disco: los
+    /// ajustes de otra version se leen igual.
+    pub keep_form_text: bool,
     pub dirty_settings: bool,
     pub dirty_history: bool,
     pub dirty_bookmarks: bool,
@@ -423,6 +458,14 @@ const F_SESSION_BACK: &str = "sesion-historial.bin";
 /// Formato de ese archivo, delante de su contenido: se cambia con sus campos, y uno de otro
 /// formato no se lee (la sesion vuelve sin historial, sin perder pestanas).
 const SESSION_BACK_FORMAT: u16 = 2;
+/// Los desplazamientos posteriores a ese archivo; se borra al reescribirlo.
+const F_SESSION_SCROLL: &str = "sesion-desplazamiento.bin";
+const SESSION_SCROLL_FORMAT: u16 = 1;
+/// Lo escrito a medias en los formularios de las pestanas de la sesion.
+const F_SESSION_FORMS: &str = "sesion-formularios.bin";
+const SESSION_FORMS_FORMAT: u16 = 1;
+/// Si existe, no se guarda (ver [`Profile::keep_form_text`]).
+const F_NO_FORM_TEXT: &str = "sin-formularios";
 pub const F_STORAGE: &str = "almacenamiento.bin";
 const E_HISTORY: &[u8] = b"rsmium-historial-v1";
 const E_BOOKMARKS: &[u8] = b"rsmium-marcadores-v1";
@@ -430,6 +473,8 @@ const E_SESSION: &[u8] = b"rsmium-sesion-v1";
 const E_DOWNLOADS: &[u8] = b"rsmium-descargas-v1";
 const E_SESSION_STORAGE: &[u8] = b"rsmium-sesion-almacen-v1";
 const E_SESSION_BACK: &[u8] = b"rsmium-sesion-historial-v1";
+const E_SESSION_SCROLL: &[u8] = b"rsmium-sesion-desplazamiento-v1";
+const E_SESSION_FORMS: &[u8] = b"rsmium-sesion-formularios-v1";
 pub const E_STORAGE: &[u8] = b"rsmium-almacenamiento-v1";
 
 /// Carpeta de perfil por defecto: `<datos locales>\RSmium\Perfil`.
@@ -447,8 +492,11 @@ impl Profile {
             bookmarks: Vec::new(),
             downloads: Vec::new(),
             session: Vec::new(),
-            session_back_sum: None,
+            session_unsaved: false,
+            session_back_file: false,
             session_storage_file: false,
+            session_forms_file: false,
+            keep_form_text: true,
             dirty_settings: false,
             dirty_history: false,
             dirty_bookmarks: false,
@@ -492,9 +540,10 @@ impl Profile {
         {
             p.session = v;
         }
-        // Sin leerlos: el resumen de uno que ya estaba no se conoce y se reescribe.
-        p.session_back_sum = dir.join(F_SESSION_BACK).exists().then_some(0);
+        p.session_back_file = dir.join(F_SESSION_BACK).exists();
         p.session_storage_file = dir.join(F_SESSION_STORAGE).exists();
+        p.session_forms_file = dir.join(F_SESSION_FORMS).exists();
+        p.keep_form_text = !dir.join(F_NO_FORM_TEXT).exists();
         p
     }
 
@@ -540,7 +589,7 @@ impl Profile {
         for w in &mut windows {
             w.tabs.truncate(rsm_protocol::wire::MAX_LIST);
         }
-        let _ = save_file(&dir.join(F_SESSION), Some(E_SESSION), &encode(&windows));
+        self.session_unsaved = save_file(&dir.join(F_SESSION), Some(E_SESSION), &encode(&windows)).is_err();
         self.session = windows;
     }
 
@@ -551,23 +600,72 @@ impl Profile {
         file.filter(|f| f.0 == SESSION_BACK_FORMAT).map(|f| f.1).unwrap_or_default()
     }
 
+    /// Hay archivo del atras y adelante.
+    pub fn has_session_back(&self) -> bool {
+        self.session_back_file
+    }
+
     /// Guarda el atras y adelante de las pestanas de la sesion, cifrado; vacio, borra el archivo.
-    pub fn save_session_back(&mut self, back: &[SessionBack]) {
-        let Some(dir) = &self.dir else { return };
-        let path = dir.join(F_SESSION_BACK);
-        if back.is_empty() {
-            if self.session_back_sum.take().is_some() {
-                let _ = std::fs::remove_file(path);
-            }
-            return;
+    /// Los desplazamientos sueltos que hubiera quedan atras y se borran. Si no se pudo (disco
+    /// lleno, archivo ocupado), `false`: queda lo que habia.
+    pub fn save_session_back(&mut self, back: &[SessionBack]) -> bool {
+        let Some(dir) = &self.dir else { return true };
+        let data = (!back.is_empty()).then(|| encode(&(SESSION_BACK_FORMAT, back.to_vec())));
+        let written = put_file(&dir.join(F_SESSION_BACK), E_SESSION_BACK, data);
+        if written {
+            let _ = std::fs::remove_file(dir.join(F_SESSION_SCROLL));
+            self.session_back_file = !back.is_empty();
         }
-        let data = encode(&(SESSION_BACK_FORMAT, back.to_vec()));
-        let mut hasher = std::hash::DefaultHasher::new();
-        std::hash::Hash::hash(&data, &mut hasher);
-        let sum = std::hash::Hasher::finish(&hasher);
-        if self.session_back_sum != Some(sum) && save_file(&path, Some(E_SESSION_BACK), &data).is_ok() {
-            self.session_back_sum = Some(sum);
+        written
+    }
+
+    pub fn read_session_forms(&self) -> Vec<SessionForm> {
+        let data = self.dir.as_ref().and_then(|d| load_file(&d.join(F_SESSION_FORMS), Some(E_SESSION_FORMS)));
+        let file = data.and_then(|d| decode::<(u16, Vec<SessionForm>)>(&d).ok());
+        file.filter(|f| f.0 == SESSION_FORMS_FORMAT).map(|f| f.1).unwrap_or_default()
+    }
+
+    /// Hay archivo de formularios.
+    pub fn has_session_forms(&self) -> bool {
+        self.session_forms_file
+    }
+
+    /// Guarda lo escrito en los formularios, cifrado; vacio, borra el archivo. `false` si no se
+    /// pudo.
+    pub fn save_session_forms(&mut self, forms: &[SessionForm]) -> bool {
+        let Some(dir) = &self.dir else { return true };
+        let data = (!forms.is_empty()).then(|| encode(&(SESSION_FORMS_FORMAT, forms.to_vec())));
+        let written = put_file(&dir.join(F_SESSION_FORMS), E_SESSION_FORMS, data);
+        if written {
+            self.session_forms_file = !forms.is_empty();
         }
+        written
+    }
+
+    /// El ajuste de guardar lo escrito en formularios; al apagarlo se borra en el acto.
+    pub fn set_keep_form_text(&mut self, on: bool) {
+        self.keep_form_text = on;
+        if !on {
+            self.save_session_forms(&[]);
+        }
+        if let Some(dir) = &self.dir {
+            let marker = dir.join(F_NO_FORM_TEXT);
+            let _ = if on { std::fs::remove_file(marker) } else { std::fs::write(marker, b"") };
+        }
+    }
+
+    /// Los desplazamientos que cambiaron despues de guardar el atras y adelante.
+    pub fn read_session_scroll(&self) -> Vec<SessionScroll> {
+        let data = self.dir.as_ref().and_then(|d| load_file(&d.join(F_SESSION_SCROLL), Some(E_SESSION_SCROLL)));
+        let file = data.and_then(|d| decode::<(u16, Vec<SessionScroll>)>(&d).ok());
+        file.filter(|f| f.0 == SESSION_SCROLL_FORMAT).map(|f| f.1).unwrap_or_default()
+    }
+
+    /// `false` si no se pudo escribir.
+    pub fn save_session_scroll(&self, scrolls: &[SessionScroll]) -> bool {
+        let Some(dir) = &self.dir else { return true };
+        let data = encode(&(SESSION_SCROLL_FORMAT, scrolls.to_vec()));
+        put_file(&dir.join(F_SESSION_SCROLL), E_SESSION_SCROLL, Some(data))
     }
 
     /// El `sessionStorage` de las pestanas de la sesion guardada.
@@ -580,16 +678,15 @@ impl Profile {
         self.session_storage_file
     }
 
-    /// Cifrado, como la sesion; sin nada que guardar, el archivo se borra.
-    pub fn save_session_storage(&mut self, areas: &[SessionArea]) {
-        let Some(dir) = &self.dir else { return };
-        let path = dir.join(F_SESSION_STORAGE);
-        if areas.is_empty() {
-            let _ = std::fs::remove_file(&path);
-            self.session_storage_file = false;
-        } else {
-            self.session_storage_file = save_file(&path, Some(E_SESSION_STORAGE), &encode(&areas.to_vec())).is_ok() || self.session_storage_file;
+    /// Cifrado, como la sesion; sin nada que guardar, el archivo se borra. `false` si no se pudo.
+    pub fn save_session_storage(&mut self, areas: &[SessionArea]) -> bool {
+        let Some(dir) = &self.dir else { return true };
+        let data = (!areas.is_empty()).then(|| encode(&areas.to_vec()));
+        let written = put_file(&dir.join(F_SESSION_STORAGE), E_SESSION_STORAGE, data);
+        if written {
+            self.session_storage_file = !areas.is_empty();
         }
+        written
     }
 
     pub fn save_storage(&self, items: Vec<(String, String, String, String)>) {
@@ -663,6 +760,37 @@ mod tests {
         // Archivo danado: se ignora.
         std::fs::write(d.join(F_SETTINGS), b"RSMP\x01\x00\x00\xFF\xFF").unwrap();
         assert_eq!(Profile::open(&d).settings.search_engine, 0);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn rewriting_the_history_file_drops_the_loose_scrolls() {
+        let d = tmp("desplazamiento");
+        let mut p = Profile::open(&d);
+        let entry = SessionEntry {
+            url: "https://a.example/".into(),
+            title: String::new(),
+            key: "k".into(),
+            id: "i".into(),
+            origin: None,
+            state: Bytes(Vec::new()),
+            history_state: Bytes(Vec::new()),
+            scroll: (0.0, 10.0),
+            skip: false,
+            visited: 1,
+        };
+        let back = [SessionBack { window: 0, tab: 0, url: entry.url.clone(), entries: vec![entry], current: 0 }];
+        let at = [SessionScroll { window: 0, tab: 0, url: "https://a.example/".into(), at: (0.0, 20.0) }];
+        p.save_session_back(&back);
+        p.save_session_scroll(&at);
+        let q = Profile::open(&d);
+        assert!(q.has_session_back());
+        assert_eq!((q.read_session_back(), q.read_session_scroll()), (back.to_vec(), at.to_vec()));
+        p.save_session_back(&back);
+        assert!(p.read_session_scroll().is_empty());
+        p.save_session_scroll(&at);
+        p.save_session_back(&[]);
+        assert!(!p.has_session_back() && p.read_session_back().is_empty() && p.read_session_scroll().is_empty());
         let _ = std::fs::remove_dir_all(&d);
     }
 

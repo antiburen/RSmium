@@ -125,6 +125,8 @@ pub(crate) struct Media {
     mse_seconds: f64,
     /// Ya se dieron los metadatos de sus pistas (los del reproductor llegan despues y sobran).
     mse_meta: bool,
+    /// Las pistas que el reproductor conoce, y cuales son de imagen.
+    mse_tracks: Vec<(u32, bool)>,
     /// El navegador dijo que la respuesta del reproductor actual no es opaca: sus fotogramas
     /// no ensucian un lienzo. Se decide con la descarga, no con el `crossorigin` de ahora.
     clean: Option<bool>,
@@ -323,6 +325,7 @@ impl Medias {
             mse_duration: -1,
             mse_seconds: f64::INFINITY,
             mse_meta: false,
+            mse_tracks: Vec::new(),
             tracks_dirty: false,
             tracks_watch: false,
             cues: Vec::new(),
@@ -381,6 +384,7 @@ impl Medias {
                     (m.started, m.watched) = (false, true);
                     m.pool.clear();
                     (m.mse, m.mse_duration, m.mse_seconds, m.mse_meta) = (false, -1, f64::INFINITY, false);
+                    m.mse_tracks.clear();
                     self.orders.push(Order::Open { player: self.next, node: n, url, cors, mime, object: m.object });
                 }
                 Out::Close => {
@@ -421,10 +425,18 @@ impl Medias {
                 self.with(doc, n, base, |e, mk, activated, clock| e.update(Update::Buffered { ranges, done: false }, mk, activated, clock));
             }
             w::MseRequest::Gone => {
+                let tracks = m.mse_tracks.clone();
                 self.with(doc, n, base, |e, _, _, clock| e.abandon(clock));
-                // El reproductor se cierra, y con el lo que guarda. El elemento sigue con su
-                // fuente: lo que era suyo lo suelta la siguiente carga.
-                self.orders.push(Order::Release(player));
+                // El elemento sigue con su fuente: lo que era suyo lo suelta la siguiente carga.
+                // Sin imagen, el reproductor se cierra ya; con ella se queda, para que se siga
+                // viendo la ultima, pero sin las muestras.
+                if tracks.iter().any(|t| t.1) {
+                    for &(track, _) in &tracks {
+                        self.orders.push(Order::Mse(player, w::MseRequest::Remove { track, start: i64::MIN, end: i64::MAX }));
+                    }
+                } else {
+                    self.orders.push(Order::Release(player));
+                }
             }
             w::MseRequest::Error(code, message) => {
                 self.with(doc, n, base, |e, mk, activated, clock| e.update(Update::Error { code, message }, mk, activated, clock));
@@ -435,6 +447,11 @@ impl Medias {
                 let first = !std::mem::replace(&mut m.mse_meta, true);
                 let video = tracks.iter().find(|t| t.video).map(|t| rsm_media::natural_size(t.a, t.b, t.par));
                 let has_audio = tracks.iter().any(|t| !t.video);
+                for t in &tracks {
+                    if !m.mse_tracks.iter().any(|x| x.0 == t.id) {
+                        m.mse_tracks.push((t.id, t.video));
+                    }
+                }
                 let (duration, exact) = (m.mse_duration, m.mse_seconds);
                 self.orders.push(Order::Mse(player, w::MseRequest::Tracks(tracks)));
                 if first {

@@ -190,7 +190,7 @@ pub struct Cached {
 
 pub struct Tab {
     pub id: u64,
-    pub entries: Vec<Entry>,
+    pub entries: crate::history::Entries,
     pub index: Option<usize>,
     pub nav: Option<NavInFlight>,
     pub page: Option<PageId>,
@@ -262,7 +262,7 @@ impl Tab {
         let now = Instant::now();
         Tab {
             id,
-            entries: Vec::new(),
+            entries: Default::default(),
             index: None,
             nav: None,
             page: None,
@@ -385,6 +385,16 @@ impl Tab {
             View::Internal(i) => Some(*i),
             _ => None,
         }
+    }
+
+    /// Un cambio dentro del documento (`pushState`, un fragmento, `intercept()`) que dice su
+    /// renderer: entrada nueva o sustituida.
+    pub fn commit_same_document(&mut self, url: Url, replace: bool, state: crate::history::EntryState) {
+        if !replace {
+            self.page_adds_entry();
+        }
+        let entry = self.same_document_entry(url, replace, state);
+        self.commit_entry(entry, Transition::Link, replace);
     }
 
     /// Anade (o sustituye) la entrada confirmada.

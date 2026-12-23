@@ -609,11 +609,21 @@ impl Element {
     }
 
     /// Los datos desaparecieron sin error (termino el worker de su `MediaSource`). Como Chrome,
-    /// el elemento se queda donde esta, sin eventos, sin nada almacenado y sin poder saltar.
+    /// queda sin nada almacenado y sin poder saltar. Si estaba sonando y la duracion se conoce,
+    /// pasa al final; si no, se queda donde esta, sin eventos.
     pub fn abandon(&mut self, clock: Option<i64>) {
         self.leave(clock);
         self.abandoned = true;
         self.buffered = TimeRanges::default();
+        if self.ready >= 1 && !self.paused && !self.ended && self.duration.is_finite() {
+            self.position = self.duration;
+            self.ended = true;
+            self.fire("timeupdate");
+            self.paused = true;
+            self.fire("pause");
+            self.reject(Refusal::Abort);
+            self.fire("ended");
+        }
         self.sync();
     }
 
@@ -751,7 +761,8 @@ impl Element {
 
     /// Novedad del reproductor en curso.
     pub fn update(&mut self, u: Update, m: &Markup, activated: bool, clock: Option<i64>) {
-        if !self.open {
+        // Sin datos (`abandon`), lo que diga el reproductor ya no cambia el elemento.
+        if !self.open || self.abandoned {
             return;
         }
         self.heard = None;
@@ -965,6 +976,24 @@ mod tests {
         e.update(Update::Ready(4), m, false, None);
         e.take();
         e
+    }
+
+    #[test]
+    fn abandoned_media_jumps_to_a_known_end_only_while_playing() {
+        let m = src("a.webm");
+        let mut e = loaded(&m);
+        e.play(&m, Some(1), true, Some(0));
+        e.take();
+        e.abandon(Some(TICKS));
+        assert_eq!(log(&mut e), ["timeupdate", "pause", "ended"]);
+        assert!(e.ended && e.paused);
+        assert_eq!(e.current_time(Some(0)), 10.0);
+        // En pausa se queda donde esta, sin eventos.
+        let mut e = loaded(&m);
+        e.abandon(Some(TICKS));
+        assert!(log(&mut e).is_empty());
+        assert!(!e.ended);
+        assert_eq!(e.current_time(Some(0)), 0.0);
     }
 
     #[test]

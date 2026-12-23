@@ -674,6 +674,8 @@ fn frames_inside_a_blank_frame_still_fire_load() {
         w.write('<p>mas</p>');
         window.w = w;
     "#);
+    let g = t.host.frame_loads.last().unwrap().0;
+    t.page.frame_loaded(&mut t.host, g);
     t.settle();
     assert_eq!(t.js("log.join()"), "e");
     t.js("w.write('<iframe id=h></iframe>'); w.getElementById('h').addEventListener('load', () => log.push('h')); w.close()");

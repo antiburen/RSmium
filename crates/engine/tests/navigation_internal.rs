@@ -224,3 +224,36 @@ fn navigate_errors_say_where_they_happened() {
         "Uncaught TypeError: a message|true|true,Uncaught |true|false,Uncaught 5|true|false,Uncaught #<Object>|true|false,Uncaught |true|true -"
     );
 }
+
+/// `window.stop()` abandona la navegacion anunciada, interceptada o no, como Chrome: dentro de
+/// `navigate` la deja cancelada, y lo pedido a otro documento y aun sin salir no sale.
+#[test]
+fn window_stop_abandons_the_navigation_in_progress() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><meta charset=utf-8><body><script>
+        var log = [], signal;
+        const no = () => {};
+        const say = s => log.push(s + (location.hash || '-'));
+        navigation.addEventListener('navigate', e => { signal = e.signal; });
+        navigation.onnavigateerror = e => say(e.error.name + (navigation.transition === null ? '' : '*'));
+        navigation.onnavigatesuccess = () => say('ok');
+        const never = () => new Promise(no);
+        const go = (url, options, before) => {
+            navigation.onnavigate = e => { before && before(); options && e.intercept(options); };
+            const r = navigation.navigate(url);
+            r.committed.then(() => say('c'), () => say('C'));
+            r.finished.catch(() => say('F'));
+        };
+        </script>",
+    );
+    for call in ["go('#a', {handler: never}); stop()", "go('#b', {precommitHandler: never}); stop()", "stop()"] {
+        t.js(&format!("{call}; ''"));
+        t.settle();
+    }
+    assert_eq!(t.js("log.join()"), "AbortError*#a,c#a,F#a,AbortError*#a,C#a,F#a");
+    t.js("log = []; var dp; go('?c', null, () => stop()); navigation.onnavigate = null; location.href = '?d'; stop(); ''");
+    t.settle();
+    assert_eq!(t.js("log.join() + ' ' + signal.aborted"), "AbortError#a,AbortError#a,C#a,F#a true");
+    assert!(t.host.navigations.is_empty(), "{:?}", t.host.navigations.iter().map(|n| &n.url).collect::<Vec<_>>());
+}

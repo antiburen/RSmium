@@ -40,6 +40,50 @@ pub(crate) fn document_headers<'a>(headers: impl Iterator<Item = &'a str>) -> Ve
     if all.len() > MAX_HEADERS { vec![DENY_ALL.to_string()] } else { all }
 }
 
+/// Politicas de `<meta>` que se guardan de un documento.
+const MAX_META: usize = 64;
+/// Directivas que en un `<meta>` no valen.
+const NOT_IN_META: [&str; 4] = ["sandbox", "frame-ancestors", "report-uri", "report-to"];
+
+/// Anade a `stored` la politica de un `<meta>` que cuenta el renderer, sin las directivas que no
+/// valen en un `<meta>`. Solo restringe: cada politica se cumple por separado, y pasado el tope
+/// se niega todo en vez de olvidar alguna.
+pub(crate) fn add_meta_policy(stored: &mut Vec<String>, policy: &str) {
+    for part in policy.split(',') {
+        let kept: Vec<String> = part
+            .split(';')
+            .map(|d| d.split_ascii_whitespace().collect::<Vec<_>>().join(" ").chars().filter(|c| !c.is_control()).collect::<String>())
+            .filter(|d| d.split(' ').next().is_some_and(|n| !n.is_empty() && !NOT_IN_META.iter().any(|x| n.eq_ignore_ascii_case(x))))
+            .collect();
+        let mut clean = kept.join("; ");
+        if clean.is_empty() || stored.contains(&clean) {
+            continue;
+        }
+        if stored.len() >= MAX_META {
+            clean = "default-src 'none'".to_string();
+            if stored.contains(&clean) {
+                return;
+            }
+        }
+        stored.push(clean);
+    }
+}
+
+/// Lo que hereda un documento sin red de quien lo crea: las politicas de sus cabeceras y las de
+/// sus `<meta>` vigentes. Si son demasiadas, una que lo niega todo.
+pub(crate) fn inheritable(headers: &[String], meta: &[String]) -> Vec<String> {
+    if meta.is_empty() {
+        return headers.to_vec();
+    }
+    let mut all = headers.to_vec();
+    for m in meta {
+        if !all.contains(m) {
+            all.push(m.clone());
+        }
+    }
+    if all.len() > MAX_META { vec![DENY_ALL.to_string()] } else { all }
+}
+
 /// Cabeceras con las que un documento sin red recibe la politica que hereda. Si alguna no cabe
 /// en una cabecera, una que lo niega todo en vez de perderla.
 pub(crate) fn inherited_headers(csp: &[String]) -> Vec<(String, String)> {
@@ -240,6 +284,25 @@ mod tests {
 
     fn u(s: &str) -> Url {
         Url::parse(s).unwrap()
+    }
+
+    #[test]
+    fn meta_policies_only_restrict_and_are_bounded() {
+        let mut m = Vec::new();
+        add_meta_policy(&mut m, "SANDBOX allow-scripts; frame-src  'none' ; Frame-Ancestors *; report-uri /r; report-to g, img-src 'self'");
+        assert_eq!(m, ["frame-src 'none'", "img-src 'self'"]);
+        add_meta_policy(&mut m, "frame-src 'none'");
+        add_meta_policy(&mut m, "sandbox, ,;");
+        assert_eq!(m.len(), 2);
+        // Una mas amplia se suma, no sustituye.
+        add_meta_policy(&mut m, "frame-src *");
+        assert_eq!(m, ["frame-src 'none'", "img-src 'self'", "frame-src *"]);
+        assert_eq!(inheritable(&["x".into()], &m), ["x", "frame-src 'none'", "img-src 'self'", "frame-src *"]);
+        for i in 0..200 {
+            add_meta_policy(&mut m, &format!("img-src h{i}.example"));
+        }
+        assert_eq!((m.len(), m.last().map(String::as_str)), (MAX_META + 1, Some("default-src 'none'")));
+        assert_eq!(inheritable(&[], &m), [DENY_ALL]);
     }
 
     /// La comparacion es la del renderer: `'self'` admite la subida de http a https del mismo
