@@ -260,23 +260,26 @@ fn new_params(cx: &Cx, rt: &mut Runtime, list: UrlSearchParams, owner: Option<u6
     cx.new_obj(rt, c, ObjData::Params(Box::new(ParamsData { list, owner })))
 }
 
+/// El trozo `which` de `u`, como lo dan los accesores de `URL` y `Location`.
+pub fn url_part_value(u: &Url, which: &str) -> String {
+    match which {
+        "href" => u.as_str().to_string(),
+        "origin" => u.origin().serialize(),
+        "protocol" => u.protocol().to_string(),
+        "username" => u.username().to_string(),
+        "password" => u.password().to_string(),
+        "host" => u.host_port(),
+        "hostname" => u.hostname().to_string(),
+        "port" => u.port_str(),
+        "pathname" => u.pathname().to_string(),
+        "search" => u.search().to_string(),
+        _ => u.hash().to_string(),
+    }
+}
 fn url_part(which: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
     move |cx, rt, call| {
         let (_, u) = this_url(cx, rt, call)?;
-        let v = match which {
-            "href" => u.as_str().to_string(),
-            "origin" => u.origin().serialize(),
-            "protocol" => u.protocol().to_string(),
-            "username" => u.username().to_string(),
-            "password" => u.password().to_string(),
-            "host" => u.host_port(),
-            "hostname" => u.hostname().to_string(),
-            "port" => u.port_str(),
-            "pathname" => u.pathname().to_string(),
-            "search" => u.search().to_string(),
-            _ => u.hash().to_string(),
-        };
-        sv(rt, &v)
+        sv(rt, &url_part_value(&u, which))
     }
 }
 fn url_set(which: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {

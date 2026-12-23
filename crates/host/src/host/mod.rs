@@ -1554,6 +1554,8 @@ impl Processes {
             let origin = p.ctx.as_ref()?.origin.clone();
             self.window_document(page, doc, &origin, &head.headers, secure);
         }
+        // Antes del documento, que no corre hasta que quien abrio la ventana sepa lo que es.
+        self.page_address_changed(page);
         if !pdf && let ToRenderer::ScriptContext { history: view, .. } = &mut context {
             **view = history;
         }
@@ -1610,6 +1612,7 @@ impl Processes {
         if let Some(c) = p.ctx.as_mut() {
             c.url = url.clone();
         }
+        self.page_address_changed(page);
         self.send_page(
             page,
             ToRenderer::RestoreSameDocument {
@@ -1630,6 +1633,7 @@ impl Processes {
             && c.may_become(url)
         {
             c.url = url.clone();
+            self.page_address_changed(page);
         }
     }
 
@@ -3231,6 +3235,7 @@ impl Processes {
                 ctx.url = url.clone();
                 if !framed {
                     out.push(PageEvent::SameDocument { page, url, replace, key, id, state: state.0, history_state: history_state.0 });
+                    self.page_address_changed(page);
                 }
             }
             B::TextInputState { editable, mut caret, .. } => {

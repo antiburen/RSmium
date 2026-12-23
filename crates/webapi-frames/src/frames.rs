@@ -55,6 +55,10 @@ const tag = Symbol.toStringTag, instance = Symbol.hasInstance, spread = Symbol.i
 const WINDOW_ACCESSORS = ['window', 'self', 'location', 'closed', 'frames', 'length', 'top', 'opener', 'parent'];
 const WINDOW_NAMES = ['window', 'self', 'location', 'close', 'closed', 'focus', 'blur', 'frames', 'length', 'top', 'opener', 'parent', 'postMessage'];
 const LOCATION_NAMES = ['href', 'replace'];
+// Los de `location` cuando se sabe la direccion, y los que son un trozo de ella.
+const OPEN_NAMES = ['valueOf', 'href', 'origin', 'protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'assign', 'replace', 'toString'];
+const PARTS = { __proto__: null, origin: true, protocol: true, host: true, hostname: true, port: true, pathname: true, search: true, hash: true };
+const primitive = Symbol.toPrimitive;
 
 function data(value, enumerable) { return { __proto__: null, value, writable: false, enumerable, configurable: true }; }
 function accessor(of, name) {
@@ -109,8 +113,33 @@ function proxy(op, own, keys) {
 function location(op) {
   const source = { __proto__: null, set href(url) { op(6, url, false); }, replace(url) { op(6, url, true); }, assign(url) { op(6, url, false); } };
   const props = { __proto__: null, href: accessor(source, 'href'), replace: data(source.replace, false), assign: data(source.assign, false) };
-  // `assign` solo para un documento del mismo origen, mientras no sea la ventana de verdad.
-  return proxy(op, k => (typeof k === 'string' && (k !== 'assign' || op(8)) ? props[k] : undefined), () => list(0, LOCATION_NAMES));
+  // Una ventana abierta que muestra un documento de este origen deja leer su direccion. Se pide
+  // en cada lectura, tambien desde una funcion tomada antes de que se fuera a otro.
+  const now = name => {
+    const v = op(13, 'href');
+    return v === undefined ? op(7, name) : v;
+  };
+  const reads = { __proto__: null, toString() { return now('toString'); }, valueOf() { return this; } };
+  const href = { __proto__: null, get: describe({ __proto__: null, get href() { return now('href'); } }, 'href').get, set: props.href.set, enumerable: true, configurable: true };
+  // Como en Chrome, al mismo origen se enumeran todos menos `valueOf`.
+  const text = data(reads.toString, true), assign = data(source.assign, true), replace = data(source.replace, true);
+  const itself = data(reads.valueOf, false);
+  const open = k => {
+    if (k === 'href') return href;
+    if (k === 'toString') return text;
+    if (k === 'valueOf') return itself;
+    if (k === 'assign') return assign;
+    if (k === 'replace') return replace;
+    if (k === primitive) return data(undefined, false);
+    return PARTS[k] === true ? data(op(13, k), true) : undefined;
+  };
+  const known = () => op(13, 'href') !== undefined;
+  // `assign`, sin la direccion, solo para un documento del agente que aun no es la ventana.
+  return proxy(op, k => {
+    const d = known() ? open(k) : undefined;
+    if (d !== undefined) return d;
+    return typeof k === 'string' && (k !== 'assign' || op(8)) ? props[k] : undefined;
+  }, () => list(0, known() ? OPEN_NAMES : LOCATION_NAMES));
 }
 function view(op) {
   let self, place;
@@ -251,7 +280,8 @@ fn parent_of(r: &WindowRef) -> Option<WindowRef> {
 
 /// Lo que un objeto de la ventana `r` pide: 0 marco por posicion, 1 por nombre, 2 cuantos tiene,
 /// 3 `parent`, 4 `top`, 5 `postMessage`, 6 navegarla, 7 negar el acceso a una propiedad, 8 si
-/// muestra un documento del mismo origen, 9 `closed`, 10 `close`, 11 `focus`, 12 `opener`.
+/// muestra un documento del mismo origen, 9 `closed`, 10 `close`, 11 `focus`, 12 `opener`, 13 un
+/// trozo de su direccion, si la deja saber.
 fn window_op(cx: &Cx, rt: &mut Runtime, r: &WindowRef, call: &CallInfo) -> HostResult {
     let a = call.arg(1);
     match call.arg(0).as_number().unwrap_or(-1.0) as i32 {
@@ -292,6 +322,13 @@ fn window_op(cx: &Cx, rt: &mut Runtime, r: &WindowRef, call: &CallInfo) -> HostR
             UNDEF
         }
         12 => Ok(crate::windows::opener_of(cx, rt, r)),
+        13 => match crate::windows::address(cx, r) {
+            Some(u) => {
+                let part = rt.value_to_string(a).map_err(|e| cx.jerr(e))?;
+                sv(rt, &rsm_webapi_core::data::url_part_value(&u, &part))
+            }
+            None => UNDEF,
+        },
         _ => {
             let name = if a.is_string() { rt.value_to_string(a).map_err(|e| cx.jerr(e))? } else { "Symbol".to_string() };
             let name: String = name.chars().take(64).collect();

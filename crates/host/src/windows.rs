@@ -4,6 +4,7 @@
 //! desde otra forma con ella un grupo, y solo dentro de su grupo se ven. Un documento con otra
 //! `Cross-Origin-Opener-Policy` deja el grupo: ni abre ni lo alcanzan.
 
+use crate::delivery::Payer;
 use crate::host::{PageEvent, PageNavigation, Processes, broker, push_console};
 use rsm_net::headers::Headers;
 use rsm_net::isolation::{Coop, coop};
@@ -23,6 +24,13 @@ const MAX_REFS: usize = 4096;
 enum Target {
     Window(u32),
     Frame(FrameId),
+}
+
+/// Lo que un documento abrio con una clave.
+struct Opened {
+    target: Target,
+    /// La direccion que se le dio, mientras la ventana muestra un documento de su origen.
+    told: Option<String>,
 }
 
 struct Win {
@@ -54,7 +62,7 @@ pub(crate) struct Windows {
     /// COOP del documento de cada pagina de nivel superior.
     coop: HashMap<PageId, Coop>,
     /// `window.open` de cada documento, por la clave que el eligio.
-    keys: HashMap<(PageId, DocumentId, u32), Target>,
+    keys: HashMap<(PageId, DocumentId, u32), Opened>,
     /// Documentos que tienen una referencia a una ventana: se enteran de que se cierra.
     watchers: Vec<(PageId, DocumentId, WindowRef, u32)>,
     /// Banderas `sandbox` de las pestanas que abrio un documento aislado sin
@@ -104,6 +112,65 @@ impl Processes {
             w.page = Some(page);
             if let Some((coop, origin)) = known {
                 (w.coop, w.origin, w.blank) = (coop, Some(origin), false);
+            }
+        }
+        self.page_address_changed(page);
+    }
+
+    /// Lo que muestra la ventana de `page` ha podido cambiar (ver [`Self::window_address`]).
+    pub(crate) fn page_address_changed(&mut self, page: PageId) {
+        if let Some(window) = self.window_of(page) {
+            self.window_address(window);
+        }
+    }
+
+    /// Quien abrio la ventana `window` sabe su direccion (y lee su `location`) solo mientras
+    /// muestra un documento de su mismo origen exacto; al dejar de serlo se le retira, antes de
+    /// que el documento nuevo reciba nada.
+    fn window_address(&mut self, window: u32) {
+        let keys: Vec<_> = self.windows.keys.iter().filter(|(_, k)| k.target == Target::Window(window)).map(|(key, _)| *key).collect();
+        for key in keys {
+            if self.page_doc(key.0) == Some(key.1) {
+                let now = self.address_for(key.0, window);
+                self.tell_address(key, now);
+            }
+        }
+    }
+
+    /// La direccion de la ventana `window` y el renderer que la muestra, si el documento de
+    /// `page` puede saberla: el mismo grupo, el mismo origen (no opaco, asi que ninguno aislado
+    /// por `sandbox`), ambos de incognito o ninguno y con el mismo `crossOriginIsolated`.
+    fn address_for(&self, page: PageId, window: u32) -> Option<(String, u32)> {
+        let w = self.windows.all.get(&window)?;
+        let (mine, shown) = (self.pages.get(&page)?, self.pages.get(&w.page?)?);
+        let (a, b) = (mine.ctx.as_ref()?, shown.ctx.as_ref()?);
+        let group = self.windows.all.get(&self.window_of(page)?)?.group;
+        let may = group == w.group
+            && !a.origin.is_opaque()
+            && a.origin.same_origin(&b.origin)
+            && mine.net.incognito == shown.net.incognito
+            && a.isolation.capability(&a.policy) == b.isolation.capability(&b.policy);
+        may.then(|| (b.url.as_str().to_string(), shown.host))
+    }
+
+    /// Dice la direccion (o que ya no la hay) a quien abrio con `key`, si ha cambiado. La paga
+    /// el renderer de la ventana, que es quien la cambia; la retirada, quien la recibe.
+    fn tell_address(&mut self, key: (PageId, DocumentId, u32), now: Option<(String, u32)>) {
+        let Some(opened) = self.windows.keys.get_mut(&key) else { return };
+        let url = now.as_ref().map(|n| n.0.as_str());
+        if opened.told.as_deref() == url {
+            return;
+        }
+        opened.told = url.map(str::to_string);
+        let (page, doc) = (key.0, key.1);
+        let url = url.unwrap_or_default().to_string();
+        let m = ToRenderer::WindowState { page, doc, state: WindowState::Location { window: WindowRef::Popup { key: key.2 }, url } };
+        match (self.pages.get(&page).map(|p| p.host), now) {
+            (Some(host), Some((_, payer))) => {
+                self.deliver(host, &m, Payer::Sender(payer));
+            }
+            _ => {
+                self.send_page(page, m);
             }
         }
     }
@@ -178,7 +245,12 @@ impl Processes {
                 self.send_window_state(page, doc, WindowState::Closed { window: WindowRef::Opener {} });
             }
         }
-        self.windows.keys.retain(|_, t| *t != Target::Window(window));
+        // Quien sabia su direccion deja de saberla antes de olvidar con que claves la abrio.
+        let told: Vec<_> = self.windows.keys.iter().filter(|(_, k)| k.target == Target::Window(window) && k.told.is_some()).map(|(key, _)| *key).collect();
+        for key in told {
+            self.tell_address(key, None);
+        }
+        self.windows.keys.retain(|_, k| k.target != Target::Window(window));
     }
 
     fn send_window_state(&mut self, page: PageId, doc: DocumentId, state: WindowState) {
@@ -208,11 +280,15 @@ impl Processes {
     pub(crate) fn window_page_closing(&mut self, page: PageId) {
         self.windows.pages.remove(&page);
         self.windows.coop.remove(&page);
-        for w in self.windows.all.values_mut().filter(|w| w.page == Some(page)) {
-            w.page = None;
-        }
+        let shown: Vec<u32> = self.windows.all.iter().filter(|(_, w)| w.page == Some(page)).map(|(id, _)| *id).collect();
         self.windows.keys.retain(|k, _| k.0 != page);
         self.windows.watchers.retain(|x| x.0 != page);
+        for id in shown {
+            if let Some(w) = self.windows.all.get_mut(&id) {
+                w.page = None;
+            }
+            self.window_address(id);
+        }
     }
 
     /// Ventana de la pestana en la que esta `page`, si participa en alguna relacion.
@@ -289,7 +365,7 @@ impl Processes {
                 let (w, frame) = self.windows.all.get(&own?)?.opener?;
                 frame.map_or(Target::Window(w), Target::Frame)
             }
-            WindowRef::Popup { key } => *self.windows.keys.get(&(page, self.page_doc(page)?, *key))?,
+            WindowRef::Popup { key } => self.windows.keys.get(&(page, self.page_doc(page)?, *key))?.target,
             // Solo las que el navegador le dio como `source` de un mensaje: el numero no basta.
             WindowRef::Window { id } => {
                 let doc = self.page_doc(page)?;
@@ -325,7 +401,7 @@ impl Processes {
         }
         let doc = self.page_doc(to)?;
         let mine = frame.map_or(Target::Window(sender), Target::Frame);
-        let key = self.windows.keys.iter().filter(|(k, t)| k.0 == to && k.1 == doc && **t == mine).map(|(k, _)| k.2).min();
+        let key = self.windows.keys.iter().filter(|(k, v)| k.0 == to && k.1 == doc && v.target == mine).map(|(k, _)| k.2).min();
         let r = match (key, frame) {
             (Some(key), _) => WindowRef::Popup { key },
             (None, Some(id)) => return Some(WindowRef::Frame { id }),
@@ -345,7 +421,7 @@ impl Processes {
             }
         }
         if self.windows.keys.len() < MAX_REFS {
-            self.windows.keys.insert(key, target);
+            self.windows.keys.insert(key, Opened { target, told: None });
         }
     }
 
@@ -524,6 +600,8 @@ impl Processes {
                         self.remember((page, doc, key), t);
                         if let Target::Window(w) = t {
                             self.watch(page, doc, r, w);
+                            // Una que ya muestra algo (la que se pide por su nombre).
+                            self.window_address(w);
                         }
                     }
                     Some(_) => {}

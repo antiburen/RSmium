@@ -25,6 +25,8 @@ pub(crate) struct WindowsState {
     /// `close()` ya pedido.
     closing: bool,
     closed: Vec<WindowRef>,
+    /// Direccion de las abiertas que muestran un documento de este origen, segun el navegador.
+    addresses: Vec<(WindowRef, Rc<str>)>,
     /// Las que abrio este documento: clave y nombre.
     opened: Vec<(u32, String)>,
     next_key: u32,
@@ -90,8 +92,34 @@ pub fn state(cx: &Cx, s: WindowState) {
             }
         }
         WindowState::Closed(WindowRef::Opener) => with(cx, |s| s.windows.opener = false),
-        WindowState::Closed(r) => mark_closed(cx, r),
+        WindowState::Closed(r) => {
+            set_address(cx, r.clone(), "");
+            mark_closed(cx, r)
+        }
+        WindowState::Location(r, url) => set_address(cx, r, &url),
     }
+}
+
+fn set_address(cx: &Cx, r: WindowRef, url: &str) {
+    with(cx, |s| {
+        let known = &mut s.windows.addresses;
+        known.retain(|x| x.0 != r);
+        if !url.is_empty() {
+            if known.len() >= REMEMBERED {
+                known.remove(0);
+            }
+            known.push((r, url.into()));
+        }
+    });
+}
+
+/// La direccion de la ventana `r` para este documento: la que dio el navegador, si ademas es
+/// de su origen.
+pub(crate) fn address(cx: &Cx, r: &WindowRef) -> Option<rsm_url::Url> {
+    let url = with(cx, |s| s.windows.addresses.iter().find(|x| x.0 == *r).map(|x| x.1.clone()))?;
+    let url = rsm_url::Url::parse(&url).ok()?;
+    let mine = cx.page.borrow().origin();
+    (!mine.is_opaque() && url.origin().same_origin(&mine)).then_some(url)
 }
 
 #[doc(hidden)] // para rsm-webapi

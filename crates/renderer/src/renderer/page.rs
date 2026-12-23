@@ -1048,8 +1048,16 @@ impl PageEngine for Engine {
                 Some(r) => e::WindowState::Closed(r),
                 None => return,
             },
+            p::WindowState::Location { window, url } => match incoming_ref(window) {
+                Some(r) => e::WindowState::Location(r, url),
+                None => return,
+            },
         };
         if doc != self.doc {
+            // Solo lo de antes del documento espera: una direccion es de una ventana que ya abrio.
+            if matches!(state, e::WindowState::Location(..)) {
+                return;
+            }
             self.opened = Some((doc, state));
             return;
         }

@@ -99,8 +99,12 @@ with the origin at the top.
   to the same origin). The PDF viewer runs no scripts and is never isolated.
 - Dedicated workers: their script is requested with destination `worker` in `same-origin` mode and, if whoever creates it has
   COEP, it has to carry it (the static imports of a module worker do not); they inherit `crossOriginIsolated` from their creator.
-- Windows: `window.open` gives no access to the new window nor is there an `opener` (always like `noopener`), so there are no
-  browsing context groups for COOP to separate.
+- Windows: `window.open` and targeted links open tabs that form a browsing context group, which only the browser knows
+  (`rsm-host/windows.rs`). A renderer names another window with a relative reference (`Opener`, `Popup`, `Window`) and the
+  browser decides who reaches whom; `noopener` and a `Cross-Origin-Opener-Policy` switch keep or take a window out of the
+  group. An opened window has its own agent. Whoever opened it is told its URL (`WindowState::Location`) only while it shows a
+  document of its exact origin (not opaque, same private browsing and `crossOriginIsolated`): decided at each commit, and sent
+  to the opener before the new document is sent to its renderer.
 
 ## IndexedDB
 The data lives in the browser (`rsm-idb`), with one engine per profile: the normal one writes a log per partition and origin,

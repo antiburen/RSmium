@@ -100,7 +100,9 @@ memoria privada.
 ## Ventanas (`window.open` y `opener`)
 
 `window.open` devuelve la ventana abierta y esta ve `opener`, también entre sitios y procesos: `postMessage` en los dos sentidos
-(con puertos, `e.source` y el origen exigido), `closed`, `close()`, `focus()`, `location` (solo navegar), los nombres que
+(con puertos, `e.source` y el origen exigido), `closed`, `close()`, `focus()`, `location` (navegar; y leerla, con todas sus
+partes, mientras la ventana abierta muestra un documento del mismo origen exacto que quien la abrió, para el inicio de sesión
+por sondeo), los nombres que
 reutilizan la ventana (`window.open`, `<a target>`, `<form target>`), `noopener`, `noreferrer`, `rel`, y la cadena de opciones de
 una ventana emergente (tamaño y sitio). `target=_blank` no da `opener` salvo con `rel=opener`. Lo decide todo el proceso
 navegador: solo se alcanzan las ventanas del mismo grupo, `Cross-Origin-Opener-Policy` lo corta en los dos sentidos, abrir
@@ -115,17 +117,24 @@ otras ventanas se descarta sin volver a preguntar hasta que vuelva a usar la pá
 
 Pendiente:
 - `popup.closed` ya es `true` tras `close()` aunque el usuario decida quedarse (Chrome ejecuta `beforeunload` en el acto).
-- El `about:blank` de la ventana nueva se ve como de otro origen (no se puede escribir en él desde quien la abre) y
-  `popup.frames` no se conoce; `top.opener` desde un marco de la emergente es `null`.
+- El `about:blank` de la ventana nueva se ve como de otro origen (no se puede escribir en él ni leer su `location` hasta
+  su primer documento, que en Chrome da `about:blank`) y `popup.frames` no se conoce; `top.opener` desde un marco de la emergente es `null`.
 - Un marco con `sandbox` necesita `allow-popups` y `allow-popups-to-escape-sandbox`: el aislamiento no se hereda a una pestaña, y
   sin poder heredarlo no se abre (`null` y aviso en la consola).
+- De la `location` de una ventana del mismo origen no se pueden asignar las partes (`hash = ...`; sí `href`, `assign` y
+  `replace`) ni está `ancestorOrigins`, y `popup.document` sigue dando `SecurityError`. La emergente no lee la de su
+  `opener`.
+- Quien abre aislado (`crossOriginIsolated`) una ventana con su COOP pero sin COEP no la ve cerrada (Chrome sí): solo no
+  puede leer su dirección.
 - La ventana emergente enseña también la tira de pestañas. Un `window.name` cambiado por el script de la ventana abierta no
   cuenta para reutilizarla.
 
 No soportado o pendiente:
 - Entre documentos del mismo origen, lo que Chrome deja y aquí no: un marco con `sandbox="allow-same-origin"` sin
   `allow-scripts` (se ve como de otro origen), un `srcdoc` dentro de un documento `data:`, y dos documentos con distinto
-  aislamiento (`allow="cross-origin-isolated 'none'"`). Las ventanas de `window.open` no comparten entorno.
+  aislamiento (`allow="cross-origin-isolated 'none'"`). Las ventanas de `window.open` no comparten entorno. Cuando lo
+  compartan las del mismo origen, un marco de otro sitio que abra una ventana de su propio origen seguirá sin compartirlo (van
+  en procesos distintos; Chrome sí).
 - No hay `WindowProxy`: la ventana que se tomó de un marco antes de que cargara, o de antes de navegarlo, no pasa a ser la
   del documento nuevo. Un marco que aún carga un `src` de otro origen no muestra el `about:blank`.
 - Cada documento tiene su copia de `localStorage` y de las cookies, leída al cargar: lo que escribe uno no lo ve otro ya

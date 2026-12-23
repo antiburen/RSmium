@@ -513,6 +513,9 @@ wire_enum! {
         /// tiene prohibido abrir ventanas.
         Context = 1 { opener: bool, script_opened: bool, name: String, popups_blocked: bool, unblocked: bool },
         Closed = 2 { window: WindowRef },
+        /// La direccion de una ventana que abrio este documento, mientras muestra uno de su
+        /// mismo origen; vacia si ya no.
+        Location = 3 { window: WindowRef, url: String },
     }
 }
 

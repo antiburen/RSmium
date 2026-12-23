@@ -752,6 +752,7 @@ impl ToRenderer {
                 match state {
                     crate::types::WindowState::Context { name, .. } => name.len() <= limits::MAX_FRAME_NAME,
                     crate::types::WindowState::Closed { window } => window.is_valid(),
+                    crate::types::WindowState::Location { window, url } => window.is_valid() && url.len() <= limits::MAX_URL,
                 },
                 "ventana",
             ),

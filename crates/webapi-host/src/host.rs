@@ -580,6 +580,9 @@ pub enum WindowOp {
 /// ([`crate::Window::window_state`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WindowState {
+    /// La direccion de una ventana que abrio este documento, mientras muestra uno de su mismo
+    /// origen; vacia si ya no.
+    Location(WindowRef, String),
     /// `unblocked`: abrir ventanas no pide una pulsacion (solo en pruebas).
     Context {
         opener: bool,

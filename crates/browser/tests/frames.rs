@@ -6,7 +6,7 @@
 #![forbid(unsafe_code)]
 
 use rsm_net::{Client, Config, Request};
-use rsm_protocol::{Bytes, FramePlacement, InputEvent, LoadState, Modifiers, MouseButton, Rect, ReferrerPolicy, ToBrowser, ToRenderer, WindowRef};
+use rsm_protocol::{Bytes, FramePlacement, InputEvent, LoadState, Modifiers, MouseButton, Rect, ReferrerPolicy, ToBrowser, ToRenderer, WindowOp, WindowRef};
 use rsm_sys::sandbox;
 use rsm_url::Url;
 use rsmium::host::fonts::FontShare;
@@ -158,6 +158,7 @@ fn processes(entry: &str, env: Vec<(OsString, OsString)>) -> Processes {
         _ => 60,
     };
     // Plazo corto tras una pulsacion solo para la pestana que deja de contestar a ella.
+    let cfg_env = env.clone();
     let quick = env.iter().any(|(k, v)| k == "RSM_HOSTIL" && v.to_str().is_some_and(|v| v.starts_with("pestana_colgada")));
     let cfg = HostConfig {
         launch_args: [entry, "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect(),
@@ -168,9 +169,14 @@ fn processes(entry: &str, env: Vec<(OsString, OsString)>) -> Processes {
         input_hang_timeout: Duration::from_secs(if quick { 1 } else { 15 }),
         log_console: true,
         gpu: gpu_on(),
+        popups_without_gesture: env_is(&cfg_env, "direccion"),
         ..HostConfig::default()
     };
     Processes::new(cfg, fonts(), Arc::new(|| {}))
+}
+
+fn env_is(env: &[(OsString, OsString)], scenario: &str) -> bool {
+    env.iter().any(|(k, v)| k == "RSM_HOSTIL" && v == scenario)
 }
 
 /// Navega como lo hace el navegador: pide el documento y lo entrega al renderer de su sitio.
@@ -868,6 +874,243 @@ fn load_in_tab(p: &mut Processes, net: &NetContext, url: &str, tab: u64) -> u32 
     assert!(p.document_data(page, doc, &body));
     p.document_end(page, doc, None);
     page
+}
+
+/// Renderers de verdad cuyas paginas pueden abrir ventanas sin pulsacion.
+fn popups() -> Processes {
+    let cfg = HostConfig {
+        launch_args: ["engine_child_entry", "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect(),
+        popups_without_gesture: true,
+        log_console: true,
+        gpu: gpu_on(),
+        ..HostConfig::default()
+    };
+    Processes::new(cfg, fonts(), Arc::new(|| {}))
+}
+
+/// La pestana de una ventana emergente, que carga como la de la aplicacion: en la misma pagina
+/// si el documento va en el mismo proceso y, si no, en una nueva.
+struct Tab {
+    id: u64,
+    page: Option<(u32, SiteKey)>,
+}
+
+impl Tab {
+    fn go(&mut self, p: &mut Processes, net: &NetContext, url: &str) {
+        let (head, body, _) = net.client.fetch(Request::navigate(Url::parse(url).unwrap())).collect().unwrap();
+        let key = SiteKey::for_document(&head.url, &head.headers, net.incognito);
+        let page = match self.page.take() {
+            Some((page, old)) if old == key => page,
+            old => {
+                if let Some((page, _)) = old {
+                    p.close_page(page);
+                }
+                let opts = PageOptions { key: key.clone(), net: net.clone(), width: 640, height: 400, scale: 1.0, zoom: 1.0, visible: true };
+                p.create_page(opts).unwrap()
+            }
+        };
+        self.page = Some((page, key));
+        p.tab_page(self.id, page);
+        let doc = p.load_document(page, &head, String::new(), 1).unwrap();
+        assert!(p.document_data(page, doc, &body));
+        p.document_end(page, doc, None);
+    }
+
+    /// La direccion a la que la pagina de la ventana pide ir.
+    fn asks(&self, p: &mut Processes, seen: &mut Seen) -> String {
+        let page = self.page.as_ref().unwrap().0;
+        let find = |s: &Seen| {
+            s.events.iter().find_map(|e| match e {
+                PageEvent::Navigate { page: q, nav } if *q == page => Some(nav.url.to_string()),
+                _ => None,
+            })
+        };
+        assert!(pump_progress(p, seen, 1, Duration::from_secs(40), |_, s| find(s).is_some()), "{:?} {:#?}", seen.titles, p.console(1));
+        let url = find(seen).unwrap();
+        seen.events.clear();
+        url
+    }
+}
+
+/// La ventana que pide abrir un documento: la enlaza a la pestana `tab` y devuelve su direccion.
+fn opened(p: &mut Processes, seen: &mut Seen, tab: u64) -> String {
+    let find = |s: &Seen| {
+        s.events.iter().find_map(|e| match e {
+            PageEvent::Window { window, nav, .. } => Some((*window, nav.as_ref().unwrap().url.to_string())),
+            _ => None,
+        })
+    };
+    assert!(pump_progress(p, seen, 1, Duration::from_secs(40), |_, s| find(s).is_some()), "{:#?}", p.console(1));
+    let (window, url) = find(seen).unwrap();
+    p.bind_window(window, tab);
+    seen.events.clear();
+    url
+}
+
+/// El primer titulo que empieza por `prefix`, cuando llegue.
+fn title_starting(p: &mut Processes, seen: &mut Seen, prefix: &str) -> String {
+    let find = |s: &Seen| s.titles.iter().find(|t| t.starts_with(prefix)).cloned();
+    let ok = pump_progress(p, seen, 1, Duration::from_secs(40), |_, s| find(s).is_some());
+    assert!(ok, "se esperaba {prefix:?}; titulos: {:?}; consola: {:#?}", seen.titles, p.console(1));
+    find(seen).unwrap()
+}
+
+/// El inicio de sesion por sondeo: quien abre una ventana lee su `location` cuando muestra un
+/// documento de su mismo origen exacto, y solo entonces. Ni el paso por otros origenes, ni la
+/// redireccion intermedia, ni otro puerto, ni un documento aislado dejan ver donde esta.
+#[test]
+fn a_popup_shows_its_location_to_its_opener_only_on_the_same_origin() {
+    let (a, b, c) = (Site::start("127.0.0.1"), Site::start("127.0.0.2"), Site::start("127.0.0.3"));
+    let port = Site::start("127.0.0.1");
+    let step = |name: &str, then: &str| format!("<!DOCTYPE html><script>opener.postMessage('{name}', '*'); onmessage = () => {{ {then} }};</script>");
+    a.page(
+        "/",
+        &format!(
+            "<!DOCTYPE html><title>espera</title><body><iframe src='/vacio'></iframe><script>
+            const vistas = [];
+            const lee = () => {{ try {{ return w.location.href; }} catch (e) {{ return e.name; }} }};
+            const w = window.open('{}', 'hija');
+            setInterval(() => {{ const v = lee(); if (!vistas.includes(v)) vistas.push(v); }}, 50);
+            let guardada, otra;
+            const partes = () => {{
+              const l = w.location; guardada = l.toString;
+              let t = [l.origin, l.protocol, l.host, l.hostname, l.port, l.pathname, l.search, l.hash,
+                String(l) === l.href, '' + l === l.href, l.toString() === l.href, l === w.location, 'hash' in l, Object.keys(l).length].join('|');
+              try {{ w.document.title; t += '|document'; }} catch (e) {{ t += '|' + e.name; }}
+              return t;
+            }};
+            onmessage = e => {{
+              let t = e.data + ' ' + lee();
+              if (e.data === 'vuelta') t += ' ' + partes();
+              if (e.data === 'puerto') {{ try {{ t += ' ' + guardada(); }} catch (x) {{ t += ' ' + x.name; }} }}
+              // La pide por su nombre otro documento, que no la abrio: recibe su direccion igual.
+              if (e.data === 'fin') otra = frames[0].open('', 'hija');
+              if (e.data === 'otra') {{ try {{ t += ' ' + otra.location.pathname; }} catch (x) {{ t += ' ' + x.name; }} }}
+              if (e.data === 'aislada') t += ' ' + w.closed + ' vistas ' + vistas.join(' ');
+              document.title = 'paso ' + t;
+              w.postMessage('sigue', '*');
+            }};
+            </script>",
+            b.url("/entrada")
+        ),
+    );
+    a.page("/vacio", "<!DOCTYPE html>");
+    b.page("/entrada", &step("entrada", &format!("location.href = '{}';", c.url("/medio"))));
+    c.page("/medio", &step("medio", "location.href = '/salto';"));
+    c.page_with("/salto", &format!("Location: {}\r\n", a.url("/vuelta?code=uno")), "");
+    a.page(
+        "/vuelta",
+        &format!(
+            "<!DOCTYPE html><script>
+            const pasos = [
+              () => {{ history.pushState(0, '', '/vuelta?code=dos'); opener.postMessage('empujado', '*'); }},
+              () => {{ location.hash = 'tres'; opener.postMessage('fragmento', '*'); }},
+              () => {{ location.href = '{}'; }},
+            ];
+            onmessage = () => pasos.shift()();
+            opener.postMessage('vuelta', '*');
+            </script>",
+            port.url("/otro")
+        ),
+    );
+    port.page("/otro", &step("puerto", &format!("location.href = '{}';", a.url("/fin"))));
+    a.page(
+        "/fin",
+        "<!DOCTYPE html><script>
+        const pasos = [() => opener.postMessage('otra', '*'), () => { location.href = '/aislada'; }];
+        onmessage = () => pasos.shift()();
+        opener.postMessage('fin', '*');
+        </script>",
+    );
+    a.page_with("/aislada", "Content-Security-Policy: sandbox allow-scripts\r\n", &step("aislada", ""));
+
+    let net = net();
+    let mut p = popups();
+    let mut seen = Seen::default();
+    load_in_tab(&mut p, &net, &a.url("/"), 1);
+    let mut tab = Tab { id: 2, page: None };
+    let first = opened(&mut p, &mut seen, tab.id);
+    tab.go(&mut p, &net, &first);
+    let expect = |p: &mut Processes, seen: &mut Seen, step: &str, want: String| {
+        assert_eq!(title_starting(p, seen, &format!("paso {step} ")), format!("paso {step} {want}"));
+    };
+    expect(&mut p, &mut seen, "entrada", "SecurityError".into());
+    let next = tab.asks(&mut p, &mut seen);
+    tab.go(&mut p, &net, &next);
+    expect(&mut p, &mut seen, "medio", "SecurityError".into());
+    let next = tab.asks(&mut p, &mut seen);
+    tab.go(&mut p, &net, &next);
+    let origin = &a.base;
+    let host = origin.strip_prefix("http://").unwrap();
+    let parts = format!("{origin}|http:|{host}|127.0.0.1|{}|/vuelta|?code=uno||true|true|true|true|true|12|SecurityError", host.split_once(':').unwrap().1);
+    expect(&mut p, &mut seen, "vuelta", format!("{origin}/vuelta?code=uno {parts}"));
+    expect(&mut p, &mut seen, "empujado", format!("{origin}/vuelta?code=dos"));
+    expect(&mut p, &mut seen, "fragmento", format!("{origin}/vuelta?code=dos#tres"));
+    let next = tab.asks(&mut p, &mut seen);
+    tab.go(&mut p, &net, &next);
+    expect(&mut p, &mut seen, "puerto", "SecurityError SecurityError".into());
+    let next = tab.asks(&mut p, &mut seen);
+    tab.go(&mut p, &net, &next);
+    expect(&mut p, &mut seen, "fin", format!("{origin}/fin"));
+    expect(&mut p, &mut seen, "otra", format!("{origin}/fin /fin"));
+    let next = tab.asks(&mut p, &mut seen);
+    tab.go(&mut p, &net, &next);
+    let last = title_starting(&mut p, &mut seen, "paso aislada ");
+    let rest = last.strip_prefix("paso aislada SecurityError false vistas ").unwrap_or_else(|| panic!("{last}"));
+    // El sondeo no vio nunca una direccion de otro origen.
+    assert!(rest.split(' ').all(|v| v == "SecurityError" || v.starts_with(&format!("{origin}/"))), "{rest}");
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Lo que se ve de una ventana abierta del mismo origen segun la `Cross-Origin-Opener-Policy` de
+/// las dos, el aislamiento entre origenes, `noopener` y la navegacion privada.
+#[test]
+fn a_popup_location_follows_opener_policy_isolation_and_private_browsing() {
+    let same = "Cross-Origin-Opener-Policy: same-origin\r\n";
+    let allow = "Cross-Origin-Opener-Policy: same-origin-allow-popups\r\n";
+    let isolated = "Cross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Embedder-Policy: require-corp\r\n";
+    let cases = [
+        ("llana", "", "", "", "false /hija"),
+        ("politica-en-la-ventana", "", same, "", "true SecurityError"),
+        ("permite-emergentes", allow, "", "", "false /hija"),
+        ("la-misma-en-las-dos", same, same, "", "false /hija"),
+        ("politica-en-quien-abre", same, "", "", "true SecurityError"),
+        ("quien-abre-aislado", isolated, same, "", "false SecurityError"),
+        ("sin-opener", "", "", "noopener", "nula"),
+        ("otra-navegacion", "", "", "", "false SecurityError"),
+    ];
+    for (name, opener, popup, features, want) in cases {
+        let a = Site::start("127.0.0.1");
+        a.page_with(
+            "/",
+            opener,
+            &format!(
+                "<!DOCTYPE html><title>espera</title><script>
+                const w = window.open('{}', '_blank', '{features}');
+                const estado = () => {{ let v; try {{ v = w.location.pathname; }} catch (e) {{ v = e.name; }} return w.closed + ' ' + v; }};
+                if (!w) document.title = 'estado nula';
+                const di = () => {{ if (w) document.title = 'estado ' + estado(); }};
+                new BroadcastChannel('k').onmessage = di;
+                onmessage = di;
+                </script>",
+                a.url("/hija")
+            ),
+        );
+        // La ventana sin `opener` avisa por un canal, que no depende de el.
+        a.page_with("/hija", popup, "<!DOCTYPE html><script>new BroadcastChannel('k').postMessage(1); if (opener) opener.postMessage('x', '*');</script>");
+        let own = net();
+        let other = NetContext { incognito: false, ..net() };
+        other.client.allow_http("127.0.0.1");
+        let mut p = popups();
+        let mut seen = Seen::default();
+        load_in_tab(&mut p, &own, &a.url("/"), 1);
+        let url = opened(&mut p, &mut seen, 2);
+        if name != "sin-opener" {
+            Tab { id: 2, page: None }.go(&mut p, if name == "otra-navegacion" { &other } else { &own }, &url);
+        }
+        assert_eq!(title_starting(&mut p, &mut seen, "estado "), format!("estado {want}"), "{name}");
+        assert!(p.violations.is_empty(), "{name}: {:?}", p.violations);
+    }
 }
 
 /// Guion que cuenta de que origen se ve el documento y que alcanza de su sitio.
@@ -1649,6 +1892,46 @@ fn hostile_main() -> ! {
         data: message(text),
         ports: Vec::new(),
     };
+    // "direccion": el renderer de la pestana pide abrir una ventana de otro sitio y cuenta lo
+    // que se le dice de ella; el de esa ventana dice estar en una direccion del origen de quien
+    // la abrio.
+    if scenario == "direccion" {
+        if page == 1 {
+            let op = WindowOp::Open {
+                key: 1,
+                url: target.clone(),
+                name: String::new(),
+                features: None,
+                noopener: false,
+                referrer_policy: ReferrerPolicy::Default,
+                user_gesture: true,
+            };
+            send(&ToBrowser::Window { page, doc, op });
+        } else {
+            send(&ToBrowser::SameDocumentNavigation {
+                page,
+                doc,
+                url: format!("{}/robada", std::env::var("RSM_ARRIBA").unwrap_or_default()),
+                replace: true,
+                key: String::new(),
+                id: String::new(),
+                state: Bytes(Vec::new()),
+                history_state: Bytes(Vec::new()),
+            });
+        }
+        while let Ok(b) = chan.recv() {
+            match ToRenderer::decode(&b) {
+                Ok(ToRenderer::Ping { seq }) => {
+                    send(&ToBrowser::Pong { seq });
+                }
+                Ok(ToRenderer::WindowState { state, .. }) if page == 1 => {
+                    say(format!("estado {state:?}"));
+                }
+                _ => {}
+            }
+        }
+        std::process::exit(7);
+    }
     if !framed {
         // "meta_ampliar": intenta abrir con un `<meta>` lo que la cabecera niega. "meta_enorme":
         // una politica que no cabe en el mensaje.
@@ -2107,6 +2390,29 @@ fn hostile_renderers_cannot_take_or_keep_the_screen() {
     // El origen que se ensena lo sabe el navegador.
     assert_ne!(origin.as_deref(), Some(b.base.as_str()));
     assert!(origin.is_some_and(|o| o.starts_with("http://127.0.0.1:")));
+}
+
+/// Un renderer no consigue la direccion de una ventana de otro origen aunque la abra el, ni una
+/// ventana puede decir que esta en el origen de quien la abrio para que este la lea.
+#[test]
+fn hostile_renderers_learn_only_same_origin_window_addresses() {
+    let net = net();
+    let (mut p, page, a, b) = hostile_in("direccion", &net, |_| {});
+    // Antes de atender lo que pide: una ventana solo la abre una pestana.
+    p.tab_page(1, page);
+    let mut seen = Seen::default();
+    opened(&mut p, &mut seen, 2);
+    let mut tab = Tab { id: 2, page: None };
+    tab.go(&mut p, &net, &b.url("/marco"));
+    assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(30), |p, _| !p.violations.is_empty()));
+    assert!(p.violations[0].contains("otro origen"), "{:?}", p.violations);
+    // Control: en el origen de quien la abrio si se le dice.
+    a.page("/dentro", "dentro");
+    tab.go(&mut p, &net, &a.url("/dentro"));
+    let told = format!("url: {:?}", a.url("/dentro"));
+    assert!(console_has(&mut p, &mut seen, page, &told), "{:#?}", p.console(page));
+    let console = p.console(page).join("\n");
+    assert!(!console.contains("robada") && !console.contains(&b.base), "{console}");
 }
 
 /// Un renderer no elige el origen con el que llegan sus mensajes, no escribe a ventanas que
