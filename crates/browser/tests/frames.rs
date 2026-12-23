@@ -3527,8 +3527,9 @@ fn percent(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
-/// El documento en blanco de un marco de origen opaco pide con lo mismo que el propio marco:
-/// sin las cookies ni el origen de la pagina. Uno aislado por `sandbox` no tiene por donde.
+/// El documento en blanco de un marco de origen opaco (`data:`) pide con lo mismo que el propio
+/// marco: sin las cookies ni el origen de la pagina. Uno aislado por `sandbox`, tambien `data:`,
+/// no alcanza el de su marco, asi que no tiene por donde pedir por el.
 #[test]
 fn a_blank_frame_of_an_opaque_document_asks_as_that_document() {
     let a = Site::start("127.0.0.1");
@@ -3543,23 +3544,24 @@ fn a_blank_frame_of_an_opaque_document_asks_as_that_document() {
             a.base, a.base
         )
     };
-    let opaque = format!("<body><script>{}</script>", script("data"));
+    let opaque = |who: &str| percent(&format!("<body><script>{}</script>", script(who)));
     a.page("/aislada", &format!("<!DOCTYPE html><body><script>{}</script>", script("aislada")));
     a.page_with(
         "/pagina",
         "Set-Cookie: k=secreto; Path=/\r\n",
         &format!(
             "<!DOCTYPE html><title>espera</title><body><script>new Image().src = '/control'; \
-             for (const src of ['data:text/html,{}', '/aislada']) {{ const f = document.createElement('iframe'); \
-             f.sandbox = 'allow-scripts'; f.src = src; document.body.append(f); }}</script>",
-            percent(&opaque)
+             for (const [src, sandbox] of [['data:text/html,{}', null], ['data:text/html,{}', 'allow-scripts'], ['/aislada', 'allow-scripts']]) {{ \
+             const f = document.createElement('iframe'); if (sandbox) f.sandbox = sandbox; f.src = src; document.body.append(f); }}</script>",
+            opaque("data"),
+            opaque("datasbx")
         ),
     );
     let net = net();
     let mut p = processes("engine_child_entry", vec![]);
     let mut seen = Seen::default();
     load(&mut p, &net, &a.url("/pagina"));
-    let names = ["data", "data-cors", "data.css", "data-hija", "data-hija-cors", "data-hija.css", "aislada", "aislada-cors", "aislada.css"];
+    let names = ["data", "data-cors", "data.css", "data-hija", "data-hija-cors", "data-hija.css", "datasbx.css", "aislada", "aislada-cors", "aislada.css"];
     let all = pump_progress(&mut p, &mut seen, 1, Duration::from_secs(40), |_, _| names.iter().all(|n| !a.requests(&format!("/{n}")).is_empty()));
     let missing: Vec<&str> = names.iter().copied().filter(|n| a.requests(&format!("/{n}")).is_empty()).collect();
     assert!(all, "faltan {missing:?}; consola: {:#?}", p.console(1));
@@ -3576,8 +3578,8 @@ fn a_blank_frame_of_an_opaque_document_asks_as_that_document() {
         assert!(!headers(child).iter().any(|h| h.starts_with("cookie:")), "{child}: {:?}", headers(child));
     }
     assert!(headers("data-hija-cors").iter().any(|h| h == "origin: null"), "{:?}", headers("data-hija-cors"));
-    // El aislado por `sandbox` no tiene documento en blanco que pedir por el.
-    for n in ["aislada-hija", "aislada-hija-cors", "aislada-hija.css"] {
+    // Los aislados por `sandbox` no tienen documento en blanco que pedir por ellos.
+    for n in ["datasbx-hija", "datasbx-hija-cors", "datasbx-hija.css", "aislada-hija", "aislada-hija-cors", "aislada-hija.css"] {
         assert!(a.requests(&format!("/{n}")).is_empty(), "{n}");
     }
     assert!(p.violations.is_empty(), "{:?}", p.violations);

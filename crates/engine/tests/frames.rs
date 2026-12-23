@@ -813,3 +813,32 @@ fn many_blank_frame_requests_wait_their_turn() {
     }
     assert_eq!(t.js("heard"), "6000");
 }
+
+/// Un documento aislado sin `allow-same-origin`, tambien uno `data:`, no alcanza el documento en
+/// blanco de su marco, como en Chrome: el hijo tiene otro origen opaco. Sin aislar, un `data:`
+/// si, y el hijo de su hijo tambien.
+#[test]
+fn an_opaque_document_reaches_its_blank_frames_only_without_sandbox() {
+    for url in ["https://example.test/dir/page.html", "data:text/html,x"] {
+        for sandboxed in [true, false] {
+            let mut t = Test::scripted();
+            if url.starts_with("data:") {
+                t.page.set_frame(FrameOptions { depth: 1, origin: "null".into(), base: "https://example.test/".into(), ..FrameOptions::default() });
+            }
+            t.page.set_sandbox(sandboxed, false);
+            t.load_as(url, "text/html", b"<!DOCTYPE html><body>");
+            let seen = t.js(r#"const look = (doc, attrs, deep) => {
+                  const f = doc.createElement('iframe');
+                  for (const k in attrs) f.setAttribute(k, attrs[k]);
+                  doc.body.appendChild(f);
+                  let d; try { d = f.contentDocument ? 'doc' : 'null'; } catch (e) { d = e.name; }
+                  let w; try { w = typeof f.contentWindow.Array; } catch (e) { w = e.name; }
+                  return d + '/' + w + (deep && d === 'doc' ? ' ' + look(f.contentDocument, {}, false) : '');
+                };
+                [look(document, {}, true), look(document, {src: 'about:blank'}, false), look(document, {src: 'javascript:1'}, false)].join(', ')"#);
+            let want =
+                if sandboxed { "null/SecurityError, null/SecurityError, null/SecurityError" } else { "doc/function doc/function, doc/function, doc/function" };
+            assert_eq!(seen, want, "{url} sandboxed={sandboxed}");
+        }
+    }
+}

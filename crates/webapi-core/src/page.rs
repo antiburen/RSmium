@@ -56,6 +56,8 @@ pub struct PageState {
     pub navigation: crate::host::NavigationTiming,
     /// `crossOriginIsolated` (lo decide el navegador).
     pub cross_origin_isolated: bool,
+    /// Ver `WindowOptions::sandboxed_origin`.
+    pub sandboxed_origin: bool,
     pub cookies_allowed: bool,
     pub data_blocked: bool,
     pub window_name: String,
@@ -114,6 +116,7 @@ impl PageState {
             time_origin: 0.0,
             navigation: Default::default(),
             cross_origin_isolated: false,
+            sandboxed_origin: false,
             cookies_allowed: true,
             data_blocked: false,
             window_name: String::new(),

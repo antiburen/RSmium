@@ -51,6 +51,8 @@ pub struct WindowOptions {
     /// Origen serializado que el navegador fijo para el documento, si no es el de su URL
     /// (`about:srcdoc`, `about:blank`, marcos aislados); `null` es un origen opaco.
     pub origin: Option<String>,
+    /// El origen es opaco por el `sandbox` del documento (su atributo, su CSP o lo heredado).
+    pub sandboxed_origin: bool,
     /// URL base de un documento `about:` (la del documento que lo contiene).
     pub base_url: Option<String>,
     /// Presupuesto de workers y lienzos, compartido con los demas documentos de la pagina.
@@ -77,6 +79,7 @@ impl Default for WindowOptions {
             time_origin: 0.0,
             navigation: Default::default(),
             cross_origin_isolated: false,
+            sandboxed_origin: false,
             frame_depth: 0,
             frame_name: String::new(),
             origin: None,
@@ -330,6 +333,7 @@ fn install_held(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: D
     page.time_origin = o.time_origin;
     page.navigation = o.navigation.clone();
     page.cross_origin_isolated = o.cross_origin_isolated;
+    page.sandboxed_origin = o.sandboxed_origin;
     page.cookies_allowed = o.cookies_allowed;
     page.data_blocked = o.data_blocked;
     page.frame.depth = o.frame_depth;

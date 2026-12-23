@@ -32,13 +32,6 @@ const MAX_BLANK: usize = 32;
 /// Profundidad maxima del arbol de marcos (la misma que aplica el navegador).
 const MAX_DEPTH: u8 = 12;
 
-/// El `sandbox` del documento (su CSP o lo heredado) lo dejo con un origen opaco. Los de
-/// `data:` tambien lo son, sin `sandbox`.
-fn opaque_by_sandbox(cx: &Cx) -> bool {
-    let page = cx.page.borrow();
-    page.origin().is_opaque() && page.url.scheme() != "data"
-}
-
 /// El elemento es un marco conectado que muestra su documento inicial, del mismo origen.
 fn shows_blank(cx: &Cx, n: NodeId) -> bool {
     let d = cx.doc();
@@ -47,9 +40,9 @@ fn shows_blank(cx: &Cx, n: NodeId) -> bool {
         return false;
     }
     // Aislado sin `allow-same-origin`: su origen es opaco y se ve como de otro origen. Si es
-    // el documento el que lo esta (su CSP, o heredado), su marco tambien: un origen opaco que
-    // no es de `data:` solo lo pone el `sandbox`.
-    if opaque_by_sandbox(cx) {
+    // el documento el que lo esta (su CSP, o heredado, tambien uno `data:`), su marco tiene
+    // otro origen opaco. Uno `data:` sin aislar si comparte el suyo.
+    if cx.page.borrow().sandboxed_origin {
         return false;
     }
     if e.attr("sandbox").is_some_and(|s| !s.split_ascii_whitespace().any(|t| t.eq_ignore_ascii_case("allow-same-origin"))) {
