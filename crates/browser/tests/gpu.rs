@@ -527,6 +527,7 @@ esperar_videos_quietos
 capturar b2.png
 js document.querySelector('video').play()
 esperar_video_gpu 1 180
+esperar_video_compuesto 180
 esperar 1500
 gpu gpu.txt
 capturar c.png
@@ -566,6 +567,8 @@ salir
     // Deja la GPU al caer esta (`perdidas` sube). Con el equipo cargado puede volver a ella antes
     // de que la interfaz llegue a mirar, asi que `videos_gpu 0` no siempre se llega a ver.
     assert!(counters(&r[3])[3] > counters(&r[2])[3], "tras la caida, deja la GPU: {} -> {}", r[2], r[3]);
+    // Estar en la GPU no es verse: el reproductor vuelve a decodificar desde el fotograma clave
+    // antes de mandar mostrar, por eso el guion espera a que la ventana lo componga.
     assert!(r[4].contains("videos_gpu 1"), "relanzado, el video vuelve a la GPU: {}", r[4]);
     assert!(counters(&r[4])[2] > counters(&r[3])[2], "de vuelta en la GPU, muestra fotogramas: {} -> {}", r[3], r[4]);
     for n in ["a.png", "b.png", "b2.png", "c.png"] {
@@ -959,6 +962,200 @@ fn video_box_never_shows_other_content() {
         })
     };
     assert!(gray("video.png") > 100_000, "el video se ve en su caja: {} pixeles grises", gray("video.png"));
+}
+
+/// Sirve en 127.0.0.1 los `files` (ruta y contenido) como MP4, y `html` a lo demas.
+fn page_server(html: &'static str, files: &'static [(&'static str, &'static [u8])]) -> u16 {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let mut b = [0u8; 4096];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut b) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => buf.extend_from_slice(&b[..n]),
+                    }
+                }
+                let req = String::from_utf8_lossy(&buf);
+                let path = req.split_whitespace().nth(1).unwrap_or("/");
+                let (ct, body) = files.iter().find(|f| f.0 == path).map_or(("text/html; charset=utf-8", html.as_bytes()), |f| ("video/mp4", f.1));
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = s.write_all(head.as_bytes()).and_then(|_| s.write_all(body));
+            });
+        }
+    });
+    port
+}
+
+/// Un lienzo dibujado una sola vez. La pagina sigue con sus tareas y mira, sin esperar, si lo
+/// dibujado ya salio: su objeto de sincronizacion se cumple al presentarlo.
+const DRAW_ONCE: &str = "<!doctype html><body style='margin:0'><canvas id=c width=200 height=200></canvas><script>
+const g = document.getElementById('c').getContext('webgl2');
+g.clearColor(1, 0, 1, 1); g.clear(g.COLOR_BUFFER_BIT); g.flush(); g.flush();
+const s = g.fenceSync(g.SYNC_GPU_COMMANDS_COMPLETE, 0);
+let n = 0;
+const t = () => {
+  if (g.getSyncParameter(s, g.SYNC_STATUS) === g.SIGNALED) { document.title = n < 5 ? 'pronto' : 'presentado'; return; }
+  if (++n === 5) document.title = 'vivo';
+  setTimeout(t, 20);
+};
+setTimeout(t, 20);
+</script>";
+
+/// Con el proceso de GPU arrancando, presentar el lienzo al acabar una tarea no para la pagina:
+/// sus tareas siguen antes de que arranque, y lo dibujado sale cuando llega sin que la pagina
+/// vuelva a dibujar.
+#[test]
+fn a_starting_gpu_process_does_not_stop_the_page() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if hardware().is_none() {
+        omitida("sin GPU de hardware");
+        return;
+    }
+    let url = format!("http://127.0.0.1:{}/", page_server(DRAW_ONCE, &[]));
+    let script = "esperar_titulo vivo 300\ngpu gpu.txt\nesperar_titulo presentado 600\nesperar_gpu 600\nesperar 1000\ncapturar a.png\ngpu gpu.txt\nsalir\n";
+    let o = run_app_with("sin-esperar", script, Some("lento"), None, false, |opts| opts.urls = vec![url]);
+    assert_not_hung(&o);
+    let r = o.reports();
+    assert!(r[0].starts_with("estado Starting"), "las tareas de la pagina corren mientras arranca: {}", r[0]);
+    assert!(r[1].starts_with("estado Running") && r[1].contains("colgadas 0"), "{}", r[1]);
+    assert!(o.painted("a.png"));
+    assert!(magenta(&o, "a.png") > 20_000, "lo dibujado antes de arrancar se ve: {} pixeles", magenta(&o, "a.png"));
+}
+
+/// Un dato pedido antes de que arranque el proceso de GPU.
+const READ_AT_ONCE: &str = "<!doctype html><canvas id=c width=4 height=4></canvas><script>
+const g = document.getElementById('c').getContext('webgl');
+g.clearColor(1, 0, 1, 1); g.clear(g.COLOR_BUFFER_BIT);
+const p = new Uint8Array(4); g.readPixels(0, 0, 1, 1, g.RGBA, g.UNSIGNED_BYTE, p);
+document.title = 'leido ' + p.join();
+</script>";
+
+/// `readPixels` si espera al arranque, como en Chrome, y esa espera (mas larga que el plazo de
+/// pagina colgada) no es de la pagina: no se la da por colgada.
+#[test]
+fn a_read_waits_for_a_starting_gpu_process_without_a_hang() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if hardware().is_none() {
+        omitida("sin GPU de hardware");
+        return;
+    }
+    let url = format!("http://127.0.0.1:{}/", page_server(READ_AT_ONCE, &[]));
+    let script = "esperar_titulo leido 300\ntitulo titulo.txt\nesperar 500\ngpu gpu.txt\nsalir\n";
+    let o = run_app_with("lectura-lenta", script, Some("lento"), None, false, |opts| opts.urls = vec![url]);
+    assert_not_hung(&o);
+    let r = o.reports();
+    // El magenta leido, con la perturbacion de `readPixels`: 1 como mucho en cada canal.
+    let title = std::fs::read_to_string(o.dir.join("titulo.txt")).unwrap_or_default();
+    let read: Vec<i32> = title.trim().trim_start_matches("leido ").split(',').filter_map(|v| v.parse().ok()).collect();
+    assert!(read.len() == 4 && read.iter().zip([255, 0, 255, 255]).all(|(a, b)| (a - b).abs() <= 1), "{title}");
+    assert!(r[0].starts_with("estado Running") && r[0].contains("colgadas 0"), "{}", r[0]);
+    assert!(!o.dir.join("perfil").join("gpu-formats").exists(), "con un interruptor de pruebas no se apunta nada");
+}
+
+/// Lo que dice la pagina de HEVC y VP9 en Media Source, en el titulo.
+const DECODERS: &str = "<!doctype html><script>
+const t = ['video/mp4; codecs=\"hvc1.1.6.L93.B0\"', 'video/webm; codecs=\"vp9\"'];
+document.title = 'dice ' + t.map(m => MediaSource.isTypeSupported(m) + ':' + document.createElement('video').canPlayType(m)).join(' ');
+</script>";
+
+/// La segunda sesion del perfil contesta lo mismo que la primera sin esperar a que arranque su
+/// proceso de GPU.
+#[test]
+fn the_next_session_answers_about_decoders_before_the_gpu_starts() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if hardware().is_none() {
+        omitida("sin GPU de hardware");
+        return;
+    }
+    let url = format!("http://127.0.0.1:{}/", page_server(DECODERS, &[]));
+    let profile = std::env::temp_dir().join(format!("rsmium-gpu-{}-recordado", std::process::id()));
+    let _ = std::fs::remove_dir_all(&profile);
+    let run = |tag: &str, script: &str, gpu_test: Option<&str>| {
+        let (url, profile) = (url.clone(), profile.clone());
+        let o = run_app_with(tag, script, gpu_test, None, false, |opts| {
+            opts.urls = vec![url];
+            opts.profile_dir = Some(profile);
+        });
+        assert_not_hung(&o);
+        let title = std::fs::read_to_string(o.dir.join("titulo.txt")).unwrap_or_default();
+        (o.reports(), title.trim().to_string())
+    };
+    let (_, first) = run("primera", "esperar_gpu 600\nesperar_titulo dice 300\ntitulo titulo.txt\ngpu gpu.txt\nsalir\n", None);
+    assert!(first.starts_with("dice "), "{first}");
+    let (r, second) = run("segunda", "esperar_titulo dice 300\ntitulo titulo.txt\ngpu gpu.txt\nsalir\n", Some("lento"));
+    let _ = std::fs::remove_dir_all(&profile);
+    assert!(r[0].starts_with("estado Starting"), "contesta sin esperar al arranque: {}", r[0]);
+    assert_eq!(second, first, "y lo mismo que con el arrancado");
+}
+
+/// Una pagina que cree lo recordado y abre HEVC, como archivo y por Media Source.
+const BELIEVES: &str = "<!doctype html><video id=v muted autoplay></video><video id=w muted autoplay></video><script>
+const T = 'video/mp4; codecs=\"hvc1.1.6.L93.B0\"';
+const early = MediaSource.isTypeSupported(T), r = {};
+const done = (k, x) => { r[k] ??= x; if (r.src && r.mse) document.title = 'fin ' + early + ' ' + r.src + ' ' + r.mse; };
+const watch = (e, k) => { e.onerror = () => done(k, 'error' + e.error.code); e.onplaying = () => done(k, 'suena'); };
+const v = document.getElementById('v'), w = document.getElementById('w');
+watch(v, 'src'); watch(w, 'mse');
+v.src = '/v.mp4';
+const ms = new MediaSource();
+ms.onsourceopen = async () => {
+  try { ms.addSourceBuffer(T).appendBuffer(await (await fetch('/f.mp4')).arrayBuffer()); } catch (e) { done('mse', e.name); }
+};
+w.src = URL.createObjectURL(ms);
+</script>";
+
+/// Se recordaba "hay HEVC" y esta vez el proceso de GPU dice que no (otra tarjeta, un controlador
+/// roto): los videos de la pagina que lo creyo acaban con su evento de error, y lo recordado no
+/// pasa a la siguiente sesion.
+#[test]
+fn a_remembered_decoder_that_is_gone_ends_in_an_error_and_is_forgotten() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let Some((vendor, _)) = hardware() else {
+        omitida("sin GPU de hardware");
+        return;
+    };
+    if !rsm_sys::gpu::Device::create(rsm_sys::gpu::Driver::Hardware, true).is_ok_and(|d| d.supports_hw_codec(rsm_sys::gpu::HwCodec::HevcMain)) {
+        omitida("la GPU no decodifica HEVC");
+        return;
+    }
+    const CLIPS: &[(&str, &[u8])] = &[("/v.mp4", include_bytes!("data/hevc-gris-40.mp4")), ("/f.mp4", include_bytes!("data/hevc-gris-frag.mp4"))];
+    let url = format!("http://127.0.0.1:{}/", page_server(BELIEVES, CLIPS));
+    let profile = std::env::temp_dir().join(format!("rsmium-gpu-{}-perdido", std::process::id()));
+    let _ = std::fs::remove_dir_all(&profile);
+    let memory = profile.join("gpu-formats");
+    // Primera sesion: se aprende que hay HEVC.
+    let shared = profile.clone();
+    let o = run_app_with("aprende", "esperar_gpu 600\nesperar 500\nsalir\n", None, None, false, |opts| opts.profile_dir = Some(shared));
+    assert_not_hung(&o);
+    assert!(std::fs::read(&memory).is_ok_and(|d| d.windows(6).any(|w| w == b"hevc=1")), "se apunta lo que hay");
+    // Segunda: el proceso de GPU tarda y acaba rechazado.
+    let shared = profile.clone();
+    let script = "esperar_titulo fin 600\ntitulo titulo.txt\ngpu gpu.txt\nsalir\n";
+    let o = run_app_with("sin-ella", script, Some("lento"), Some(vendor), false, |opts| {
+        opts.urls = vec![url];
+        opts.profile_dir = Some(shared);
+    });
+    assert_not_hung(&o);
+    let title = std::fs::read_to_string(o.dir.join("titulo.txt")).unwrap_or_default();
+    let words: Vec<&str> = title.split_whitespace().collect();
+    assert!(matches!(words[..], ["fin", "true", a, b] if a.starts_with("error") && b.starts_with("error")), "cada video acaba en error: {title}");
+    assert!(o.reports()[0].starts_with("estado Unavailable"), "{}", o.reports()[0]);
+    assert!(!memory.exists(), "lo recordado se olvida");
+    let _ = std::fs::remove_dir_all(&profile);
 }
 
 /// Un arranque lento no es una caida mientras el proceso avance (gasta CPU): con el equipo

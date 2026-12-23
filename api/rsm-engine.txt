@@ -47,6 +47,7 @@ Page:: fn frame_message(&mut self, host: &mut dyn Host, source: WindowRef, origi
 Page:: fn frame_tree(&mut self, tree: FrameTree)
 Page:: fn freeze(&mut self, host: &mut dyn Host) -> bool
 Page:: fn fullscreen_reply(&mut self, host: &mut dyn Host, id: u32, on: bool)
+Page:: fn gpu_ready(&mut self, host: &mut dyn Host)
 Page:: fn has_before_unload_listeners(&self) -> bool
 Page:: fn idb_message(&mut self, host: &mut dyn Host, ctx: u32, data: &[u8])
 Page:: fn idle(&self) -> bool
@@ -74,6 +75,7 @@ Page:: fn set_dark(&mut self, host: &mut dyn Host, dark: bool)
 Page:: fn set_frame(&mut self, frame: FrameOptions)
 Page:: fn set_gl_overlay(&mut self, host: &mut dyn Host, on: bool)
 Page:: fn set_manual_clock(&mut self, now: Instant)
+Page:: fn set_manual_clock_step(&mut self, step: std::time::Duration)
 Page:: fn set_media_formats(&mut self, formats: rsm_media::mime::Formats)
 Page:: fn set_reduced_motion(&mut self, host: &mut dyn Host, reduced: bool)
 Page:: fn set_rendered(&mut self, host: &mut dyn Host, rendered: bool)

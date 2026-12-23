@@ -1,21 +1,22 @@
 // IndexedDB: interfaces IDB* sobre las primitivas de `idb.rs` (N). Los datos viven en el
 // proceso navegador; aqui estan los objetos, las comprobaciones sincronas del estandar, el ciclo
 // de vida de las transacciones y los eventos. Ver `idb.rs` y `rsm-idb` (codigos de operacion).
-(function (N) {
+// `W` son las funciones de fabrica (`originals.rs`): se carga cuando la pagina ya ha corrido.
+(function (N, W) {
   'use strict';
-  const g = globalThis, O = Object, dp = O.defineProperty, gopd = O.getOwnPropertyDescriptor, apply = Reflect.apply, ownKeys = Reflect.ownKeys;
-  const hasOwnF = O.prototype.hasOwnProperty, hasOwn = (o, k) => apply(hasOwnF, o, [k]);
-  const isArray = Array.isArray, ArrayC = Array, StringC = String, NumberC = Number, MathTrunc = Math.trunc, MathMin = Math.min;
-  const TE = TypeError, DOMEx = g.DOMException, PromiseC = Promise, Sym = Symbol;
-  const MapC = Map, mGet = Map.prototype.get, mSet = Map.prototype.set, mHas = Map.prototype.has, mDel = Map.prototype.delete, mForEach = Map.prototype.forEach;
-  const WM = WeakMap, wmGet = WeakMap.prototype.get, wmSet = WeakMap.prototype.set;
-  const sortF = Array.prototype.sort, spliceF = Array.prototype.splice, indexOfF = Array.prototype.indexOf, splitF = String.prototype.split;
-  const dateTime = Date.prototype.getTime, DateC = Date;
-  const abLenG = gopd(ArrayBuffer.prototype, 'byteLength').get, isView = ArrayBuffer.isView, U8 = Uint8Array, ABC = ArrayBuffer, abSlice = ArrayBuffer.prototype.slice;
+  const g = globalThis, O = W.Object, dp = W['Object.defineProperty'], gopd = W['Object.getOwnPropertyDescriptor'], apply = W['Reflect.apply'], ownKeys = W['Reflect.ownKeys'];
+  const hasOwnF = W['Object.hasOwnProperty'], hasOwn = (o, k) => apply(hasOwnF, o, [k]);
+  const isArray = W['Array.isArray'], ArrayC = W.Array, StringC = W.String, NumberC = W.Number, MathTrunc = W['Math.trunc'], MathMin = W['Math.min'];
+  const TE = W.TypeError, DOMEx = W.DOMException, PromiseC = W.Promise, Sym = W.Symbol;
+  const MapC = W.Map, mGet = W['Map.get'], mSet = W['Map.set'], mHas = W['Map.has'], mDel = W['Map.delete'], mForEach = W['Map.forEach'];
+  const WM = W.WeakMap, wmGet = W['WeakMap.get'], wmSet = W['WeakMap.set'];
+  const sortF = W['Array.sort'], spliceF = W['Array.splice'], indexOfF = W['Array.indexOf'], splitF = W['String.split'];
+  const dateTime = W['Date.getTime'], DateC = W.Date;
+  const abLenG = W['ArrayBuffer.byteLength'], isView = W['ArrayBuffer.isView'], U8 = W.Uint8Array, ABC = W.ArrayBuffer, abSlice = W['ArrayBuffer.slice'];
   const iterSym = Sym.iterator, tagSym = Sym.toStringTag;
-  const addEL = g.EventTarget.prototype.addEventListener, prevDef = g.Event.prototype.preventDefault, ET = g.EventTarget;
+  const addEL = W['EventTarget.addEventListener'], prevDef = W['Event.preventDefault'], ET = W.EventTarget;
   // Arrays internos sin prototipo: un setter que la pagina ponga en Object.prototype no los toca.
-  const nil = () => O.setPrototypeOf([], null);
+  const nil = () => W['Object.setPrototypeOf']([], null);
   const mget = (m, k) => apply(mGet, m, [k]), mset = (m, k, v) => apply(mSet, m, [k, v]), mhas = (m, k) => apply(mHas, m, [k]), mdel = (m, k) => apply(mDel, m, [k]);
   const mvalues = m => { const a = nil(); apply(mForEach, m, [v => { a[a.length] = v; }]); return a; };
   const mkeys = m => { const a = nil(); apply(mForEach, m, [(v, k) => { a[a.length] = k; }]); return a; };
@@ -143,9 +144,9 @@
 
   // ---- rutas de claves ----
   let idRe = null;
-  try { idRe = new RegExp('^[\\p{ID_Start}$_][\\p{ID_Continue}$\\u200C\\u200D]*$', 'u'); } catch (e) { idRe = /^[A-Za-z$_ª-￿][A-Za-z0-9$_ª-￿]*$/; }
-  const reTest = RegExp.prototype.test;
-  const validId = s => apply(reTest, idRe, [s]);
+  try { idRe = new W.RegExp('^[\\p{ID_Start}$_][\\p{ID_Continue}$\\u200C\\u200D]*$', 'u'); } catch (e) { idRe = /^[A-Za-z$_ª-￿][A-Za-z0-9$_ª-￿]*$/; }
+  const reExec = W['RegExp.exec'];
+  const validId = s => apply(reExec, idRe, [s]) !== null;
   function validPathString(s) {
     if (s === '') return true;
     const parts = split(s, '.');
@@ -502,10 +503,10 @@
     }
     const m = new MapC();
     for (let i = 0; i < s.stores.length; i++) {
-      const [S, name, ix] = s.stores[i];
+      const entry = s.stores[i], S = entry[0], name = entry[1], ix = entry[2];
       S.name = name; S.deleted = false;
       const im = new MapC();
-      for (let j = 0; j < ix.length; j++) { const [X, xn] = ix[j]; X.name = xn; X.deleted = false; mset(im, xn, X); }
+      for (let j = 0; j < ix.length; j++) { const X = ix[j][0], xn = ix[j][1]; X.name = xn; X.deleted = false; mset(im, xn, X); }
       S.indexes = im;
       mset(m, name, S);
     }
@@ -983,8 +984,8 @@
       return r.pub;
     }
     databases() {
-      try { own(this, 'factory'); } catch (e) { return PromiseC.reject(e); }
-      if (!N.allowed()) return PromiseC.reject(ex('SecurityError', 'Access to the IndexedDB API is denied in this context.'));
+      try { own(this, 'factory'); } catch (e) { return apply(W['Promise.reject'], PromiseC, [e]); }
+      if (!N.allowed()) return apply(W['Promise.reject'], PromiseC, [ex('SecurityError', 'Access to the IndexedDB API is denied in this context.')]);
       let res, rej;
       const p = new PromiseC((a, b) => { res = a; rej = b; });
       const r = { kind: 'req', txn: null, id: 0, ok: null, fail: null };
@@ -1071,7 +1072,7 @@
   finish(IDBFactory, 'IDBFactory');
   dp(g, 'indexedDB', { get() { return factory; }, enumerable: true, configurable: true });
   // Conexiones abiertas o peticiones en curso: la pagina no se puede congelar.
-  const mSize = gopd(MapC.prototype, 'size').get, sz = m => apply(mSize, m, []);
+  const mSize = W['Map.size'], sz = m => apply(mSize, m, []);
   const busy = () => sz(conns) > 0 || sz(reqs) > 0 || sz(txns) > 0 || qHead < Q.length;
   return { receive, step, cleanup, busy };
 })

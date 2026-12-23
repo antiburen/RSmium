@@ -163,16 +163,27 @@ impl Queue {
 pub(crate) struct DocTime {
     ahead: Duration,
     fixed: Option<Instant>,
+    /// Con `fixed`, lo que avanza en cada lectura de los scripts (ver
+    /// [`crate::Page::set_manual_clock_step`]).
+    step: Duration,
 }
 
 impl DocTime {
     /// El del sistema, `ahead` por delante.
     pub(crate) fn ahead(ahead: Duration) -> DocTime {
-        DocTime { ahead, fixed: None }
+        DocTime { ahead, fixed: None, step: Duration::ZERO }
     }
     /// Parado en `at` hasta el siguiente `tick`.
     pub(crate) fn fixed(at: Instant) -> DocTime {
-        DocTime { ahead: Duration::ZERO, fixed: Some(at) }
+        DocTime { ahead: Duration::ZERO, fixed: Some(at), step: Duration::ZERO }
+    }
+    /// El mismo, avanzando `step` en cada lectura de los scripts si esta parado.
+    pub(crate) fn with_step(self, step: Duration) -> DocTime {
+        DocTime { step, ..self }
+    }
+    /// El instante del reloj manual, si lo es.
+    pub(crate) fn fixed_at(self) -> Option<Instant> {
+        self.fixed
     }
     pub(crate) fn now(self) -> Instant {
         self.fixed.unwrap_or_else(|| Instant::now() + self.ahead)
@@ -191,7 +202,13 @@ struct Clock {
 
 impl Clock {
     fn now(&self) -> Instant {
-        self.time.get().now()
+        let t = self.time.get();
+        if let Some(at) = t.fixed
+            && !t.step.is_zero()
+        {
+            self.time.set(DocTime { fixed: Some(at + t.step), ..t });
+        }
+        t.now()
     }
     fn view_now(&self) -> Instant {
         self.held.get().unwrap_or_else(|| self.now())
@@ -271,6 +288,11 @@ impl Script {
 
     pub(crate) fn set_clock(&self, time: DocTime) {
         self.clock.time.set(time);
+    }
+
+    /// El reloj tal como lo dejaron las lecturas de los scripts.
+    pub(crate) fn clock_time(&self) -> DocTime {
+        self.clock.time.get()
     }
 
     /// Fija el instante de la vista hasta [`Script::release_clock`] (ver [`Clock::held`]);

@@ -231,7 +231,7 @@ fn text_selection_copy_and_select_all() {
     t.key_with(Key::Right, SHIFT).key_with(Key::Right, SHIFT);
     assert_eq!(t.page.selected_text(), "alfa beta g");
     t.key_with(Key::Down, SHIFT);
-    assert!(t.page.selected_text().starts_with("alfa beta gamma\nsegunda li"), "{:?}", t.page.selected_text());
+    assert!(t.page.selected_text().starts_with("alfa beta gamma\n\nsegunda li"), "{:?}", t.page.selected_text());
     t.page.edit(&mut t.host, EditCommand::Copy, 7, None);
     assert_eq!(t.host.clipboard.len(), 1);
     // Doble clic: una palabra. Triple: todo el nodo.
@@ -239,7 +239,7 @@ fn text_selection_copy_and_select_all() {
     t.input(InputEvent::MouseUp { button: MouseButton::Left, x: 70, y: 15, mods: Modifiers::default() });
     assert_eq!(t.page.selected_text(), "beta");
     t.page.edit(&mut t.host, EditCommand::SelectAll, 8, None);
-    assert_eq!(t.page.selected_text(), "alfa beta gamma\nsegunda linea");
+    assert_eq!(t.page.selected_text(), "alfa beta gamma\n\nsegunda linea");
     t.page.edit(&mut t.host, EditCommand::Unselect, 9, None);
     assert_eq!(t.page.selected_text(), "");
     t.click(5, 15);

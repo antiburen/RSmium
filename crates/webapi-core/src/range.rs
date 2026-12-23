@@ -457,16 +457,14 @@ pub(crate) fn insert_node(cx: &Cx, rt: &mut Runtime, range: Value, node: NodeId)
     Ok(())
 }
 
-fn to_string(cx: &Cx, r: &RangeData) -> String {
-    let d = cx.doc();
-    let (sn, so) = r.start;
-    let (en, eo) = r.end;
+/// El texto de `r`; con `lines` (el de `Selection`), tambien los `<br>` con algo detras, como Chrome.
+fn to_string(cx: &Cx, r: &RangeData, lines: bool) -> String {
+    let (d, (sn, so), (en, eo)) = (cx.doc(), r.start, r.end);
     let sub = |n: NodeId, a: u32, b: Option<u32>| -> String {
         let t = d.get(n).and_then(|x| x.as_text()).unwrap_or("");
         let u: Vec<u16> = t.encode_utf16().collect();
         let b = b.unwrap_or(u.len() as u32).min(u.len() as u32);
-        let a = a.min(b);
-        String::from_utf16_lossy(&u[a as usize..b as usize])
+        String::from_utf16_lossy(&u[a.min(b) as usize..b as usize])
     };
     if sn == en && d.get(sn).and_then(|x| x.as_text()).is_some() {
         return sub(sn, so, Some(eo));
@@ -477,8 +475,9 @@ fn to_string(cx: &Cx, r: &RangeData) -> String {
     }
     let root = root_of(&d, sn);
     for n in d.descendants(root) {
-        if d.get(n).and_then(|x| x.as_text()).is_some() && contains_node(&d, r, n) {
-            out.push_str(d.get(n).and_then(|x| x.as_text()).unwrap_or(""));
+        let br = lines && d.element(n).is_some_and(|e| e.is_html("br")) && d.get(n).is_some_and(|x| x.next_sibling().is_some());
+        if let Some(t) = d.get(n).and_then(|x| x.as_text()).or(br.then_some("\n")).filter(|_| contains_node(&d, r, n)) {
+            out.push_str(t);
         }
     }
     if d.get(en).and_then(|x| x.as_text()).is_some() {
@@ -730,7 +729,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         })
         .method("toString", 0, |cx, rt, call| {
             let (_, r) = this_range(cx, rt, call)?;
-            let s = to_string(cx, &r);
+            let s = to_string(cx, &r, false);
             sv(rt, &s)
         })
         .method("createContextualFragment", 1, |cx, rt, call| {
@@ -1012,7 +1011,7 @@ fn register_selection(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
         })
         .method("toString", 0, |cx, rt, _| {
             let s = match selection_range(cx, rt)? {
-                Some((_, _, r)) => to_string(cx, &r),
+                Some((_, _, r)) => to_string(cx, &r, true),
                 None => String::new(),
             };
             sv(rt, &s)

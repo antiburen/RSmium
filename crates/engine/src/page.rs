@@ -243,6 +243,9 @@ pub struct Page {
     clock: DocTime,
     /// Reloj manual ([`Self::set_manual_clock`]).
     manual: bool,
+    /// Lo que avanza el reloj manual en cada lectura y lo que las lecturas lo llevan adelantado.
+    step: std::time::Duration,
+    read_ahead: std::time::Duration,
     /// Enlaces que el anfitrion da por visitados para los documentos siguientes.
     visited: Rc<std::collections::HashSet<String>>,
     /// La pagina es un marco dentro de otra.
@@ -309,6 +312,8 @@ impl Page {
             env,
             clock: DocTime::default(),
             manual: false,
+            step: std::time::Duration::ZERO,
+            read_ahead: std::time::Duration::ZERO,
             visited: Rc::default(),
             frame: None,
             frame_tree: None,
@@ -729,6 +734,15 @@ impl Page {
         host.invalidate(None);
     }
 
+    /// El proceso de GPU acaba de arrancar: los lienzos WebGL pendientes se presentan, aunque la
+    /// pagina no vuelva a ejecutar nada.
+    pub fn gpu_ready(&mut self, host: &mut dyn Host) {
+        if let Some(d) = &mut self.doc {
+            d.js(|w| w.present_webgl());
+        }
+        self.sync(host);
+    }
+
     /// Formatos de medios que el sistema decodifica de verdad.
     pub fn set_media_formats(&mut self, formats: rsm_media::mime::Formats) {
         if let Some(d) = &mut self.doc {
@@ -889,16 +903,39 @@ impl Page {
     /// documento es el del sistema (adelantado lo que diga `tick`).
     pub fn set_manual_clock(&mut self, now: Instant) {
         self.manual = true;
-        self.clock = DocTime::fixed(now);
+        self.read_ahead = std::time::Duration::ZERO;
+        self.clock = DocTime::fixed(now).with_step(self.step);
         if let Some(d) = self.doc.as_mut() {
             d.clock = self.clock;
+        }
+    }
+
+    /// Con el reloj manual, cuanto avanza en cada lectura de los scripts (`performance.now()`,
+    /// temporizadores); 0, por omision, solo lo mueve `tick`. Sin avance, una pagina que espere
+    /// en un bucle a que pase el tiempo no acaba nunca.
+    pub fn set_manual_clock_step(&mut self, step: std::time::Duration) {
+        self.step = step;
+        self.clock = self.clock.with_step(step);
+        if let Some(d) = self.doc.as_mut() {
+            d.clock = d.clock.with_step(step);
         }
     }
 
     /// Temporizadores, animaciones y trabajo terminado en otros hilos. Devuelve cuando quiere
     /// la siguiente llamada.
     pub fn tick(&mut self, host: &mut dyn Host, now: Instant) -> Option<Instant> {
-        self.clock = if self.manual { DocTime::fixed(now) } else { DocTime::ahead(now.saturating_duration_since(Instant::now())) };
+        self.clock = if self.manual {
+            // Lo que las lecturas adelantaron desde el `tick` anterior se queda: el reloj no
+            // retrocede y cada `tick` sigue moviendolo lo que dice.
+            if let Some(read) = self.doc.as_ref().and_then(|d| d.clock.fixed_at())
+                && let Some(set) = self.clock.fixed_at()
+            {
+                self.read_ahead += read.saturating_duration_since(set);
+            }
+            DocTime::fixed(now + self.read_ahead).with_step(self.step)
+        } else {
+            DocTime::ahead(now.saturating_duration_since(Instant::now()))
+        };
         let d = self.doc.as_mut()?;
         d.clock = self.clock;
         let next = d.tick(host, now);

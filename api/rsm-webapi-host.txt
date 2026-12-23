@@ -41,6 +41,7 @@ Policy:: fn worker_list(&self) -> Option<&[String]>
 RemoteGl:: fn new(send: Box<dyn FnMut(&[u8]) -> Option<Vec<u8>>>) -> RemoteGl
 RemoteGl:: fn with_layer(mut self, ctx: u32) -> RemoteGl
 RemoteGl:: fn with_post(mut self, post: Box<dyn FnMut(&[u8]) -> bool>) -> RemoteGl
+RemoteGl:: fn with_ready(mut self, ready: Box<dyn Fn() -> bool>) -> RemoteGl
 canvas_api: Bitmap.data: Arc<[u8]>
 canvas_api: Bitmap.height: u32
 canvas_api: Bitmap.width: u32
@@ -310,6 +311,7 @@ gl_backend: WebGlBackend: fn peek_frame(&mut self) -> Option<GlPixels>
 gl_backend: WebGlBackend: fn post(&mut self, cmds: &[u8]) -> bool
 gl_backend: WebGlBackend: fn read_buffer(&mut self, _serial: u64, _offset: u32, _len: u32) -> Option<Vec<u8>>
 gl_backend: WebGlBackend: fn read_pixels(&mut self, x: i32, y: i32, w: u32, h: u32) -> Option<GlPixels>
+gl_backend: WebGlBackend: fn ready(&self) -> bool
 gl_backend: WebGlBackend: fn reset(&mut self) -> bool
 gl_backend: WebGlBackend: fn shown_frame(&mut self) -> Option<GlPixels>
 gl_backend: WebGlBackend: fn snapshot(&mut self) -> bool

@@ -210,6 +210,10 @@ impl Formats {
     pub fn gpu_decided(&self) -> bool {
         self.has(GPU_DECIDED)
     }
+    /// El proceso de GPU ya no esta arrancando ([`GPU_READY`]).
+    pub fn gpu_ready(&self) -> bool {
+        self.has(GPU_READY)
+    }
 
     /// Mayor tamano de VP9 que decodifica el proceso de GPU (perfil 2 si `ten_bit`), segun
     /// los nombres de [`mse_vp9_name`].
@@ -255,6 +259,9 @@ pub fn webm_depends_on_gpu(mime: &str) -> bool {
 
 /// Nombre de formato que marca que el navegador ya sabe que decodifica el proceso de GPU.
 pub const GPU_DECIDED: &str = "gpu-decidida";
+/// Nombre con que el navegador dice que el proceso de GPU ya no esta arrancando. Con
+/// [`GPU_DECIDED`] sin este, lo anunciado es lo recordado de la sesion anterior.
+pub const GPU_READY: &str = "gpu-lista";
 
 /// Si la respuesta de `canPlayType` depende del proceso de GPU: HEVC (`hvc1`, `hev1`), que solo
 /// se decodifica por hardware. Chrome espera a conocerlo antes de responder.
