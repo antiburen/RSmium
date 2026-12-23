@@ -31,7 +31,10 @@ Erase:: fn lists(&self, name: &str) -> bool
 Erase:: fn open(root: &Path, cipher: Option<Arc<dyn Cipher>>) -> Erase
 Erase:: fn pending(&self) -> bool
 Erase:: fn remove(&mut self, name: &str)
+Erase:: fn remove_all<'a>(&mut self, names: impl IntoIterator<Item = &'a str>)
 Erase:: fn retry(&mut self)
+Erase:: fn retry_now(&mut self)
+Erase:: fn unread(&self) -> bool
 Erase:: fn written(&mut self, name: &str)
 Item:: fn as_str(&self) -> Option<&[u16]>
 Item:: fn bool(&self) -> Option<bool>
@@ -128,6 +131,7 @@ erase: struct Erase
 impl Backend
 impl Default for Quota
 impl Disk
+impl Drop for Erase
 impl Eq for Key
 impl Erase
 impl Item

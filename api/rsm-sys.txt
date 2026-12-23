@@ -871,6 +871,7 @@ mod media
 mod media::audio
 mod net
 mod process
+mod replace
 mod sandbox
 mod system
 mod time
@@ -911,6 +912,10 @@ process: fn set_realtime_media(process: BorrowedHandle<'_>) -> io::Result<()>
 process: fn system_busy_time() -> io::Result<std::time::Duration>
 process: struct MemoryUsage
 process: struct Process
+replace: fn exists(path: &Path) -> bool
+replace: fn read<T>(path: &Path, max: u64, parse: impl Fn(&[u8]) -> Option<T>) -> Option<T>
+replace: fn remove(path: &Path) -> io::Result<()>
+replace: fn write(path: &Path, data: &[u8]) -> io::Result<()>
 sandbox: MediaProfile::Extensions
 sandbox: MediaProfile::Strict
 sandbox: Relax.capabilities: Vec<String>

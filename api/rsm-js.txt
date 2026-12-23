@@ -42,6 +42,7 @@ Runtime:: fn async_wait_timeout(&self) -> Option<Duration>
 Runtime:: fn budget_clock(&self) -> Option<BudgetClock>
 Runtime:: fn buffer_bytes(&self, v: Value) -> Option<&[u8]>
 Runtime:: fn buffer_bytes_mut(&mut self, v: Value) -> Option<&mut [u8]>
+Runtime:: fn builtin_class(&mut self, v: Value) -> Option<&'static str>
 Runtime:: fn call_function(&mut self, f: Value, this: Value, args: &[Value]) -> Result<Value, JsError>
 Runtime:: fn call_raw(&mut self, f: Value, this: Value, args: &[Value]) -> HostResult
 Runtime:: fn caller_location(&self) -> Option<(String, u32)>
