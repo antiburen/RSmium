@@ -96,6 +96,7 @@ impl App {
         let Some(k) = tab.bfcache.iter().position(|c| c.page == page) else { return false };
         let c = tab.bfcache.remove(k);
         tab.held = held.map(|i| (i, Instant::now()));
+        let held_shown = tab.held.is_some();
         tab.page = Some(page);
         self.s.procs.tab_page(tab.id, page);
         tab.view = View::Web;
@@ -125,6 +126,9 @@ impl App {
         if visible {
             self.s.procs.resize(page, cw, ch, scale);
             self.s.procs.set_visible(page, true);
+        }
+        if held_shown {
+            self.s.procs.hold_input(page);
         }
         self.s.procs.thaw(page);
         if let Some((p, d, index)) = same {

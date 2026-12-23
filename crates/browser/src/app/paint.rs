@@ -49,9 +49,6 @@ fn punch(img: &rsm_gfx::Image, origin: (i32, i32), px: &mut [u8], stride: usize,
     }
 }
 
-/// Lo mas que se sigue viendo el documento anterior mientras la pagina nueva no pinta (el
-/// mismo tope con que el renderer retiene el primer pintado).
-const HOLD: std::time::Duration = std::time::Duration::from_secs(5);
 /// Tras un fallo del proceso de GPU con una ventana, lo que tarda en volver a intentarse.
 const GPU_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -317,7 +314,9 @@ impl BrowserWindow {
         match &tab.view {
             View::Web => {
                 p.rect(c, t.content);
-                let held = tab.held.as_ref().filter(|h| h.1.elapsed() < HOLD).map(|h| &h.0);
+                // Con el mismo tope con que el host le niega la entrada a la pagina nueva.
+                let hold = sh.procs.config().first_paint_hold;
+                let held = tab.held.as_ref().filter(|h| h.1.elapsed() < hold).map(|h| &h.0);
                 if let Some(page) = tab.page
                     && let Some(img) = sh.procs.content(page).or(held)
                 {
