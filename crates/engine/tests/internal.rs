@@ -355,12 +355,12 @@ fn la_red_los_datos_y_wasm_no_usan_nada_de_la_pagina() {
 #[test]
 fn una_ventana_vacia_no_ejecuta_los_guiones_de_carga_tardia() {
     let mut t = page("<p id=p>p</p><svg id=s></svg>");
-    assert_eq!(t.js("Object.getOwnPropertyNames(window).length; Object.keys(window); ['SVGLength', 'Animation', 'WebAssembly', 'Clipboard', 'ClipboardItem'].filter(n => n in window).length + ' ' + document.getAnimations().length + p.getAnimations().length"), "5 00");
+    assert_eq!(t.js("Object.getOwnPropertyNames(window).length; Object.keys(window); ['SVGLength', 'Animation', 'WebAssembly', 'Clipboard', 'ClipboardItem', 'DataTransfer', 'EventSource', 'FontFace'].filter(n => n in window).length + ' ' + document.getAnimations().length + p.getAnimations().length"), "8 00");
     // Saber que estan, recorrer la ventana, borrarlos o pisarlos no es usarlos.
     t.js(
         "var o = Object.prototype; o.hasOwnProperty.call(window, 'WebAssembly'); window.propertyIsEnumerable('Clipboard'); Object.hasOwn(window, 'SVGLength');
         for (var k in window) {} Object.entries(window); Object.values(window); Object.assign({}, window); ({ ...window }); Reflect.ownKeys(window);
-        delete window.SVGNumber; window.Animation = 7; ''",
+        o.hasOwnProperty.call(window, 'FontFace'); window.propertyIsEnumerable('EventSource'); document.fonts; delete window.SVGNumber; window.Animation = 7; ''",
     );
     assert_eq!(t.js("%guiones"), "");
     for (use_it, ran) in [
@@ -368,6 +368,9 @@ fn una_ventana_vacia_no_ejecuta_los_guiones_de_carga_tardia() {
         ("typeof document.timeline", "svgdom animations"),
         ("typeof WebAssembly", "svgdom animations wasm"),
         ("typeof navigator.clipboard", "svgdom animations wasm clipboard"),
+        ("typeof new DataTransfer()", "svgdom animations wasm clipboard datatransfer"),
+        ("typeof new EventSource('http://test/sse')", "svgdom animations wasm clipboard datatransfer eventsource"),
+        ("typeof new FontFace('a', 'url(a.woff)')", "svgdom animations wasm clipboard datatransfer eventsource fonts"),
     ] {
         assert_eq!(t.js(use_it), "object", "{use_it}");
         assert_eq!(t.js("%guiones"), ran, "{use_it}");
@@ -382,17 +385,18 @@ fn los_guiones_de_carga_tardia_corren_sin_nada_de_la_pagina() {
     t.js(common::TRAPS);
     t.js("var U8 = Uint8Array, bytes = new U8([0, 97, 115, 109, 1, 0, 0, 0]), number = SVGSVGElement.prototype.createSVGNumber,
         animate = Element.prototype.animate, timeline = gopd(Document.prototype, 'timeline').get, clipboard = gopd(Navigator.prototype, 'clipboard').get,
-        opts = { __proto__: null, duration: 50 }, frames = { __proto__: null, opacity: ['0', '1'] }, items = { __proto__: null, 'text/plain': 'a' }, got = ''; ''");
+        fonts = document.fonts, add = Object.getPrototypeOf(fonts).add, has = Object.getPrototypeOf(fonts).has, opts = { __proto__: null, duration: 50 }, frames = { __proto__: null, opacity: ['0', '1'] }, items = { __proto__: null, 'text/plain': 'a' }, got = ''; ''");
     assert_eq!(t.js("%guiones"), "");
-    t.js("spy(['Animation', 'KeyframeEffect']);
+    t.js("spy(['Animation', 'KeyframeEffect', 'DataTransfer', 'DataTransferItemList', 'DataTransferItem', 'EventSource', 'FontFace']);
         var n = Ap(number, s, []); var a = Ap(animate, p, [frames, opts]); var tl = Ap(timeline, document, []);
         var ok = WebAssembly.validate(bytes); new WebAssembly.Module(bytes); var cb = Ap(clipboard, navigator, []); var item = new ClipboardItem(items);
-        got = typeof n + ' ' + typeof a + ' ' + typeof tl + ' ' + ok + ' ' + typeof cb + ' ' + typeof item; ''");
+        var dt = new DataTransfer(); dt.items.add('b', 'text/plain'); var es = new EventSource('http://test/sse'); var face = new FontFace('z', 'url(z.woff)'); Ap(add, fonts, [face]);
+        got = typeof n + ' ' + typeof a + ' ' + typeof tl + ' ' + ok + ' ' + typeof cb + ' ' + typeof item + ' ' + typeof dt + ' ' + typeof es + ' ' + Ap(has, fonts, [face]); ''");
     t.settle();
     // La promesa `finished` de la animacion consulta `then`: eso lo manda el lenguaje.
     assert_eq!(t.js("on = false; seen.join(' ').replace('Object.prototype.then', '').trim()"), "");
-    assert_eq!(t.js("got"), "object object object true object object");
-    assert_eq!(t.js("%guiones"), "svgdom animations wasm clipboard");
+    assert_eq!(t.js("got"), "object object object true object object object object true");
+    assert_eq!(t.js("%guiones"), "svgdom animations wasm clipboard datatransfer eventsource fonts");
 }
 
 /// Todos los globales, sus estaticos, sus prototipos y los objetos que cuelgan de ellos, y lo que
@@ -490,4 +494,40 @@ fn un_guion_de_carga_tardia_corre_una_sola_vez() {
         [typeof s.createSVGTransform(), typeof p.animate({ opacity: ['0', '1'] }, 10), typeof navigator.clipboard, typeof WebAssembly].join(' ')");
     assert_eq!(got, "object object object object");
     assert_eq!(t.js("%guiones"), "svgdom animations clipboard wasm");
+}
+
+#[test]
+fn las_trazas_de_la_pagina_no_llevan_los_guiones_del_navegador() {
+    let mut t = page("<p>x</p>");
+    // Cada expresion falla dentro de un guion del navegador (o llama a la pagina desde uno): la
+    // traza es la de la pagina, como en Chrome.
+    for expr in [
+        "document.createElementNS('http://www.w3.org/2000/svg', 'svg').createSVGNumber().value = NaN",
+        "new ClipboardItem({})",
+        "new DataTransferItem()",
+        "new EventSource('http://[')",
+        "document.fonts.has(1)",
+        "document.body.animate(5)",
+        "indexedDB.open('x', 0)",
+        "new ReadableStream(5)",
+        "new BroadcastChannel()",
+        "document.fonts.add(new FontFace('a', 'url(a.woff)')).forEach(() => { throw new RangeError('dentro') })",
+        "document.fonts.add(new FontFace('b', 'url(b.woff)')).forEach(() => { const o = {}; Error.captureStackTrace(o); throw o })",
+    ] {
+        let got = t.js(&format!("try {{ {expr}; 'no falla' }} catch (e) {{ String(e.stack) }}"));
+        // `rsm:eval` es el propio codigo de la prueba.
+        assert!(got.contains("    at rsm:eval:"), "{expr}: {got}");
+        assert!(!got.replace("rsm:eval", "").contains("rsm:"), "{expr}: {got}");
+    }
+    // `window.onerror` recibe el sitio de la pagina; la consola conserva ademas el del guion.
+    t.load(
+        "<!DOCTYPE html><p>x</p><script>
+        window.onerror = (m, file, line, col, e) => console.log([file.includes('rsm:'), file.slice(file.lastIndexOf('/') + 1) !== '', line, e.stack.includes('rsm:')].join(' '));
+        document.createElementNS('http://www.w3.org/2000/svg', 'svg').createSVGNumber().value = NaN;
+        </script>",
+    );
+    assert_eq!(t.logs(), ["false true 3 false"]);
+    t.load("<!DOCTYPE html><p>x</p><script>\ndocument.createElementNS('http://www.w3.org/2000/svg', 'svg').createSVGNumber().value = NaN;\n</script>");
+    let log: Vec<&str> = t.host.console.iter().map(|c| c.1.as_str()).collect();
+    assert!(log.iter().any(|l| l.contains("rsm:svgdom") && l.contains("non-finite")), "{log:?}");
 }

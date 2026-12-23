@@ -664,6 +664,10 @@ impl Runtime {
                 (err.column, err.line, err.source) = (c, l, src.to_string());
             }
         }
+        // El sitio es el de la pagina; el texto para la consola, con los guiones del navegador.
+        if let Some((_, full)) = self.full_traces.iter().rev().find(|(v, _)| *v == e) {
+            err.stack.clone_from(full);
+        }
         err
     }
 
