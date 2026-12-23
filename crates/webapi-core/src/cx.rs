@@ -21,7 +21,7 @@
 //! tabla con huecos reutilizables y se libera con el finalizador del objeto.
 
 use crate::host::{ConsoleLevel, Host};
-use crate::obj::ObjData;
+use crate::obj::{NodeListData, ObjData};
 use rsm_dom::FastMap;
 use rsm_dom::{Document, NodeData, NodeId};
 use rsm_html::Parser;
@@ -515,7 +515,9 @@ impl Cx {
                         if matches!(o, ObjData::Event(_)) {
                             s.objs.early_events.insert(dead);
                         }
-                        s.objs.remove(dead);
+                        if let Some(ObjData::NodeList(NodeListData::Static(items))) = s.objs.remove(dead) {
+                            s.holds.forget_list(dead, &items);
+                        }
                         s.listeners.remove(&dead);
                     }
                     _ => late.push(dead),
