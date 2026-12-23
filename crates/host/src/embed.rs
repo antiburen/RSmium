@@ -47,7 +47,8 @@ fn source_matches(source: &str, url: &Url, own: &Url) -> bool {
         return false;
     }
     if s.eq_ignore_ascii_case("'self'") {
-        return url.origin().same_origin(&own.origin());
+        // Un `blob:` propio no es `'self'` (Chrome 159 lo corta con `frame-src 'self'` y con `*`).
+        return url.scheme() != "blob" && url.origin().same_origin(&own.origin());
     }
     if s.starts_with('\'') {
         // Palabras clave que no son fuentes de marcos ('unsafe-inline', hashes...).
@@ -258,6 +259,10 @@ mod tests {
         assert!(frame_src_allowed(&p("script-src 'self'"), &own, &u("https://pagos.example/")));
         // `data:` solo si se nombra; `*` no lo incluye.
         assert!(!frame_src_allowed(&p("frame-src *"), &own, &u("data:text/html,x")));
+        let blob = u("blob:https://tienda.example/0000");
+        assert!(!frame_src_allowed(&p("frame-src 'self'"), &own, &blob));
+        assert!(!frame_src_allowed(&p("frame-src *"), &own, &blob));
+        assert!(frame_src_allowed(&p("frame-src blob:"), &own, &blob));
         assert!(frame_src_allowed(&p("frame-src data:"), &own, &u("data:text/html,x")));
         // Una fuente sin esquema no baja de `https` a `http`.
         assert!(!frame_src_allowed(&p("frame-src pagos.example"), &own, &u("http://pagos.example/")));

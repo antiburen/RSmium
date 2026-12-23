@@ -84,7 +84,7 @@ impl Doc {
 
     /// Hay algo por lo que retener el primer pintado (sin contar el tope).
     fn holding(&self) -> bool {
-        self.view.slots.iter().any(|s| s.loading) || !(self.body_seen || self.parsed || self.finished)
+        self.view.slots.iter().any(|s| s.loading && s.blocking) || !(self.body_seen || self.parsed || self.finished)
     }
 
     /// Estilos, layout y recursos al dia antes de generar un fotograma.

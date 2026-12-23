@@ -16,8 +16,8 @@ incógnito nada toca el disco. Se borra desde «Borrar datos de navegación» (c
 panel del sitio. Cuotas: 512 MB por origen y 4 GB en total; valores de hasta 128 MB y claves de hasta 1 MB. Todo lo que llega
 del renderer se valida como hostil (identificadores, ámbitos, modos, tamaños); un error de forma expulsa al renderer.
 Las respuestas esperan en una cola por renderer hasta que caben en su canal; con 32 MB sin entregar, sus lecturas quedan en
-la cola de su transacción (en orden) y siguen cuando se vacía. Solo mientras detrás haya menos de 64 MiB de operaciones: pasado
-eso se ejecutan, y con 512 MiB de respuestas sin recoger el renderer se expulsa.
+la cola de su transacción (en orden) y siguen cuando se vacía. Solo mientras entre todas las transacciones en marcha de ese
+renderer haya menos de 64 MiB de operaciones retenidas: pasado eso se ejecutan, y con 512 MiB de respuestas sin recoger el renderer se expulsa.
 
 Conformidad con web-platform-tests (`IndexedDB`, en el arnés de `rsm-webapi`): 1328/1397 subpruebas (95,1 %). Casi todo lo
 que falla depende de lo que el arnés no tiene (marcos de otro origen, `RemoteContextHelper`, workers dentro del arnés,

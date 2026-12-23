@@ -31,7 +31,12 @@ const FILE_CPU_LIMIT: Duration = Duration::from_secs(300);
 /// en un bucle no acaba nunca.
 const CLOCK_STEP: Duration = Duration::from_micros(20);
 /// Archivos que esperan, sin salir del script, a que el reloj avance: con el manual no acaban nunca.
-const SYSTEM_CLOCK: &[&str] = &["/dom/events/Event-timestamp-safe-resolution.html"];
+const SYSTEM_CLOCK: &[&str] = &[
+    "/dom/events/Event-timestamp-safe-resolution.html",
+    // Espera 50 ms mirando el reloj en una recursion que acumula cadenas: con el reloj a pasos se
+    // queda sin memoria antes.
+    "/longtask-timing/supported-longtask-types.window.html",
+];
 
 #[global_allocator]
 static ALLOCATOR: rsm_sys::alloc::ThreadCounting = rsm_sys::alloc::ThreadCounting;
@@ -351,7 +356,16 @@ fn run_one(root: &Path, url_path: &str, html: Option<&str>, extra: &[(String, St
         serve_fullscreen(&mut t);
         serve_picture_in_picture(&mut t);
         passkeys.serve(&mut t);
-        t.tick(if i < 100 { 10 } else { 100 });
+        // Con un worker trabajando, el reloj de la pagina no corre mas que el real (1 ms por vuelta):
+        // sus plazos (`step_timeout`) vencian antes de que el hilo arrancara.
+        let step = if t.page.workers_busy() {
+            1
+        } else if i < 100 {
+            10
+        } else {
+            100
+        };
+        t.tick(step);
         if i.is_multiple_of(10) {
             t.paint();
             let now = finished(&mut t);

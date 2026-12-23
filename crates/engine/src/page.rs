@@ -152,10 +152,11 @@ pub(crate) struct Doc {
     loading: HashMap<u32, Loading>,
     next_load: u32,
     sheets: usize,
+    scoped_sheets: usize,
     pub(crate) fetches: HashMap<RequestId, Fetch>,
     /// `connect-src` de las peticiones de scripts que aun no salieron, por su numero en la ventana.
     pub(crate) script_csp: HashMap<u64, Vec<Vec<String>>>,
-    queue: VecDeque<(FetchRequest, Fetch, Option<CspLists>)>,
+    pub(crate) queue: VecDeque<(FetchRequest, Fetch, Option<CspLists>)>,
     buffers: HashMap<RequestId, (ResponseHead, Vec<u8>)>,
     /// Recursos pedidos y terminados, para el progreso.
     counts: (u32, u32),
@@ -711,6 +712,12 @@ impl Page {
         host.invalidate(None);
     }
 
+    /// Algun worker del documento aun tiene trabajo: arrancando, ejecutando o con un temporizador
+    /// cercano. Con el reloj manual, quien lo adelanta no debe dejarlo atras.
+    pub fn workers_busy(&self) -> bool {
+        self.doc.as_ref().and_then(|d| d.dom.script()).is_some_and(|s| s.window.workers_busy())
+    }
+
     /// Cuando vence el temporizador mas cercano de los scripts.
     pub fn timer_due(&self) -> Option<Instant> {
         let s = self.doc.as_ref()?.dom.script()?;
@@ -802,6 +809,9 @@ impl Page {
     pub fn input(&mut self, host: &mut dyn Host, event: &InputEvent) {
         if let Some(d) = &mut self.doc {
             d.handle_input(host, event);
+            if matches!(event, InputEvent::MouseDown { .. } | InputEvent::KeyDown { .. } | InputEvent::Wheel { .. }) {
+                d.watch.settled = true;
+            }
             if d.dom.scripted() {
                 d.input_waiting = true;
                 host.request_frame();
@@ -813,6 +823,7 @@ impl Page {
     /// La rueda ya la atendio el compositor: la pagina solo avisa a sus scripts.
     pub fn wheel_seen(&mut self, host: &mut dyn Host, event: &InputEvent) {
         if let Some(d) = &mut self.doc {
+            d.watch.settled = true;
             d.wheel_seen(event);
         }
         self.sync(host);
@@ -1089,6 +1100,7 @@ impl Page {
         if let Some(d) = &mut self.doc
             && d.view.follow(d.dom.doc(), to, serial)
         {
+            d.watch.settled = true;
             // Los observadores, `scroll` y lo que hay bajo el raton van en el proximo `tick`.
             d.moved = true;
             host.request_frame();

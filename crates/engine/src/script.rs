@@ -271,6 +271,7 @@ impl Script {
             budget_clock: o.budget_clock,
             csp,
             cookies_allowed: o.cookies_allowed,
+            data_blocked: o.data_blocked,
             time_origin: o.time_origin_ms,
             navigation: o.navigation.clone(),
             cross_origin_isolated: o.cross_origin_isolated,
@@ -884,24 +885,33 @@ impl w::Host for Bridge {
     fn style_sheets(&mut self, doc: &Document) -> Vec<w::SheetInfo> {
         self.view(Vec::new(), |v, _| {
             v.install_pending_styles(doc);
-            let list = v.slots.iter().enumerate().filter(|(_, s)| s.id.is_some());
+            let list = v.slots.iter().enumerate().filter(|(_, s)| s.id.is_some() || s.scoped.is_some());
             list.map(|(i, s)| w::SheetInfo {
                 id: i as u64,
                 owner: s.owner,
                 href: s.href.clone(),
                 title: None,
                 media: s.media.clone().unwrap_or_default(),
-                disabled: s.id.and_then(|id| v.styles.sheet(id)).is_some_and(|x| x.disabled),
+                disabled: s.scoped.as_ref().or_else(|| v.styles.sheet(s.id?)).is_some_and(|x| x.disabled),
             })
             .collect()
         })
     }
     fn style_sheet(&mut self, id: u64) -> Option<Rc<rsm_css::StyleSheet>> {
-        self.view(None, |v, _| v.slots.get(usize::try_from(id).ok()?)?.id.and_then(|id| v.styles.sheet(id)).cloned())
+        self.view(None, |v, _| {
+            let s = v.slots.get(usize::try_from(id).ok()?)?;
+            s.scoped.as_ref().or_else(|| v.styles.sheet(s.id?)).cloned()
+        })
     }
     fn modify_style_sheet(&mut self, id: u64, f: &mut dyn FnMut(&mut rsm_css::StyleSheet)) -> bool {
         self.view(false, |v, _| {
-            let Some(sid) = usize::try_from(id).ok().and_then(|i| v.slots.get(i)).and_then(|s| s.id) else { return false };
+            let Some(slot) = usize::try_from(id).ok().and_then(|i| v.slots.get_mut(i)) else { return false };
+            if let Some(s) = &mut slot.scoped {
+                f(Rc::make_mut(s));
+                v.shadow_changed();
+                return true;
+            }
+            let Some(sid) = slot.id else { return false };
             let Some(s) = v.styles.sheet_mut(sid) else { return false };
             f(s);
             v.sheets_changed();

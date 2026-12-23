@@ -44,6 +44,7 @@ pub struct PageState {
     /// `crossOriginIsolated` (lo decide el navegador).
     pub cross_origin_isolated: bool,
     pub cookies_allowed: bool,
+    pub data_blocked: bool,
     pub window_name: String,
     pub console_group: u32,
     pub console_counts: std::collections::HashMap<String, u32>,
@@ -95,6 +96,7 @@ impl PageState {
             navigation: Default::default(),
             cross_origin_isolated: false,
             cookies_allowed: true,
+            data_blocked: false,
             window_name: String::new(),
             console_group: 0,
             console_counts: Default::default(),

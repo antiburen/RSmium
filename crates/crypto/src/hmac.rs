@@ -1,4 +1,4 @@
-//! HMAC, y HKDF (RFC 5869, compuesto sobre HMAC de CNG) y PBKDF2 (CNG).
+//! HMAC, y HKDF (RFC 5869) y PBKDF2 (RFC 8018), compuestos sobre HMAC de CNG.
 
 use crate::alg::{Alg, Normalized};
 use crate::jwk::{Jwk, b64_encode};
@@ -7,6 +7,9 @@ use crate::ops::{Format, KeyData};
 use crate::pkix::{bad_usages, jwk_bytes, jwk_checks, key_ops};
 use crate::{Error, Hash, Secret, ct_eq, op_err};
 use rsm_sys::crypto::keys as sys;
+use std::cell::RefCell;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Mayor clave HMAC que se genera o se deriva, en bits (64 KiB). Las paginas usan claves del tamano
 /// del bloque del resumen; sin tope, una longitud de 2^32 bits pediria 512 MiB por clave.
@@ -14,9 +17,28 @@ pub const MAX_HMAC_BITS: u32 = 1 << 19;
 /// Mayor salida de PBKDF2, en bytes (64 KiB).
 pub const MAX_PBKDF2_BYTES: usize = 64 * 1024;
 /// Mayor trabajo de PBKDF2: iteraciones por bloques de salida (unos segundos de CPU). Acota lo que
-/// tarda una operacion, porque CNG la hace de una vez y no se puede interrumpir: 600.000 iteraciones
-/// de un bloque (lo que usan los gestores de contrasenas) caben de sobra.
+/// tarda una operacion: 600.000 iteraciones de un bloque (lo que usan los gestores de contrasenas)
+/// caben de sobra.
 pub const MAX_PBKDF2_WORK: u64 = 1 << 24;
+/// El error de una operacion que [`stoppable`] dejo a medias.
+pub const STOPPED: &str = "The operation was stopped";
+
+thread_local! {
+    static STOP: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+}
+
+/// Ejecuta `f` pudiendo dejar a medias lo largo de este hilo (hoy, PBKDF2 con muchas iteraciones):
+/// en cuanto `stop` vale `true`, la operacion en curso acaba con `Error::Operation` ([`STOPPED`]).
+pub fn stoppable<R>(stop: Arc<AtomicBool>, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<Arc<AtomicBool>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            STOP.set(self.0.take());
+        }
+    }
+    let _restore = Restore(STOP.replace(Some(stop)));
+    f()
+}
 
 const SIGN_VERIFY: Usages = Usages::of(&[Usage::Sign, Usage::Verify]);
 const DERIVE: Usages = Usages::of(&[Usage::DeriveKey, Usage::DeriveBits]);
@@ -175,7 +197,11 @@ pub fn derive(n: &Normalized, key: &Key, length: Option<u32>) -> Result<Vec<u8>,
             }
             let mut out = vec![0u8; len];
             if len > 0 {
-                sys::pbkdf2(hash.sys(), ikm, salt, iterations as u64, &mut out).map_err(op_err)?;
+                let stop = STOP.with_borrow(Clone::clone);
+                let stop = || stop.as_ref().is_some_and(|s| s.load(Ordering::Relaxed));
+                if !sys::pbkdf2_stoppable(hash.sys(), ikm, salt, iterations as u64, &mut out, &stop).map_err(op_err)? {
+                    return Err(Error::Operation(STOPPED));
+                }
             }
             Ok(out)
         }

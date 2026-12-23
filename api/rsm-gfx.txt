@@ -249,6 +249,7 @@ list: Filter::DropShadow { offset: Point, blur: f32, color: Color }
 list: Filter::Grayscale(f32)
 list: Filter::HueRotate(f32)
 list: Filter::Invert(f32)
+list: Filter::LuminanceToAlpha
 list: Filter::Opacity(f32)
 list: Filter::Saturate(f32)
 list: Filter::Sepia(f32)

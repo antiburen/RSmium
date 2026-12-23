@@ -874,6 +874,8 @@ pub struct ScriptOptions {
     /// Idiomas que el usuario expone, el preferido primero.
     pub languages: Vec<String>,
     pub cookies_allowed: bool,
+    /// El usuario bloqueo las cookies y datos del sitio: IndexedDB y Cache fallan.
+    pub data_blocked: bool,
     /// Bytes maximos del heap de JavaScript de la pagina.
     pub heap_bytes: usize,
     /// Tiempo maximo de una tarea; al superarlo el script se corta.

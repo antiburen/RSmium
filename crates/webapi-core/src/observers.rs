@@ -318,7 +318,7 @@ pub fn run_intersection(cx: &Cx, rt: &mut Runtime) -> Res<()> {
         }
         if !entries.is_empty() {
             let q = cx.slot_get(rt, ov, "q")?;
-            let mut all = if q.is_object() { list_from(cx, rt, q, 1 << 20)? } else { Vec::new() };
+            let mut all = if q.is_object() { own_list(cx, rt, q)? } else { Vec::new() };
             all.extend(entries);
             let a = array(rt, &all)?;
             let empty = array(rt, &[])?;

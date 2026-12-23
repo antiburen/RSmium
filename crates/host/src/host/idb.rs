@@ -19,6 +19,10 @@ impl Processes {
         if c.origin.is_opaque() {
             return self.violation(host, "IndexedDB desde un origen opaco".into(), out);
         }
+        // Sitio bloqueado: no se atiende. El renderer ya lo rechaza por su cuenta.
+        if p.data_blocked {
+            return;
+        }
         let origin = origin_key(c, &p.net);
         let incognito = p.net.incognito;
         let client = rsm_idb::Client { host, page, doc, ctx };
@@ -37,6 +41,9 @@ impl Processes {
         let Some(c) = p.ctx.as_ref() else { return };
         if c.origin.is_opaque() {
             return self.violation(host, "Cache Storage desde un origen opaco".into(), out);
+        }
+        if p.data_blocked {
+            return;
         }
         let (part, incognito) = (origin_key(c, &p.net), p.net.incognito);
         // La COEP que el navegador asigno: la del documento o, si la exige solo el, la del worker

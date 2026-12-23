@@ -109,8 +109,6 @@ pub mod websocket;
 #[doc(hidden)]
 pub mod window_api;
 #[doc(hidden)]
-pub mod windows;
-#[doc(hidden)]
 pub mod worker;
 
 pub use canvas::{MAX_CANVAS_BYTES, MAX_CANVAS_SIDE};

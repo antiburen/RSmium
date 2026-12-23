@@ -898,3 +898,61 @@ fn el_texto_de_la_seleccion_cuenta_los_br() {
     t.js("getSelection().setBaseAndExtent(h, 0, h, 2); ''");
     assert_eq!(t.js("JSON.stringify(String(getSelection()))"), "\"abc\\n\"");
 }
+
+#[test]
+fn las_tablas_de_lo_copiado_como_chrome() {
+    // Lo que da Chrome 141: un tabulador entre celdas, un salto entre filas.
+    let cases = [
+        ("<table><tr><td>a</td><td>b</td></tr></table>", "a\tb"),
+        ("<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>", "a\tb\nc\td"),
+        ("x<table><tr><td>a</td><td>b</td></tr></table>y", "x\na\tb\ny"),
+        ("<p>p</p><table><tr><th>h1</th><th>h2</th></tr><tr><td>1</td><td>2</td></tr></table><p>q</p>", "p\n\nh1\th2\n1\t2\nq"),
+        ("<table><tr><td></td><td>b</td></tr><tr><td>c</td><td></td></tr></table>", "b\nc\t"),
+        ("<table><tr><td>a</td><td></td><td>c</td></tr></table>", "a\t\tc"),
+        ("<table><tr></tr><tr><td>a</td></tr></table>", "a"),
+        ("<table><tr><td>a</td><td>b</td></tr><tr><td></td><td>d</td></tr></table>", "a\tb\nd"),
+        ("<table><thead><tr><td>h</td></tr></thead><tbody><tr><td>b</td></tr></tbody><tfoot><tr><td>f</td></tr></tfoot></table>", "h\nb\nf"),
+        ("<table><caption>cap</caption><tr><td>a</td><td>b</td></tr></table>", "cap\na\tb"),
+        ("<table>\n  <tr>\n    <td> a </td>\n    <td> b </td>\n  </tr>\n  <tr>\n    <td>c</td>\n    <td>d</td>\n  </tr>\n</table>", "a\tb\nc\td"),
+        ("<table><tr><td><p>a</p></td><td><p>b</p></td></tr><tr><td><div>c</div></td><td>d<br>e</td></tr></table>", "a\n\nb\n\nc\nd\ne"),
+        ("<table><tr><td>a</td><td style='display:none'>x</td><td>b</td></tr><tr style='display:none'><td>y</td></tr><tr><td>c</td></tr></table>", "a\tb\nc"),
+        ("<table><tr><td><table><tr><td>i</td><td>j</td></tr></table></td><td>b</td></tr></table>", "i\tj\nb"),
+        (
+            "<div style='display:table'><div style='display:table-row'><div style='display:table-cell'>a</div><div style='display:table-cell'>b</div></div><div style='display:table-row'><div style='display:table-cell'>c</div></div></div>",
+            "a\tb\nc",
+        ),
+        ("<span style='display:table-cell'>a</span><span style='display:table-cell'>b</span>", "a\tb"),
+        ("<table style='display:block'><tr style='display:block'><td style='display:inline'>a</td><td style='display:inline'>b</td></tr></table>", "ab"),
+        ("<table><tr><td colspan=2>ab</td></tr><tr><td>c</td><td>d</td></tr></table>", "ab\nc\td"),
+        ("<table><tr><td rowspan=2>r</td><td>b</td></tr><tr><td>c</td></tr></table>", "r\tb\nc"),
+        ("<table><tr><td>a</td><td> </td></tr></table>y", "a\t\ny"),
+        ("<table><tr><td>a</td><td><div>c</div></td></tr></table>", "a\t\nc"),
+        ("<table><tr><td style='visibility:hidden'>h</td><td>b</td></tr></table>", "b"),
+        ("a<table></table>b", "a\nb"),
+    ];
+    for (html, want) in cases {
+        let mut t = editor(html, "getSelection().selectAllChildren(h)");
+        edit(&mut t, EditCommand::Copy);
+        assert_eq!(last_copy(&t).0, want, "{html}");
+    }
+    // Seleccionando de una celda a otra.
+    let two = "<table><tr><td>ab</td><td>cd</td></tr><tr><td>ef</td><td>gh</td></tr></table>";
+    let cases = [
+        (two, "h.querySelectorAll('td')[0].firstChild, 1, h.querySelectorAll('td')[3].firstChild, 1", "b\tcd\nef\tg"),
+        (two, "h.querySelectorAll('td')[0].firstChild, 2, h.querySelectorAll('td')[1].firstChild, 0", "\t"),
+    ];
+    for (html, at, want) in cases {
+        let mut t = editor(html, &format!("getSelection().setBaseAndExtent({at})"));
+        edit(&mut t, EditCommand::Copy);
+        assert_eq!(last_copy(&t).0, want, "{html} {at}");
+    }
+}
+
+/// El blanco entre las filas de una tabla escrita con sangrado no esta en ninguna linea:
+/// seleccionarla pintaba fuera de la lista de cajas y tiraba la pagina.
+#[test]
+fn seleccionar_una_tabla_escrita_con_sangrado_la_pinta() {
+    let mut t = editor("<table>\n  <tr>\n    <td>a</td>\n  </tr>\n</table>", "getSelection().selectAllChildren(h)");
+    t.settle();
+    assert_eq!(t.js("String(getSelection().rangeCount)"), "1");
+}

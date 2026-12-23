@@ -93,6 +93,8 @@ pub struct Areas {
     pub perf_register: Register,
     pub perf_register_observers: Register,
     pub perf_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
+    /// `ReadableStream`, `WritableStream`, `TransformStream` y los suyos, en ventanas y workers.
+    pub streams_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
     /// Empieza una peticion que tendra su entrada de Resource Timing (URL y `initiatorType`).
     pub perf_request: fn(&Cx, &mut Runtime, crate::host::RequestId, &str, &'static str) -> Res<()>,
     /// `securitypolicyviolation`: directiva, lo negado, la politica, la muestra y si es de solo aviso.
@@ -119,6 +121,33 @@ pub struct Areas {
     pub svg_geometry: fn(Cls) -> Cls,
     pub svg_text_content: fn(Cls) -> Cls,
     pub svg_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
+    /// Otras ventanas: lo que hace falta en cada realm para crear sus objetos.
+    pub frames_register: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
+    /// `document.open()` en un documento sin parser: `true` si ahora tiene uno creado por script
+    /// (solo el documento en blanco de un marco).
+    pub document_open: fn(&Cx, &mut Runtime) -> Res<bool>,
+    pub document_close: fn(&Cx, &mut Runtime) -> Res<()>,
+    /// `contentWindow` y `contentDocument` de un marco.
+    pub content_window: fn(&Cx, &mut Runtime, NodeId) -> HostResult,
+    pub content_document: fn(&Cx, &mut Runtime, NodeId) -> Res<Value>,
+    /// El valor es el objeto de otra ventana o su `location`.
+    pub is_window_proxy: fn(&Cx, &mut Runtime, Value) -> bool,
+    /// `window.top`, `parent`, `opener`, `closed`, `close()` y `open()`.
+    pub window_top: fn(&Cx, &mut Runtime) -> HostResult,
+    pub window_parent: fn(&Cx, &mut Runtime) -> HostResult,
+    pub window_opener: fn(&Cx, &mut Runtime) -> HostResult,
+    pub set_window_opener: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult,
+    pub window_closing: fn(&Cx) -> bool,
+    pub window_close: fn(&Cx),
+    pub window_open: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult,
+    /// Pantalla completa: los metodos de `Element`, `HTMLVideoElement` y `Document`, lo que sale
+    /// del documento, los eventos pendientes y `ShadowRoot.fullscreenElement`.
+    pub fullscreen_element: fn(Cls) -> Cls,
+    pub fullscreen_video: fn(Cls) -> Cls,
+    pub fullscreen_document: fn(Cls) -> Cls,
+    pub fullscreen_after_remove: fn(&Cx),
+    pub fullscreen_run_events: fn(&Cx, &mut Runtime) -> Res<()>,
+    pub fullscreen_shadow_element: fn(&Cx, &mut Runtime, NodeId) -> HostResult,
     /// DOM suelto. Recorrido del arbol: sus clases, los metodos de `document` y el ajuste de los
     /// iteradores al quitar un nodo.
     pub traversal_register: Register,
@@ -191,6 +220,7 @@ static SIN_AREAS: Areas = Areas {
     perf_register: |_, _, _| Ok(()),
     perf_register_observers: |_, _, _| Ok(()),
     perf_install: |_, _| Ok(()),
+    streams_install: |_, _| Ok(()),
     perf_request: |_, _, _, _, _| Ok(()),
     csp_violation: |_, _, _, _, _, _, _| Ok(()),
     fonts_install: |_, _| Ok(()),
@@ -199,6 +229,25 @@ static SIN_AREAS: Areas = Areas {
     svg_geometry: |c| c,
     svg_text_content: |c| c,
     svg_install: |_, _| Ok(()),
+    frames_register: |_, _| Ok(()),
+    document_open: |_, _| Ok(false),
+    document_close: |_, _| Ok(()),
+    content_window: |_, _, _| Ok(Value::NULL),
+    content_document: |_, _, _| Ok(Value::NULL),
+    is_window_proxy: |_, _, _| false,
+    window_top: |_, rt| Ok(rt.global_object()),
+    window_parent: |_, rt| Ok(rt.global_object()),
+    window_opener: |_, _| Ok(Value::NULL),
+    set_window_opener: |_, _, _| Ok(Value::UNDEFINED),
+    window_closing: |_| false,
+    window_close: |_| {},
+    window_open: |_, _, _| Ok(Value::NULL),
+    fullscreen_element: |c| c,
+    fullscreen_video: |c| c,
+    fullscreen_document: |c| c,
+    fullscreen_after_remove: |_| {},
+    fullscreen_run_events: |_, _| Ok(()),
+    fullscreen_shadow_element: |_, _, _| Ok(Value::NULL),
     traversal_register: |_, _, _| Ok(()),
     create_tree_walker: |cx, rt, _| Err(cx.type_error(rt, "Illegal invocation")),
     create_node_iterator: |cx, rt, _| Err(cx.type_error(rt, "Illegal invocation")),

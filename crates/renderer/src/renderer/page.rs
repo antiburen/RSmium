@@ -1222,7 +1222,7 @@ impl PageEngine for Engine {
                 Some(c) => {
                     self.page.set_visited_links(c.visited);
                     s.origin = origin.as_ref().map(|o| o.serialize()).unwrap_or_default();
-                    s.storage_allowed = c.enabled && origin.as_ref().is_some_and(|o| !o.is_opaque());
+                    s.storage_allowed = c.enabled && !c.data_blocked && origin.as_ref().is_some_and(|o| !o.is_opaque());
                     // Bloqueadas por ser de terceros: el navegador solo manda las particionadas.
                     s.cookies_allowed = c.cookies_allowed;
                     s.cookies = c.cookies;
@@ -1240,6 +1240,7 @@ impl PageEngine for Engine {
                         referrer: c.referrer,
                         languages: if self.environment.languages.is_empty() { vec!["en-US".into(), "en".into()] } else { self.environment.languages.clone() },
                         cookies_allowed: c.cookies_allowed,
+                        data_blocked: c.data_blocked,
                         budget: budget(tab),
                         heap_bytes: JS_HEAP,
                         task_time: JS_TASK_TIME,

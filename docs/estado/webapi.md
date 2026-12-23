@@ -6,6 +6,12 @@ Conformidad medida con web-platform-tests (`dom`, `html/dom` y `domparsing`): 64
 La cifra la domina `html/dom`, casi todo reflexión de atributos (95,6 %); sin ese directorio es el 49,7 %.
 El arnés solo termina en 722 de 1 302 archivos, sobre todo por la falta de iframes.
 
+Archivos que no informan al arnés y no por un fallo nuestro:
+
+- `html/dom/reflection-original.html` no usa `testharness.js`: tiene su propio arnés, que escribe los contadores en
+  la página (acaba en unos 6 s; 170 790 comprobaciones superadas y 857 no). Cuenta aparte, como
+  `wpt-webapi html/dom/reflection-original.html`.
+
 Custom elements y Shadow DOM, medidos con web-platform-tests (`custom-elements`, `shadow-dom` y `dom`), antes y después
 de incorporarlos: `custom-elements` del 0,4 % al 70,2 % (3 169 de 4 514 subpruebas), `shadow-dom` del 2,7 % al 34 % (366 de 1 078) y `dom`
 del 61,4 % al 62,1 %. Lo que falta en `shadow-dom` es sobre todo foco, `relatedTarget` y propuestas aún en borrador.
@@ -147,9 +153,14 @@ compone sobre el lienzo; la página pinta la instantánea del lienzo sin copiarl
   stackoverflow.com la verificación de Cloudflare ya no falla con `undefined is not a constructor`: ahora pide
   `contentWindow.eval` de un iframe (`Cannot read properties of null (reading 'eval')`), que necesita iframes con documento.
 
-Flujos: `ReadableStream` (sin flujos de bytes ni lectores BYOB), `WritableStream`, `TransformStream`,
-`TextDecoderStream`, `TextEncoderStream`, `pipeTo` (con `signal` y `prevent*`), `pipeThrough` y `tee`. La
-contrapresión es mínima: cada escritura espera a la anterior, `ready` no espera y no se usan las estrategias de cola.
+Flujos (`rsm-webapi-streams`, escritos en JavaScript): `ReadableStream` (también de bytes, con lectores BYOB),
+`WritableStream`, `TransformStream`, estrategias de colas, contrapresión, `pipeTo`/`pipeThrough` (con sus opciones y
+`signal`), `tee`, iteración asíncrona, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream` y
+`DecompressionStream` (`deflate`, `deflate-raw`, `gzip`; sin `brotli`, como Chrome 159) y transferencia por
+`postMessage` (ventana, puerto y worker). Límites: la compresión sale entera al cerrar (la descompresión, trozo a trozo),
+con tope de 256 MiB; `structuredClone` no transfiere flujos; sin `ReadableStream.from` (Chrome 159 no lo tiene); llamar
+al constructor sin `new` da el mensaje del motor, no el de Chrome. web-platform-tests de `streams`, `compression`,
+`encoding/streams`, cuerpos de `fetch` y `FileAPI/blob`: 4 700 de 5 555 subpruebas (antes 2 237 de 5 454).
 El cuerpo de `Response` y `Request` sigue el estándar: mirar `body` no lo gasta (`bodyUsed` solo cambia al leer o cancelar el
 flujo), `clone()` lo bifurca y `text()`, `json()`... lo leen entero aunque la página ya tomara `body`. YouTube clona así la
 respuesta de `get_watch`; antes fallaba y la página del vídeo salía como «Conéctate a Internet».
@@ -265,7 +276,7 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   pregunta al usuario; escribir pide una pulsación de los últimos 5 s. Faltan: formatos `web ` (se rechazan), más de un
   `ClipboardItem` por escritura, `read({unsanitized})`, `onclipboardchange` y SVG. Copiar una selección de la página con el
   teclado escribe texto y HTML (etiquetas de formato y enlaces, sin estilos calculados; el texto oculto no se copia;
-  entre bloques va un salto y tras cada `<p>` una línea en blanco, como Chrome; `getSelection().toString()` cuenta los
+  entre bloques va un salto, tras cada `<p>` una línea en blanco y en las tablas un tabulador entre celdas, como Chrome; `getSelection().toString()` cuenta los
   `<br>` pero no los saltos entre bloques);
   `execCommand('copy')` escribe solo texto. La página recibe `keydown`/`keyup` de Ctrl+C, X, V, A, Z e Y y puede
   cancelarlos; los atajos del navegador no le llegan. Una escritura cuyos datos tardan más de 5 s en resolverse falla.
@@ -280,8 +291,9 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   `insertBrOnReturn`, `insertButton` y demás controles.
 - Los scripts internos (`editing.js`, portapapeles, `DataTransfer`, almacenamiento, bloqueos) no llaman a nada que la
   página pueda cambiar: toman las funciones de fábrica al crear la ventana, y las órdenes de edición corren en un realm
-  propio. `streams.js`, `eventsource.js` y `animations.js` todavía buscan métodos de los prototipos al usarlos: sus
-  métodos se pueden interceptar, aunque no dan a la página datos que no tenga.
+  propio. Las listas internas y las animaciones (también las de sombras cerradas) no pasan por los iteradores, `Set` ni
+  `WeakMap` de la página, y los eventos de confianza que piden los scripts solo van a sus propios objetos. `streams.js` y
+  `animations.js` aún buscan otros métodos al usarlos: se pueden interceptar, sin dar datos que la página no tenga.
 - Escribir en `contenteditable` y `designMode` (también `plaintext-only`): texto, Intro, Mayús+Intro, borrar (con Ctrl,
   la palabra), deshacer y rehacer, Ctrl+B/I/U, composición con IME y pegar y cortar (el HTML pegado se limpia de lo que
   se ejecuta), con `beforeinput`/`input`, `inputType` y `getTargetRanges()` como Chrome. La selección de `getSelection()`
@@ -302,7 +314,7 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   `getSubStringLength`, posiciones, caja y giro de cada carácter, `getCharNumAtPosition`) y los valores animables:
   longitudes, números, enumeraciones, sus listas, transformaciones y `href`, con `animVal` igual a `baseVal` (no hay
   animaciones de SVG). Las matrices y puntos son `DOMMatrix`, `DOMPoint` y `DOMRect`. Faltan `selectSubString`,
-  `preserveAspectRatio`, `points`, `isPointInFill`, `isPointInStroke` y las medidas de `textPath`.
+  `points`, `orientType` y `orientAngle` de los marcadores, `isPointInFill`, `isPointInStroke` y las medidas de `textPath`.
 - `DataTransfer` para los objetos que crea un script (`new DataTransfer()`) y los de los eventos del portapapeles: no hay
   arrastrar y soltar, y `setDragImage` no hace nada.
 - XHR síncrono en la ventana (lanza `InvalidAccessError`: bloquearía la página). En los workers sí: bloquea solo su hilo,

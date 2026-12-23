@@ -99,6 +99,9 @@ wire_enum! {
             clipboard_read: Option<bool>,
             /// `crossOriginIsolated` del documento (lo decide el navegador).
             cross_origin_isolated: bool,
+            /// El usuario bloqueo las cookies y datos del sitio: acceder al almacenamiento falla
+            /// como en Chrome (el navegador no sirve nada de todos modos).
+            data_blocked: bool,
             /// Funciones que la politica de permisos le concede (`frame_features`).
             features: u32,
         },
@@ -222,6 +225,9 @@ wire_enum! {
     pub enum ToBrowser {
         Hello = 1 { version: u16 },
         Pong = 2 { seq: u32 },
+        /// El hilo de la pagina sigue vivo, parado en algo que tiene que darle el navegador (una
+        /// fuente, los formatos de medios, la GPU): no cuenta como cuelgue.
+        Waited = 36 {},
         /// Fotograma listo en `buffer`; `damage` vacio = todo.
         /// `doc` es el documento pintado.
         FrameReady = 3 { page: PageId, doc: DocumentId, surface: u32, buffer: u8, seq: u32, damage: Vec<Rect> },

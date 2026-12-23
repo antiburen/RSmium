@@ -606,14 +606,21 @@ impl Doc {
             }
         }
         for sid in q.aborts {
-            let id = self.fetches.iter().find(|(_, f)| matches!(f, Fetch::Script(s, ..) if *s == sid)).map(|(id, _)| *id);
+            let of = |f: &Fetch| matches!(f, Fetch::Script(s, ..) if *s == sid);
+            let id = self.fetches.iter().find(|(_, f)| of(f)).map(|(id, _)| *id);
             if let Some(id) = id {
                 self.fetches.remove(&id);
                 if id < RequestId::MAX / 2 {
                     host.cancel_fetch(id);
                 }
+                // Su sitio queda libre: sin esto, lo que esperaba turno no salia hasta que
+                // terminase otra peticion, y si se abortaban todas, nunca.
+                self.next_queued(host);
                 self.resume(host);
                 self.report(host);
+            } else {
+                // Aun esperaba turno: no llega a salir.
+                self.queue.retain(|q| !of(&q.1));
             }
         }
         // Historial y navegacion.

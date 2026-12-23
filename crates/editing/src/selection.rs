@@ -106,6 +106,20 @@ fn goes_on(doc: &Document, styles: &StyleEngine, b: NodeId, end: NodeId) -> bool
             .any(seen)
 }
 
+/// El `display` de `n`, si es un elemento que se pinta.
+fn display_of(doc: &Document, styles: &StyleEngine, n: NodeId) -> Option<Display> {
+    doc.element(n)?;
+    let gone = std::iter::once(n).chain(doc.ancestors(n)).take(512).any(|a| styles.style(a).is_some_and(|s| s.layout.display == Display::None));
+    styles.style(n).map(|s| s.layout.display).filter(|_| !gone)
+}
+
+/// La celda que hay antes de la celda `n` en su fila.
+fn previous_cell(doc: &Document, styles: &StyleEngine, n: NodeId) -> Option<NodeId> {
+    std::iter::successors(doc.get(n)?.prev_sibling(), |&x| doc.get(x)?.prev_sibling())
+        .take(512)
+        .find(|&x| display_of(doc, styles, x) == Some(Display::TableCell))
+}
+
 /// El nodo siguiente a `n` y a todo lo que contiene.
 fn following(doc: &Document, mut n: NodeId) -> Option<NodeId> {
     loop {
@@ -194,6 +208,8 @@ impl Selection {
         let (mut paragraph, mut collapsed) = (None, true);
         // Lo ultimo escrito es el salto de un `<br>` que solo sujeta su linea.
         let mut holds = false;
+        // Ya se ha pasado por algun texto que se ve: desde ahi las celdas se separan.
+        let mut texts = false;
         let ranges = self.ranges(doc);
         let mut ranges = ranges.iter().peekable();
         // Los nodos de texto van con su trozo; los `<br>` de en medio, como salto de linea.
@@ -213,6 +229,35 @@ impl Selection {
                 holds = ends_block(doc, styles, n);
                 continue;
             }
+            // Tablas, como Chrome: cada fila en su linea y un tabulador entre sus celdas, salvo tras
+            // un salto (una celda vacia al empezar la fila, o un bloque al final de la anterior).
+            match display_of(doc, styles, n) {
+                Some(Display::Table | Display::TableRow) => {
+                    end_line(&mut out, collapsed);
+                    block = Some(n);
+                }
+                Some(Display::TableCell) => {
+                    if let Some(prev) = previous_cell(doc, styles, n) {
+                        if block.is_some_and(|b| b != prev && Some(b) != doc.get(n).and_then(|x| x.parent())) {
+                            end_line(&mut out, collapsed);
+                        }
+                        if paragraph.is_some() && paragraph != paragraph_of(doc, styles, n) {
+                            end_line(&mut out, collapsed);
+                            out.push('\n');
+                            paragraph = None;
+                        }
+                        while collapsed && out.ends_with(' ') {
+                            out.pop();
+                        }
+                        if texts && !out.ends_with('\n') && out.len() < MAX_COPY {
+                            out.push('\t');
+                        }
+                    }
+                    block = Some(n);
+                }
+                _ => {}
+            }
+            texts |= doc.get(n).and_then(|x| x.as_text()).is_some_and(|t| !t.trim_ascii().is_empty()) && shown(doc, styles, n);
             let Some((_, r)) = ranges.next_if(|(x, _)| *x == n) else { continue };
             let Some(t) = doc.get(n).and_then(|x| x.as_text()).and_then(|t| t.get(r.clone())) else { continue };
             let parent = doc.get(n).and_then(|x| x.parent());
@@ -239,7 +284,7 @@ impl Selection {
             }
             (paragraph, collapsed, block) = (p, collapse, b);
             if collapse {
-                let mut space = out.ends_with([' ', '\n']) || out.is_empty();
+                let mut space = out.ends_with([' ', '\n', '\t']) || out.is_empty();
                 for c in t.chars() {
                     let w = c.is_ascii_whitespace();
                     if !(w && space) {

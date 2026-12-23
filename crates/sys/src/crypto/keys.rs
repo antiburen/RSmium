@@ -329,15 +329,83 @@ pub fn hmac(alg: HashAlg, key: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoErro
     Ok(out)
 }
 
-/// PBKDF2 con HMAC de `alg`. `iterations` mayor que cero.
+/// PBKDF2 (RFC 8018) con HMAC de `alg`. `iterations` mayor que cero.
 pub fn pbkdf2(alg: HashAlg, password: &[u8], salt: &[u8], iterations: u64, out: &mut [u8]) -> Result<(), CryptoError> {
+    pbkdf2_stoppable(alg, password, salt, iterations, out, &|| false).map(|_| ())
+}
+
+/// Cada cuantas iteraciones pregunta [`pbkdf2_stoppable`] si debe parar.
+const STOP_EVERY: u64 = 4096;
+
+/// Un objeto HMAC de CNG con su clave, que sirve para un resumen tras otro.
+struct ReusableHmac(ffi::BcryptHandle);
+
+impl ReusableHmac {
+    fn new(alg: HashAlg, key: &[u8]) -> Result<ReusableHmac, CryptoError> {
+        let prov = provider(Prov::Hmac(alg))?;
+        let klen = len32(key)?;
+        let mut h: ffi::BcryptHandle = ptr::null_mut();
+        // SAFETY: `prov` es un proveedor HMAC abierto; CNG reserva el objeto y copia la clave.
+        status(unsafe { ffi::BCryptCreateHash(prov, &mut h, ptr::null_mut(), 0, key.as_ptr(), klen, ffi::BCRYPT_HASH_REUSABLE_FLAG) })?;
+        if h.is_null() { Err(INVALID) } else { Ok(ReusableHmac(h)) }
+    }
+
+    fn update(&mut self, data: &[u8]) -> Result<(), CryptoError> {
+        let n = len32(data)?;
+        // SAFETY: objeto vivo de este valor, que nadie mas usa (`&mut`); `data` es un slice de `n` bytes.
+        status(unsafe { ffi::BCryptHashData(self.0, data.as_ptr(), n, 0) })
+    }
+
+    /// Escribe el HMAC de lo dado en `out` (del tamano del resumen) y queda listo para otro.
+    fn finish(&mut self, out: &mut [u8]) -> Result<(), CryptoError> {
+        let n = len32(out)?;
+        // SAFETY: objeto vivo de este valor (`&mut`); `out` es un slice escribible de `n` bytes.
+        status(unsafe { ffi::BCryptFinishHash(self.0, out.as_mut_ptr(), n, 0) })
+    }
+}
+
+impl Drop for ReusableHmac {
+    fn drop(&mut self) {
+        // SAFETY: el objeto se creo en `new`, es solo de este valor y se destruye una vez.
+        unsafe {
+            ffi::BCryptDestroyHash(self.0);
+        }
+    }
+}
+
+/// Como [`pbkdf2`], pudiendo dejarlo a medias: pregunta `stop` cada [`STOP_EVERY`] iteraciones y,
+/// si dice que si, para, borra `out` y devuelve `false`. Sobre un HMAC reutilizable de CNG, que
+/// ademas tarda la mitad que su `BCryptDeriveKeyPBKDF2` (medido con SHA-1, SHA-256 y SHA-512).
+pub fn pbkdf2_stoppable(alg: HashAlg, password: &[u8], salt: &[u8], iterations: u64, out: &mut [u8], stop: &dyn Fn() -> bool) -> Result<bool, CryptoError> {
     if iterations == 0 {
         return Err(INVALID);
     }
-    let prov = provider(Prov::Hmac(alg))?;
-    let n = len32(out)?;
-    // SAFETY: proveedor HMAC abierto; contrasena, sal y salida son slices validos de esas longitudes.
-    status(unsafe { ffi::BCryptDeriveKeyPBKDF2(prov, password.as_ptr(), len32(password)?, salt.as_ptr(), len32(salt)?, iterations, out.as_mut_ptr(), n, 0) })
+    let hl = alg.output_len();
+    let mut h = ReusableHmac::new(alg, password)?;
+    let mut u = Secret(vec![0u8; hl]);
+    let mut t = Secret(vec![0u8; hl]);
+    let mut done = 0u64;
+    for i in 0..out.len().div_ceil(hl) {
+        let index = u32::try_from(i + 1).map_err(|_| INVALID)?;
+        h.update(salt)?;
+        h.update(&index.to_be_bytes())?;
+        h.finish(&mut u.0)?;
+        t.0.copy_from_slice(&u.0);
+        for _ in 1..iterations {
+            done += 1;
+            if done.is_multiple_of(STOP_EVERY) && stop() {
+                wipe(out);
+                return Ok(false);
+            }
+            h.update(&u.0)?;
+            h.finish(&mut u.0)?;
+            t.0.iter_mut().zip(&u.0).for_each(|(t, u)| *t ^= u);
+        }
+        let block = &mut out[i * hl..];
+        let n = block.len().min(hl);
+        block[..n].copy_from_slice(&t.0[..n]);
+    }
+    Ok(true)
 }
 
 // ---- curvas elipticas ----

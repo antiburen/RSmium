@@ -40,7 +40,7 @@ pub use hints::{FrameTrack, frameset_template, frameset_tracks};
 pub use matching::{ElementState, MatchContext, NoState, StateFlags, VisitedMode, closest, matches, query_selector, query_selector_all};
 pub use media::{Cmp, Condition, ContainerCondition, FeatureValue, MediaFeature, MediaList, MediaQuery};
 pub use properties::*;
-pub use registered::{RegisterError, Registration, Registry, Syntax};
+pub use registered::{RegisterError, Registration, Registry, Syntax, UrlResolver};
 pub use selector::{
     AttrOp, AttrSelector, Combinator, Compound, Nth, NthKind, PseudoClass, PseudoElement, RelativeSelector, Selector, SelectorList, Simple, parse_selector_list,
 };

@@ -122,9 +122,11 @@ fn removed_realms_live_while_reachable_and_are_then_collected() {
         "var datos = { n: 7 }; function f() { return datos.n + [].length } var grande = []; for (let i = 0; i < 20000; i++) grande.push({ i });",
     );
     ev_in(&mut rt, "var f = otro.f");
-    // Una raiz del anfitrion a un objeto del realm no basta para mantenerlo.
+    // Una raiz propia del realm (creada con el activo) no basta para mantenerlo.
     let held = rt.eval("otro.eval('(function () { return 2 })')", "raiz.js").unwrap();
+    rt.enter_realm(other).unwrap();
     let held = rt.root(held);
+    rt.enter_realm(main).unwrap();
     rt.collect_garbage();
     let before = rt.memory_usage();
     assert!(rt.remove_realm(other));
@@ -401,4 +403,65 @@ fn tipo_del_receptor_en_la_pila() {
     // Un constructor sin nombre: `Object` (V8 pone el nombre que infiere del codigo, que aqui
     // no se guarda).
     assert_eq!(ev_in(&mut rt, "F.call(new (0, class {})())"), "    at Object.F");
+}
+
+#[test]
+fn a_root_keeps_a_removed_realm_only_if_another_realm_made_it() {
+    let (mut rt, main, other) = two();
+    let f = rt.eval("otro.eval('var n = 7; (function () { return n + [].length })')", "f.js").unwrap();
+    // La tiene el realm principal (como un oyente suyo con una funcion del marco).
+    let held = rt.root(f);
+    ev_in(&mut rt, "otro = undefined");
+    assert!(rt.remove_realm(other));
+    rt.collect_garbage();
+    rt.collect_garbage();
+    assert!(rt.realm_global(other).is_some() && rt.take_released_realms().is_empty());
+    let f = held.get(&rt);
+    let r = rt.call_function(f, Value::UNDEFINED, &[]).unwrap();
+    assert_eq!(r.as_number(), Some(7.0));
+    drop(held);
+    rt.collect_garbage();
+    rt.collect_garbage();
+    assert!(rt.realm_global(other).is_none());
+    assert_eq!(rt.take_released_realms(), [other]);
+    assert!(rt.take_released_realms().is_empty());
+    assert_eq!(rt.current_realm(), main);
+}
+
+#[test]
+fn the_roots_of_a_released_realm_let_go_of_what_they_pointed_to() {
+    let (mut rt, main, other) = two();
+    // Una raiz del marco a un objeto de la pagina y a una cadena: al soltarse el marco no
+    // sostienen nada ni quedan apuntando a lo recogido.
+    ev_in(&mut rt, "var de_la_pagina = { grande: new Array(20000).fill(1).map((x, i) => ({ i })) }");
+    let v = rt.eval("de_la_pagina", "v.js").unwrap();
+    rt.enter_realm(other).unwrap();
+    let held = rt.root(v);
+    let text = rt.string(&"x".repeat(100_000)).unwrap();
+    let held_text = rt.root(text);
+    rt.enter_realm(main).unwrap();
+    ev_in(&mut rt, "de_la_pagina = undefined; otro = undefined");
+    rt.collect_garbage();
+    let before = rt.memory_usage();
+    assert!(rt.remove_realm(other));
+    rt.collect_garbage();
+    rt.collect_garbage();
+    assert_eq!(rt.take_released_realms(), [other]);
+    assert!(held.get(&rt).is_undefined() && held_text.get(&rt).is_undefined());
+    assert!(rt.memory_usage() + 500_000 < before, "{} -> {}", before, rt.memory_usage());
+}
+
+#[test]
+fn the_heap_limit_can_grow_and_shrink() {
+    let mut rt = runtime();
+    rt.set_heap_limit(4 << 20);
+    let src = "var a = []; for (let i = 0; i < 200; i++) a.push(new Array(10000).fill(i)); a.length";
+    let full = ev_in(&mut rt, src);
+    assert!(full.starts_with("RangeError"), "{full}");
+    ev_in(&mut rt, "a = undefined");
+    rt.set_heap_limit(64 << 20);
+    assert_eq!(ev_in(&mut rt, src), "200");
+    rt.set_heap_limit(4 << 20);
+    let again = ev_in(&mut rt, "var b = []; for (let i = 0; i < 200; i++) b.push(new Array(10000).fill(i)); b.length");
+    assert!(again.starts_with("RangeError"), "{again}");
 }

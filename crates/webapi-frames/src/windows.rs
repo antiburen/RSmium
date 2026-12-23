@@ -5,18 +5,18 @@
 //! La ventana abierta se ve como la de un marco ajeno (ver `frames.rs`), tambien si es del mismo
 //! origen: no comparten agente, asi que su `document` no se puede escribir.
 
-use crate::bind::*;
-use crate::cx::{Cx, UNDEF};
-use crate::exc::dom_err;
-use crate::host::{ConsoleLevel, PopupFeatures, WindowOp, WindowRef, WindowState};
+use crate::with;
 use rsm_js::{CallInfo, HostResult, Runtime, Value};
+use rsm_webapi_core::bind::*;
+use rsm_webapi_core::cx::{Cx, UNDEF};
+use rsm_webapi_core::exc::dom_err;
+use rsm_webapi_host::host::{ConsoleLevel, PopupFeatures, WindowOp, WindowRef, WindowState};
 
 /// Ventanas abiertas por un documento que se recuerdan por nombre, y cerradas que se anotan.
 const REMEMBERED: usize = 128;
 
 #[derive(Default)]
-#[doc(hidden)] // interno de rsm-webapi
-pub struct WindowsState {
+pub(crate) struct WindowsState {
     /// Hay quien la abrio y no se ha desligado.
     opener: bool,
     /// La abrio un script o un enlace: puede cerrarse.
@@ -34,48 +34,53 @@ pub struct WindowsState {
 }
 
 pub(crate) fn is_closed(cx: &Cx, r: &WindowRef) -> bool {
-    cx.page.borrow().frame.windows.closed.contains(r)
+    with(cx, |s| s.windows.closed.contains(r))
 }
 
 fn mark_closed(cx: &Cx, r: WindowRef) {
-    let closed = &mut cx.page.borrow_mut().frame.windows.closed;
-    if !closed.contains(&r) {
-        if closed.len() >= REMEMBERED {
-            closed.remove(0);
+    with(cx, |s| {
+        let closed = &mut s.windows.closed;
+        if !closed.contains(&r) {
+            if closed.len() >= REMEMBERED {
+                closed.remove(0);
+            }
+            closed.push(r);
         }
-        closed.push(r);
-    }
+    });
 }
 
 /// Lo que dice el navegador de esta ventana o de una que conoce.
-#[doc(hidden)] // interno de rsm-webapi
+#[doc(hidden)] // para rsm-webapi
 pub fn state(cx: &Cx, s: WindowState) {
     match s {
         WindowState::Context { opener, script_opened, name, popups_blocked, unblocked } => {
-            let mut p = cx.page.borrow_mut();
-            (p.frame.windows.popups_blocked, p.frame.windows.unblocked) = (popups_blocked, unblocked);
-            (p.frame.windows.opener, p.frame.windows.script_opened) = (opener, script_opened);
+            with(cx, |s| {
+                (s.windows.popups_blocked, s.windows.unblocked) = (popups_blocked, unblocked);
+                (s.windows.opener, s.windows.script_opened) = (opener, script_opened);
+            });
             if !name.is_empty() {
-                p.window_name = name;
+                cx.page.borrow_mut().window_name = name;
             }
         }
-        WindowState::Closed(WindowRef::Opener) => cx.page.borrow_mut().frame.windows.opener = false,
+        WindowState::Closed(WindowRef::Opener) => with(cx, |s| s.windows.opener = false),
         WindowState::Closed(r) => mark_closed(cx, r),
     }
 }
 
-pub(crate) fn opener(cx: &Cx, rt: &mut Runtime) -> HostResult {
-    if !cx.page.borrow().frame.windows.opener {
+#[doc(hidden)] // para rsm-webapi
+pub fn opener(cx: &Cx, rt: &mut Runtime) -> HostResult {
+    if !with(cx, |s| s.windows.opener) {
         return Ok(Value::NULL);
     }
     crate::frames::remote(cx, rt, WindowRef::Opener)
 }
 
 /// `window.opener = v`: `null` la desliga de quien la abrio; otro valor solo tapa la propiedad.
-pub(crate) fn set_opener(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+#[doc(hidden)] // para rsm-webapi
+pub fn set_opener(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let v = call.arg(0);
     if v == Value::NULL {
-        if std::mem::take(&mut cx.page.borrow_mut().frame.windows.opener) {
+        if with(cx, |s| std::mem::take(&mut s.windows.opener)) {
             cx.host().window_op(WindowOp::Disown);
         }
     } else {
@@ -87,22 +92,21 @@ pub(crate) fn set_opener(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResu
 
 /// `popup.opener` visto desde quien la abrio.
 pub(crate) fn opener_of(cx: &Cx, rt: &mut Runtime, r: &WindowRef) -> Value {
-    let mine = matches!(r, WindowRef::Popup(k) if cx.page.borrow().frame.windows.opened.iter().any(|o| o.0 == *k));
+    let mine = matches!(r, WindowRef::Popup(k) if with(cx, |s| s.windows.opened.iter().any(|o| o.0 == *k)));
     if mine { rt.global_object() } else { Value::NULL }
 }
 
-pub(crate) fn closing(cx: &Cx) -> bool {
-    cx.page.borrow().frame.windows.closing
+#[doc(hidden)] // para rsm-webapi
+pub fn closing(cx: &Cx) -> bool {
+    with(cx, |s| s.windows.closing)
 }
 
 /// `window.close()`: solo la ventana superior que abrio un script.
-pub(crate) fn close(cx: &Cx) {
-    let allowed = {
-        let p = cx.page.borrow();
-        p.frame.depth == 0 && p.frame.windows.script_opened && !p.frame.windows.closing
-    };
+#[doc(hidden)] // para rsm-webapi
+pub fn close(cx: &Cx) {
+    let allowed = cx.page.borrow().frame.depth == 0 && with(cx, |s| s.windows.script_opened && !s.windows.closing);
     if allowed {
-        cx.page.borrow_mut().frame.windows.closing = true;
+        with(cx, |s| s.windows.closing = true);
         cx.host().window_op(WindowOp::Close(None));
     } else if !closing(cx) {
         cx.console(ConsoleLevel::Warn, "Scripts may close only the windows that were opened by them.");
@@ -185,13 +189,14 @@ fn parse_features(features: &str) -> (bool, bool, Option<PopupFeatures>) {
 }
 
 /// `window.open`.
-pub(crate) fn open(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+#[doc(hidden)] // para rsm-webapi
+pub fn open(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let url = opt_str(cx, rt, call.arg(0))?.unwrap_or_default();
     let target = opt_str(cx, rt, call.arg(1))?.filter(|s| !s.is_empty()).unwrap_or_else(|| "_blank".into());
     let features = opt_str(cx, rt, call.arg(2))?.unwrap_or_default();
     let resolved = match url.as_str() {
         "" => None,
-        u => match crate::page::resolve(cx, u) {
+        u => match rsm_webapi_core::page::resolve(cx, u) {
             Some(r) => Some(r),
             None => return Err(dom_err(cx, rt, "SyntaxError", &format!("Unable to open a window with invalid URL '{u}'."))),
         },
@@ -208,7 +213,7 @@ pub(crate) fn open(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     };
     if let Some(w) = existing {
         if let Some(u) = resolved {
-            crate::window_api::navigate_to(cx, rt, u, false, &target)?;
+            rsm_webapi_core::window_api::navigate_to(cx, rt, u, false, &target)?;
         }
         return Ok(w);
     }
@@ -220,24 +225,24 @@ pub(crate) fn open(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
             return Ok(Value::NULL);
         }
     };
-    if cx.page.borrow().frame.windows.popups_blocked {
+    if with(cx, |s| s.windows.popups_blocked) {
         cx.console(ConsoleLevel::Warn, "Blocked opening a window: the frame is sandboxed without 'allow-popups' and 'allow-popups-to-escape-sandbox'.");
         return Ok(Value::NULL);
     }
     let (noopener, noreferrer, features) = parse_features(&features);
     let noopener = noopener || noreferrer;
     let name: String = if lower == "_blank" { String::new() } else { target.chars().take(256).collect() };
-    let known = {
-        let p = cx.page.borrow();
-        let w = &p.frame.windows;
+    let known = with(cx, |s| {
+        let w = &s.windows;
         let same = |o: &&(u32, String)| o.1 == name && !w.closed.contains(&WindowRef::Popup(o.0));
         w.opened.iter().filter(|_| !noopener && !name.is_empty()).find(same).map(|o| o.0)
-    };
-    let gesture = cx.page.borrow().frame.windows.unblocked || crate::page::transient_activation(cx);
+    });
+    let gesture = with(cx, |s| s.windows.unblocked) || rsm_webapi_core::page::transient_activation(cx);
     let key = known.unwrap_or_else(|| {
-        let mut p = cx.page.borrow_mut();
-        p.frame.windows.next_key = p.frame.windows.next_key.wrapping_add(1);
-        p.frame.windows.next_key
+        with(cx, |s| {
+            s.windows.next_key = s.windows.next_key.wrapping_add(1);
+            s.windows.next_key
+        })
     });
     cx.host().window_op(WindowOp::Open { key, url, name: name.clone(), features, noopener, noreferrer, user_gesture: gesture });
     if known.is_none() {
@@ -245,18 +250,19 @@ pub(crate) fn open(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         if !gesture {
             return Ok(Value::NULL);
         }
-        crate::page::consume_activation(cx);
+        rsm_webapi_core::page::consume_activation(cx);
     }
     if noopener {
         return Ok(Value::NULL);
     }
     if known.is_none() {
-        let mut p = cx.page.borrow_mut();
-        let opened = &mut p.frame.windows.opened;
-        if opened.len() >= REMEMBERED {
-            opened.remove(0);
-        }
-        opened.push((key, name));
+        with(cx, |s| {
+            let opened = &mut s.windows.opened;
+            if opened.len() >= REMEMBERED {
+                opened.remove(0);
+            }
+            opened.push((key, name));
+        });
     }
     crate::frames::remote(cx, rt, WindowRef::Popup(key))
 }

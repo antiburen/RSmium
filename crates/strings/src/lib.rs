@@ -286,10 +286,32 @@ pub const TP_ALLOWED_TEXT: &Text = &Text::new(
 pub const TP_ALLOW_BUTTON: &Text = &Text::new("Permitir cookies de terceros", "Allow third-party cookies");
 pub const TP_BLOCK_BUTTON: &Text = &Text::new("Volver a bloquearlas", "Block them again");
 pub const SET_THIRD_PARTY_TEXT: &Text = &Text::new(
-    "Bloqueadas en todos los sitios salvo en los de esta lista. Las cookies particionadas se permiten, separadas por sitio.",
-    "Blocked on every site except the ones in this list. Partitioned cookies are allowed, kept separate for each site.",
+    "Bloqueadas, no se usan salvo en los sitios de esta lista. Las cookies particionadas se permiten, separadas por sitio.",
+    "When blocked, they are only used on the sites in this list. Partitioned cookies are allowed, kept separate for each site.",
 );
 pub const SET_THIRD_PARTY_NONE: &Text = &Text::new("No hay excepciones ni accesos recordados.", "No exceptions or remembered access.");
+pub const SET_THIRD_BLOCK: &Text = &Text::new("Bloquear cookies de terceros", "Block third-party cookies");
+pub const SET_THIRD_INCOGNITO: &Text = &Text::new("Bloquearlas solo en incógnito", "Block them only in Incognito");
+pub const SET_THIRD_ALLOW: &Text = &Text::new("Permitir cookies de terceros", "Allow third-party cookies");
+pub const SET_THIRD_ALLOW_TEXT: &Text = &Text::new(
+    "Las empresas incrustadas en muchas webs podrán reconocerte y seguir lo que haces de una a otra.",
+    "Companies embedded in many websites will be able to recognise you and follow what you do from one to another.",
+);
+pub const SET_SITE_DATA: &Text = &Text::new("Cookies y datos de sitios", "Cookies and site data");
+pub const SET_SITE_DATA_TEXT: &Text = &Text::new(
+    "Permitir deja que un sitio use sus cookies aunque aparezca dentro de otro. Bloquear impide todas sus cookies y datos desde la siguiente carga.",
+    "Allow lets a site use its cookies even inside another one. Block stops all its cookies and data from the next load.",
+);
+pub const SITE_FIELD_HINT: &Text = &Text::new("Sitio, por ejemplo ejemplo.com", "Site, for example example.com");
+pub const ALLOW_SITE: &Text = &Text::new("Permitir", "Allow");
+pub const BLOCK_SITE: &Text = &Text::new("Bloquear", "Block");
+pub const SITE_COOKIES: &Text = &Text::new("Cookies de este sitio", "This site's cookies");
+pub const SITE_COOKIES_DEFAULT: &Text = &Text::new("según los ajustes", "as set in settings");
+pub const SITE_COOKIES_KEPT: &Text =
+    &Text::new("Vale desde la siguiente carga. Lo ya guardado no se borra.", "Applies from the next load. Saved data is not deleted.");
+pub const ZOOM_RESET: &Text = &Text::new("Restablecer", "Reset");
+pub const COOKIES_ALLOWED: &Text = &Text::new("permitidas", "allowed");
+pub const COOKIES_BLOCKED: &Text = &Text::new("bloqueadas", "blocked");
 
 // Marcadores
 pub const BOOKMARK_ADDED: &Text = &Text::new("Marcador añadido", "Bookmark added");
@@ -380,8 +402,8 @@ pub const SET_WEBM_TEXT: &Text = &Text::new(
 );
 pub const SET_PRIVACY: &Text = &Text::new("Privacidad y seguridad", "Privacy and security");
 pub const SET_PRIVACY_TEXT: &Text = &Text::new(
-    "Siempre activos: HTTPS primero, cookies de terceros bloqueadas, almacenamiento separado por sitio, sin sugerencias remotas ni telemetría.",
-    "Always on: HTTPS first, third-party cookies blocked, storage partitioned by site, no remote suggestions and no telemetry.",
+    "Siempre activos: HTTPS primero, almacenamiento separado por sitio, sin sugerencias remotas ni telemetría.",
+    "Always on: HTTPS first, storage partitioned by site, no remote suggestions and no telemetry.",
 );
 pub const SET_ABOUT: &Text = &Text::new("Acerca de RSmium", "About RSmium");
 pub const SET_SYSTEM: &Text = &Text::new("Sistema", "System");
@@ -628,6 +650,21 @@ pub const ALL: &[(&str, &Text)] = &[
     ("TP_BLOCK_BUTTON", TP_BLOCK_BUTTON),
     ("SET_THIRD_PARTY_TEXT", SET_THIRD_PARTY_TEXT),
     ("SET_THIRD_PARTY_NONE", SET_THIRD_PARTY_NONE),
+    ("SET_THIRD_BLOCK", SET_THIRD_BLOCK),
+    ("SET_THIRD_INCOGNITO", SET_THIRD_INCOGNITO),
+    ("SET_THIRD_ALLOW", SET_THIRD_ALLOW),
+    ("SET_THIRD_ALLOW_TEXT", SET_THIRD_ALLOW_TEXT),
+    ("SET_SITE_DATA", SET_SITE_DATA),
+    ("SET_SITE_DATA_TEXT", SET_SITE_DATA_TEXT),
+    ("SITE_FIELD_HINT", SITE_FIELD_HINT),
+    ("ALLOW_SITE", ALLOW_SITE),
+    ("BLOCK_SITE", BLOCK_SITE),
+    ("SITE_COOKIES", SITE_COOKIES),
+    ("SITE_COOKIES_DEFAULT", SITE_COOKIES_DEFAULT),
+    ("SITE_COOKIES_KEPT", SITE_COOKIES_KEPT),
+    ("ZOOM_RESET", ZOOM_RESET),
+    ("COOKIES_ALLOWED", COOKIES_ALLOWED),
+    ("COOKIES_BLOCKED", COOKIES_BLOCKED),
     ("BOOKMARK_ADDED", BOOKMARK_ADDED),
     ("BOOKMARK_REMOVED", BOOKMARK_REMOVED),
     ("REMOVE", REMOVE),
@@ -857,6 +894,20 @@ pub fn tp_sites(hosts: &[String]) -> String {
 
 pub fn tp_exception(host: &str) -> String {
     tr(format!("Permitidas en {host}"), format!("Allowed on {host}"))
+}
+
+pub fn site_rule(host: &str, allow: bool) -> String {
+    let state = if allow { COOKIES_ALLOWED.get() } else { COOKIES_BLOCKED.get() };
+    format!("{host}: {state}")
+}
+
+/// Un tanto por ciento: el ingles no separa el signo.
+pub fn percent(value: f32) -> String {
+    tr(format!("{value} %"), format!("{value}%"))
+}
+
+pub fn site_cookies(state: &str) -> String {
+    format!("{}: {state}", SITE_COOKIES.get())
 }
 
 pub fn tp_access(embedded: &str, top: &str, granted: bool) -> String {

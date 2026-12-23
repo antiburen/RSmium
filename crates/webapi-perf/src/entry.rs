@@ -87,7 +87,7 @@ fn global_array(cx: &Cx, rt: &mut Runtime, key: &str) -> Res<Value> {
 /// Las entradas guardadas de un tipo que solo ven los observadores.
 pub(crate) fn buffered(cx: &Cx, rt: &mut Runtime, ty: &str) -> Res<Vec<Value>> {
     let buf = global_array(cx, rt, &format!("perfBuffer:{ty}"))?;
-    list_from(cx, rt, buf, capacity(ty) as usize)
+    own_list(cx, rt, buf)
 }
 
 /// Cuantas entradas de `ty` no cupieron.

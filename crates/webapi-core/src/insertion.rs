@@ -44,7 +44,8 @@ pub(crate) fn after_insert(cx: &Cx, rt: &mut Runtime, parent: NodeId, nodes: &[N
     {
         let d = cx.doc();
         for &n in nodes {
-            for x in std::iter::once(n).chain(d.descendants(n)) {
+            // Con los arboles de sombra: un componente suele llenar el suyo antes de conectarse.
+            for x in d.shadow_including_inclusive_descendants(n) {
                 let Some(e) = d.element(x) else { continue };
                 if e.namespace == Namespace::MathMl {
                     continue;

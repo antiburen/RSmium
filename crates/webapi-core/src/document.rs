@@ -313,6 +313,10 @@ fn set_body(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 
 fn cookie_get(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let doc = this_doc(cx, rt, call)?;
+    // Con las cookies del sitio bloqueadas, como Chrome: se lee vacio y no se escribe, sin error.
+    if cx.page.borrow().data_blocked {
+        return sv(rt, "");
+    }
     if doc != cx.doc().root() || !crate::page::cookie_allowed(cx) {
         if !crate::page::cookie_allowed(cx) && doc == cx.doc().root() {
             return Err(dom_err(cx, rt, "SecurityError", "Access is denied for this document."));
@@ -403,7 +407,7 @@ pub fn storage_access_reply(cx: &Cx, id: u32, granted: bool) {
 fn cookie_set(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let doc = this_doc(cx, rt, call)?;
     let v = arg_str(cx, rt, call, 0)?;
-    if doc != cx.doc().root() {
+    if doc != cx.doc().root() || cx.page.borrow().data_blocked {
         return UNDEF;
     }
     if !crate::page::cookie_allowed(cx) {
@@ -706,7 +710,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .method("elementsFromPoint", 2, crate::geometry::elements_from_point)
         .getter("styleSheets", |cx, rt, c| (crate::areas::areas().style_sheets)(cx, rt, c));
     let c = crate::node::parent_node_mixin(c);
-    let c = crate::fullscreen::document_extras(c);
+    let c = (crate::areas::areas().fullscreen_document)(c);
     let c = crate::pointerlock::document_extras(c);
     let c = (crate::areas::areas().media_document)(c);
     let c = crate::events::handler_props(c, crate::events::GLOBAL_HANDLERS);

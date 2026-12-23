@@ -199,6 +199,7 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
             notifications: Some(true),
             clipboard_read: Some(false),
             cross_origin_isolated: true,
+            data_blocked: true,
             features: frame_features::FULLSCREEN,
         },
         ToRenderer::FrameContext {
@@ -270,6 +271,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
     vec![
         ToBrowser::Hello { version: PROTOCOL_VERSION },
         ToBrowser::Pong { seq: 5 },
+        ToBrowser::Waited {},
         ToBrowser::FrameReady { page: 1, doc: 1, surface: 2, buffer: 0, seq: 1, damage: vec![Rect::new(0, 0, 10, 10)] },
         ToBrowser::TitleChanged { page: 1, doc: 2, title: "Titulo".into() },
         ToBrowser::FaviconChanged { page: 1, doc: 2, width: 2, height: 1, rgba: Bytes(vec![0; 8]) },

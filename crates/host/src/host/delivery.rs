@@ -15,7 +15,8 @@
 //! [`broker::send`]: super::broker::send
 
 use super::{PageEvent, Processes, storage_out};
-use rsm_protocol::{PageId, ToRenderer};
+use crate::coord::Client;
+use rsm_protocol::{DocumentId, PageId, ToRenderer};
 use rsm_sys::ipc::{AsyncChannel, IpcError};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -32,6 +33,17 @@ const QUEUE_LIMIT: usize = 256 << 20;
 const QUEUED_TOTAL_LIMIT: usize = 1 << 30;
 /// Lo que ocupa en el navegador un mensaje que espera, ademas de sus bytes.
 const ENTRY_COST: usize = 128;
+
+/// Pruebas: hacer como un renderer que no recoge lo que va en orden, o que no admite arboles de
+/// marcos.
+#[cfg(feature = "pruebas")]
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum TestDelivery {
+    #[default]
+    Normal,
+    Stalled,
+    NoFrameTrees,
+}
 
 const NOT_READING: &str = "el renderer no recoge sus mensajes";
 const FLOODING: &str = "el renderer hace esperar demasiados mensajes";
@@ -293,6 +305,8 @@ struct Waiting {
     bytes: Vec<u8>,
     page: Option<PageId>,
     kind: Kind,
+    /// De `BroadcastChannel`: documento, contexto y bytes con que se le apunto como pendiente.
+    broadcast: Option<(DocumentId, u32, u64)>,
     charge: Charge,
 }
 
@@ -322,6 +336,8 @@ impl Kind {
 #[derive(Default)]
 pub(crate) struct Ordered {
     q: VecDeque<Waiting>,
+    #[cfg(feature = "pruebas")]
+    test: TestDelivery,
 }
 
 impl Ordered {
@@ -337,10 +353,14 @@ impl Ordered {
                 Err(_) => return false,
             }
         }
+        #[cfg(feature = "pruebas")]
+        if kind == Kind::Tree && self.test == TestDelivery::NoFrameTrees {
+            return false;
+        }
         if kind == Kind::Tree {
             self.q.retain(|w| !(w.kind == Kind::Tree && w.page == page));
         }
-        if self.q.is_empty() {
+        if self.q.is_empty() && !self.stalled() {
             match chan.send_below(bytes.clone(), storage_out::CHANNEL_SHARE) {
                 Ok(()) => return true,
                 Err(IpcError::QueueFull) => {}
@@ -350,12 +370,19 @@ impl Ordered {
         // Un documento que no cabe cancela su navegacion; no es motivo para expulsar a nadie.
         let blame = !matches!(m, ToRenderer::DocumentData { .. });
         let Some(charge) = accounts.charge(payer, bytes.len() + ENTRY_COST, blame) else { return false };
-        self.q.push_back(Waiting { bytes, page, kind, charge });
+        let broadcast = match m {
+            ToRenderer::Broadcast { doc, ctx, data, .. } => Some((*doc, *ctx, data.0.len() as u64)),
+            _ => None,
+        };
+        self.q.push_back(Waiting { bytes, page, kind, broadcast, charge });
         true
     }
 
     /// Pasa al canal el primero que espera, si cabe.
     pub fn pump_one(&mut self, chan: &AsyncChannel) -> bool {
+        if self.stalled() {
+            return false;
+        }
         let Some(w) = self.q.front() else { return false };
         match chan.send_below(w.bytes.clone(), storage_out::CHANNEL_SHARE) {
             Ok(()) => {
@@ -380,9 +407,29 @@ impl Ordered {
         self.q.retain(|w| w.page != Some(page) || w.kind == Kind::Freezing);
     }
 
-    /// Descarta lo que mando `host` a este renderer.
-    fn forget_sender(&mut self, host: u32) {
-        self.q.retain(|w| w.charge.who != Payer::Sender(host));
+    /// Descarta lo que mando `host` a este renderer. Devuelve lo de `BroadcastChannel`, que hay que
+    /// dejar de contar como pendiente de quien lo esperaba: pagina, documento, contexto y bytes.
+    fn forget_sender(&mut self, host: u32) -> Vec<(PageId, DocumentId, u32, u64)> {
+        let mut dropped = Vec::new();
+        self.q.retain(|w| {
+            let keep = w.charge.who != Payer::Sender(host);
+            if !keep && let (Some(page), Some((doc, ctx, bytes))) = (w.page, w.broadcast) {
+                dropped.push((page, doc, ctx, bytes));
+            }
+            keep
+        });
+        dropped
+    }
+
+    /// Si hace como que su renderer no recoge (solo en pruebas, ver `TestDelivery`).
+    #[cfg(feature = "pruebas")]
+    fn stalled(&self) -> bool {
+        self.test == TestDelivery::Stalled
+    }
+
+    #[cfg(not(feature = "pruebas"))]
+    fn stalled(&self) -> bool {
+        false
     }
 }
 
@@ -416,7 +463,7 @@ impl Processes {
     pub(super) fn flush_queues(&mut self, host: u32) {
         let Some(h) = self.hosts.get_mut(&host) else { return };
         pump(&mut h.ordered, &mut h.storage, &h.chan);
-        if !h.ordered.is_empty() || !h.storage.is_empty() {
+        if (!h.ordered.is_empty() && !h.ordered.stalled()) || !h.storage.is_empty() {
             let inbox = self.inbox.clone();
             h.chan.when_below(storage_out::CHANNEL_SHARE / 2, move || inbox.wake());
         }
@@ -444,13 +491,38 @@ impl Processes {
         }
         for id in self.accounts.take_culprits() {
             // Lo suyo no se entrega, aunque ya no exista.
-            for h in self.hosts.values_mut() {
-                h.ordered.forget_sender(id);
+            for (&to, h) in self.hosts.iter_mut() {
+                for (page, doc, ctx, bytes) in h.ordered.forget_sender(id) {
+                    self.coord.returned(Client { host: to, page, doc, ctx }, bytes);
+                }
             }
             if self.hosts.contains_key(&id) {
                 self.violation(id, FLOODING.into(), out);
             }
         }
+    }
+}
+
+/// Ganchos de las pruebas de integracion.
+#[cfg(feature = "pruebas")]
+impl Processes {
+    /// Topes pequenos de lo que espera en orden. Antes de que nada espere.
+    pub fn set_queue_limits(&mut self, limit: usize, total_limit: usize) {
+        self.accounts = Accounts::with_limits(limit, total_limit);
+    }
+
+    /// Como se le entrega en orden al renderer de `page`.
+    pub fn set_delivery(&mut self, page: PageId, test: TestDelivery) {
+        let Some(host) = self.pages.get(&page).map(|p| p.host) else { return };
+        if let Some(h) = self.hosts.get_mut(&host) {
+            h.ordered.test = test;
+        }
+        self.flush_queues(host);
+    }
+
+    /// Bytes de `BroadcastChannel` pendientes del renderer de `page`.
+    pub fn broadcast_pending(&self, page: PageId) -> u64 {
+        self.pages.get(&page).map_or(0, |p| self.coord.pending_of(p.host))
     }
 }
 

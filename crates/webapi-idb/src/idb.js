@@ -4,7 +4,7 @@
 // `W` son las funciones de fabrica (`originals.rs`): se carga cuando la pagina ya ha corrido.
 (function (N, W) {
   'use strict';
-  const g = globalThis, O = W.Object, dp = W['Object.defineProperty'], gopd = W['Object.getOwnPropertyDescriptor'], apply = W['Reflect.apply'], ownKeys = W['Reflect.ownKeys'];
+  const g = globalThis, O = W.Object, dp = (o, k, d) => W['Object.defineProperty'](o, k, W['Object.setPrototypeOf'](d, null)), gopd = W['Object.getOwnPropertyDescriptor'], apply = W['Reflect.apply'], ownKeys = W['Reflect.ownKeys'];
   const hasOwnF = W['Object.hasOwnProperty'], hasOwn = (o, k) => apply(hasOwnF, o, [k]);
   const isArray = W['Array.isArray'], ArrayC = W.Array, StringC = W.String, NumberC = W.Number, MathTrunc = W['Math.trunc'], MathMin = W['Math.min'];
   const TE = W.TypeError, DOMEx = W.DOMException, PromiseC = W.Promise, Sym = W.Symbol;
@@ -49,7 +49,7 @@
   const KEY = {};
   const D = new WM();
   const own = (o, kind) => { const x = o !== null && (typeof o === 'object' || typeof o === 'function') ? apply(wmGet, D, [o]) : undefined; if (x === undefined || x.kind !== kind) throw new TE('Illegal invocation'); return x; };
-  const bind = (pub, x) => { apply(wmSet, D, [pub, x]); return x; };
+  const bind = (pub, x) => { W['Object.setPrototypeOf'](x, null); apply(wmSet, D, [pub, x]); return x; };
 
   // ---- cola de pasos (cada uno se ejecuta en la tarea de `idb.rs`, con microtareas detras) ----
   const Q = nil();
@@ -245,7 +245,7 @@
     for (let i = 0; i < items.length; i++) dp(o, i, { value: items[i], enumerable: true, configurable: true, writable: false });
     return o;
   }
-  const hadList = (() => { const d = gopd(g, 'DOMStringList'); return !!d && 'value' in d && typeof d.value === 'function'; })();
+  const hadList = (() => { const d = gopd(g, 'DOMStringList'); return !!d && typeof W['Object.setPrototypeOf'](d, null).value === 'function'; })();
 
   class IDBRequest extends ET {
     constructor(t) { illegal(t); super(); }
@@ -278,7 +278,9 @@
   }
 
   // ---- eventos ----
-  const dbPath = T => T ? [T.pub, T.conn.pub] : [];
+  // Los padres de un evento van en una lista sin prototipo: el lado nativo no llama al iterador de
+  // la pagina para leerla.
+  const dbPath = T => { const a = nil(); if (T) { a[0] = T.pub; a[1] = T.conn.pub; } return a; };
   function afterEvent(T, f, isError, r) {
     if (!T || T.state !== 'active') return;
     T.state = 'inactive';
@@ -339,7 +341,7 @@
 
   function newTxn(C, id, mode, names, ids) {
     const pub = new IDBTransaction(KEY);
-    const T = bind(pub, { kind: 'txn', pub, id, conn: C, mode, names, state: 'active', pending: pq(), error: null, stores: new MapC(), upgrade: mode === 'versionchange', openReq: null, writeSeq: 0, durability: 'default', snap: null, created: [] });
+    const T = bind(pub, { kind: 'txn', pub, id, conn: C, mode, names, state: 'active', pending: pq(), error: null, stores: new MapC(), upgrade: mode === 'versionchange', openReq: null, writeSeq: 0, durability: 'default', snap: null, created: nil() });
     mset(txns, id, T);
     mset(C.txns, id, T);
     if (!T.upgrade) { fresh[fresh.length] = T; N.cleanupNeeded(); }
@@ -375,10 +377,11 @@
     }
     later(() => {
       if (T.upgrade) { T.conn.upgradeTxn = null; T.conn.closePending = true; mdel(conns, T.conn.id); }
-      N.dispatch(T.pub, 'abort', 'Event', true, false, [T.conn.pub]);
+      const up = nil(); up[0] = T.conn.pub;
+        N.dispatch(T.pub, 'abort', 'Event', true, false, up);
       if (T.upgrade && T.openReq) {
         const r = T.openReq;
-        later(() => { r.done = true; r.result = undefined; r.error = ex('AbortError', 'The version change transaction was aborted.'); r.txn = null; N.dispatch(r.pub, 'error', 'Event', true, true, []); });
+        later(() => { r.done = true; r.result = undefined; r.error = ex('AbortError', 'The version change transaction was aborted.'); r.txn = null; N.dispatch(r.pub, 'error', 'Event', true, true, nil()); });
       }
     });
   }
@@ -933,6 +936,8 @@
   }
 
   // ---- fabrica ----
+  // Como Chrome con las cookies del sitio bloqueadas: la peticion falla, sin llegar al navegador.
+  const DENIED = 'The user denied permission to access the database.';
   class IDBFactory {
     constructor(t) { illegal(t); }
     open(name, version) {
@@ -948,13 +953,13 @@
       const r = newReq(new IDBOpenDBRequest(KEY), null, null);
       const id = register(r), conn = ++nextConn, tid = ++nextTxn;
       r.ok = meta => { const C = newConn(conn, meta); later(() => { r.done = true; r.result = C.pub; r.error = null; fireSuccess(r); }); };
-      r.fail = (n, m) => later(() => { r.done = true; r.result = undefined; r.error = ex(n, m); N.dispatch(r.pub, 'error', 'Event', true, true, []); });
+      r.fail = (n, m) => later(() => { r.done = true; r.result = undefined; r.error = ex(n, m); N.dispatch(r.pub, 'error', 'Event', true, true, nil()); });
       r.upgrade = (old, nv, meta) => {
         const C = newConn(conn, meta);
         C.version = nv;
         const snap = snapshot(C);
         snap.version = old;
-        const T = newTxn(C, tid, 'versionchange', [], []);
+        const T = newTxn(C, tid, 'versionchange', nil(), nil());
         T.state = 'inactive';
         T.snap = snap;
         T.openReq = r;
@@ -964,11 +969,12 @@
           if (T.state === 'finished') return;
           r.done = true; r.result = C.pub; r.error = null;
           T.state = 'active';
-          const f = N.dispatch(r.pub, 'upgradeneeded', 'IDBVersionChangeEvent', false, false, [], old, nv);
+          const f = N.dispatch(r.pub, 'upgradeneeded', 'IDBVersionChangeEvent', false, false, nil(), old, nv);
           soon(() => afterEvent(T, f, false, r));
         });
       };
-      N.send([OPEN, id, name, v, conn, tid]);
+      if (N.blocked()) { mdel(reqs, id); r.fail('UnknownError', DENIED); }
+      else N.send([OPEN, id, name, v, conn, tid]);
       return r.pub;
     }
     deleteDatabase(name) {
@@ -978,14 +984,16 @@
       if (!N.allowed()) throw ex('SecurityError', 'Access to the IndexedDB API is denied in this context.');
       const r = newReq(new IDBOpenDBRequest(KEY), null, null);
       const id = register(r);
-      r.ok = old => later(() => { r.done = true; r.result = undefined; r.error = null; N.dispatch(r.pub, 'success', 'IDBVersionChangeEvent', false, false, [], old, null); });
-      r.fail = (n, m) => later(() => { r.done = true; r.result = undefined; r.error = ex(n, m); N.dispatch(r.pub, 'error', 'Event', true, true, []); });
-      N.send([DELETE_DB, id, name]);
+      r.ok = old => later(() => { r.done = true; r.result = undefined; r.error = null; N.dispatch(r.pub, 'success', 'IDBVersionChangeEvent', false, false, nil(), old, null); });
+      r.fail = (n, m) => later(() => { r.done = true; r.result = undefined; r.error = ex(n, m); N.dispatch(r.pub, 'error', 'Event', true, true, nil()); });
+      if (N.blocked()) { mdel(reqs, id); r.fail('UnknownError', DENIED); }
+      else N.send([DELETE_DB, id, name]);
       return r.pub;
     }
     databases() {
       try { own(this, 'factory'); } catch (e) { return apply(W['Promise.reject'], PromiseC, [e]); }
       if (!N.allowed()) return apply(W['Promise.reject'], PromiseC, [ex('SecurityError', 'Access to the IndexedDB API is denied in this context.')]);
+      if (N.blocked()) return apply(W['Promise.reject'], PromiseC, [ex('UnknownError', DENIED)]);
       let res, rej;
       const p = new PromiseC((a, b) => { res = a; rej = b; });
       const r = { kind: 'req', txn: null, id: 0, ok: null, fail: null };
@@ -1011,14 +1019,14 @@
       case R_UPGRADE: { const r = take(m[1]); if (r && r.upgrade) r.upgrade(m[2], m[3], m[4]); break; }
       case R_BLOCKED: {
         const r = mget(reqs, m[1]);
-        if (r) later(() => N.dispatch(r.pub, 'blocked', 'IDBVersionChangeEvent', false, false, [], m[2], m[3]));
+        if (r) later(() => N.dispatch(r.pub, 'blocked', 'IDBVersionChangeEvent', false, false, nil(), m[2], m[3]));
         break;
       }
       case R_VERSIONCHANGE: {
         const C = mget(conns, m[1]);
         if (!C) break;
         later(() => {
-          if (!C.closePending) N.dispatch(C.pub, 'versionchange', 'IDBVersionChangeEvent', false, false, [], m[2], m[3]);
+          if (!C.closePending) N.dispatch(C.pub, 'versionchange', 'IDBVersionChangeEvent', false, false, nil(), m[2], m[3]);
           soon(() => N.send([VC_ACK, C.id]));
         });
         break;
@@ -1030,13 +1038,14 @@
         endTxn(T);
         if (T.upgrade) T.conn.upgradeTxn = null;
         later(() => {
-          N.dispatch(T.pub, 'complete', 'Event', false, false, [T.conn.pub]);
+          const up = nil(); up[0] = T.conn.pub;
+          N.dispatch(T.pub, 'complete', 'Event', false, false, up);
           if (T.upgrade && T.openReq) {
             const r = T.openReq, C = T.conn;
             later(() => {
               r.txn = null;
-              if (C.closePending) { r.result = undefined; r.error = ex('AbortError', 'The connection was closed before the upgrade finished.'); N.dispatch(r.pub, 'error', 'Event', true, true, []); }
-              else { r.error = null; N.dispatch(r.pub, 'success', 'Event', false, false, []); }
+              if (C.closePending) { r.result = undefined; r.error = ex('AbortError', 'The connection was closed before the upgrade finished.'); N.dispatch(r.pub, 'error', 'Event', true, true, nil()); }
+              else { r.error = null; N.dispatch(r.pub, 'success', 'Event', false, false, nil()); }
             });
           }
         });
@@ -1050,7 +1059,7 @@
         const live = mvalues(C.txns);
         for (let i = 0; i < live.length; i++) abortTxn(live[i], ex('AbortError', 'The connection was closed.'), true);
         mdel(conns, C.id);
-        later(() => N.dispatch(C.pub, 'close', 'Event', false, false, []));
+        later(() => N.dispatch(C.pub, 'close', 'Event', false, false, nil()));
         break;
       }
     }

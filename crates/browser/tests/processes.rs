@@ -442,8 +442,13 @@ fn hostile_main() -> ! {
         send(&ToBrowser::Hello { version: rsm_protocol::PROTOCOL_VERSION });
     }
     let (mut page, mut doc, mut url) = (0, 0, String::new());
+    // Lo que el navegador entrega de cookies y almacenamiento antes del documento.
+    let mut handed = String::new();
     while let Ok(b) = chan.recv() {
         match ToRenderer::decode(&b) {
+            Ok(ToRenderer::ScriptContext { data_blocked, cookies, local, .. }) => {
+                handed = format!("bloqueado={data_blocked} cookies=[{cookies}] local={}", local.len());
+            }
             Ok(ToRenderer::CreatePage { page: p, .. }) => page = p,
             Ok(ToRenderer::LoadDocument { doc: d, response, .. }) => {
                 doc = d;
@@ -1016,6 +1021,72 @@ fn hostile_main() -> ! {
         "bloqueo" => {
             // Deja de leer y de responder a los pings.
             std::thread::sleep(Duration::from_secs(60));
+        }
+        // Desde que recibe entrada deja de contestar, hasta que se le manda el texto "suelta":
+        // entonces contesta a todo lo que debia.
+        "tarde" => {
+            let mut owed: Option<Vec<u32>> = None;
+            while let Ok(b) = chan.recv() {
+                match ToRenderer::decode(&b) {
+                    Ok(ToRenderer::Input { event: InputEvent::Text { text }, .. }) if text == "suelta" => {
+                        for seq in owed.take().unwrap_or_default() {
+                            send(&ToBrowser::Pong { seq });
+                        }
+                    }
+                    Ok(ToRenderer::Input { .. }) => owed = Some(owed.unwrap_or_default()),
+                    Ok(ToRenderer::Ping { seq }) => match &mut owed {
+                        Some(owed) => owed.push(seq),
+                        None => _ = send(&ToBrowser::Pong { seq }),
+                    },
+                    _ => {}
+                }
+            }
+        }
+        // Al cerrarle la pagina se queda dormido: nunca contesta al ultimo latido.
+        "retirando" => {
+            while let Ok(b) = chan.recv() {
+                if let Ok(ToRenderer::ClosePage { .. }) = ToRenderer::decode(&b) {
+                    std::thread::sleep(Duration::from_secs(600));
+                }
+            }
+        }
+        // Pide sin pasar por sus APIs cookies, `localStorage`, IndexedDB y Cache, y cuenta lo que
+        // le llega. El ultimo en pedirse es `localStorage`: su respuesta cierra la cuenta.
+        "pide_datos" => {
+            use rsm_protocol::{Bytes, StorageOp};
+            send(&report(format!("contexto {handed}")));
+            let storage = |request, op| ToBrowser::Storage { page, doc, request, op };
+            send(&ToBrowser::GetCookies { page, doc, request: 1 });
+            send(&ToBrowser::SetCookie { page, doc, line: "intruso=1".into() });
+            send(&storage(2, StorageOp::Set { key: "intruso".into(), value: "1".into() }));
+            // Bytes sin sentido: si el navegador los atendiera, expulsaria al renderer.
+            send(&ToBrowser::Idb { page, doc, ctx: 0, data: Bytes(vec![0xFF; 16]) });
+            send(&ToBrowser::Cache { page, doc, ctx: 0, data: Bytes(vec![0xFF; 16]) });
+            send(&storage(3, StorageOp::Get { key: "antes".into() }));
+            while let Ok(b) = chan.recv() {
+                match ToRenderer::decode(&b) {
+                    Ok(ToRenderer::CookieReply { cookies, .. }) => send(&report(format!("cookies [{cookies}]"))),
+                    Ok(ToRenderer::StorageReply { request, result, .. }) => {
+                        send(&report(format!("almacen {request} {result:?}")));
+                        if request == 3 {
+                            send(&report("terminado".into()));
+                        }
+                        true
+                    }
+                    _ => true,
+                };
+            }
+        }
+        // A cada comprobacion contesta que sigue esperando algo del navegador.
+        "esperando" => {
+            let mut asked = 0;
+            while let Ok(b) = chan.recv() {
+                if let Ok(ToRenderer::Ping { .. }) = ToRenderer::decode(&b) {
+                    send(&ToBrowser::Waited {});
+                    asked += 1;
+                    send(&report(format!("preguntas {asked}")));
+                }
+            }
         }
         "caida" => std::process::exit(9),
         "memoria" => {
@@ -2070,15 +2141,153 @@ fn retired_keepalive_cannot_starve_the_profile() {
     assert_eq!(p.keepalive_in_flight(), 0);
 }
 
+/// Plazos cortos para lo que se vigila tras una pulsacion.
+fn quick_input(c: &mut HostConfig) {
+    c.input_hang_timeout = Duration::from_secs(1);
+    c.hang_probe_timeout = Duration::from_millis(500);
+}
+
+fn typed(text: &str) -> InputEvent {
+    InputEvent::Text { text: text.into() }
+}
+
+fn hung(e: &PageEvent) -> bool {
+    matches!(e, PageEvent::Unresponsive { hung: true, .. })
+}
+
+fn answers_again(e: &PageEvent) -> bool {
+    matches!(e, PageEvent::Unresponsive { hung: false, .. })
+}
+
 #[test]
 fn hung_renderer_is_detected_and_can_be_killed() {
-    let (mut p, page, _) = hostile("bloqueo", vec![]);
-    let evs = pump_until(&mut p, Duration::from_secs(15), |e| matches!(e, PageEvent::Unresponsive { hung: true, .. }));
+    let (mut p, page, _) = hostile_with("bloqueo", vec![], quick_input);
+    wait_started(&mut p, page);
+    p.input(page, typed("hola"));
+    let evs = pump_until(&mut p, Duration::from_secs(120), hung);
     assert!(evs.iter().any(|e| matches!(e, PageEvent::Unresponsive { page: x, hung: true } if *x == page)), "{evs:?}");
     let mut out = Vec::new();
     p.kill_page_renderer(page, GoneReason::UserKilled, &mut out);
     assert!(out.iter().any(|e| matches!(e, PageEvent::Gone { reason: GoneReason::UserKilled, .. })));
     assert_eq!(p.process_count(), 0);
+}
+
+/// Solo se pregunta por una pagina a la que se le mando algo y no lo confirmo; el navegador no la
+/// mata; quien prefiere esperar vuelve a ser preguntado, y el aviso se quita solo si contesta.
+#[test]
+fn a_page_is_asked_about_only_after_input_it_does_not_acknowledge() {
+    let (mut p, page, _) = hostile_with("tarde", vec![], quick_input);
+    wait_started(&mut p, page);
+    // Sin entrada no hay aviso (con el plazo de 1 s, en este rato ya habria llegado).
+    assert!(!pump_until(&mut p, Duration::from_secs(3), hung).iter().any(hung));
+    p.input(page, typed("hola"));
+    assert!(pump_until(&mut p, Duration::from_secs(120), hung).iter().any(hung));
+    let mut out = Vec::new();
+    p.keep_waiting(page, &mut out);
+    assert!(out.iter().any(answers_again), "{out:?}");
+    assert!(pump_until(&mut p, Duration::from_secs(120), hung).iter().any(hung));
+    assert_eq!(p.process_count(), 1);
+    p.input(page, typed("suelta"));
+    let evs = pump_until(&mut p, Duration::from_secs(120), answers_again);
+    assert!(evs.iter().any(answers_again), "{evs:?}");
+}
+
+/// Ni una pestana oculta ni la de una ventana en segundo plano se vigilan.
+#[test]
+fn hidden_tabs_and_background_windows_are_not_watched() {
+    let out_of_view: [fn(&mut Processes, u32); 2] = [|p, page| p.set_visible(page, false), |p, page| p.set_window_focused(page, false)];
+    for hide in out_of_view {
+        let (mut p, page, _) = hostile_with("bloqueo", vec![], quick_input);
+        wait_started(&mut p, page);
+        hide(&mut p, page);
+        p.input(page, typed("hola"));
+        assert!(!pump_until(&mut p, Duration::from_secs(4), hung).iter().any(hung));
+    }
+}
+
+/// Lo que se espera porque lo tiene que dar el navegador (una fuente, la GPU) no es culpa de la
+/// pagina: mientras el renderer lo diga, no se pregunta.
+#[test]
+fn a_renderer_waiting_on_the_browser_is_not_asked_about() {
+    let (mut p, page, _) = hostile_with("esperando", vec![], |c| {
+        c.input_hang_timeout = Duration::from_millis(500);
+        // Holgado: que un equipo cargado tarde en dar turno al renderer no cambie nada.
+        c.hang_probe_timeout = Duration::from_secs(120);
+    });
+    wait_started(&mut p, page);
+    p.input(page, typed("hola"));
+    let asked = |p: &Processes| p.console(page).iter().any(|l| l.contains("preguntas 4"));
+    let end = Instant::now() + Duration::from_secs(120);
+    let mut evs = Vec::new();
+    while !asked(&p) && Instant::now() < end {
+        evs.extend(pump_until(&mut p, Duration::from_millis(100), hung));
+    }
+    assert!(asked(&p), "{:?}", p.console(page));
+    assert!(!evs.iter().any(hung), "{evs:?}");
+}
+
+/// Al que se retira y no contesta se le mata sin preguntar, asi que no gastar CPU no basta: se
+/// le espera hasta el tope (aqui 12 s; el plazo, 3 s, lo habria terminado a los 5).
+#[test]
+fn a_retiring_renderer_without_cpu_is_given_up_to_the_cap() {
+    let (mut p, page, _) = hostile_with("retirando", vec![], |c| c.hang_cap = Duration::from_secs(12));
+    wait_started(&mut p, page);
+    p.close_page(page);
+    // Con la regla antigua habria terminado a los 5 s.
+    pump_until(&mut p, Duration::from_secs(8), |_| false);
+    assert_eq!(p.memory_report().len(), 1, "aun se le espera");
+    let end = Instant::now() + Duration::from_secs(300);
+    while !p.memory_report().is_empty() && Instant::now() < end {
+        pump_until(&mut p, Duration::from_millis(100), |_| false);
+    }
+    assert!(p.memory_report().is_empty());
+}
+
+/// Las reglas de cookies y datos de un sitio las aplica el navegador: un renderer que pide
+/// directamente no recibe nada ni cambia nada. Sin la regla, lo mismo si le llega (y sus bytes
+/// de IndexedDB, sin sentido, le cuestan la expulsion).
+#[test]
+fn a_renderer_asking_for_a_blocked_sites_data_gets_nothing() {
+    use rsm_net::cookies::{CookieContext, SameSiteContext};
+    use rsm_protocol::{StorageOp, StorageResult};
+    for blocked in [true, false] {
+        let (port, _) = server();
+        let net = net();
+        let origin = format!("http://127.0.0.1:{port}");
+        let url = Url::parse(&format!("{origin}/")).unwrap();
+        let top = rsm_url::Site::from_url(&url);
+        let cc = CookieContext { url: &url, top_level_site: &top, same_site: SameSiteContext::SameSite, http_api: true, storage_access: false };
+        assert!(net.client.cookies().set_from_script(&cc, "antes=1"));
+        let stored = |net: &NetContext, key: &str| net.storage.apply("http://127.0.0.1", &origin, &StorageOp::Get { key: key.into() });
+        net.storage.apply("http://127.0.0.1", &origin, &StorageOp::Set { key: "antes".into(), value: "1".into() });
+        if blocked {
+            net.client.cookies().set_site_rule("127.0.0.1", Some(false));
+        }
+        let mut p = processes("hostile_child_entry", vec![("RSM_HOSTIL".into(), "pide_datos".into())]);
+        let (page, _) = load(&mut p, &net, url.as_str());
+        let end = Instant::now() + Duration::from_secs(300);
+        let mut evs = Vec::new();
+        let done = |p: &Processes, evs: &[PageEvent]| {
+            p.console(page).iter().any(|l| l.contains("terminado")) || evs.iter().any(|e| matches!(e, PageEvent::Gone { .. }))
+        };
+        while !done(&p, &evs) && Instant::now() < end {
+            evs.extend(pump_until(&mut p, Duration::from_millis(100), |e| matches!(e, PageEvent::Gone { .. })));
+        }
+        if !blocked {
+            assert!(evs.iter().any(|e| matches!(e, PageEvent::Gone { .. })), "{evs:?}");
+            assert_eq!(p.violations.len(), 1, "{:?}", p.violations);
+            continue;
+        }
+        let said = p.console(page).join("\n");
+        assert!(said.contains("contexto bloqueado=true cookies=[] local=0"), "{said}");
+        assert!(said.contains("cookies []") && said.contains("almacen 2 Failed") && said.contains("almacen 3 Failed"), "{said}");
+        assert!(p.violations.is_empty(), "{:?}", p.violations);
+        // Ni se ha escrito nada, ni se ha borrado lo que habia.
+        assert_eq!(stored(&net, "antes"), StorageResult::Value { value: Some("1".into()) });
+        assert_eq!(stored(&net, "intruso"), StorageResult::Value { value: None });
+        let names: Vec<String> = net.client.cookies().all().into_iter().map(|c| c.name).collect();
+        assert_eq!(names, ["antes"]);
+    }
 }
 
 #[test]
@@ -2486,57 +2695,122 @@ fn cancelled_fetches_count_until_their_threads_end() {
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
 
-/// Lo tecleado mientras se veia un documento no le llega al siguiente, que aun no se ha pintado.
+/// Mientras el documento nuevo no ha pintado, lo que hace el usuario va al que esta viendo (que ya
+/// no existe: se descarta). Igual con una pagina nueva en cuyo sitio se sigue viendo la anterior.
 #[test]
 fn una_tecla_no_llega_a_un_documento_que_no_se_ha_visto() {
-    use rsm_protocol::{InputEvent, Modifiers};
     let (port, _log) = server();
     let net = net();
     let mut p = processes("engine_child_entry", vec![]);
     let (head, _, _) = net.client.fetch(Request::navigate(Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap())).collect().unwrap();
-    let page = p
-        .create_page(PageOptions { key: SiteKey::for_url(&head.url, true), net: net.clone(), width: 320, height: 200, scale: 1.0, zoom: 1.0, visible: true })
-        .unwrap();
-    let show = |p: &mut Processes, name: &str| {
-        let body = format!(
-            "<!DOCTYPE html><body>{name}<script>onkeydown = e => document.title = '{name} ' + e.key; onbeforeunload = () => 1; document.title = '{name}'</script>"
-        );
-        let doc = p.load_document(page, &head, String::new(), 1).unwrap();
-        assert!(p.document_data(page, doc, body.as_bytes()));
-        p.document_end(page, doc, None);
-        doc
-    };
-    let key = |key| InputEvent::Key { key, scancode: 0, pressed: true, repeat: false, mods: Modifiers::default() };
-    // El plazo solo protege de un cuelgue.
-    let seen = |p: &mut Processes, doc| {
-        let end = Instant::now() + Duration::from_secs(60);
-        let mut evs = Vec::new();
-        while p.painted_doc(page) != Some(doc) && Instant::now() < end {
-            evs.extend(pump_until(p, Duration::from_millis(100), |e| matches!(e, PageEvent::Frame { .. })));
-        }
-        assert_eq!(p.painted_doc(page), Some(doc), "sin fotograma del documento");
-        evs
-    };
-    let first = show(&mut p, "uno");
-    seen(&mut p, first);
-    // Oculta no pinta: «dos» carga y corre su script, pero lo ultimo que se vio es «uno».
-    p.set_visible(page, false);
-    let second = show(&mut p, "dos");
-    let is = |what: &'static str| move |e: &PageEvent| matches!(e, PageEvent::Title { title, .. } if title == what);
-    let evs = pump_until(&mut p, Duration::from_secs(30), is("dos"));
-    assert!(evs.iter().any(is("dos")), "{evs:?}");
-    p.set_visible(page, true);
-    // Aun no se ha leido ningun fotograma de «dos»: se teclea viendo «uno».
+    let options = || PageOptions { key: SiteKey::for_url(&head.url, true), net: net.clone(), width: 320, height: 200, scale: 1.0, zoom: 1.0, visible: true };
+    let page = p.create_page(options()).unwrap();
+    let first = show(&mut p, page, &head, "uno", "");
+    seen(&mut p, page, first);
+    let second = show(&mut p, page, &head, "dos", "");
+    // Sin haber leido nada: se teclea viendo «uno».
     assert_eq!(p.painted_doc(page), Some(first));
     p.input(page, key(0x41));
-    let mut evs = seen(&mut p, second);
+    let mut evs = seen(&mut p, page, second);
     // Ni es un gesto para «dos»: con solo eso, cerrar no le pregunta.
     assert!(!p.before_unload(page));
     p.input(page, key(0x42));
-    evs.extend(pump_until(&mut p, Duration::from_secs(30), is("dos b")));
-    assert!(evs.iter().any(is("dos b")), "{evs:?}");
-    assert!(!evs.iter().any(is("dos a")), "{evs:?}");
+    evs.extend(pump_until(&mut p, Duration::from_secs(30), titled("dos b")));
+    assert!(evs.iter().any(titled("dos b")), "{evs:?}");
+    assert!(!evs.iter().any(titled("dos a")), "{evs:?}");
     // La de despues si (y confirma que el navegador sabe de sus oyentes).
     assert!(p.before_unload(page));
+
+    let other = p.create_page(options()).unwrap();
+    let third = show(&mut p, other, &head, "tres", "");
+    p.hold_input(other);
+    p.input(other, key(0x43));
+    let mut evs = seen(&mut p, other, third);
+    p.input(other, key(0x44));
+    evs.extend(pump_until(&mut p, Duration::from_secs(30), titled("tres d")));
+    assert!(evs.iter().any(titled("tres d")), "{evs:?}");
+    assert!(!evs.iter().any(titled("tres c")), "{evs:?}");
     assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Un documento que no pinta no se queda la entrada para siempre: pasado el plazo (aqui, cero), lo
+/// anterior se quita de la vista y lo que haga el usuario ya es para el.
+#[test]
+fn un_documento_que_no_pinta_acaba_recibiendo_la_entrada() {
+    // `/espera` no contesta hasta que la prueba quiera: como hoja de estilo, retiene el primer
+    // pintado del documento (el renderer sigue atendiendo sus sucesos).
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let held = Arc::new(Mutex::new(held));
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            let held = held.clone();
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let mut b = [0u8; 4096];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut b) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => buf.extend_from_slice(&b[..n]),
+                    }
+                }
+                if buf.starts_with(b"GET /espera") {
+                    let _ = held.lock().unwrap().recv();
+                }
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+            });
+        }
+    });
+    let net = net();
+    let mut p = processes_with("engine_child_entry", vec![], |c| c.first_paint_hold = Duration::ZERO);
+    let (head, _, _) = net.client.fetch(Request::navigate(Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap())).collect().unwrap();
+    let page = p
+        .create_page(PageOptions { key: SiteKey::for_url(&head.url, true), net: net.clone(), width: 320, height: 200, scale: 1.0, zoom: 1.0, visible: true })
+        .unwrap();
+    let first = show(&mut p, page, &head, "uno", "");
+    seen(&mut p, page, first);
+    let second = show(&mut p, page, &head, "dos", "</script><link rel=stylesheet href=/espera><script>");
+    // El plazo es cero: «uno» sale de la vista en el primer paso. Se teclea cuando «dos» ya escucha.
+    let evs = pump_until(&mut p, Duration::from_secs(30), titled("dos"));
+    assert!(evs.iter().any(|e| matches!(e, PageEvent::Frame { .. })), "{evs:?}");
+    assert_eq!(p.painted_doc(page), None, "«dos» no ha podido pintar");
+    assert!(p.content(page).unwrap().data.iter().all(|&b| b == 0xff), "«uno» sigue a la vista");
+    p.input(page, key(0x41));
+    release.send(()).unwrap();
+    let evs = pump_until(&mut p, Duration::from_secs(30), titled("dos a"));
+    assert!(evs.iter().any(titled("dos a")), "{evs:?}");
+    seen(&mut p, page, second);
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Carga en `page` un documento que se titula `name` y, con cada tecla, `name` y la tecla.
+fn show(p: &mut Processes, page: u32, head: &rsm_net::ResponseHead, name: &str, then: &str) -> u64 {
+    let body = format!(
+        "<!DOCTYPE html><body>{name}<script>onkeydown = e => document.title = '{name} ' + e.key; onbeforeunload = () => 1; document.title = '{name}'; {then}</script>"
+    );
+    let doc = p.load_document(page, head, String::new(), 1).unwrap();
+    assert!(p.document_data(page, doc, body.as_bytes()));
+    p.document_end(page, doc, None);
+    doc
+}
+
+/// Bombea hasta que se vea `doc`. El plazo solo protege de un cuelgue.
+fn seen(p: &mut Processes, page: u32, doc: u64) -> Vec<PageEvent> {
+    let end = Instant::now() + Duration::from_secs(60);
+    let mut evs = Vec::new();
+    while p.painted_doc(page) != Some(doc) && Instant::now() < end {
+        evs.extend(pump_until(p, Duration::from_millis(100), |e| matches!(e, PageEvent::Frame { .. })));
+    }
+    assert_eq!(p.painted_doc(page), Some(doc), "sin fotograma del documento");
+    evs
+}
+
+fn key(key: u16) -> rsm_protocol::InputEvent {
+    rsm_protocol::InputEvent::Key { key, scancode: 0, pressed: true, repeat: false, mods: rsm_protocol::Modifiers::default() }
+}
+
+fn titled(what: &'static str) -> impl Fn(&PageEvent) -> bool {
+    move |e| matches!(e, PageEvent::Title { title, .. } if title == what)
 }

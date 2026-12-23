@@ -71,6 +71,9 @@ impl Document {
             }
         }
         self.mark_subtree(parent);
+        if !self.shadows.is_empty() && (self.is_style(parent) || self.is_style(child) || self.descendants(child).any(|n| self.is_style(n))) {
+            self.shadow_sheets_version = version;
+        }
         // Quitado, el nodo puede pasar a ser la raiz de su propio arbol.
         if !added && let Some(c) = self.node_mut(child) {
             c.subtree_stamp = version;

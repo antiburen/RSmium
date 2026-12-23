@@ -229,6 +229,7 @@ renderer::engine: ScriptContext.clipboard_read: Option<bool>
 renderer::engine: ScriptContext.cookies: String
 renderer::engine: ScriptContext.cookies_allowed: bool
 renderer::engine: ScriptContext.cross_origin_isolated: bool
+renderer::engine: ScriptContext.data_blocked: bool
 renderer::engine: ScriptContext.doc: DocumentId
 renderer::engine: ScriptContext.enabled: bool
 renderer::engine: ScriptContext.features: u32
@@ -257,7 +258,6 @@ renderer::fonts: struct IpcFontSource
 renderer::page: fn create(init: EngineInit) -> Box<dyn PageEngine>
 renderer::webgl: const ENV_NO_WEBGL2: &str
 renderer::webgl: const ENV_PROBE: &str
-renderer::webgl: fn answers_ping(m: &rsm_protocol::ToRenderer) -> Option<ToBrowser>
 renderer::webgl: fn deliver(ctx: u32, data: Vec<u8>)
 renderer::webgl: fn disconnected()
 renderer::webgl: fn install(chan: Arc<Channel>)
