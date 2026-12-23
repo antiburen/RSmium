@@ -571,6 +571,7 @@ host: Host: fn post_message(&mut self, target: WindowRef, target_origin: &str, d
 host: Host: fn prompt(&mut self, message: &str, default: &str) -> Option<String>
 host: Host: fn random_bytes(&mut self, out: &mut [u8])
 host: Host: fn range_rects(&mut self, doc: &Document, start: (NodeId, u32), end: (NodeId, u32)) -> Vec<Rect>
+host: Host: fn refused_import(&mut self, _url: &str, _redirected: bool)
 host: Host: fn register_property(&mut self, registration: rsm_css::Registration) -> bool
 host: Host: fn reload(&mut self)
 host: Host: fn request_animation_frame(&mut self)

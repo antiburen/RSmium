@@ -28,6 +28,33 @@ pub(crate) struct Input {
     main_consumed: usize,
     /// Todo lo consumido del flujo principal era ASCII.
     main_consumed_ascii: bool,
+    place: Place,
+}
+
+/// Linea y columna (UTF-16, desde 0) de lo contado del flujo principal; `at`, hasta donde del
+/// trozo actual. Se cuenta solo cuando se pregunta o antes de soltar texto.
+#[derive(Default)]
+struct Place {
+    at: usize,
+    line: u32,
+    column: u32,
+    cr: bool,
+}
+
+impl Place {
+    fn count(&mut self, text: &str) {
+        crate::work::add(text.len().saturating_sub(self.at));
+        for c in text.get(self.at..).unwrap_or("").chars() {
+            match c {
+                '\r' => (self.line, self.column) = (self.line.saturating_add(1), 0),
+                '\n' if !self.cr => (self.line, self.column) = (self.line.saturating_add(1), 0),
+                '\n' => {}
+                _ => self.column = self.column.saturating_add(c.len_utf16() as u32),
+            }
+            self.cr = c == '\r';
+        }
+        self.at = text.len();
+    }
 }
 
 impl Input {
@@ -39,12 +66,15 @@ impl Input {
             finished: false,
             main_consumed: 0,
             main_consumed_ascii: true,
+            place: Place::default(),
         }
     }
 
     pub(crate) fn push_main(&mut self, s: &str) {
         let main = &mut self.chunks[0];
         if main.pos >= COMPACT_MIN && main.pos * 2 >= main.text.len() {
+            self.place.count(&main.text[..main.pos]);
+            self.place.at = 0;
             main.text.drain(..main.pos);
             main.pos = 0;
         }
@@ -54,6 +84,8 @@ impl Input {
     /// Sustituye el texto principal aun no consumido (cambio de codificacion al vuelo).
     pub(crate) fn replace_main_rest(&mut self, s: &str) {
         let main = &mut self.chunks[0];
+        self.place.count(&main.text[..main.pos]);
+        self.place.at = 0;
         main.text.drain(..main.pos);
         main.pos = 0;
         main.text.clear();
@@ -62,6 +94,16 @@ impl Input {
 
     pub(crate) fn main_consumed(&self) -> (usize, bool) {
         (self.main_consumed, self.main_consumed_ascii)
+    }
+
+    /// Linea y columna, desde 1, del siguiente caracter del flujo principal; `None` si se esta
+    /// leyendo lo escrito con `document.write`.
+    pub(crate) fn position(&mut self) -> Option<(u32, u32)> {
+        self.drop_empty();
+        let [main] = self.chunks.as_slice() else { return None };
+        self.place.count(&main.text[..main.pos]);
+        // Un CR ya leido deja por leer su LF, que no cuenta.
+        Some((self.place.line.saturating_add(1), self.place.column.saturating_add(1)))
     }
 
     pub(crate) fn finish(&mut self) {

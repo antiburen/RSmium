@@ -167,3 +167,34 @@ fn origin_compares_origins_without_serializing_them() {
     w.run_tasks(10);
     assert_eq!(js(&mut w, "recibidos.join()"), "true");
 }
+
+#[test]
+fn a_javascript_url_never_reaches_a_cross_origin_window() {
+    const ALL: &str = r#"window.log = [];
+        document.body.innerHTML = '<a id=a></a><form id=f></form>';
+        const url = "javascript:log.push('corre')";
+        const go = (w, name) => {
+            if (w) { w.location = url; w.location.href = url; w.location.replace(url); }
+            const a = document.getElementById('a'); a.target = name; a.href = url; a.click();
+            const f = document.getElementById('f'); f.target = name; f.action = url; f.submit();
+            window.open(url, name);
+        };"#;
+    // Un marco de otro origen, y desde un marco, quien lo contiene siendo de otro origen.
+    let (mut top, sh) = window();
+    js(
+        &mut top,
+        &format!(
+            "{ALL} const m = document.createElement('iframe'); m.name = 'o'; m.src = 'https://other.test/'; document.body.appendChild(m); go(frames[0], 'o'); 1"
+        ),
+    );
+    let (mut child, sh2) = window_with("<!DOCTYPE html><body></body>", WindowOptions { frame_depth: 1, ..at("https://hijo.test/") });
+    js(&mut child, &format!("{ALL} go(parent, '_parent'); go(null, '_top'); 1"));
+    for (w, sh) in [(&mut top, sh), (&mut child, sh2)] {
+        w.run_tasks(100);
+        assert_eq!(js(w, "log.join()"), "");
+        assert!(sh.navigations.borrow().is_empty() && sh.window_navigations.borrow().is_empty(), "{:?}", sh.window_navigations.borrow());
+        // Una direccion normal si sale hacia el navegador.
+        js(w, "(frames[0] || parent).location = 'https://other.test/dos'; 1");
+        assert_eq!(*sh.window_navigations.borrow(), ["https://other.test/dos"]);
+    }
+}

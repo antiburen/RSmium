@@ -244,6 +244,7 @@ impl Runtime {
         let index = self.modules.list.len() as u32;
         let mut source = Source::new(name, text);
         source.module = Some(index);
+        source.origin = std::mem::take(&mut self.next_origin);
         let (unit, pre) = match prepared {
             Some((unit, pre)) => (Some(unit), Some(pre)),
             None => (None, None),

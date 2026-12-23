@@ -348,3 +348,42 @@ fn el_aviso_dice_de_que_linea_sale() {
     assert_eq!(places.iter().map(|p| (p.0, p.1.split(':').next().unwrap_or(""))).collect::<Vec<_>>(), [("https", "2"), ("eval", "3")], "{log}");
     assert!(places.iter().all(|p| p.1.split(':').nth(1).and_then(|c| c.parse::<u32>().ok()).is_some_and(|c| c > 1)), "{log}");
 }
+
+#[test]
+fn con_dos_politicas_incumplidas_los_dos_avisos_dicen_la_linea() {
+    let (mut w, _) = window_with(
+        "<!DOCTYPE html><body></body>",
+        WindowOptions { url: "https://example.test/".into(), csp: vec!["connect-src 'none'".into(), "connect-src 'self'".into()], ..Default::default() },
+    );
+    js(&mut w, "window.log = []; addEventListener('securitypolicyviolation', e => log.push(e.originalPolicy + ' ' + e.lineNumber)); 1");
+    js(&mut w, "\n  fetch('https://evil.test/a').catch(() => {}); 1");
+    w.run_tasks(20);
+    assert_eq!(js(&mut w, "log.join()"), "connect-src 'none' 2,connect-src 'self' 2");
+}
+
+/// Como Chrome: el archivo del aviso es la direccion que se pidio, no la de tras redirigir, y sin
+/// consulta ni fragmento; la pila de los errores tampoco ensena la final.
+#[test]
+fn el_archivo_del_aviso_es_el_que_se_pidio_y_sin_consulta() {
+    let (mut w, sh) = page("connect-src 'none'");
+    js(
+        &mut w,
+        "addEventListener('securitypolicyviolation', e => log.push('archivo ' + e.sourceFile));
+         const s = document.createElement('script'); s.src = 'https://cdn.test/a.js?k=1#f'; document.body.appendChild(s); 1",
+    );
+    let (id, _) = sh.fetches.borrow().last().cloned().expect("la peticion del guion");
+    let head = ResponseHead {
+        url: "https://otro.test/final.js?clave=2".into(),
+        status: 200,
+        status_text: "OK".into(),
+        headers: vec![("content-type".into(), "text/javascript".into())],
+        response_type: "basic".into(),
+        redirected: true,
+    };
+    w.fetch_response(id, &head);
+    w.fetch_data(id, b"window.pila = new Error().stack; fetch('https://evil.test/').catch(() => {});");
+    w.fetch_finished(id, true);
+    w.run_tasks(20);
+    assert_eq!(js(&mut w, "log.filter(l => l.startsWith('archivo')).join()"), "archivo https://cdn.test/a.js");
+    assert_eq!(js(&mut w, "String(pila.includes('https://cdn.test/a.js?k=1')) + pila.includes('otro.test')"), "truefalse");
+}

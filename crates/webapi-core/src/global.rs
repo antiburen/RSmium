@@ -53,6 +53,9 @@ pub struct WindowOptions {
     pub origin: Option<String>,
     /// El origen es opaco por el `sandbox` del documento (su atributo, su CSP o lo heredado).
     pub sandboxed_origin: bool,
+    /// Con el documento aislado por `sandbox`, si puede navegar la ventana de arriba: siempre y
+    /// solo con un gesto del usuario. `None`, sin aislar.
+    pub sandbox_navigation: Option<(bool, bool)>,
     /// URL base de un documento `about:` (la del documento que lo contiene).
     pub base_url: Option<String>,
     /// Presupuesto de workers y lienzos, compartido con los demas documentos de la pagina.
@@ -80,6 +83,7 @@ impl Default for WindowOptions {
             navigation: Default::default(),
             cross_origin_isolated: false,
             sandboxed_origin: false,
+            sandbox_navigation: None,
             frame_depth: 0,
             frame_name: String::new(),
             origin: None,
@@ -334,6 +338,7 @@ fn install_held(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: D
     page.navigation = o.navigation.clone();
     page.cross_origin_isolated = o.cross_origin_isolated;
     page.sandboxed_origin = o.sandboxed_origin;
+    page.sandbox_navigation = o.sandbox_navigation;
     page.cookies_allowed = o.cookies_allowed;
     page.data_blocked = o.data_blocked;
     page.frame.depth = o.frame_depth;

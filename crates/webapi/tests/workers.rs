@@ -201,6 +201,31 @@ fn csp_worker_src() {
     );
 }
 
+/// Las importaciones estaticas de un worker de modulo se piden con los ajustes de quien lo crea:
+/// si la politica las niega, el aviso sale en su documento. Un `import()` posterior es del worker.
+#[test]
+fn el_aviso_de_una_importacion_estatica_negada_sale_en_quien_crea_el_worker() {
+    let (mut w, sh) = window_with(
+        "<!DOCTYPE html><body></body>",
+        WindowOptions { url: "https://example.test/p".into(), csp: vec!["script-src 'self' blob: 'unsafe-inline'".into()], ..Default::default() },
+    );
+    let mut net = Net::new();
+    let js_type = "text/javascript";
+    net.insert("https://example.test/estatico.js".into(), (js_type, "import 'https://otro.test/a.js';".into()));
+    let mut served = 0;
+    js(
+        &mut w,
+        r#"window.log = [];
+        addEventListener('securitypolicyviolation', e => log.push('documento ' + e.blockedURI));
+        const a = new Worker('estatico.js', { type: 'module' }); a.onerror = () => log.push('error');
+        // Uno `blob:` hereda la politica, y su `import()` ya es cosa suya.
+        const src = "addEventListener('securitypolicyviolation', e => postMessage('worker ' + e.blockedURI)); import('https://otro.test/b.js').catch(() => {});";
+        const b = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })), { type: 'module' }); b.onmessage = e => log.push(e.data); 1"#,
+    );
+    wait_log(&mut w, &sh, &net, &mut served, 3);
+    assert_eq!(js(&mut w, "log.sort().join()"), "documento https://otro.test/a.js,error,worker https://otro.test/b.js");
+}
+
 #[test]
 fn transferencias_y_clonado() {
     let (mut w, sh) = window();

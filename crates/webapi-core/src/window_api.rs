@@ -194,7 +194,9 @@ pub fn navigate_to(cx: &Cx, rt: &mut Runtime, url: Url, replace: bool, target: &
 pub(crate) fn navigate_from(cx: &Cx, rt: &mut Runtime, url: Url, replace: bool, target: &str, source: Option<rsm_dom::NodeId>) -> Res<()> {
     // No navega: el codigo corre en la ventana de destino, sin evento `navigate` ni historial.
     if url.scheme() == "javascript" {
-        return (crate::areas::areas().javascript_navigation)(cx, rt, url.as_str(), target, None);
+        // Un enlace navega desde su documento; lo demas lo pide quien llama.
+        let from = if source.is_some() { Some(cx.self_rc()) } else { script_initiator(cx, rt) };
+        return javascript_navigate(cx, rt, &url, target, from);
     }
     let own = target.is_empty() || target.eq_ignore_ascii_case("_self");
     // En esta ventana decide antes el historial (fragmentos y `navigate`).
@@ -236,17 +238,36 @@ fn foreign_caller(cx: &Cx, rt: &Runtime) -> Option<(u32, Rc<Cx>)> {
     registry.window(caller).filter(|s| s.0 != mine).map(|s| (mine, s.1))
 }
 
-/// Si `cx` es un documento en blanco, el de los que lo contienen que esta llamando.
-fn caller_above(cx: &Cx, rt: &Runtime) -> Option<Rc<Cx>> {
-    let caller = Some(rt.caller_realm());
-    let mut w = crate::blank::up(cx);
-    while let Some((p, _)) = w {
-        if p.realm.get() == caller {
-            return Some(p);
-        }
-        w = crate::blank::up(&p);
+/// El documento cuyo script llama a algo de `cx`, este donde este: el mismo, un marco en blanco,
+/// uno que lo contiene, un hermano u otro del agente. `None` si no se puede saber: no es ninguno
+/// de los vivos, o no hay script en la pila (una funcion del anfitrion atada, que llama el bucle
+/// de eventos) habiendo mas ventanas que `cx`.
+fn script_initiator(cx: &Cx, rt: &Runtime) -> Option<Rc<Cx>> {
+    let mut root = cx.self_rc();
+    while let Some((p, _)) = crate::blank::up(&root) {
+        root = p;
     }
-    None
+    let registry = crate::agent::of(&root).map(|a| a.0);
+    let blank = crate::blank::descendants(&root);
+    if rt.caller_location().is_none() {
+        let alone = blank.is_empty() && registry.is_none_or(|r| r.live().len() < 2);
+        return alone.then(|| cx.self_rc());
+    }
+    let caller = rt.caller_realm();
+    if root.realm.get() == Some(caller) {
+        return Some(root);
+    }
+    blank.into_iter().find(|c| c.realm == caller).map(|c| c.cx).or_else(|| registry?.window(caller).map(|w| w.1))
+}
+
+/// Navega `cx` (o `target`) a una URL `javascript:` a peticion de `from`; sin saber quien lo
+/// pide no corre.
+fn javascript_navigate(cx: &Cx, rt: &mut Runtime, url: &Url, target: &str, from: Option<Rc<Cx>>) -> Res<()> {
+    let Some(from) = from else {
+        cx.console(ConsoleLevel::Warn, "javascript: URL not run: the calling script is unknown");
+        return Ok(());
+    };
+    (crate::areas::areas().javascript_navigation)(cx, rt, url.as_str(), target, Some(&from))
 }
 
 /// La direccion `v` puesta en `location`: relativa a la base de quien la pone.
@@ -262,9 +283,9 @@ fn location_url(cx: &Cx, rt: &Runtime, v: &str) -> Option<Url> {
 /// navegador decide si puede. Cambiar solo el fragmento sigue siendo cosa de este.
 fn location_navigate(cx: &Cx, rt: &mut Runtime, url: Url, replace: bool) -> Res<()> {
     if url.scheme() == "javascript" {
-        // Decide la politica de quien lo pide, tambien desde fuera de un marco en blanco.
-        let sender = foreign_caller(cx, rt).map(|s| s.1).or_else(|| caller_above(cx, rt));
-        return (crate::areas::areas().javascript_navigation)(cx, rt, url.as_str(), "", sender.as_deref());
+        // Decide la politica de quien lo pide.
+        let from = script_initiator(cx, rt);
+        return javascript_navigate(cx, rt, &url, "", from);
     }
     if let Some((mine, sender)) = foreign_caller(cx, rt) {
         let fragment = url.fragment().is_some() && url.without_fragment().as_str() == crate::page::doc_url(cx).without_fragment().as_str();

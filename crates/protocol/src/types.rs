@@ -561,6 +561,12 @@ pub mod sandbox {
     pub const TOP_NAVIGATION_CUSTOM: u32 = 1 << 14;
     pub const ALL: u32 = (1 << 15) - 1;
 
+    /// Con el documento aislado, si puede navegar la ventana de arriba: siempre y solo con un
+    /// gesto del usuario. `None`, sin aislar.
+    pub fn navigation(flags: u32) -> Option<(bool, bool)> {
+        (flags & ON != 0).then_some((flags & TOP_NAVIGATION != 0, flags & TOP_NAVIGATION_BY_USER != 0))
+    }
+
     /// Valor del atributo: `None` si el marco no lo lleva.
     pub fn parse(attr: Option<&str>) -> u32 {
         let Some(a) = attr else { return 0 };

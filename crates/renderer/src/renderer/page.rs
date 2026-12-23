@@ -1174,6 +1174,7 @@ impl PageEngine for Engine {
             origin = Some(rsm_url::Origin::new_opaque());
         }
         self.page.set_sandbox(opaque, !p::sandbox::allows(flags, p::sandbox::FORMS));
+        self.page.set_sandbox_navigation(p::sandbox::navigation(flags));
         self.doc = doc;
         self.page.set_window_context(self.opened.take().filter(|w| w.0 == doc).map(|w| w.1));
         self.scroll.load(&mut self.page, ctx.as_ref().and_then(|c| c.history.scroll));

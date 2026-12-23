@@ -701,6 +701,11 @@ impl Runtime {
         let text: Vec<u16> = source.encode_utf16().collect();
         self.eval_utf16(&text, name)
     }
+    /// El siguiente script o modulo que se compile empieza en esa linea y columna (desde 1) de su
+    /// documento, y sus pilas las cuentan desde ahi; `None` anula lo dicho.
+    pub fn set_source_origin(&mut self, at: Option<(u32, u32)>) {
+        self.next_origin = at.map_or((0, 0), |(l, c)| (l.saturating_sub(1), c.saturating_sub(1)));
+    }
     /// Como [`Runtime::eval`] con el fuente en unidades UTF-16.
     pub fn eval_utf16(&mut self, source: &[u16], name: &str) -> Result<Value, JsError> {
         self.enter();
@@ -847,7 +852,7 @@ impl Runtime {
         let code = &self.heap.func(f.func)?.code;
         let pos = crate::bytecode::find_pos(&code.pos, f.pc.saturating_sub(1));
         let (l, c) = code.consts.source.line_col(pos.max(code.src.0));
-        Some((code.consts.source.name.to_string(), l, c))
+        Some((code.consts.source.shown().to_string(), l, c))
     }
     /// Marca un objeto para que emule `undefined` como `document.all` ([[IsHTMLDDA]]): `typeof`
     /// da `"undefined"`, es falso y `== null`, pero `=== undefined` no.

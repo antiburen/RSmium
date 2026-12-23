@@ -607,6 +607,10 @@ impl UnitData {
 
 pub(crate) struct Source {
     pub name: String,
+    /// Lineas y, en la primera, columnas que van antes del fuente en su documento.
+    pub origin: (u32, u32),
+    /// Nombre que pide el propio fuente (`//# sourceURL`): solo para mostrarlo.
+    pub url: Option<Box<str>>,
     /// Nombre con el que resuelve `import()`, si no es el suyo (codigo de `eval` y similares).
     pub referrer: Option<Rc<str>>,
     /// Modulo al que pertenece.
@@ -638,17 +642,47 @@ impl Source {
             }
             i += 1;
         }
-        Source { name: name.into(), referrer: None, module: None, text: SrcText::new(text), lines: lines.into(), pre: None, shared: None }
+        let url = if name.starts_with("rsm:") { None } else { source_url(text) };
+        let text = SrcText::new(text);
+        Source { name: name.into(), origin: (0, 0), url, referrer: None, module: None, text, lines: lines.into(), pre: None, shared: None }
+    }
+    /// El nombre con el que sale en pilas y mensajes.
+    pub fn shown(&self) -> &str {
+        self.url.as_deref().unwrap_or(&self.name)
     }
     /// Lo que ocupan el texto y las lineas en la memoria de este runtime. Los de un guion del
     /// navegador los guarda el proceso una vez para todos: no se apuntan a ninguno.
     pub fn own_bytes(&self) -> usize {
         if self.shared.is_some() { 0 } else { self.text.bytes() + self.lines.len() * 4 }
     }
-    /// Linea y columna, ambas desde 1.
+    /// Linea y columna, ambas desde 1: las del documento, salvo que el fuente se de nombre.
     pub fn line_col(&self, pos: u32) -> (u32, u32) {
         let l = self.lines.partition_point(|&s| s <= pos).max(1);
-        (l as u32, pos - self.lines[l - 1] + 1)
+        let column = pos - self.lines[l - 1] + 1;
+        let (lines, columns) = if self.url.is_some() { (0, 0) } else { self.origin };
+        ((l as u32).saturating_add(lines), if l == 1 { column.saturating_add(columns) } else { column })
+    }
+}
+
+/// `//# sourceURL=x` (o `//@`) al final del fuente, como V8. Solo se miran las ultimas lineas de
+/// comentarios: asi no hace falta saber si la marca va dentro de una cadena.
+fn source_url(text: &[u16]) -> Option<Box<str>> {
+    let mut rest = text;
+    loop {
+        let start = rest.iter().rposition(|&c| crate::strings::is_newline(c)).map_or(0, |i| i + 1);
+        let line = &rest[start..];
+        let at = line.iter().position(|&c| !matches!(c, 9 | 32 | 13)).unwrap_or(line.len());
+        let line = &line[at..];
+        if !line.is_empty() {
+            let comment = line.strip_prefix(&[47, 47])?;
+            let line = String::from_utf16_lossy(comment);
+            let value = line.strip_prefix(['#', '@']).filter(|c| c.starts_with([' ', '\t'])).and_then(|c| c.trim_start().strip_prefix("sourceURL="));
+            if let Some(v) = value.map(str::trim) {
+                let valid = !v.is_empty() && !v.contains(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`'));
+                return valid.then(|| v.into());
+            }
+        }
+        rest = &rest[..start.checked_sub(1)?];
     }
 }
 

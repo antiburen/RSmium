@@ -4,7 +4,7 @@ use rsm_dom::{Document, NodeId};
 
 use crate::encoding::{Decoder, Detection, Encoding, detect, prescan, sniff_bom};
 use crate::input::Input;
-use crate::tokenizer::{Run, Tokenizer};
+use crate::tokenizer::{Run, Token, Tokenizer};
 use crate::tree_builder::{Insertion, Notification, TreeBuilder};
 use crate::xml::{XmlDocument, XmlExtra};
 
@@ -91,6 +91,8 @@ pub struct Parser {
     closing: bool,
     /// Documento XML: el tokenizador y el arbol de HTML no intervienen.
     xml: Option<Box<XmlDocument>>,
+    /// El ultimo `<script>` abierto desde la red y donde empieza su contenido.
+    script_at: Option<(NodeId, (u32, u32))>,
 }
 
 impl Parser {
@@ -111,6 +113,7 @@ impl Parser {
             done: false,
             closing: false,
             xml: None,
+            script_at: None,
         }
     }
 
@@ -341,6 +344,12 @@ impl Parser {
         }
     }
 
+    /// Linea y columna, desde 1, donde empieza en el documento el contenido del `<script>` `n`, si
+    /// es el ultimo abierto y vino de la red (no de `document.write`).
+    pub fn script_position(&self, n: NodeId) -> Option<(u32, u32)> {
+        self.script_at.filter(|s| s.0 == n).map(|s| s.1)
+    }
+
     /// Procesa lo disponible. Con un punto de insercion activo solo avanza hasta el.
     pub fn run(&mut self) -> ParseEvent {
         if let Some(mut x) = self.xml.take() {
@@ -354,7 +363,11 @@ impl Parser {
                 return ParseEvent::Done;
             }
             while let Some(token) = self.tok.pop_token() {
+                let at = matches!(&token, Token::StartTag(t) if t.name == "script").then(|| self.input.position()).flatten();
                 self.tb.process(&mut self.doc, token);
+                if let Some(at) = at {
+                    self.script_at = self.tb.current_node().map(|id| (id, at));
+                }
                 if let Some(s) = self.tb.tokenizer_state.take() {
                     self.tok.set_state(s);
                 }

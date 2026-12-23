@@ -773,6 +773,7 @@ global: WindowOptions.navigation: crate::host::NavigationTiming
 global: WindowOptions.origin: Option<String>
 global: WindowOptions.pdf_viewer: bool
 global: WindowOptions.referrer: String
+global: WindowOptions.sandbox_navigation: Option<(bool, bool)>
 global: WindowOptions.sandboxed_origin: bool
 global: WindowOptions.task_time_limit: Duration
 global: WindowOptions.time_origin: f64
@@ -1175,6 +1176,7 @@ page: PageState.popovers: Vec<NodeId>
 page: PageState.ready_state: &'static str
 page: PageState.referrer: String
 page: PageState.remote_media: bool
+page: PageState.sandbox_navigation: Option<(bool, bool)>
 page: PageState.sandboxed_origin: bool
 page: PageState.scripts: crate::scripts::ScriptState
 page: PageState.scroll_restoration_manual: bool
@@ -1428,6 +1430,7 @@ worker: Up::Media(Box<MediaUp>, usize)
 worker: Up::Message(Vec<Item>, usize)
 worker: Up::NetRead(u64, usize)
 worker: Up::Port(u64, Vec<Item>, usize)
+worker: Up::RefusedImport(String, bool)
 worker: Up::Sw(Vec<u8>)
 worker: Up::WsAbort(u64)
 worker: Up::WsClose(u64, Option<u16>, String)

@@ -65,6 +65,8 @@ pub struct PageState {
     pub cross_origin_isolated: bool,
     /// Ver `WindowOptions::sandboxed_origin`.
     pub sandboxed_origin: bool,
+    /// Ver `WindowOptions::sandbox_navigation`.
+    pub sandbox_navigation: Option<(bool, bool)>,
     pub cookies_allowed: bool,
     pub data_blocked: bool,
     pub window_name: String,
@@ -130,6 +132,7 @@ impl PageState {
             navigation: Default::default(),
             cross_origin_isolated: false,
             sandboxed_origin: false,
+            sandbox_navigation: None,
             cookies_allowed: true,
             data_blocked: false,
             window_name: String::new(),

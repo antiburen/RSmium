@@ -14,6 +14,7 @@ Parser:: fn new(opts: ParserOptions) -> Self
 Parser:: fn run(&mut self) -> ParseEvent
 Parser:: fn script_created(doc: Document, opts: ParserOptions) -> Self
 Parser:: fn script_finished(&mut self)
+Parser:: fn script_position(&self, n: NodeId) -> Option<(u32, u32)>
 Parser:: fn set_record_insertions(&mut self, on: bool)
 Parser:: fn take_insertions(&mut self) -> Vec<Insertion>
 Parser:: fn take_notifications(&mut self) -> Vec<Notification>

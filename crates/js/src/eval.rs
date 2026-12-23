@@ -419,7 +419,7 @@ impl Runtime {
         let kind = if e.too_deep { ErrKind::Range } else { ErrKind::Syntax };
         let v = self.err(kind, &e.msg);
         if let Some(o) = v.as_obj() {
-            let s = format!("{}    at {}:{l}:{c}", self.stack_header(o), src.name);
+            let s = format!("{}    at {}:{l}:{c}", self.stack_header(o), src.shown());
             let s = self.str(&s);
             self.def(o, atom::STACK, s, A_WC);
         }
@@ -602,7 +602,10 @@ impl Runtime {
 
     /// Carga lo que dio el analisis de un fuente (ya cobrado) y devuelve su funcion raiz.
     fn finish_source(&mut self, text: &[u16], name: &str, goal: &Goal, unit: Result<Unit, SynErr>, ups: Box<[Value]>, pre: Option<Arc<PreMap>>) -> Res<ObjId> {
-        let mut source = Source::new(name, text);
+        // El cuerpo de `new Function` acaba en la llave que se le pone: la marca va antes.
+        let body = if matches!(goal, Goal::Function(_)) { &text[..text.len().saturating_sub(1)] } else { text };
+        let mut source = Source { url: Source::new(name, body).url, ..Source::new(name, text) };
+        source.origin = std::mem::take(&mut self.next_origin);
         source.pre = pre;
         if !matches!(goal, Goal::Script) {
             // El codigo dinamico importa en nombre de quien lo ejecuta.

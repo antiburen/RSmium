@@ -6,12 +6,14 @@ use rsm_js::Runtime;
 use rsm_webapi_core::csp::Violation;
 
 /// La fuente como se avisa (CSP, "strip URL for use in reports"): de una direccion de red, sin
-/// usuario ni fragmento; de otro esquema, solo el esquema; lo que no es una URL, nada.
+/// usuario, consulta ni fragmento (como Chrome); de otro esquema, solo el esquema; lo que no es una
+/// URL, nada.
 fn source_file(name: &str) -> String {
     let Ok(mut u) = rsm_url::Url::parse(name) else { return String::new() };
     if !matches!(u.scheme(), "http" | "https" | "ws" | "wss") {
         return u.scheme().to_string();
     }
+    u.set_search("");
     u.set_fragment(None);
     // Estos esquemas siempre tienen servidor.
     u.set_username("");

@@ -92,6 +92,10 @@ pub fn navigation(cx: &Cx, rt: &mut Runtime, url: &str, target: &str, initiator:
         return Ok(());
     };
     let source = initiator.unwrap_or(cx);
+    if !sandbox_allows(&source.self_rc(), &to) {
+        cx.console(ConsoleLevel::Warn, "javascript: blocked: a sandboxed frame needs 'allow-top-navigation' to reach that window");
+        return Ok(());
+    }
     let Some(url) = trusted_url(source, rt, url.to_string())? else { return Ok(()) };
     let from = source.me.borrow().clone();
     // La comprobacion va en la tarea: el aviso sale de donde se pidio navegar.
@@ -111,6 +115,39 @@ pub fn navigation(cx: &Cx, rt: &mut Runtime, url: &str, target: &str, initiator:
         }),
     );
     Ok(())
+}
+
+/// "Allowed by sandboxing to navigate" (HTML), la regla que el navegador aplica a las demas
+/// navegaciones: un documento aislado solo navega lo suyo, lo que contiene y, con permiso, la
+/// ventana de arriba.
+fn sandbox_allows(from: &Rc<Cx>, to: &Rc<Cx>) -> bool {
+    // Si puede navegar la de arriba: siempre y con un gesto. `None`, sin aislar.
+    let mut limit: Option<(bool, bool)> = None;
+    let mut narrow = |always: bool, gesture: bool| {
+        let (a, g) = limit.unwrap_or((true, true));
+        limit = Some((a && always, g && (always || gesture)));
+    };
+    // Los marcos en blanco, por su atributo; el documento de verdad, por lo que dice el navegador.
+    let mut w = from.clone();
+    while let Some((p, n)) = up(&w) {
+        if let Some(s) = p.doc().element(n).and_then(|e| e.attr("sandbox")) {
+            let has = |want: &str| s.split_ascii_whitespace().any(|t| t.eq_ignore_ascii_case(want));
+            narrow(has("allow-top-navigation"), has("allow-top-navigation-by-user-activation"));
+        }
+        w = p;
+    }
+    if let Some((always, gesture)) = w.page.borrow().sandbox_navigation {
+        narrow(always, gesture);
+    }
+    let Some((always, gesture)) = limit else { return true };
+    let mut d = Some(to.clone());
+    while let Some(c) = d {
+        if Rc::ptr_eq(&c, from) {
+            return true;
+        }
+        d = parent_of(&c);
+    }
+    to.page.borrow().frame.depth == 0 && (always || gesture && rsm_webapi_core::page::transient_activation(from))
 }
 
 /// El documento que contiene a este, si es del agente.

@@ -75,7 +75,8 @@ pub fn internal_compiles(source: &'static str) -> Option<u32> {
 impl Shared {
     /// El fuente de un runtime: mismo texto para todos, con el nombre que pida cada uno.
     fn source(self: &Arc<Self>, name: &str) -> Source {
-        Source { name: name.into(), referrer: None, module: None, text: self.text.clone(), lines: self.lines.clone(), pre: None, shared: Some(self.clone()) }
+        let (name, text, lines, shared) = (name.into(), self.text.clone(), self.lines.clone(), Some(self.clone()));
+        Source { name, origin: (0, 0), url: None, referrer: None, module: None, text, lines, pre: None, shared }
     }
 
     /// La funcion aplazada que empieza en `pos`. Si ningun runtime la llamo, se compila con el

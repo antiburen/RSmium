@@ -916,6 +916,8 @@ pub enum Up {
     WsClose(u64, Option<u16>, String),
     WsAbort(u64),
     Console(ConsoleLevel, String, String, u32),
+    /// Ver [`Host::refused_import`].
+    RefusedImport(String, bool),
     Message(Vec<Item>, usize),
     /// Mensaje para el puerto con ese identificador.
     Port(u64, Vec<Item>, usize),
@@ -1634,6 +1636,11 @@ pub fn pump(cx: &Cx) -> bool {
                 }
             }
             Up::Console(level, msg, src, line) => cx.host().console(level, &msg, &src, line),
+            Up::RefusedImport(url, redirected) => {
+                if let Ok(u) = rsm_url::Url::parse(&url) {
+                    crate::csp::report_worker_import(cx, &u, redirected);
+                }
+            }
             Up::Idb(data) => {
                 let alive = match cx.wk.parent.borrow_mut().as_mut() {
                     Some(p) if p.workers.get(&id).is_some_and(|h| !h.shared.closing.load(Ordering::SeqCst)) => {
@@ -1946,6 +1953,9 @@ impl Host for WorkerHost {
     }
     fn console(&mut self, level: ConsoleLevel, message: &str, source: &str, line: u32) {
         self.child.send(Up::Console(level, message.to_string(), source.to_string(), line));
+    }
+    fn refused_import(&mut self, url: &str, redirected: bool) {
+        self.child.send(Up::RefusedImport(url.to_string(), redirected));
     }
     fn fetch(&mut self, request: FetchRequest) -> Option<RequestId> {
         if self.child.closing() {

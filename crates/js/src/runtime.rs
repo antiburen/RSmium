@@ -385,6 +385,8 @@ pub struct Runtime {
     pub(crate) limits: Limits,
     /// Funciones precompiladas en otros hilos, que se sueltan en la recoleccion en reposo.
     pub(crate) precompiled: Vec<std::sync::Weak<crate::eval::PreMap>>,
+    /// Ver [`Runtime::set_source_origin`].
+    pub(crate) next_origin: (u32, u32),
     pub(crate) interrupt: Arc<AtomicBool>,
     pub(crate) deadline: Option<Instant>,
     pub(crate) ticks: u32,
@@ -529,6 +531,7 @@ impl Runtime {
             jobs: VecDeque::new(),
             limits,
             precompiled: Vec::new(),
+            next_origin: (0, 0),
             interrupt: Arc::new(AtomicBool::new(false)),
             deadline: None,
             ticks: TICKS,
@@ -1351,16 +1354,16 @@ impl Runtime {
             let (l, c) = src.line_col(pos.max(code.src.0));
             let name = self.heap.str_flat(code.name).map(|s| s.to_string()).unwrap_or_default();
             if name.is_empty() {
-                out.push_str(&format!("    at {}:{l}:{c}\n", src.name));
+                out.push_str(&format!("    at {}:{l}:{c}\n", src.shown()));
             } else if flags & F_CONSTRUCT != 0 {
-                out.push_str(&format!("    at new {name} ({}:{l}:{c})\n", src.name));
+                out.push_str(&format!("    at new {name} ({}:{l}:{c})\n", src.shown()));
             } else if let Some(acc) = self.data_name(func).filter(|n| (n.starts_with("get ") || n.starts_with("set ")) && n[4..] == name) {
                 // Los accesores, como V8: `at get x`, sin el tipo del receptor.
-                out.push_str(&format!("    at {acc} ({}:{l}:{c})\n", src.name));
+                out.push_str(&format!("    at {acc} ({}:{l}:{c})\n", src.shown()));
             } else {
                 let ty = self.receiver_type(this).map(|t| t + ".").unwrap_or_default();
                 let alias = self.method_alias(this, func, &name).map(|k| format!(" [as {k}]")).unwrap_or_default();
-                out.push_str(&format!("    at {ty}{name}{alias} ({}:{l}:{c})\n", src.name));
+                out.push_str(&format!("    at {ty}{name}{alias} ({}:{l}:{c})\n", src.shown()));
             }
         }
         (out, hidden)
