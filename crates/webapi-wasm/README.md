@@ -32,10 +32,10 @@ is internal to rsm-webapi.
   `default-src` if there is none; `script-src-elem` does not count), in workers too. The `buffer` of a shared
   memory is a `SharedArrayBuffer` (the same one until it grows), with or without `crossOriginIsolated`; only with it
   can the memory or that buffer be posted or cloned (`DataCloneError` for the sender otherwise, as Chrome);
-  `memory.atomic.wait` on the main thread traps. A `Module` without shared memory (with or without
-  atomics) does not need isolation; while it travels in a message it is charged separately, even if whoever sent
-  it dies, and if it does not fit it is a `DataCloneError`. Both the creator and, separately, the receiver (the
-  core and the area) check it.
+  `memory.atomic.wait` on the main thread traps. A `Module` (shared memory or not) does not need isolation;
+  while it travels in a message it is charged separately, even if whoever sent it dies, and if it does not fit
+  it is a `DataCloneError`. For memories, both the creator and, separately, the receiver (the core and the
+  area) check isolation.
 - Traps are `RuntimeError`; interruptions and the JS time budget stop WebAssembly just as they
   stop a script; JS exceptions cross WebAssembly and come back to JS intact.
 

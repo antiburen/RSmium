@@ -37,6 +37,8 @@ const PAGE_FONT_BUDGET: usize = 48 << 20;
 const LAZY_MARGIN: f32 = 1250.0;
 /// Elementos restilados que se apuntan para buscar imagenes; con mas se recorre el documento.
 const MAX_IMAGE_SCAN: usize = 20_000;
+/// Animaciones de scripts en espera de una pasada de estilos como mucho.
+const MAX_PENDING_ANIMATIONS: usize = 1024;
 
 /// Entorno de la pagina.
 #[derive(Clone)]
@@ -333,6 +335,10 @@ pub(crate) struct View {
     pub fonts: WebFonts,
     pub ui: Ui,
     pub anims: Animations,
+    /// Animaciones de `element.animate()` que aun no han entrado en [`Self::anims`]: entran con la
+    /// siguiente pasada de estilos, con el instante en que se pidieron. Resolver sus fotogramas
+    /// en el acto obligaba a estilos y layout en cada llamada.
+    pending_anims: Vec<(NodeId, u64, rsm_webapi::ScriptAnimation, Instant)>,
     pub selection: Option<Selection>,
     /// Se quito porque sus nodos salieron del arbol: la de la ventana, si la hay, sigue valiendo.
     pub selection_dropped: bool,
@@ -471,6 +477,7 @@ impl View {
             shared,
             ui: Ui { window_focus: true, caret_on: true, ..Ui::default() },
             anims: Animations::default(),
+            pending_anims: Vec::new(),
             selection: None,
             selection_dropped: false,
             find: Find::default(),
@@ -1040,6 +1047,9 @@ impl View {
                 };
                 self.anims.detect_in(doc, &mut self.styles, &st, now, changed);
             }
+            drop(st);
+            self.install_scripted(doc);
+            let st = state(&self.ui, &self.shared, doc);
             // Solo las que empiezan, cambian o acaban con esta pasada.
             if self.anims.apply(&mut self.styles, now) {
                 let before = self.styles.restyle_generation();
@@ -1049,6 +1059,7 @@ impl View {
             }
         } else if self.animate {
             self.animate = false;
+            self.install_scripted(doc);
             if self.anims.apply(&mut self.styles, now) {
                 let st = state(&self.ui, &self.shared, doc);
                 let before = self.styles.restyle_generation();
@@ -1489,12 +1500,32 @@ impl View {
 
     /// Animacion de `Element.animate()`: se muestrea desde el siguiente fotograma.
     pub fn script_animation(&mut self, doc: &Document, n: NodeId, id: u64, spec: Option<&rsm_webapi::ScriptAnimation>, now: Instant) {
-        if spec.is_some() {
-            self.flush(doc, now);
+        self.pending_anims.retain(|p| (p.0, p.1) != (n, id));
+        match spec {
+            Some(s) => {
+                // Sin pasadas (pagina oculta) la cola no crece sin limite.
+                if self.pending_anims.len() >= MAX_PENDING_ANIMATIONS {
+                    self.flush(doc, now);
+                }
+                self.pending_anims.push((n, id, s.clone(), now));
+            }
+            None => {
+                let st = state(&self.ui, &self.shared, doc);
+                self.anims.set_scripted(doc, &mut self.styles, &st, (n, id), None, now);
+            }
+        }
+        self.animate = true;
+    }
+
+    /// Crea o cambia las animaciones pedidas por scripts, con los estilos ya al dia.
+    fn install_scripted(&mut self, doc: &Document) {
+        if self.pending_anims.is_empty() {
+            return;
         }
         let st = state(&self.ui, &self.shared, doc);
-        self.anims.set_scripted(doc, &mut self.styles, &st, (n, id), spec, now);
-        self.animate = true;
+        for (n, id, spec, at) in self.pending_anims.drain(..) {
+            self.anims.set_scripted(doc, &mut self.styles, &st, (n, id), Some(&spec), at);
+        }
     }
 
     /// Hay que seguir pidiendo fotogramas.

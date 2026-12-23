@@ -44,7 +44,9 @@ cargo x <orden>
          [--diff] [--mostrar] de la entrada estandar una lista de rutas o un diff unificado.
                               Con --mostrar solo dice que crates probaria.
   probar completo             cargo test --workspace.
-  probar nocturno [--exigir]  Completo y suites externas comparadas con pruebas/minimos.txt.
+  probar estres               rsm-js con el recolector en cada punto seguro (RSM_JS_ESTRES).
+  probar nocturno [--exigir]  Completo, suites externas comparadas con pruebas/minimos.txt y estres
+         [--sin-estres]       (en CI el estres va en un trabajo aparte).
 
   Opciones de probar:
     --paralelo N   Binarios de pruebas a la vez en el corredor propio (RSM_PRUEBAS_PARALELO).
@@ -110,7 +112,8 @@ fn main() -> ExitCode {
                 Some("humo") => probar::humo(&raiz, &op),
                 Some("afectado") => probar::afectado(&raiz, &args[2..], &op),
                 Some("completo") => probar::completo(&raiz, &op),
-                Some("nocturno") => probar::nocturno(&raiz, tiene("--exigir"), !tiene("--sin-presupuestos"), &op),
+                Some("estres") => probar::estres(&raiz, &op),
+                Some("nocturno") => probar::nocturno(&raiz, tiene("--exigir"), !tiene("--sin-presupuestos"), !tiene("--sin-estres"), &op),
                 _ => {
                     eprint!("{AYUDA}");
                     return ExitCode::FAILURE;

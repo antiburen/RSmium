@@ -371,8 +371,6 @@ pub fn install(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: Do
     cx.classes.set(classes).map_err(|_| "classes".to_string())?;
     // Guardian del documento principal (siempre vivo).
     let keeper = rt.new_host_object(cx.c().keeper, pack(TAG_KEEPER, 0, 0));
-    let s = cx.stamp(rt, keeper).map_err(|v| rt.to_js_error(v).to_string())?;
-    let _ = s;
     cx.set_misc(rt, "docKeeper", keeper);
     crate::mutation::install(&cx, rt);
     crate::eventloop::install(&cx, rt);

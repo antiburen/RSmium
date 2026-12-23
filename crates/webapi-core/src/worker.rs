@@ -116,8 +116,8 @@ pub enum HostItem {
 /// Objeto de WebAssembly que viaja en un mensaje dentro del grupo de agentes.
 #[doc(hidden)] // interno de rsm-webapi
 pub struct WasmShared {
-    /// Solo puede llegar a un realm con `crossOriginIsolated`: una `Memory` compartida o un `Module`
-    /// que usa memoria compartida. Un `Module` sin ella va a cualquier realm del grupo.
+    /// Solo puede llegar a un realm con `crossOriginIsolated`: una `Memory` compartida. Un `Module`
+    /// (no lleva memoria) va a cualquier realm del grupo.
     pub isolated_only: bool,
     pub object: Arc<dyn std::any::Any + Send + Sync>,
 }

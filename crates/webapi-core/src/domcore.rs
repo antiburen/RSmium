@@ -263,10 +263,15 @@ pub(crate) fn insert(cx: &Cx, rt: &mut Runtime, node: NodeId, parent: NodeId, ch
     if nodes.is_empty() {
         return Ok(());
     }
+    // El arbol del que salen los hijos de un fragmento: despues de sacarlos ya no se sabe.
+    let frag_root = is_frag.then(|| cx.tree_root(node));
     if is_frag {
         // Los hijos salen del fragmento (registro de mutacion en el fragmento).
         crate::mutation::queue_child_list(cx, rt, node, &[], &nodes, None, None)?;
         for &n in &nodes {
+            // Como cualquier otro quitado, para los rangos y los iteradores; cada vez es el primero.
+            crate::range::on_remove(cx, n, node, 0);
+            (crate::areas::areas().traversal_on_remove)(cx, rt, n)?;
             cx.doc_mut().detach(n);
         }
     }
@@ -276,7 +281,7 @@ pub(crate) fn insert(cx: &Cx, rt: &mut Runtime, node: NodeId, parent: NodeId, ch
     };
     crate::range::on_insert(cx, parent, child, nodes.len() as u32);
     for &n in &nodes {
-        let old_root = cx.tree_root(n);
+        let old_root = frag_root.unwrap_or_else(|| cx.tree_root(n));
         if cx.doc_mut().insert_before(parent, n, child).is_err() {
             continue;
         }
