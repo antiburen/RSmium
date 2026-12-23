@@ -314,6 +314,9 @@ wire_enum! {
         /// `requestPointerLock` (`on`; `unadjusted`: sin la aceleracion del sistema) o
         /// `exitPointerLock`. `request` es un numero del documento, distinto de cero.
         PointerLock = 71 { page: PageId, doc: DocumentId, request: u32, on: bool, unadjusted: bool },
+        /// Ctrl+rueda que la pagina no ha cancelado (`InputEvent::Wheel` con `ctrl`, a saltos):
+        /// el navegador da un paso de zoom, como mucho uno por cada rueda que mando.
+        ZoomWheel = 75 { page: PageId, zoom_in: bool },
         /// `requestPictureInPicture` y lo que sigue, para el reproductor `player`; `width` y
         /// `height`, el tamano natural del video.
         PictureInPicture = 70 { page: PageId, doc: DocumentId, player: PlayerId, ask: PipAsk, width: u32, height: u32 },
@@ -569,7 +572,7 @@ impl ToRenderer {
             FrameContext { origin, base, name, depth, sandbox, look, .. } => {
                 max_len(origin, limits::MAX_ORIGIN, "origen")?;
                 max_len(base, limits::MAX_URL, "url base")?;
-                max_len(name, limits::MAX_FRAME_NAME, "nombre de marco")?;
+                max_len(name, limits::MAX_WINDOW_NAME, "nombre de marco")?;
                 check(u32::from(*depth) <= limits::MAX_FRAME_DEPTH && *sandbox <= crate::sandbox::ALL && look.is_valid(), "marco")
             }
             FrameTree { top, parent, children, same_siblings, same_children, .. } => {
@@ -722,7 +725,7 @@ impl ToBrowser {
             FrameNavigate { url, srcdoc, name, sandbox, look, allow, .. } => {
                 check_url(url)?;
                 check(srcdoc.as_ref().is_none_or(|s| s.len() <= limits::MAX_SRCDOC), "srcdoc")?;
-                max_len(name, limits::MAX_FRAME_NAME, "nombre de marco")?;
+                max_len(name, limits::MAX_WINDOW_NAME, "nombre de marco")?;
                 max_len(allow, limits::MAX_FRAME_ALLOW, "allow")?;
                 check(*sandbox <= crate::sandbox::ALL && look.is_valid(), "sandbox o margenes")
             }

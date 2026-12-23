@@ -375,9 +375,6 @@ fn nodos_que_pasan_de_una_ventana_a_otra() {
         // Lo que no se sabe trasladar lo dice.
         const i = document.createElement('input');
         throws(() => cd.body.appendChild(i), 'NotSupportedError');
-        const l = document.createElement('p');
-        l.addEventListener('click', () => {});
-        throws(() => cd.body.appendChild(l), 'NotSupportedError');
         throws(() => cd.body.appendChild(document), 'HierarchyRequestError');
         Promise.resolve().then(() => { window.regs = registros.join(); });
         window.guardado = [d, s, cd];
@@ -399,6 +396,123 @@ fn nodos_que_pasan_de_una_ventana_a_otra() {
     );
     // Un registro por la salida de `d` y otro por la entrada de `b`, en la misma entrega.
     check(&mut w, "eq(regs, '2')");
+}
+
+#[test]
+fn el_estilo_y_las_listas_del_elemento_van_con_el() {
+    // El SDK de anuncios de Google crea sus contenedores en el documento de un marco en blanco,
+    // les pone estilo y los inserta en la pagina.
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const f = document.createElement('iframe'); document.body.appendChild(f);
+        const cd = f.contentDocument;
+        const d = cd.createElement('div');
+        d.style.position = 'absolute';
+        d.innerHTML = '<b>uno</b>';
+        d.dataset.k = 'v';
+        d.classList.add('a');
+        const estilo = d.style, clases = d.classList, datos = d.dataset, atributos = d.attributes, hijos = d.children, nodos = d.childNodes;
+        estilo.propio = 3;
+        eq(document.body.appendChild(d), d);
+        eq(d.ownerDocument, document);
+        eq([d.style === estilo, d.classList === clases, d.dataset === datos, d.attributes === atributos, d.children === hijos, d.childNodes === nodos].join(), 'true,true,true,true,true,true', 'los mismos objetos');
+        window.guardado = [d, estilo, clases, datos, atributos, hijos, nodos, cd];
+        "#,
+    );
+    for _ in 0..3 {
+        w.collect_garbage();
+        w.run_tasks(2);
+    }
+    // Siguen vivos y cambian el nodo donde esta ahora.
+    check(
+        &mut w,
+        r#"
+        const [d, estilo, clases, datos, atributos, hijos, nodos, cd] = guardado;
+        eq(estilo.propio, 3); eq(estilo.position, 'absolute');
+        estilo.width = '7px'; eq(d.getAttribute('style'), 'position: absolute; width: 7px;');
+        clases.add('b'); eq(d.className, 'a b');
+        datos.otro = '1'; eq(d.getAttribute('data-otro'), '1'); eq(datos.k, 'v');
+        eq(atributos.length, d.getAttributeNames().length);
+        d.appendChild(document.createElement('i'));
+        eq(hijos.length, 2); eq(nodos.length, 2); eq(hijos[1].localName, 'i');
+        eq(document.body.lastChild, d);
+        // Y de vuelta.
+        cd.body.appendChild(d);
+        estilo.width = '8px'; eq(d.style.width, '8px'); eq(d.ownerDocument, cd); eq(hijos.length, 2);
+        "#,
+    );
+}
+
+#[test]
+fn los_oyentes_van_con_el_nodo() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const f = document.createElement('iframe'); document.body.appendChild(f);
+        const cd = f.contentDocument;
+        const p = cd.createElement('p'), b = cd.createElement('b');
+        p.appendChild(b);
+        let visto = [];
+        const uno = e => visto.push('uno ' + e.type);
+        p.addEventListener('click', uno);
+        p.onclick = () => visto.push('on');
+        b.addEventListener('click', () => visto.push('dentro'), { once: true });
+        eq(document.body.appendChild(p), p);
+        // Uno registrado despues no pisa a los trasladados.
+        p.addEventListener('click', () => visto.push('dos'));
+        p.addEventListener('click', uno);
+        b.click();
+        eq(visto.join(), 'dentro,uno click,on,dos');
+        visto = [];
+        p.removeEventListener('click', uno);
+        b.click();
+        eq(visto.join(), 'on,dos');
+        eq(typeof p.onclick, 'function');
+        "#,
+    );
+}
+
+#[test]
+fn un_marco_fuera_del_documento_cambia_de_ventana() {
+    // El SDK de anuncios de Google crea su marco en otro documento, le pone un oyente de `load`
+    // y lo inserta en la pagina.
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const f = document.createElement('iframe'); document.body.appendChild(f);
+        const cd = f.contentDocument;
+        const i = cd.createElement('iframe');
+        i.style.opacity = '0';
+        i.addEventListener('load', () => {});
+        eq(document.body.appendChild(i), i);
+        eq(i.ownerDocument, document); eq(typeof i.contentWindow, 'object'); eq(i.contentWindow.parent, window);
+        // Uno que ya esta en un documento no se traslada.
+        throws(() => cd.body.appendChild(i), 'NotSupportedError');
+        eq(i.parentNode, document.body);
+        "#,
+    );
+}
+
+#[test]
+fn un_video_sin_nada_cargado_cambia_de_ventana() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const f = document.createElement('iframe'); document.body.appendChild(f);
+        const cd = f.contentDocument;
+        const caja = cd.createElement('div'), v = cd.createElement('video');
+        v.style.width = '100%';
+        v.setAttribute('playsinline', 'true');
+        caja.appendChild(v);
+        eq(document.body.appendChild(caja), caja);
+        eq(v.ownerDocument, document); eq(caja.firstChild, v); eq(v.style.width, '100%'); eq(v.paused, true);
+        "#,
+    );
 }
 
 #[test]

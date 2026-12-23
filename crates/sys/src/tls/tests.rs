@@ -305,3 +305,24 @@ fn tls_internet_badssl() {
     }
     assert!(fallos.is_empty(), "{fallos:#?}");
 }
+
+#[test]
+fn preparar_el_verificador_no_cambia_lo_que_se_acepta() {
+    let chain = [PREPARE_CERT.to_vec()];
+    let rejected = || matches!(verify_chain(PREPARE_NAME, &chain), Err(TlsError::UntrustedRoot(_)));
+    assert!(rejected(), "antes: {:?}", verify_chain(PREPARE_NAME, &chain).err());
+    prepare_verifier();
+    prepare_verifier();
+    assert!(rejected(), "despues: {:?}", verify_chain(PREPARE_NAME, &chain).err());
+}
+
+/// El certificado de preparacion no puede llevar a CryptoAPI a la red (ni AIA ni CRL), y las
+/// opciones de la llamada no dejan actualizar raices ni guardarlo.
+#[test]
+fn preparar_el_verificador_no_usa_la_red() {
+    assert!(!PREPARE_CERT.windows(4).any(|w| w == b"http" || w == b"ldap"));
+    for flag in [ffi::CERT_CHAIN_REVOCATION_CHECK_CACHE_ONLY, ffi::CERT_CHAIN_DISABLE_AUTH_ROOT_AUTO_UPDATE, ffi::CERT_CHAIN_DISABLE_AIA] {
+        assert_eq!(PREPARE_FLAGS & flag, flag);
+    }
+    assert_eq!(PREPARE_FLAGS & ffi::CERT_CHAIN_CACHE_END_CERT, 0);
+}

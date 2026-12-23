@@ -108,6 +108,8 @@ pub struct Fake {
     pub fullscreen: Vec<(u32, bool)>,
     /// Peticiones de bloqueo del puntero: (numero, pedirlo, sin aceleracion).
     pub pointer_lock: Vec<(u32, bool, bool)>,
+    /// Pasos de zoom pedidos por Ctrl+rueda.
+    pub zooms: Vec<bool>,
     /// Lo pedido de la ventana flotante: (reproductor, que, ancho, alto del video).
     pub pip: Vec<(u32, rsm_engine::host::PictureInPictureAsk, u32, u32)>,
     /// Peticiones de claves de acceso de la pagina.
@@ -147,6 +149,9 @@ impl Host for Fake {
     }
     fn fullscreen(&mut self, id: u32, on: bool) {
         self.fullscreen.push((id, on));
+    }
+    fn wheel_zoom(&mut self, zoom_in: bool) {
+        self.zooms.push(zoom_in);
     }
     fn pointer_lock(&mut self, id: u32, on: bool, unadjusted: bool) {
         self.pointer_lock.push((id, on, unadjusted));

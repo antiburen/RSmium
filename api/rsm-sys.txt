@@ -1029,6 +1029,7 @@ tls: const MAX_CERT_DER: usize
 tls: const MAX_CHAIN: usize
 tls: enum TlsError
 tls: enum TlsVersion
+tls: fn prepare_verifier()
 tls: fn verify_chain(server_name: &str, chain: &[Vec<u8>]) -> Result<(Vec<CertificateInfo>, bool), TlsError>
 tls: struct CertificateInfo
 tls: struct ConnectionInfo

@@ -450,7 +450,7 @@ impl Doc {
             }
             InputEvent::Wheel { x, y, dx, dy, precise, mods } => {
                 let (x, y) = self.css(*x, *y);
-                self.wheel(x, y, *dx, *dy, *precise, *mods);
+                self.wheel(host, x, y, *dx, *dy, *precise, *mods);
                 self.rehover(host);
             }
             InputEvent::KeyDown { key, mods, .. } => self.key(host, *key, *mods),
@@ -541,7 +541,7 @@ impl Doc {
                 }
             }
             InputEvent::Wheel { dx, dy, precise, mods, .. } => {
-                self.wheel(x, y, *dx, *dy, *precise, *mods);
+                self.wheel(host, x, y, *dx, *dy, *precise, *mods);
             }
             InputEvent::MouseMove { .. } | InputEvent::MouseLeave => {}
             _ => return false,
@@ -1103,11 +1103,18 @@ impl Doc {
         }
     }
 
-    fn wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32, precise: bool, mods: Modifiers) {
+    #[allow(clippy::too_many_arguments)]
+    fn wheel(&mut self, host: &mut dyn Host, x: f32, y: f32, dx: f32, dy: f32, precise: bool, mods: Modifiers) {
+        let notches = dy;
+        let (mut dx, mut dy) = (-dx * WHEEL_STEP, -dy * WHEEL_STEP);
         if mods.ctrl {
+            // Zoom: la pagina lo ve antes y puede quedarselo; el paso lo da el navegador.
+            let hit = self.view.ui.pointer_lock.or_else(|| self.view.hit_test(self.dom.doc(), x, y).map(|h| h.element));
+            if self.wheel_event(x, y, dx, dy, hit) && !precise && notches != 0.0 {
+                host.wheel_zoom(notches > 0.0);
+            }
             return;
         }
-        let (mut dx, mut dy) = (-dx * WHEEL_STEP, -dy * WHEEL_STEP);
         if mods.shift && dx == 0.0 {
             (dx, dy) = (dy, 0.0);
         }

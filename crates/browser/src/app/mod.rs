@@ -672,6 +672,9 @@ impl App {
         self.windows[w].paint(&self.s);
         if self.s.first_paint.is_none() {
             self.s.first_paint = Some(self.s.started.elapsed());
+            // Lo que cuesta preparar la validacion de certificados, fuera de la primera conexion, y ya
+            // con la ventana pintada. El hilo no se espera; si no arranca, la prepara esa conexion.
+            let _ = std::thread::Builder::new().name("rsm-cert-prepare".into()).spawn(rsm_sys::tls::prepare_verifier);
         }
     }
 
@@ -1580,6 +1583,7 @@ impl App {
             | PageEvent::Title { page, .. }
             | PageEvent::Favicon { page, .. }
             | PageEvent::Cursor { page, .. }
+            | PageEvent::ZoomWheel { page, .. }
             | PageEvent::HoverLink { page, .. }
             | PageEvent::Navigate { page, .. }
             | PageEvent::PopupBlocked { page, .. }
@@ -1735,6 +1739,11 @@ impl App {
                     let c = window::sys_cursor(cursor);
                     self.windows[w].cursor = c;
                     self.windows[w].win.set_cursor(c);
+                }
+            }
+            PageEvent::ZoomWheel { zoom_in, .. } => {
+                if active {
+                    self.exec(el, w, if zoom_in { Cmd::ZoomIn } else { Cmd::ZoomOut });
                 }
             }
             PageEvent::HoverLink { url, .. } => {

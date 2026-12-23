@@ -363,6 +363,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
         },
         ToBrowser::Fullscreen { page: 1, doc: 2, request: 3, on: true },
         ToBrowser::PointerLock { page: 1, doc: 2, request: 3, on: true, unadjusted: false },
+        ToBrowser::ZoomWheel { page: 1, zoom_in: true },
         ToBrowser::PictureInPicture { page: 1, doc: 2, player: 3, ask: PipAsk::Request, width: 4, height: 5 },
         ToBrowser::MediaPanel { page: 1, doc: 2, panel: None },
         ToBrowser::MediaPanel {
@@ -663,7 +664,8 @@ fn frame_messages_are_bounded() {
     };
     assert!(nav("ok", 0).validate().is_ok());
     assert!(nav("ok", 7).validate().is_err());
-    assert!(nav(&"n".repeat(limits::MAX_FRAME_NAME + 1), 0).validate().is_err());
+    assert!(nav(&"n".repeat(limits::MAX_WINDOW_NAME), 0).validate().is_ok());
+    assert!(nav(&"n".repeat(limits::MAX_WINDOW_NAME + 1), 0).validate().is_err());
     assert!(nav("ok", sandbox::ALL + 1).validate().is_err());
     let margin = |m: Option<u32>| ToBrowser::FrameNavigate {
         page: 1,

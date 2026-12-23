@@ -21,7 +21,7 @@
 //! aparecido; `tecla <combinacion> repetida` es una tecla mantenida), `esperar_enlace [s]` (a que la
 //! pestana activa ensene el enlace bajo el raton), `esperar_dialogo [s] [pestana]` (a que
 //! la pagina abra un dialogo, en esa pestana o en la activa), `reloj <ms>`
-//! (pinta, para el reloj de las preguntas y denegaciones, y lo adelanta), `rueda <x> <y> <muescas>`, `navegar <texto>`, `ventana <n>`, `capturar <archivo.png>`,
+//! (pinta, para el reloj de las preguntas y denegaciones, y lo adelanta), `rueda <x> <y> <muescas> [ctrl]`, `navegar <texto>`, `ventana <n>`, `capturar <archivo.png>`,
 //! `silenciar <pestana>`, `medios <archivo>` (reloj, nivel de audio y procesos de medios),
 //! `consola <archivo>` (mensajes de consola de la pagina activa), `js <expresion>` (la evalua en el
 //! documento activo y escribe en su consola `[js] resultado` o la excepcion),
@@ -907,6 +907,10 @@ impl Runner {
                     // prefijo (lo pone la pagina cuando termina), sin depender de la carga de la maquina.
                     // Con `avance`, los segundos cuentan desde el ultimo cambio de titulo: una pagina
                     // que va dejando en el titulo lo que avanza no se corta por ir lenta, solo si se para.
+                    // Un titulo con espacios se leeria como un prefijo con otro plazo: se dice.
+                    if args.get(1).is_some_and(|a| a.parse::<u64>().is_err()) || args.get(2).is_some_and(|a| *a != "avance") {
+                        return self.gave_up("el prefijo no puede llevar espacios");
+                    }
                     let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
                     let span = Duration::from_secs(secs);
                     self.wait_title = Some((args.first().copied().unwrap_or("").to_string(), now + span));
@@ -1017,7 +1021,14 @@ impl Runner {
                 "rueda" => app.window_event(
                     el,
                     w,
-                    WindowEvent::Wheel { x: px(num(0)), y: px(num(1)), delta_x: 0.0, delta_y: num(2), precise: false, mods: Modifiers::default() },
+                    WindowEvent::Wheel {
+                        x: px(num(0)),
+                        y: px(num(1)),
+                        delta_x: 0.0,
+                        delta_y: num(2),
+                        precise: false,
+                        mods: Modifiers { ctrl: args.get(3) == Some(&"ctrl"), ..Modifiers::default() },
+                    },
                 ),
                 "navegar" => app.exec(el, w, Cmd::Go(rest.to_string(), false)),
                 "descartar" => {
