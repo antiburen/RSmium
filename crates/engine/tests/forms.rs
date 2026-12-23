@@ -360,3 +360,12 @@ fn details_summary_is_always_there_and_first() {
         assert_eq!(t.rect("a")[3], 20.0, "se cierra: {scripted}");
     }
 }
+
+/// Sin scripts tambien: un formulario GET sin campos navega a la URL con `?`, como Chrome 159.
+#[test]
+fn a_get_form_without_fields_keeps_the_question_mark() {
+    let mut t = Test::new();
+    t.load("<!DOCTYPE html><body style='margin:0'><form action='/destino?a=1'><button id=b>ir</button></form>");
+    t.click_on("b");
+    assert_eq!(t.host.navigations.last().unwrap().url, "https://example.test/destino?");
+}

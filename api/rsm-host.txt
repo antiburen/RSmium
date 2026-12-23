@@ -170,6 +170,7 @@ Processes:: fn bind_window(&mut self, window: u32, tab: u64)
 Processes:: fn broadcast_pending(&self, page: PageId) -> u64
 Processes:: fn clear_on_exit(&mut self, net: &NetContext)
 Processes:: fn clear_service_workers(&mut self, incognito: bool, pred: impl Fn(&str, &str) -> bool)
+Processes:: fn clear_service_workers_since(&mut self, incognito: bool, since: i64)
 Processes:: fn clipboard_read_reply(&mut self, top: PageId, id: RequestId, result: Result<Contents, ClipboardStatus>)
 Processes:: fn clipboard_write_reply(&mut self, (page, doc, request): (PageId, DocumentId, u32), status: ClipboardStatus)
 Processes:: fn close_page(&mut self, page: PageId)
@@ -191,6 +192,7 @@ Processes:: fn edit(&mut self, page: PageId, command: EditCommand, contents: Opt
 Processes:: fn exit_fullscreen(&mut self, top: PageId) -> bool
 Processes:: fn fetch_threads(&self, page: PageId) -> (usize, usize)
 Processes:: fn find(&mut self, page: PageId, find_id: u32, text: &str, forward: bool, match_case: bool, find_next: bool)
+Processes:: fn flush_service_workers(&mut self)
 Processes:: fn forget_retired(&mut self, incognito: bool)
 Processes:: fn frame_leave_answer(&mut self, top: PageId, go: bool)
 Processes:: fn frame_pages(&self, top: PageId) -> Vec<(PageId, u8, String)>
@@ -213,6 +215,7 @@ Processes:: fn media_menu(&mut self, frame: PageId, action: MediaMenuAction)
 Processes:: fn media_panel(&self, is_tab: impl Fn(PageId) -> bool) -> Option<MediaPanelSource>
 Processes:: fn memory_report(&self) -> Vec<ProcessInfo>
 Processes:: fn new(cfg: HostConfig, fonts: Arc<fonts::FontShare>, waker: Waker) -> Processes
+Processes:: fn open_service_workers(&mut self, dir: &Path, encrypt: bool)
 Processes:: fn page_at(&self, top: PageId, x: i32, y: i32) -> (PageId, (i32, i32))
 Processes:: fn page_doc(&self, page: PageId) -> Option<DocumentId>
 Processes:: fn page_fetches(&self, page: PageId) -> usize
@@ -295,6 +298,10 @@ SharedUsage:: fn idb_of(&self, k: &OriginKey) -> u64
 SharedUsage:: fn idb_of_site(&self, site: &str) -> u64
 SharedUsage:: fn replace_idb(&self, all: Vec<(OriginKey, u64)>)
 SharedUsage:: fn set_idb(&self, k: &OriginKey, bytes: u64)
+SharedUsage:: fn set_sw(&self, k: &OriginKey, bytes: u64)
+SharedUsage:: fn sw_fits(&self, k: &OriginKey, total: u64, quota: u64) -> bool
+SharedUsage:: fn sw_of(&self, k: &OriginKey) -> u64
+SharedUsage:: fn sw_of_site(&self, site: &str) -> u64
 SiteKey:: fn fits(&self, url: &Url, content_type: &str) -> bool
 SiteKey:: fn for_document(url: &Url, headers: &rsm_net::Headers, incognito: bool) -> SiteKey
 SiteKey:: fn for_frame(url: &Url, top: &Site, incognito: bool) -> SiteKey

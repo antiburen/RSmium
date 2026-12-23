@@ -19,6 +19,7 @@ Registry:: fn load(&mut self, key: &Key, items: &[Item])
 Registry:: fn new() -> Registry
 Registry:: fn script(&self, v: VerId, url: &str) -> ScriptAnswer
 Registry:: fn script_bytes(&self, key: &Key) -> usize
+Registry:: fn set_room(&mut self, f: Room)
 Registry:: fn set_timeouts(&mut self, t: Timeouts)
 Registry:: fn set_wall_clock(&mut self, f: fn() -> f64)
 Registry:: fn start_refused(&mut self, v: VerId)
@@ -131,6 +132,7 @@ registry: struct Script
 registry: struct Timeouts
 registry: type Key = (String, String)
 registry: type RegId = u64
+registry: type Room = Box<dyn Fn(&Key, usize) -> bool + Send>
 registry: type VerId = u64
 registry: use clients::{ClientInfo, ClientKind, FrameKind, MAX_QUEUED_BYTES, MAX_QUEUED_MESSAGES, MAX_UNREAD_BYTES, MESSAGE_COST}
 registry::clients: ClientInfo.frame: FrameKind
@@ -159,4 +161,4 @@ rules: fn max_scope_allows(scope: &Url, script: &Url, allowed: Option<&str>) -> 
 rules: fn scope_url(scope: Option<Url>, script: &Url) -> Result<Url, Fail>
 rules: fn script_url(mut u: Url) -> Result<Url, Fail>
 rules: type Fail = (&'static str, String)
-use registry::{Action, Caller, ClientInfo, ClientKind, Fetched, FrameKind, Key, RegId, Registry, Script, ScriptAnswer, State, Timeouts, VerId, ViaCache}
+use registry::{ Action, Caller, ClientInfo, ClientKind, Fetched, FrameKind, Key, RegId, Registry, Room, Script, ScriptAnswer, State, Timeouts, VerId, ViaCache }

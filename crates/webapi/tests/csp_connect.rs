@@ -329,7 +329,7 @@ fn form_action_and_base_uri() {
     );
     w.run_tasks(10);
     let navs: Vec<(String, bool)> = sh.navigations.borrow().iter().map(|n| (n.url.clone(), n.form)).collect();
-    assert_eq!(navs, [("https://example.test/ok".to_string(), true)], "{navs:?}");
+    assert_eq!(navs, [("https://example.test/ok?".to_string(), true)], "{navs:?}");
     let log = js(&mut w, "log.join('|')");
     assert!(log.starts_with("https://example.test/p") && log.contains("csp:form-action:form-action:https://evil.test/robar"), "{log}");
 }
@@ -389,4 +389,20 @@ fn form_action_judges_the_destination_of_every_way_of_submitting() {
     for blocked in ["formaction", "post", "blank", "nombre"] {
         assert!(log.contains(&format!("https://evil.test/{blocked}")), "{blocked}: {log}");
     }
+}
+
+/// Un formulario GET sin campos deja la consulta vacia en la URL, con su `?`, como Chrome 159.
+#[test]
+fn a_get_form_without_fields_keeps_the_question_mark() {
+    let (mut w, sh) = page("script-src 'unsafe-inline' 'unsafe-eval'");
+    js(
+        &mut w,
+        r#"
+        document.body.innerHTML = '<form action="/destino?a=1#f"><button></button></form>';
+        document.querySelector('form').submit();
+        "#,
+    );
+    w.run_tasks(10);
+    let navs: Vec<String> = sh.navigations.borrow().iter().map(|n| n.url.clone()).collect();
+    assert_eq!(navs, ["https://example.test/destino?#f"]);
 }
