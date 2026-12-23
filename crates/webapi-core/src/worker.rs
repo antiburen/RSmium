@@ -1867,9 +1867,6 @@ impl Host for WorkerHost {
     fn digest(&mut self, algorithm: crate::host::DigestAlgorithm, data: &[u8]) -> Option<Vec<u8>> {
         self.child.services.digest(algorithm, data)
     }
-    fn webgl_supported(&mut self) -> bool {
-        self.child.services.webgl_supported()
-    }
     fn webgl_backend(&mut self) -> Option<Box<dyn crate::WebGlBackend>> {
         self.child.services.webgl_backend()
     }

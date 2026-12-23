@@ -256,11 +256,11 @@ struct ThreadGl {
 }
 
 impl e::ThreadWebGl for ThreadGl {
-    fn supported(&self) -> bool {
-        super::webgl::link().is_some_and(|l| l.supported(self.gl.0, self.gl.1))
-    }
     fn backend(&self) -> Option<Box<dyn rsm_webapi::WebGlBackend>> {
-        Some(super::webgl::link()?.backend(self.gl.0, self.gl.1))
+        // Sin WebGL, `getContext` da null. La pregunta al navegador se hace aqui, al pedir el primer
+        // contexto: crear la ventana no espera a nadie.
+        let l = super::webgl::link().filter(|l| l.supported(self.gl.0, self.gl.1))?;
+        Some(l.backend(self.gl.0, self.gl.1))
     }
     fn webgl2_enabled(&self) -> bool {
         std::env::var_os(super::webgl::ENV_NO_WEBGL2).is_none()
@@ -291,11 +291,10 @@ impl e::ScriptServices for Services {
     fn decided_media_formats(&mut self) -> Option<rsm_media::mime::Formats> {
         super::formats::wait_decided()
     }
-    fn webgl_supported(&mut self) -> bool {
-        super::webgl::link().is_some_and(|l| l.supported(self.gl.0, self.gl.1))
-    }
     fn webgl_backend(&mut self) -> Option<Box<dyn rsm_webapi::WebGlBackend>> {
-        Some(super::webgl::link()?.page_backend(self.gl.0, self.gl.1))
+        // Como `ThreadGl::backend`.
+        let l = super::webgl::link().filter(|l| l.supported(self.gl.0, self.gl.1))?;
+        Some(l.page_backend(self.gl.0, self.gl.1))
     }
     fn video_frame(&mut self, player: u32) -> Option<(u32, u32, Vec<u8>)> {
         super::webgl::link()?.video_pixels(self.gl.0, self.gl.1, player)

@@ -1334,10 +1334,6 @@ pub trait Host {
     fn canvas_backend(&mut self) -> Option<Box<dyn crate::CanvasBackend>> {
         None
     }
-    /// Hay WebGL (proceso de GPU disponible). Sin el, las interfaces de WebGL no existen.
-    fn webgl_supported(&mut self) -> bool {
-        false
-    }
     /// Contexto WebGL nuevo (en el proceso de GPU). Sin el, `getContext('webgl')` da null.
     fn webgl_backend(&mut self) -> Option<Box<dyn crate::WebGlBackend>> {
         None
@@ -1459,10 +1455,6 @@ pub trait ThreadServices: Send + Sync {
     fn decode_image(&self, bytes: &[u8]) -> Option<crate::Bitmap> {
         let _ = bytes;
         None
-    }
-    /// Hay WebGL para los workers (como [`Host::webgl_supported`]).
-    fn webgl_supported(&self) -> bool {
-        false
     }
     /// Contexto WebGL nuevo para un `OffscreenCanvas` del worker.
     fn webgl_backend(&self) -> Option<Box<dyn crate::WebGlBackend>> {

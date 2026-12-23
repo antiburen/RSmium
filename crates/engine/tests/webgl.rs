@@ -246,7 +246,8 @@ fn canvas_size_attribute_with_units() {
 }
 
 /// WebGL en un worker: el `OffscreenCanvas` transferido dibuja el `<canvas>` de la pagina y uno
-/// propio da `ImageBitmap`. Sin WebGL en el integrador, sus interfaces no existen en el worker.
+/// propio da `ImageBitmap`. Sin WebGL en el integrador, las interfaces estan en el worker y
+/// `getContext` da null.
 #[test]
 fn webgl_in_worker_and_placeholder() {
     use std::time::{Duration, Instant};
@@ -294,7 +295,7 @@ fn webgl_in_worker_and_placeholder() {
         w.onmessage = e => { document.title = e.data; };
         </script>");
     let end = Instant::now() + Duration::from_secs(30);
-    while t.host.titles.last().map(String::as_str) != Some("undefined null") {
+    while t.host.titles.last().map(String::as_str) != Some("function null") {
         assert!(Instant::now() < end, "{:?} {:?}", t.host.titles, t.host.console);
         t.tick(0);
         std::thread::sleep(Duration::from_millis(2));

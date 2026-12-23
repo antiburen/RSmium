@@ -82,7 +82,7 @@ impl Window {
             rsm_webapi_perf::observer::for_worker(&w.cx, &mut w.rt).map_err(|v| w.rt.to_js_error(v).to_string())?;
         }
         crate::canvas::hide_if_unsupported(&w.cx, &mut w.rt).map_err(|v| w.rt.to_js_error(v).to_string())?;
-        crate::webgl::hide_if_unsupported(&w.cx, &mut w.rt).map_err(|v| w.rt.to_js_error(v).to_string())?;
+        crate::webgl::hide_disabled(&w.cx, &mut w.rt).map_err(|v| w.rt.to_js_error(v).to_string())?;
         crate::subtle::hide_if_insecure(&w.cx, &mut w.rt).map_err(|v| w.rt.to_js_error(v).to_string())?;
         Ok(w)
     }

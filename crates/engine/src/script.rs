@@ -401,9 +401,6 @@ impl w::ThreadServices for Threads {
     fn decode_image(&self, bytes: &[u8]) -> Option<w::Bitmap> {
         crate::canvas2d::decode(bytes)
     }
-    fn webgl_supported(&self) -> bool {
-        self.gl.as_ref().is_some_and(|g| g.supported())
-    }
     fn webgl_backend(&self) -> Option<Box<dyn w::WebGlBackend>> {
         self.gl.as_ref()?.backend()
     }
@@ -1234,9 +1231,6 @@ impl w::Host for Bridge {
     }
     fn canvas_backend(&mut self) -> Option<Box<dyn w::CanvasBackend>> {
         Some(Box::new(crate::canvas2d::GfxCanvas::new(self.kit()?)))
-    }
-    fn webgl_supported(&mut self) -> bool {
-        self.services(false, |s| s.webgl_supported())
     }
     fn webgl_backend(&mut self) -> Option<Box<dyn w::WebGlBackend>> {
         self.services(None, |s| s.webgl_backend())

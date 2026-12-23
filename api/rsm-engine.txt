@@ -508,7 +508,6 @@ host: ScriptServices: fn thread_webgl(&mut self) -> Option<Arc<dyn ThreadWebGl>>
 host: ScriptServices: fn video_frame(&mut self, player: u32) -> Option<(u32, u32, Vec<u8>)>
 host: ScriptServices: fn webgl2_enabled(&mut self) -> bool
 host: ScriptServices: fn webgl_backend(&mut self) -> Option<Box<dyn rsm_webapi::WebGlBackend>>
-host: ScriptServices: fn webgl_supported(&mut self) -> bool
 host: StopFind::Activate
 host: StopFind::Clear
 host: StopFind::KeepSelection
@@ -525,7 +524,6 @@ host: StorageReply::Value(Option<String>)
 host: ThreadCrypto: fn digest(&self, alg: DigestAlg, data: &[u8]) -> Option<Vec<u8>>
 host: ThreadCrypto: fn random_bytes(&self, out: &mut [u8])
 host: ThreadWebGl: fn backend(&self) -> Option<Box<dyn rsm_webapi::WebGlBackend>>
-host: ThreadWebGl: fn supported(&self) -> bool
 host: ThreadWebGl: fn webgl2_enabled(&self) -> bool
 host: TimeChange.from_ms: i64
 host: TimeChange.offset_min: i32

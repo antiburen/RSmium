@@ -534,7 +534,6 @@ host: Host: fn video_tainted(&mut self, doc: &Document, node: NodeId) -> bool
 host: Host: fn viewport(&mut self) -> Viewport
 host: Host: fn webgl2_enabled(&mut self) -> bool
 host: Host: fn webgl_backend(&mut self) -> Option<Box<dyn crate::WebGlBackend>>
-host: Host: fn webgl_supported(&mut self) -> bool
 host: Host: fn window_op(&mut self, op: WindowOp)
 host: Host: fn ws_abort(&mut self, id: WsId)
 host: Host: fn ws_close(&mut self, id: WsId, code: Option<u16>, reason: &str)
@@ -716,7 +715,6 @@ host: ThreadServices: fn random_bytes(&self, out: &mut [u8])
 host: ThreadServices: fn wake(&self)
 host: ThreadServices: fn webgl2_enabled(&self) -> bool
 host: ThreadServices: fn webgl_backend(&self) -> Option<Box<dyn crate::WebGlBackend>>
-host: ThreadServices: fn webgl_supported(&self) -> bool
 host: Viewport.device_pixel_ratio: f64
 host: Viewport.height: f64
 host: Viewport.scroll_x: f64
