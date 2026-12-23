@@ -202,3 +202,15 @@ fn a_method_belongs_to_the_realm_of_its_class_and_survives_collections() {
     rt.collect_garbage();
     assert_eq!(ev_in(&mut rt, "[otro.pieza.uno.marca, otro.pieza.uno()].join()"), "sigue,1");
 }
+
+/// El nombre de una funcion pendiente sale de la clave de su propiedad, que sigue viva tras
+/// borrar otras y recoger.
+#[test]
+fn names_survive_collections() {
+    let mut rt = runtime();
+    caja(&mut rt);
+    ev_in(&mut rt, "delete Caja.prototype.fijo; var basura = []; for (let i = 0; i < 1000; i++) basura.push('x' + i); basura = null");
+    rt.collect_garbage();
+    let src = "var d = Object.getOwnPropertyDescriptor(Caja.prototype, 'valor'); [caja.saluda.name, d.get.name, d.set.name].join()";
+    assert_eq!(ev_in(&mut rt, src), "saluda,get valor,set valor");
+}
