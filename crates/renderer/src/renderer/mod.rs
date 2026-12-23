@@ -1777,11 +1777,11 @@ mod tests {
     #[test]
     fn a_queued_beacon_leaves_with_its_document() {
         let (mut e, mut h) = engine();
-        let old = r#"<!DOCTYPE html><script>
-            for (let i = 0; i < 100; i++) fetch('/lenta-' + i);
-            navigator.sendBeacon('/en-cola', 'x');
-        </script>"#;
-        load(e.as_mut(), &mut h, 1, "https://a.ejemplo.test/", false, ("", &[]), old);
+        let old = format!(
+            "<!DOCTYPE html><script>for (let i = 0; i < {}; i++) fetch('/lenta-' + i); navigator.sendBeacon('/en-cola', 'x');</script>",
+            rsm_engine::limits::MAX_FETCHES
+        );
+        load(e.as_mut(), &mut h, 1, "https://a.ejemplo.test/", false, ("", &[]), &old);
         let sent = |out: &[ToBrowser]| {
             out.iter()
                 .filter_map(|m| match m {
