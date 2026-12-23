@@ -33,6 +33,7 @@ rsm-webapi-svg.workspace = true
 rsm-webapi-frames.workspace = true
 rsm-webapi-fullscreen.workspace = true
 rsm-webapi-dom.workspace = true
+rsm-webapi-ws.workspace = true
 
 [dev-dependencies]
 rsm-idb.workspace = true

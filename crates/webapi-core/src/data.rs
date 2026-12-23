@@ -119,7 +119,8 @@ pub(crate) fn utf8_decode(b: &[u8]) -> String {
 
 /// Llama a un enganche del area, que se carga si aun no lo estaba. El cuerpo leido sin mirar
 /// `body` (`fetch().text()`) no pasa por aqui.
-pub(crate) fn stream_hook(cx: &Cx, rt: &mut Runtime, name: &str, args: &[Value]) -> HostResult {
+#[doc(hidden)] // para los crates de las areas
+pub fn stream_hook(cx: &Cx, rt: &mut Runtime, name: &str, args: &[Value]) -> HostResult {
     let mut f = cx.misc(rt, name);
     if f.is_undefined() {
         let load = cx.misc(rt, "loadStreams");
@@ -1115,13 +1116,7 @@ pub(crate) fn install(cx: &Cx, rt: &mut Runtime) -> Res<()> {
     }
     (crate::areas::areas().streams_install)(&cx.self_rc(), rt)?;
     if !crate::worker::is_worker(cx) {
-        let setup = rt.eval(include_str!("datatransfer.js"), "rsm:datatransfer").map_err(|e| cx.jerr(e))?;
-        let natives = crate::deferred::helpers(&cx.self_rc(), rt);
-        let clip = rt.call_raw(setup, Value::UNDEFINED, &natives)?;
-        for (name, key) in [("make", "clipMake"), ("seal", "clipSeal"), ("read", "clipRead"), ("is", "clipIs")] {
-            let v = rt.get_property(clip, name).map_err(|e| cx.jerr(e))?;
-            cx.set_misc(rt, key, v);
-        }
+        (crate::areas::areas().datatransfer_install)(&cx.self_rc(), rt)?;
     }
     Ok(())
 }

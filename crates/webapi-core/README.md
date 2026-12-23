@@ -1,7 +1,7 @@
 # rsm-webapi-core
 
 Core of the web API for scripts: DOM and Shadow DOM, custom elements, events and event loop,
-CSSOM, forms, fetch, XHR, streams, WebSocket, EventSource, storage, canvas surfaces, workers,
+CSSOM, forms, fetch, XHR, streams, storage, canvas surfaces, workers,
 messaging and the installation of a window's global object (`global.rs`). Split out of `rsm-webapi`
 (docs/CRATE-SPLIT.md); embedders keep using the `rsm-webapi` facade.
 

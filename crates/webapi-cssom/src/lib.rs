@@ -7,6 +7,7 @@
 
 pub(crate) use rsm_webapi_core::{bind, classes, cx, domcore, element, exc, node, obj, page, shadow};
 
+pub mod animation;
 mod constructed;
 mod rules;
 mod style;

@@ -116,6 +116,8 @@ agent: fn retire(cx: &Cx, rt: &mut Runtime)
 agent: fn revive(cx: &Cx)
 agent: struct Member
 agent: struct Registry
+areas: Areas.animation_bind_globals: fn(&Cx, &mut Runtime) -> Res<()>
+areas: Areas.animation_register: Register
 areas: Areas.aria_internals: fn(Cls) -> Cls
 areas: Areas.audio_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>
 areas: Areas.cache_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>
@@ -139,11 +141,13 @@ areas: Areas.crypto_wrap_key: fn(&Cx, &mut Runtime, Arc<rsm_crypto::Key>) -> Res
 areas: Areas.csp_violation: fn(&Cx, &mut Runtime, &str, &str, &str, &str, bool) -> Res<()>
 areas: Areas.cssom_install: fn(&mut Runtime) -> Result<(), rsm_js::JsError>
 areas: Areas.cssom_register: Register
+areas: Areas.datatransfer_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>
 areas: Areas.document_close: fn(&Cx, &mut Runtime) -> Res<()>
 areas: Areas.document_open: fn(&Cx, &mut Runtime) -> Res<bool>
 areas: Areas.dom_element: fn(Cls) -> Cls
 areas: Areas.dom_members: fn(&str, Cls) -> Cls
 areas: Areas.dom_register: Register
+areas: Areas.eventsource_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>
 areas: Areas.fonts_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>
 areas: Areas.frames_register: fn(&Rc<Cx>, &mut Runtime) -> Res<()>
 areas: Areas.fullscreen_after_remove: fn(&Cx)
@@ -169,6 +173,7 @@ areas: Areas.media_track_moved: fn(&Cx, &mut Runtime, NodeId, NodeId) -> Res<()>
 areas: Areas.media_video: fn(Cls) -> Cls
 areas: Areas.moved_to: fn(&ObjData, NodeId) -> Option<(ObjData, &'static str)>
 areas: Areas.mse_register: Register
+areas: Areas.observers_register: Register
 areas: Areas.parse_xml_fragment: fn(&Cx, &mut Runtime, NodeId, &str) -> Res<NodeId>
 areas: Areas.perf_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>
 areas: Areas.perf_register: Register
@@ -198,6 +203,7 @@ areas: Areas.webgl_context: fn(&Cx, &mut Runtime, Option<NodeId>, Value, Value, 
 areas: Areas.webgl_is_global: fn(&str) -> bool
 areas: Areas.webgl_register: Register
 areas: Areas.webgl_snapshot: fn(&Cx, &mut Runtime, Value) -> Res<Option<crate::Bitmap>>
+areas: Areas.websocket_register: Register
 areas: Areas.window_close: fn(&Cx)
 areas: Areas.window_closing: fn(&Cx) -> bool
 areas: Areas.window_open: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult
@@ -390,6 +396,7 @@ collections: CollKind::TagNs(Option<Rc<str>>, Rc<str>)
 collections: enum CollKind
 collections: struct CollData
 csp: fn check(cx: &Cx, directive: &'static str, blocked: &str, ok: impl FnMut(&Policy) -> bool) -> bool
+csp: fn check_connect(cx: &Cx, url: &Url) -> bool
 csp: fn check_media(cx: &Cx, url: &str) -> bool
 csp: fn check_sample(cx: &Cx, directive: &'static str, blocked: &str, sample: &str, ok: impl FnMut(&Policy) -> bool) -> bool
 csp: fn media_lists(cx: &Cx) -> Vec<Vec<String>>
@@ -532,6 +539,7 @@ data: fn blob_of(cx: &Cx, rt: &Runtime, v: Value) -> Option<BlobData>
 data: fn new_blob(cx: &Cx, rt: &mut Runtime, b: BlobData) -> HostResult
 data: fn reject_shared(cx: &Cx, rt: &mut Runtime, v: Value, what: &str) -> Res<()>
 data: fn resolve_blob_url(cx: &Cx, url: &str) -> Option<(String, Rc<[u8]>)>
+data: fn stream_hook(cx: &Cx, rt: &mut Runtime, name: &str, args: &[Value]) -> HostResult
 data: struct BlobData
 data: struct CodecData
 data: struct FormDataData
@@ -608,6 +616,7 @@ eventloop: fn structured_clone(cx: &Cx, rt: &mut Runtime, v: Value, transfer: Va
 eventloop: fn structured_clone_for_storage(cx: &Cx, rt: &mut Runtime, v: Value) -> HostResult
 eventloop: fn take_task(cx: &Cx, now: f64) -> Option<TaskFn>
 eventloop: fn task_ended()
+eventloop: fn task_serial() -> u64
 eventloop: struct AbortData
 eventloop: struct LoopState
 eventloop: struct PortData
@@ -808,7 +817,6 @@ message: fn decode(data: &[u8], ports: &[(u64, u64)]) -> Option<Vec<Item>>
 message: fn encode(items: &[Item], max: usize) -> Result<Encoded, &'static str>
 message: fn validate(data: &[u8], ports: usize) -> bool
 mod agent
-mod animation
 mod areas
 mod attrs
 mod bind
@@ -961,6 +969,7 @@ net: XhrData.sync: bool
 net: XhrData.timeout: u32
 net: XhrData.url: String
 net: XhrData.with_credentials: bool
+net: const CSP_FETCH_ERROR: &str
 net: const SLOT_MARKS: &str
 net: enum Body
 net: enum Guard
@@ -1068,10 +1077,6 @@ observers: ObsData.thresholds: Vec<f64>
 observers: Target.box_kind: u8
 observers: Target.last: (f64, f64)
 observers: Target.node: NodeId
-observers: const MAX_RESIZE_ROUNDS: u32
-observers: const MAX_TARGETS: usize
-observers: fn run_intersection(cx: &Cx, rt: &mut Runtime) -> Res<()>
-observers: fn run_resize(cx: &Cx, rt: &mut Runtime) -> Res<()>
 observers: struct ObsData
 observers: struct Target
 page: PageState.base_cache: Option<(u64, Url)>
@@ -1119,7 +1124,9 @@ page: PageState.ws: crate::websocket::WsState
 page: const ACTIVATION_EXPIRY: std::time::Duration
 page: fn base_url(cx: &Cx) -> Url
 page: fn consume_activation(cx: &Cx)
+page: fn policy_url(cx: &Cx) -> Url
 page: fn resolve(cx: &Cx, s: &str) -> Option<Url>
+page: fn resolve_utf8(cx: &Cx, s: &str) -> Option<Url>
 page: fn secure_context(cx: &Cx) -> bool
 page: fn transient_activation(cx: &Cx) -> bool
 page: struct PageState
@@ -1196,6 +1203,7 @@ shadow: fn retarget(d: &Document, mut a: NodeId, b: NodeId) -> NodeId
 shadow: fn style_sheet(cx: &Cx, id: u64) -> Option<Rc<rsm_css::StyleSheet>>
 shadow: struct ShadowState
 state: fn element_state(cx: &Cx, node: NodeId) -> StateFlags
+transplant: fn is_foreign_element(cx: &Cx, rt: &mut Runtime, v: Value) -> bool
 use canvas::{MAX_CANVAS_BYTES, MAX_CANVAS_SIDE}
 use canvas_api::*
 use canvas_path::MAX_PATH_POINTS
@@ -1221,7 +1229,7 @@ websocket: WsData.origin: String
 websocket: WsData.protocol: String
 websocket: WsData.ready: u8
 websocket: WsData.url: String
-websocket: fn on_notice(cx: &Cx, rt: &mut Runtime, id: WsId, n: WsNotice) -> Res<()>
+websocket: WsState.socks: HashMap<WsId, Rooted>
 websocket: struct WsData
 websocket: struct WsState
 window_api: MqlData.matches: bool

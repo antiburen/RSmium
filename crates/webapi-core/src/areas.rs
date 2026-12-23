@@ -171,6 +171,16 @@ pub struct Areas {
     /// que anade a otra clase (las de eventos, `Document`...).
     pub dom_register: Register,
     pub dom_members: fn(&str, Cls) -> Cls,
+    /// `ResizeObserver` e `IntersectionObserver`.
+    pub observers_register: Register,
+    /// `DataTransfer` (solo en ventanas).
+    pub datatransfer_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
+    pub websocket_register: Register,
+    /// `EventSource`, despues de `fetch`.
+    pub eventsource_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
+    /// Web Animations, y la entrega de los globales de la ventana ya todos puestos.
+    pub animation_register: Register,
+    pub animation_bind_globals: fn(&Cx, &mut Runtime) -> Res<()>,
 }
 
 static AREAS: OnceLock<Areas> = OnceLock::new();
@@ -274,6 +284,12 @@ static SIN_AREAS: Areas = Areas {
     aria_internals: |c| c,
     dom_register: |_, _, _| Ok(()),
     dom_members: |_, c| c,
+    observers_register: |_, _, _| Ok(()),
+    datatransfer_install: |_, _| Ok(()),
+    websocket_register: |_, _, _| Ok(()),
+    eventsource_install: |_, _| Ok(()),
+    animation_register: |_, _, _| Ok(()),
+    animation_bind_globals: |_, _| Ok(()),
     cssom_register: |_, _, _| Ok(()),
     cssom_install: |_| Ok(()),
     style_mixin: |c| c,

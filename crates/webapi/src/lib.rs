@@ -54,7 +54,7 @@
 // reexporta su interfaz publica tal como era antes de la division.
 use rsm_webapi_core::{
     areas, bind, blank, canvas, csp, custom, cx, data, document, eventloop, events, extras, focus, forms, frames, global, input, message, modules, net, obj,
-    observers, pointerlock, range, scripts, state, websocket, window_api, worker,
+    pointerlock, range, scripts, state, window_api, worker,
 };
 use rsm_webapi_crypto::subtle;
 use rsm_webapi_host::{canvas_api, canvas_path, gl_backend, host};

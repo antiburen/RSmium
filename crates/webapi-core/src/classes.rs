@@ -180,10 +180,10 @@ pub(crate) fn register_all(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<Classes> {
     (crate::areas::areas().markup_register)(cx, rt, &mut reg)?;
     (crate::areas::areas().dom_register)(cx, rt, &mut reg)?;
     crate::eventloop::register(cx, rt, &mut reg)?;
-    crate::observers::register(cx, rt, &mut reg)?;
+    (crate::areas::areas().observers_register)(cx, rt, &mut reg)?;
     crate::data::register(cx, rt, &mut reg)?;
     crate::net::register(cx, rt, &mut reg)?;
-    crate::websocket::register(cx, rt, &mut reg)?;
+    (crate::areas::areas().websocket_register)(cx, rt, &mut reg)?;
     crate::window_api::register(cx, rt, &mut reg)?;
     crate::worker::register(cx, rt, &mut reg)?;
     (crate::areas::areas().canvas_register)(cx, rt, &mut reg)?;
@@ -193,7 +193,7 @@ pub(crate) fn register_all(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<Classes> {
     crate::extras::register(cx, rt, &mut reg)?;
     (crate::areas::areas().frames_register)(cx, rt)?;
     crate::origin_api::register(cx, rt, &mut reg)?;
-    crate::animation::register(cx, rt, &mut reg)?;
+    (crate::areas::areas().animation_register)(cx, rt, &mut reg)?;
     crate::window_api::finish_realm(cx, rt)?;
     let mut c = Classes { keeper, by_name: reg.by_name.into_iter().collect(), tags: tags.into_iter().collect(), plain: keeper, unknown: keeper };
     (c.plain, c.unknown) = (c.get("HTMLElement"), c.get("HTMLUnknownElement"));

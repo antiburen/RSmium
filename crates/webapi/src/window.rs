@@ -813,7 +813,7 @@ impl Window {
             return;
         }
         self.run(move |cx, rt| {
-            let _ = crate::websocket::on_notice(cx, rt, id, notice);
+            let _ = rsm_webapi_ws::on_notice(cx, rt, id, notice);
         });
     }
     /// Da por fallidas todas las peticiones de scripts pendientes (sin red).
@@ -1497,14 +1497,14 @@ impl Window {
     /// Paso de `ResizeObserver` en "update the rendering" (tras el layout).
     pub fn run_resize_observers(&mut self) {
         self.run(|cx, rt| {
-            let _ = crate::observers::run_resize(cx, rt);
+            let _ = rsm_webapi_dom::observers::run_resize(cx, rt);
         });
     }
     /// Paso de `IntersectionObserver` en "update the rendering".
     pub fn run_intersection_observers(&mut self) {
         self.cx.page.borrow_mut().ev.observing = false;
         self.run(|cx, rt| {
-            let _ = crate::observers::run_intersection(cx, rt);
+            let _ = rsm_webapi_dom::observers::run_intersection(cx, rt);
         });
     }
     /// URL de datos creada con `URL.createObjectURL`: tipo y bytes.
@@ -1636,6 +1636,12 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     fullscreen_run_events: rsm_webapi_fullscreen::run_events,
     fullscreen_shadow_element: rsm_webapi_fullscreen::shadow_element,
     traversal_register: rsm_webapi_dom::traversal::register,
+    observers_register: rsm_webapi_dom::observers::register,
+    datatransfer_install: rsm_webapi_dom::datatransfer::install,
+    websocket_register: rsm_webapi_ws::register,
+    eventsource_install: rsm_webapi_ws::eventsource_install,
+    animation_register: rsm_webapi_cssom::animation::register,
+    animation_bind_globals: rsm_webapi_cssom::animation::bind_globals,
     create_tree_walker: rsm_webapi_dom::traversal::create_tree_walker,
     create_node_iterator: rsm_webapi_dom::traversal::create_node_iterator,
     traversal_on_remove: rsm_webapi_dom::traversal::on_remove,
