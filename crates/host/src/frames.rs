@@ -779,7 +779,7 @@ impl Processes {
                     e.request(&r.headers, r.body.len());
                     e
                 });
-                let fetch = net.client.fetch(r);
+                let fetch = net.client.fetch_for(u64::from(top), r);
                 let nav = self.next_doc;
                 self.next_doc += 1;
                 if let Some(f) = self.frames.get_mut(&id) {

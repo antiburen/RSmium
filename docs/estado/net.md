@@ -57,7 +57,9 @@ WebSocket) lleva el keepalive de TCP de Chrome (45 s de espera y 45 s entre sond
 de Windows, una conexión muerta se descubre a los 8 minutos de su último byte, y si era reutilizada y no había llegado nada
 de la respuesta la petición se repite en otra, como en Chrome (en HTTP/2, además, un `PING` antes de reutilizar una conexión
 callada). Si el servidor sigue vivo y no contesta, esperar la cabecera o bytes del cuerpo se abandona a la hora. La
-apertura de un WebSocket, a los 240 s; una escritura atascada, a los 60 s. Una petición en espera ocupa su hilo: hasta 256, y como mucho 8 descargas a la vez.
+apertura de un WebSocket, a los 240 s; una escritura atascada, a los 60 s. Una petición en espera ocupa su hilo: hasta 256, y como mucho 8 descargas a la vez. Los
+subrecursos de una pestaña (marcos incluidos) no pasan de la mitad de esos hilos, y entre todas las pestañas dejan 16 para los
+documentos; lo que no cabe espera sin haberse enviado. Cada documento tiene como mucho 192 en curso (`MAX_FETCHES`).
 
 Quien no lee una respuesta deja de recibirla: el socket (HTTP/1.1) o la ventana de su flujo (HTTP/2) se llenan.
 En HTTP/2 cada flujo se anuncia con 1 MiB y la conexión abre 15 MiB: como en Chrome, las ventanas de los flujos suman

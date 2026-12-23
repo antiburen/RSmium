@@ -7,11 +7,11 @@ use crate::hsts::HstsStore;
 use crate::pool::Pool;
 use crate::request::Request;
 use crate::response::{Event, Fetch};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Eventos que se acumulan por peticion antes de frenar al hilo de red.
@@ -213,9 +213,26 @@ impl Abort {
     }
 }
 
-/// Hilos de trabajo acotados con cola.
+/// Hilos que un grupo (una pestana) tiene siempre a mano aunque los demas hayan llenado su parte.
+const GROUP_MIN: usize = 6;
+
+struct Queued {
+    /// `None`: lo que no es un subrecurso de nadie (documentos, descargas), sin tope propio.
+    group: Option<u64>,
+    cancel: Arc<AtomicBool>,
+    job: Job,
+}
+
+#[derive(Default)]
+struct Jobs {
+    queue: VecDeque<Queued>,
+    /// Trabajos en curso de cada grupo, y su suma.
+    groups: HashMap<u64, usize>,
+    grouped: usize,
+}
+
 struct Executor {
-    queue: Mutex<VecDeque<Job>>,
+    jobs: Mutex<Jobs>,
     cv: Condvar,
     threads: AtomicUsize,
     idle: AtomicUsize,
@@ -225,28 +242,48 @@ struct Executor {
 }
 
 impl Executor {
-    /// Lo que corre mas lo que espera no deja [`PRECONNECT_HEADROOM`] hilos libres (o todos, si
-    /// hay menos).
+    fn new(max: usize, max_queued: usize) -> Executor {
+        let (jobs, cv, threads, idle) = (Mutex::default(), Condvar::new(), AtomicUsize::new(0), AtomicUsize::new(0));
+        Executor { jobs, cv, threads, idle, max: max.max(1), max_queued: max_queued.max(1), shutdown: AtomicBool::new(false) }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Jobs> {
+        self.jobs.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Si un trabajo de `group` puede empezar ya. Un grupo no pasa de la mitad de los hilos; entre
+    /// todos dejan uno de cada dieciseis para lo que no es de ninguno (los documentos), y el
+    /// ultimo octavo antes de eso es para los que aun tienen pocos ([`GROUP_MIN`]).
+    fn may_run(&self, jobs: &Jobs, group: Option<u64>) -> bool {
+        let Some(group) = group else { return true };
+        let running = jobs.groups.get(&group).copied().unwrap_or(0);
+        let all = self.max - self.max / 16;
+        running < (self.max / 2).max(1) && jobs.grouped < all && (running < GROUP_MIN || jobs.grouped < all - self.max / 8)
+    }
+
+    /// Lo ya cancelado sale sin esperar turno: acaba enseguida.
+    fn ready(&self, jobs: &Jobs, q: &Queued) -> bool {
+        q.cancel.load(Ordering::Acquire) || self.may_run(jobs, q.group)
+    }
+
+    /// Lo que corre mas lo que ya podria correr no deja [`PRECONNECT_HEADROOM`] hilos libres (o
+    /// todos, si hay menos).
     fn crowded(&self) -> bool {
-        let queued = match self.queue.lock() {
-            Ok(g) => g.len(),
-            Err(p) => p.into_inner().len(),
-        };
+        let jobs = self.lock();
+        let queued = jobs.queue.iter().filter(|q| self.ready(&jobs, q)).count();
         let busy = self.threads.load(Ordering::Acquire).saturating_sub(self.idle.load(Ordering::Acquire));
         busy + queued + PRECONNECT_HEADROOM.min(self.max) > self.max
     }
 
-    fn submit(self: &Arc<Executor>, job: Job) -> Result<(), Job> {
-        let mut q = match self.queue.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
-        if q.len() >= self.max_queued {
-            return Err(job);
+    fn submit(self: &Arc<Executor>, q: Queued) -> Result<(), Queued> {
+        let mut jobs = self.lock();
+        if jobs.queue.len() >= self.max_queued {
+            return Err(q);
         }
-        q.push_back(job);
-        let spawn = self.idle.load(Ordering::Acquire) < q.len() && self.threads.load(Ordering::Acquire) < self.max;
-        drop(q);
+        let ready = self.ready(&jobs, &q);
+        jobs.queue.push_back(q);
+        let spawn = ready && self.idle.load(Ordering::Acquire) < jobs.queue.len() && self.threads.load(Ordering::Acquire) < self.max;
+        drop(jobs);
         if spawn {
             self.threads.fetch_add(1, Ordering::AcqRel);
             let me = self.clone();
@@ -260,35 +297,50 @@ impl Executor {
 
     fn work(self: Arc<Executor>) {
         loop {
-            let job = {
-                let mut q = match self.queue.lock() {
-                    Ok(g) => g,
-                    Err(p) => p.into_inner(),
-                };
+            let next = {
+                let mut jobs = self.lock();
                 loop {
-                    if let Some(j) = q.pop_front() {
-                        break Some(j);
+                    if let Some(i) = jobs.queue.iter().position(|q| self.ready(&jobs, q))
+                        && let Some(q) = jobs.queue.remove(i)
+                    {
+                        if let Some(g) = q.group {
+                            *jobs.groups.entry(g).or_default() += 1;
+                            jobs.grouped += 1;
+                        }
+                        // Puede que quede mas por hacer y alguien sin saberlo.
+                        if !jobs.queue.is_empty() {
+                            self.cv.notify_one();
+                        }
+                        break Some(q);
                     }
                     if self.shutdown.load(Ordering::Acquire) {
                         break None;
                     }
                     self.idle.fetch_add(1, Ordering::AcqRel);
-                    let (g, to) = match self.cv.wait_timeout(q, WORKER_IDLE) {
+                    let (g, to) = match self.cv.wait_timeout(jobs, WORKER_IDLE) {
                         Ok(r) => r,
                         Err(p) => p.into_inner(),
                     };
                     self.idle.fetch_sub(1, Ordering::AcqRel);
-                    q = g;
-                    if to.timed_out() && q.is_empty() {
+                    jobs = g;
+                    if to.timed_out() && jobs.queue.is_empty() {
                         break None;
                     }
                 }
             };
-            match job {
-                Some(j) => j(),
-                None => {
-                    self.threads.fetch_sub(1, Ordering::AcqRel);
-                    return;
+            let Some(q) = next else {
+                self.threads.fetch_sub(1, Ordering::AcqRel);
+                return;
+            };
+            (q.job)();
+            if let Some(g) = q.group {
+                let mut jobs = self.lock();
+                jobs.grouped -= 1;
+                if let Some(n) = jobs.groups.get_mut(&g) {
+                    *n -= 1;
+                    if *n == 0 {
+                        jobs.groups.remove(&g);
+                    }
                 }
             }
         }
@@ -419,15 +471,7 @@ impl Client {
         }
         let cache = HttpCache::new(config.memory_cache_bytes, if cache_dir.is_some() { config.disk_cache_bytes } else { 0 }, cache_dir);
         let pool = Pool::new(config.max_connections_per_host, config.max_idle_connections, config.idle_timeout);
-        let exec = Arc::new(Executor {
-            queue: Mutex::new(VecDeque::new()),
-            cv: Condvar::new(),
-            threads: AtomicUsize::new(0),
-            idle: AtomicUsize::new(0),
-            max: config.max_workers.max(1),
-            max_queued: config.max_queued.max(1),
-            shutdown: AtomicBool::new(false),
-        });
+        let exec = Arc::new(Executor::new(config.max_workers, config.max_queued));
         Ok(Client {
             inner: Arc::new(Inner {
                 config,
@@ -450,13 +494,24 @@ impl Client {
 
     /// Lanza una peticion. Los eventos llegan por el `Fetch` devuelto; soltarlo la cancela.
     pub fn fetch(&self, request: Request) -> Fetch {
+        self.submit(None, request)
+    }
+
+    /// Como [`Client::fetch`], para los subrecursos de `group` (una pestana): no pasan de la mitad
+    /// de los hilos, y entre todos los grupos dejan libres los de los documentos. Lo que no cabe
+    /// espera sin haberse enviado.
+    pub fn fetch_for(&self, group: u64, request: Request) -> Fetch {
+        self.submit(Some(group), request)
+    }
+
+    fn submit(&self, group: Option<u64>, request: Request) -> Fetch {
         let (tx, rx) = mpsc::sync_channel(EVENT_QUEUE);
         let cancel = Arc::new(AtomicBool::new(false));
         let inner = self.inner.clone();
         let c2 = cancel.clone();
         let tx2 = tx.clone();
         let job: Job = Box::new(move || crate::fetch::run(inner, request, tx2, c2));
-        if self.inner.exec.submit(job).is_err() {
+        if self.inner.exec.submit(Queued { group, cancel: cancel.clone(), job }).is_err() {
             let _ = tx.try_send(Event::Error(NetError::TooLarge("cola de peticiones")));
         }
         Fetch { rx, cancel, finished: false }

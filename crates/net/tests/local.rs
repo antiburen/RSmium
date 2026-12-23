@@ -5,9 +5,9 @@ use rsm_net::*;
 use rsm_url::{Site, Url};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Peticion recibida por el servidor de pruebas.
 #[derive(Debug, Clone)]
@@ -156,6 +156,51 @@ fn stalled_preconnects_are_bounded_and_do_not_hold_up_requests() {
     for (_, p) in stalled {
         p.cancel();
         prepared(p);
+    }
+}
+
+/// Una pestana con muchas peticiones que no acaban no deja sin hilos de red a las demas ni a los
+/// documentos: las que no caben esperan sin enviarse.
+#[test]
+fn a_tab_cannot_take_all_the_request_threads() {
+    let (free, arrived) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+    let (f, a) = (free.clone(), arrived.clone());
+    let srv = serve(move |s, req, _| {
+        if req.line().contains("/larga") {
+            a.fetch_add(1, Ordering::SeqCst);
+            // Hasta que la prueba la suelta (el plazo solo evita que se cuelgue).
+            let end = Instant::now() + Duration::from_secs(60);
+            while !f.load(Ordering::SeqCst) && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        respond(s, "200 OK", &[], b"ok")
+    });
+    // 16 hilos: una pestana usa 8 como mucho, todas juntas 15.
+    let c = Client::new(Config { max_workers: 16, max_connections_per_host: 64, ..Config::default() }).unwrap();
+    c.allow_http("127.0.0.1");
+    let page = srv.url("/");
+    let get = |path: &str| from_page(srv.url(path), &page, &page);
+    let long = |tab: u64, n: usize| (0..n).map(|i| c.fetch_for(tab, get(&format!("/larga?{tab}-{i}")))).collect::<Vec<_>>();
+    let mut first = long(1, 30);
+    c.fetch_for(9, get("/a")).collect().unwrap();
+    c.fetch(get("/b")).collect().unwrap();
+    assert!(arrived.load(Ordering::SeqCst) <= 8, "{arrived:?}");
+    // Con varias pestanas llenas, los documentos siguen teniendo sitio.
+    let others = [long(2, 10), long(3, 10)];
+    c.fetch(get("/c")).collect().unwrap();
+    assert!(arrived.load(Ordering::SeqCst) <= 15, "{arrived:?}");
+    // Lo cancelado que aun esperaba sale sin hueco propio.
+    let waiting = first.split_off(20);
+    waiting.iter().for_each(|w| w.canceller().cancel());
+    c.fetch(get("/d")).collect().unwrap();
+    for w in waiting {
+        assert!(matches!(w.collect(), Err(NetError::Cancelled)));
+    }
+    assert!(arrived.load(Ordering::SeqCst) <= 15, "{arrived:?}");
+    free.store(true, Ordering::SeqCst);
+    for r in first.into_iter().chain(others.into_iter().flatten()) {
+        r.collect().unwrap();
     }
 }
 
