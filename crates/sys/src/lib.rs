@@ -6,6 +6,7 @@ pub mod ipc;
 pub mod media;
 pub mod net;
 pub mod process;
+pub mod replace;
 pub mod sandbox;
 pub mod system;
 pub mod time;

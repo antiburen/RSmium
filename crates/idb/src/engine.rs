@@ -1705,7 +1705,9 @@ impl Backend {
     /// segundos). Las conexiones abiertas se cierran a la fuerza (evento `close`).
     pub fn clear(&mut self, pred: impl Fn(&str, &str, i64) -> bool) {
         let mut keys: Vec<OriginKey> = self.origins.iter().filter(|(k, o)| pred(&k.0, &k.1, o.modified)).map(|(k, _)| k.clone()).collect();
-        if let Some(d) = &self.disk {
+        if let Some(d) = self.disk.as_mut() {
+            // Tambien lo que no se esta leyendo: borrarlo se cumple igual.
+            d.clear_hidden(&pred);
             for (k, m) in d.listing() {
                 if !keys.contains(&k) && pred(&k.0, &k.1, m) {
                     keys.push(k);

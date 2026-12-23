@@ -322,7 +322,10 @@ impl Store for DiskStore {
             if !p.is_dir() || self.erase.lists(&format!("{}/{INDEX}", d.file_name().to_string_lossy())) {
                 continue;
             }
-            let ok = self.index_part(&p).is_some_and(|k| self.dir(&k) == p);
+            // Con la lista de borrados sin leer ninguna se lee: solo se va con un borrado total o
+            // del intervalo.
+            let hidden = self.erased(&d.file_name().to_string_lossy(), INDEX);
+            let ok = !hidden && self.index_part(&p).is_some_and(|k| self.dir(&k) == p);
             if !ok {
                 out.push((d.file_name().to_string_lossy().into_owned(), file_time(&p.join(INDEX)).unwrap_or(0)));
             }

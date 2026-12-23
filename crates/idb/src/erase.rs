@@ -1,7 +1,8 @@
 //! Borrados que el sistema no deja hacer (otro programa tiene abierto el archivo). Lo que se pidio
 //! borrar no vuelve: la carpeta guarda, sellada, la lista de los archivos pendientes (solo sus
 //! nombres), el borrado se reintenta, y al abrirla se borran antes de leer nada. Lo que siga en la
-//! lista no se lee. La usan los almacenes del perfil, cada uno en su carpeta.
+//! lista no se lee. La usan los almacenes del perfil, cada uno en su carpeta. Los reintentos se
+//! espacian (de un segundo a un minuto) para no despertar el disco, y al cerrar se hace uno mas.
 //!
 //! Formato de la lista: firma, `u32` de CRC-32 y contenido (cifrado si el perfil cifra).
 
@@ -11,11 +12,25 @@ use std::collections::BTreeSet;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// La lista y su temporal: ningun almacen usa estos nombres.
 const LIST: &str = "pendientes";
-const TEMP: &str = "pendientes.nuevo";
+const TEMP: &str = "pendientes.temporal";
+/// Lo que se pide borrar mientras la lista no se puede leer, para no pisarla.
+const MORE: &str = "pendientes.mas";
 const MAGIC: &[u8; 8] = b"RSMDEL\x01\x00";
+/// Primera y mas larga espera entre reintentos.
+const FIRST_WAIT: Duration = Duration::from_secs(1);
+const LONGEST_WAIT: Duration = Duration::from_secs(60);
+/// Lecturas de la lista al abrir, y lo que se espera entre ellas: 100 ms como mucho.
+const OPEN_TRIES: u32 = 10;
+const OPEN_PAUSE: Duration = Duration::from_millis(10);
+
+/// La espera que sigue a `last`.
+fn next_wait(last: Duration) -> Duration {
+    (last * 2).clamp(FIRST_WAIT, LONGEST_WAIT)
+}
 
 /// Los archivos de una carpeta que faltan por borrar. Los nombres son rutas dentro de ella,
 /// separadas por `/`.
@@ -28,6 +43,9 @@ pub struct Erase {
     /// La lista esta pero no se puede leer ahora: no se sabe que esta borrado, y no se lee nada
     /// de lo que habia. Dentro, lo escrito desde entonces.
     unread: Option<BTreeSet<String>>,
+    /// Cuando toca el siguiente reintento (`None`: ya) y la ultima espera.
+    due: Option<Instant>,
+    wait: Duration,
 }
 
 /// Un nombre de los que escriben los almacenes, que no puede salir de su carpeta.
@@ -38,8 +56,17 @@ fn inside(name: &str) -> bool {
 impl Erase {
     /// Borra lo que quedo anotado: antes de leer nada de `root`.
     pub fn open(root: &Path, cipher: Option<Arc<dyn Cipher>>) -> Erase {
-        let mut e = Erase { root: root.to_path_buf(), cipher, pending: BTreeSet::new(), stale: false, unread: Some(BTreeSet::new()) };
-        e.retry();
+        let mut e =
+            Erase { root: root.to_path_buf(), cipher, pending: BTreeSet::new(), stale: false, unread: Some(BTreeSet::new()), due: None, wait: Duration::ZERO };
+        e.pending.extend(e.read(MORE).unwrap_or_default());
+        // Quien la tenga tomada un momento no deja el almacen sin leer.
+        for _ in 1..OPEN_TRIES {
+            if e.read(LIST).is_some() {
+                break;
+            }
+            std::thread::sleep(OPEN_PAUSE);
+        }
+        e.attempt();
         e
     }
 
@@ -47,6 +74,19 @@ impl Erase {
     pub fn remove(&mut self, name: &str) {
         self.delete(name);
         self.save();
+    }
+
+    /// Como [`Self::remove`], de muchos: la lista se escribe una vez.
+    pub fn remove_all<'a>(&mut self, names: impl IntoIterator<Item = &'a str>) {
+        for name in names {
+            self.delete(name);
+        }
+        self.save();
+    }
+
+    /// La lista esta y no se ha podido leer: [`Self::hides`] esconde todo lo que habia.
+    pub fn unread(&self) -> bool {
+        self.unread.is_some()
     }
 
     /// Lo que habia en `name` se ha sustituido entero: ya no hay nada viejo que borrar ahi.
@@ -76,12 +116,32 @@ impl Erase {
         !self.pending.is_empty() || self.stale || self.unread.is_some()
     }
 
+    /// Reintenta lo que falta, si ya toca.
     pub fn retry(&mut self) {
+        let now = Instant::now();
+        if !self.pending() || self.due.is_some_and(|due| now < due) {
+            return;
+        }
+        self.attempt();
+        self.wait = next_wait(self.wait);
+        self.due = Some(now + self.wait);
+    }
+
+    /// Reintenta sin esperar: al cerrar.
+    pub fn retry_now(&mut self) {
+        if self.pending() {
+            self.attempt();
+        }
+    }
+
+    fn attempt(&mut self) {
         if let Some(fresh) = &self.unread {
-            let Some(listed) = self.read() else { return };
+            let Some(listed) = self.read(LIST) else { return };
             let listed: Vec<String> = listed.into_iter().filter(|n| !fresh.contains(n)).collect();
             self.pending.extend(listed);
             self.unread = None;
+            // Lo anotado aparte pasa a la lista.
+            self.stale = !self.pending.is_empty() || self.root.join(MORE).exists();
         }
         for name in self.pending.clone() {
             self.delete(&name);
@@ -120,9 +180,9 @@ impl Erase {
         self.stale |= if done { self.pending.remove(name) } else { self.pending.insert(name.to_string()) };
     }
 
-    /// Lo anotado; `None` si la lista no se puede leer ahora. Una danada no dice nada y se quita.
-    fn read(&self) -> Option<Vec<String>> {
-        let path = self.root.join(LIST);
+    /// Lo anotado en `list`; `None` si no se puede leer ahora. Una danada no dice nada y se quita.
+    fn read(&self, list: &str) -> Option<Vec<String>> {
+        let path = self.root.join(list);
         let data = match std::fs::read(&path) {
             Ok(data) => data,
             Err(e) => return (e.kind() == ErrorKind::NotFound).then(Vec::new),
@@ -141,16 +201,16 @@ impl Erase {
     }
 
     fn save(&mut self) {
-        // Sin haber leido la lista no se puede pisar.
-        if !self.stale || self.unread.is_some() {
+        if !self.stale {
             return;
         }
-        let path = self.root.join(LIST);
-        let done = if self.pending.is_empty() {
-            std::fs::remove_file(&path).map_or_else(|e| e.kind() == ErrorKind::NotFound, |()| true)
-        } else {
-            self.write(&path).is_some()
-        };
+        // Sin haber leido la lista no se puede pisar: se anota aparte.
+        let path = self.root.join(if self.unread.is_some() { MORE } else { LIST });
+        let gone = |p: &Path| std::fs::remove_file(p).map_or_else(|e| e.kind() == ErrorKind::NotFound, |()| true);
+        let mut done = if self.pending.is_empty() { gone(&path) } else { self.write(&path).is_some() };
+        if done && self.unread.is_none() {
+            done = gone(&self.root.join(MORE));
+        }
         self.stale = !done;
     }
 
@@ -171,6 +231,12 @@ impl Erase {
     }
 }
 
+impl Drop for Erase {
+    fn drop(&mut self) {
+        self.retry_now();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -185,6 +251,18 @@ mod tests {
         for name in ["", ".", "..", "/", "a/", "/a", "a//b", "../a", "a/../b", "a\\b", "c:a", "a b"] {
             assert!(!inside(name), "{name:?}");
         }
+    }
+
+    #[test]
+    fn los_reintentos_se_espacian_hasta_un_minuto() {
+        let mut wait = Duration::ZERO;
+        let waits: Vec<u64> = std::iter::from_fn(|| {
+            wait = next_wait(wait);
+            Some(wait.as_secs())
+        })
+        .take(9)
+        .collect();
+        assert_eq!(waits, [1, 2, 4, 8, 16, 32, 60, 60, 60]);
     }
 
     /// Con la lista tomada sin compartir ni la lectura no se sabe que esta borrado: no se lee nada
@@ -209,12 +287,21 @@ mod tests {
         std::fs::write(d.join("nuevo.sw"), b"3").unwrap();
         e.written("nuevo.sw");
         assert!(!e.hides("nuevo.sw"));
+        // Lo que se pida borrar entonces se anota aparte y tampoco vuelve.
+        std::fs::write(d.join("tres.sw"), b"3").unwrap();
+        let held_too = hold(&d.join("tres.sw"), 1 | 2);
+        e.remove("tres.sw");
+        assert!(d.join(MORE).exists() && d.join("tres.sw").exists());
+        drop(e);
+        let mut e = Erase::open(&d, None);
+        assert!(e.unread() && e.hides("tres.sw"));
         drop(exclusive);
-        e.retry();
-        assert!(e.hides("uno.sw") && !e.hides("otro.sw") && !e.hides("nuevo.sw"));
+        e.retry_now();
+        assert!(e.hides("uno.sw") && e.hides("tres.sw") && !e.hides("otro.sw") && !d.join(MORE).exists());
         drop(held);
-        e.retry();
-        assert!(!e.pending() && !d.join("uno.sw").exists() && !d.join(LIST).exists());
+        drop(held_too);
+        e.retry_now();
+        assert!(!e.pending() && !d.join("uno.sw").exists() && !d.join("tres.sw").exists() && !d.join(LIST).exists());
         assert!(d.join("otro.sw").exists() && d.join("nuevo.sw").exists());
         let _ = std::fs::remove_dir_all(&d);
     }

@@ -3,6 +3,7 @@
 
 use crate::headers::Headers;
 use crate::time;
+use rsm_idb::erase::Erase;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -241,6 +242,10 @@ struct Inner {
     disk_lru: BTreeMap<u64, String>,
     disk_bytes: u64,
     tick: u64,
+    /// Los borrados de disco que no se han podido hacer.
+    erase: Option<Erase>,
+    /// Lo que no se lee porque no se sabe si esta borrado.
+    hidden: Vec<String>,
 }
 
 /// Cache HTTP. Sin directorio, solo memoria (modo incognito).
@@ -268,6 +273,8 @@ impl HttpCache {
                 disk_lru: BTreeMap::new(),
                 disk_bytes: 0,
                 tick: 0,
+                erase: None,
+                hidden: Vec::new(),
             }),
             mem_budget,
             disk_budget,
@@ -288,11 +295,20 @@ impl HttpCache {
     /// Construye el indice del disco a partir de los archivos (mas recientes primero en conservar).
     fn scan_disk(&self) {
         let Some(dir) = &self.dir else { return };
+        // Antes de mirar nada: lo que quedo por borrar.
+        let erase = Erase::open(dir, None);
+        let mut hidden = Vec::new();
         let Ok(rd) = std::fs::read_dir(dir) else { return };
         let mut files: Vec<(String, u64, std::time::SystemTime)> = Vec::new();
         for e in rd.flatten().take(MAX_DISK_ENTRIES) {
             let name = e.file_name().to_string_lossy().to_string();
             if name.len() != 64 || !name.bytes().all(|b| b.is_ascii_hexdigit()) {
+                continue;
+            }
+            if erase.hides(&name) {
+                if erase.unread() {
+                    hidden.push(name);
+                }
                 continue;
             }
             if let Ok(m) = e.metadata() {
@@ -301,6 +317,8 @@ impl HttpCache {
         }
         files.sort_by_key(|f| f.2);
         let mut g = self.lock();
+        g.erase = Some(erase);
+        g.hidden = hidden;
         for (name, size, _) in files {
             g.tick += 1;
             let t = g.tick;
@@ -401,9 +419,18 @@ impl HttpCache {
         let tmp = dir.join(format!("{name}.tmp"));
         if std::fs::write(&tmp, &data).is_err() || std::fs::rename(&tmp, &path).is_err() {
             let _ = std::fs::remove_file(&tmp);
+            // Lo que hubiera ya no vale: que no vuelva.
+            let mut g = self.lock();
+            if g.disk.contains_key(&name) {
+                self.remove_disk(&mut g, &name);
+            }
             return;
         }
         let mut g = self.lock();
+        g.hidden.retain(|h| *h != name);
+        if let Some(erase) = &mut g.erase {
+            erase.written(&name);
+        }
         if let Some(old) = g.disk.remove(&name) {
             g.disk_bytes -= old.size;
             g.disk_lru.remove(&old.tick);
@@ -417,20 +444,47 @@ impl HttpCache {
     }
 
     fn remove_disk(&self, g: &mut Inner, name: &str) {
-        if let Some(e) = g.disk.remove(name) {
-            g.disk_bytes -= e.size;
-            g.disk_lru.remove(&e.tick);
+        self.remove_disk_all(g, [name]);
+    }
+
+    /// Saca del indice y borra; la lista de lo que no se deje borrar se escribe una vez.
+    fn remove_disk_all<'a>(&self, g: &mut Inner, names: impl IntoIterator<Item = &'a str> + Clone) {
+        for name in names.clone() {
+            if let Some(e) = g.disk.remove(name) {
+                g.disk_bytes -= e.size;
+                g.disk_lru.remove(&e.tick);
+            }
         }
-        if let Some(dir) = &self.dir {
-            let _ = std::fs::remove_file(dir.join(name));
+        if let Some(erase) = &mut g.erase {
+            erase.remove_all(names);
+        }
+    }
+
+    /// Reintenta, si ya toca, los borrados que no se pudieron hacer.
+    pub(crate) fn retry_erase(&self) {
+        if let Some(erase) = &mut self.lock().erase {
+            erase.retry();
+        }
+    }
+
+    /// Sin esperar: al cerrar.
+    pub(crate) fn retry_erase_now(&self) {
+        if let Some(erase) = &mut self.lock().erase {
+            erase.retry_now();
         }
     }
 
     fn evict_disk(&self, g: &mut Inner) {
-        while g.disk_bytes > self.disk_budget {
-            let Some(name) = g.disk_lru.values().next().cloned() else { break };
-            self.remove_disk(g, &name);
+        let mut over = g.disk_bytes.saturating_sub(self.disk_budget);
+        let mut names = Vec::new();
+        for name in g.disk_lru.values() {
+            if over == 0 {
+                break;
+            }
+            over = over.saturating_sub(g.disk.get(name).map_or(0, |e| e.size));
+            names.push(name.clone());
         }
+        self.remove_disk_all(g, names.iter().map(String::as_str));
     }
 
     pub fn remove(&self, key: &str) {
@@ -452,10 +506,9 @@ impl HttpCache {
         g.mem.clear();
         g.mem_lru.clear();
         g.mem_bytes = 0;
-        let names: Vec<String> = g.disk.keys().cloned().collect();
-        for n in names {
-            self.remove_disk(&mut g, &n);
-        }
+        let mut names: Vec<String> = g.disk.keys().cloned().collect();
+        names.append(&mut g.hidden);
+        self.remove_disk_all(&mut g, names.iter().map(String::as_str));
     }
 
     /// Borra las entradas guardadas en el intervalo del filtro cuya URL o particion son de su
@@ -471,7 +524,8 @@ impl HttpCache {
             }
             gone.insert(k);
         }
-        let names: Vec<String> = g.disk.keys().cloned().collect();
+        // Tambien lo que no se esta leyendo: borrarlo se cumple igual.
+        let names: Vec<String> = g.disk.keys().chain(&g.hidden).cloned().collect();
         drop(g);
         let Some(dir) = &self.dir else { return gone.len() };
         let mut doomed = Vec::new();
@@ -491,9 +545,8 @@ impl HttpCache {
             }
         }
         let mut g = self.lock();
-        for name in doomed {
-            self.remove_disk(&mut g, &name);
-        }
+        g.hidden.retain(|h| !doomed.contains(h));
+        self.remove_disk_all(&mut g, doomed.iter().map(String::as_str));
         gone.len()
     }
 
@@ -826,6 +879,61 @@ mod tests {
         assert!(c2.lookup("https://a.com https://a.com/x").is_some());
         assert_eq!(c2.clear_matching(&ClearFilter::all()), 1);
         assert_eq!(c2.usage(), (0, 0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Como lo tiene un programa que no deja borrarlo.
+    #[cfg(windows)]
+    fn hold(path: &std::path::Path, share: u32) -> std::fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).share_mode(share).open(path).unwrap()
+    }
+
+    /// Una cache con una entrada en disco, y su archivo.
+    #[cfg(windows)]
+    fn saved(name: &str) -> (std::path::PathBuf, std::path::PathBuf, &'static str) {
+        let dir = std::env::temp_dir().join(format!("rsm-net-cache-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = "https://a.com https://a.com/x";
+        let c = HttpCache::new(1 << 20, 1 << 20, Some(dir.clone()));
+        let mut r = resp(h(&[("cache-control", "max-age=600")]), b"x");
+        r.url = key.into();
+        c.store(key, r);
+        let file = dir.join(HttpCache::file_name(key).unwrap());
+        (dir, file, key)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn lo_borrado_no_vuelve_aunque_el_archivo_no_se_deje_borrar() {
+        let (dir, file, key) = saved("tomado");
+        let c = HttpCache::new(1 << 20, 1 << 20, Some(dir.clone()));
+        let held = hold(&file, 1 | 2);
+        c.clear();
+        assert!(c.lookup(key).is_none());
+        drop(c);
+        let c = HttpCache::new(1 << 20, 1 << 20, Some(dir.clone()));
+        assert!(c.lookup(key).is_none(), "vuelve");
+        drop(held);
+        c.retry_erase_now();
+        assert!(!file.exists(), "no se borro al poder");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn borrar_todo_alcanza_a_lo_que_no_se_puede_leer() {
+        let (dir, file, key) = saved("oculto");
+        std::fs::write(dir.join("pendientes"), b"sin leer").unwrap();
+        let exclusive = hold(&dir.join("pendientes"), 0);
+        let c = HttpCache::new(1 << 20, 1 << 20, Some(dir.clone()));
+        assert!(c.lookup(key).is_none());
+        c.clear_matching(&ClearFilter::site("otro.com"));
+        assert!(file.exists(), "un borrado de otro sitio no lo toca");
+        c.clear_matching(&ClearFilter::since(time::now() - 3600));
+        assert!(!file.exists(), "borrar la ultima hora");
+        drop(exclusive);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

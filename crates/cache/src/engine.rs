@@ -678,7 +678,6 @@ impl Engine {
         self.parts.values().map(|p| if self.store.is_some() { p.meta() + p.ram() } else { p.usage }).sum()
     }
 
-    /// Hay cambios sin guardar.
     /// Hay algo que hacer en disco: indices por guardar o borrados por reintentar.
     pub fn dirty(&self) -> bool {
         !self.dirty.is_empty() || self.store.as_ref().is_some_and(|s| s.pending())

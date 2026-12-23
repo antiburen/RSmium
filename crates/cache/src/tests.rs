@@ -1246,3 +1246,26 @@ fn un_cuerpo_tomado_se_borra_despues() {
     assert!(!body.exists(), "el cuerpo se queda en disco");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// Con la lista de borrados tomada no se lee nada de lo que habia, y aun asi «borrar todo» se
+/// cumple.
+#[cfg(windows)]
+#[test]
+fn borrar_todo_alcanza_a_lo_que_no_se_puede_leer() {
+    let p = part("https://a.example");
+    let (d, index, body) = saved("oculto", &p);
+    std::fs::write(d.join("pendientes"), b"sin leer").unwrap();
+    let exclusive = {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).share_mode(0).open(d.join("pendientes")).unwrap()
+    };
+    let mut t = disk(&d);
+    assert_eq!(t.call(cl(2), &p, Call::Names), Outcome::Names(vec![]));
+    t.e.clear(|_, origin, _| origin == "https://otro.example");
+    assert!(index.exists(), "un borrado de otro sitio no lo toca");
+    t.e.clear(|_, _, _| true);
+    assert!(!index.exists() && !body.exists(), "borrar todo");
+    drop(t);
+    drop(exclusive);
+    let _ = std::fs::remove_dir_all(&d);
+}

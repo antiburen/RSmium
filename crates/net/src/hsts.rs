@@ -155,6 +155,11 @@ impl HstsStore {
         removed
     }
 
+    /// Lo ultimo que se tomo para guardar no se pudo escribir.
+    pub(crate) fn mark_dirty(&self) {
+        self.lock().dirty = true;
+    }
+
     pub(crate) fn take_dirty_snapshot(&self) -> Option<Vec<u8>> {
         let mut st = self.lock();
         if !st.dirty {

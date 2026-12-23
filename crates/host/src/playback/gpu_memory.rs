@@ -100,7 +100,7 @@ fn store(dir: &Path, change: &Change) {
     // puede borrar, anuncia lo viejo hasta que el proceso de GPU conteste).
     let _ = match change {
         Change::Keep => Ok(()),
-        Change::Forget => std::fs::remove_file(dir.join(FILE)),
+        Change::Forget => rsm_sys::replace::remove(&dir.join(FILE)),
         Change::Save(c) => profile::save_file(&dir.join(FILE), None, encode(*c).as_bytes()),
     };
 }

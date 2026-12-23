@@ -10,7 +10,7 @@ use rsm_idb::disk::Cipher;
 use rsm_idb::erase::Erase;
 use rsm_idb::tlv::Item;
 use rsm_sw::Key;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -52,6 +52,8 @@ pub(super) struct Store {
     files: HashMap<Key, Entry>,
     /// Los borrados que no se han podido hacer.
     erase: Erase,
+    /// Los que no se leen porque no se sabe si estan borrados.
+    hidden: Vec<PathBuf>,
 }
 
 fn now() -> i64 {
@@ -74,7 +76,7 @@ impl Store {
     /// Lee de que es cada archivo de `dir`; la carpeta no se crea hasta que haya que guardar.
     pub fn open(dir: &Path, cipher: Option<Arc<dyn Cipher>>) -> Store {
         let erase = Erase::open(dir, cipher.clone());
-        let mut s = Store { dir: dir.to_path_buf(), cipher, files: HashMap::new(), erase };
+        let mut s = Store { dir: dir.to_path_buf(), cipher, files: HashMap::new(), erase, hidden: Vec::new() };
         let Ok(rd) = std::fs::read_dir(dir) else { return s };
         for e in rd.flatten() {
             let path = e.path();
@@ -83,20 +85,58 @@ impl Store {
                 // Restos de una escritura interrumpida.
                 let _ = std::fs::remove_file(&path);
             }
-            if ext != Some(EXT) || path.file_name().and_then(|n| n.to_str()).is_none_or(|n| s.erase.hides(n)) {
+            let Some(name) = path.file_name().and_then(|n| n.to_str()).filter(|_| ext == Some(EXT)) else { continue };
+            if s.erase.hides(name) {
+                if s.erase.unread() {
+                    s.hidden.push(path);
+                }
                 continue;
             }
             let Ok(meta) = e.metadata() else { continue };
             match s.header(&path) {
-                Some(key) => {
-                    s.files.insert(key, Entry { path, size: meta.len(), modified: mtime(&meta) });
-                }
+                Some(key) => s.keep_newest(key, Entry { path, size: meta.len(), modified: mtime(&meta) }),
                 None => {
                     let _ = std::fs::remove_file(&path);
                 }
             }
         }
         s
+    }
+
+    /// Una clave con dos archivos (se guardo mientras el primero no se podia leer): vale el ultimo
+    /// que cambio y el otro se borra, para que no reaparezca al borrar el sitio.
+    fn keep_newest(&mut self, key: Key, found: Entry) {
+        let older = match self.files.get(&key) {
+            Some(have) if have.modified > found.modified => Some(found),
+            _ => self.files.insert(key, found),
+        };
+        if let Some(e) = older {
+            self.delete(&e.path);
+        }
+    }
+
+    fn delete(&mut self, path: &Path) {
+        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+            self.erase.remove(name);
+        }
+    }
+
+    /// Las claves escritas antes de `since`, tambien las que no se estan leyendo.
+    pub fn older(&self, since: i64) -> HashSet<Key> {
+        let hidden = self.hidden.iter().filter(|p| std::fs::metadata(p).is_ok_and(|m| mtime(&m) < since)).filter_map(|p| self.header(p));
+        self.listing().filter(|x| x.2 < since).map(|x| x.0.clone()).chain(hidden).collect()
+    }
+
+    /// Borra, de los que no se leen, los que cumplen `pred`: saber de quien son no es usar lo que
+    /// guardan. Del que no se sepa, clave vacia.
+    pub fn clear_hidden(&mut self, pred: impl Fn(&Key) -> bool) {
+        for path in std::mem::take(&mut self.hidden) {
+            if pred(&self.header(&path).unwrap_or_default()) {
+                self.delete(&path);
+            } else {
+                self.hidden.push(path);
+            }
+        }
     }
 
     fn unseal(&self, flag: u8, body: &[u8]) -> Option<Item> {
@@ -182,10 +222,8 @@ impl Store {
     }
 
     pub fn remove(&mut self, key: &Key) {
-        if let Some(e) = self.files.remove(key)
-            && let Some(name) = e.path.file_name().and_then(|n| n.to_str())
-        {
-            self.erase.remove(name);
+        if let Some(e) = self.files.remove(key) {
+            self.delete(&e.path);
         }
     }
 
@@ -337,6 +375,37 @@ mod tests {
         let s = Store::open(&d, None);
         assert_eq!(s.listing().count(), 0);
         assert!(files(&d).is_empty(), "queda algo en disco: {:?}", files(&d));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Con la lista de borrados tomada no se lee nada de lo que habia, y aun asi borrarlo se cumple.
+    /// Dos archivos de una clave: vale el ultimo y el otro se va.
+    #[test]
+    fn lo_que_no_se_lee_se_puede_borrar_y_no_quedan_dos() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = temp("oculto");
+        let a = key("https://a.example");
+        let mut s = Store::open(&d, None);
+        s.save(&a, &[Item::str("vieja")]);
+        std::fs::write(d.join("pendientes"), b"sin leer").unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(d.join("pendientes")).unwrap();
+        let mut s = Store::open(&d, None);
+        assert_eq!(s.listing().count(), 0);
+        assert!(s.older(0).is_empty() && s.older(i64::MAX).contains(&a), "tambien tienen fecha");
+        s.save(&a, &[Item::str("nueva")]);
+        assert_eq!(files(&d).len(), 3);
+        drop(held);
+        let mut s = Store::open(&d, None);
+        assert_eq!(s.load(&a), [Item::str("nueva")]);
+        assert_eq!(files(&d).len(), 1, "queda el viejo: {:?}", files(&d));
+        std::fs::write(d.join("pendientes"), b"sin leer").unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(d.join("pendientes")).unwrap();
+        let mut s = Store::open(&d, None);
+        s.clear_hidden(|k| k.1 == "https://otro.example");
+        assert_eq!(files(&d).len(), 2);
+        s.clear_hidden(|k| *k == a);
+        assert_eq!(files(&d), [d.join("pendientes")], "borrar el sitio");
+        drop(held);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

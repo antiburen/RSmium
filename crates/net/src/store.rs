@@ -4,7 +4,7 @@
 //! de archivo, de modo que un blob no se puede descifrar haciendose pasar por otro.
 
 use crate::error::NetError;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const MAGIC: &[u8; 4] = b"RSMN";
 const VERSION: u8 = 1;
@@ -17,26 +17,20 @@ pub(crate) fn save(path: &Path, entropy: &[u8], plain: &[u8]) -> Result<(), NetE
     data.extend_from_slice(MAGIC);
     data.push(VERSION);
     data.extend_from_slice(&blob);
-    let tmp: PathBuf = path.with_extension("tmp");
-    std::fs::write(&tmp, &data).map_err(|e| NetError::Io(e.kind()))?;
-    std::fs::rename(&tmp, path).map_err(|e| NetError::Io(e.kind()))
+    // Entero en disco, en su sitio o, si otro programa no deja sustituirlo, al lado.
+    rsm_sys::replace::write(path, &data).map_err(|e| NetError::Io(e.kind()))
 }
 
 /// `Ok(None)` si el archivo no existe.
 pub(crate) fn load(path: &Path, entropy: &[u8]) -> Result<Option<Vec<u8>>, NetError> {
-    let meta = match std::fs::metadata(path) {
-        Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(NetError::Io(e.kind())),
+    if !rsm_sys::replace::exists(path) {
+        return Ok(None);
+    }
+    let parse = |data: &[u8]| {
+        let body = (data.len() >= 5 && &data[..4] == MAGIC && data[4] == VERSION).then(|| &data[5..])?;
+        rsm_sys::crypto::unprotect(body, entropy).ok()
     };
-    if meta.len() > MAX_STATE_FILE {
-        return Err(NetError::Config("archivo de estado demasiado grande".into()));
-    }
-    let data = std::fs::read(path).map_err(|e| NetError::Io(e.kind()))?;
-    if data.len() < 5 || &data[..4] != MAGIC || data[4] != VERSION {
-        return Err(NetError::Config("archivo de estado no reconocido".into()));
-    }
-    rsm_sys::crypto::unprotect(&data[5..], entropy).map(Some).map_err(|e| NetError::Config(format!("DPAPI: {e}")))
+    rsm_sys::replace::read(path, MAX_STATE_FILE, parse).map(Some).ok_or_else(|| NetError::Config("archivo de estado ilegible o no reconocido".into()))
 }
 
 /// Escapa tabuladores, saltos de linea y barras para guardar campos en lineas.

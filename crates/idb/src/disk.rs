@@ -46,6 +46,8 @@ pub struct Disk {
     files: HashMap<OriginKey, FileInfo>,
     /// Los borrados que no se han podido hacer.
     erase: Erase,
+    /// Los que no se leen porque no se sabe si estan borrados.
+    hidden: Vec<FileInfo>,
 }
 
 fn fnv(s: &str) -> u64 {
@@ -66,7 +68,7 @@ impl Disk {
     pub fn open(dir: &Path, cipher: Option<Arc<dyn Cipher>>) -> Disk {
         let _ = std::fs::create_dir_all(dir);
         let erase = Erase::open(dir, cipher.clone());
-        let mut d = Disk { dir: dir.to_path_buf(), cipher, files: HashMap::new(), erase };
+        let mut d = Disk { dir: dir.to_path_buf(), cipher, files: HashMap::new(), erase, hidden: Vec::new() };
         let Ok(rd) = std::fs::read_dir(dir) else { return d };
         for e in rd.flatten() {
             let p = e.path();
@@ -76,15 +78,48 @@ impl Disk {
                 let _ = std::fs::remove_file(&p);
                 continue;
             }
-            if !name.ends_with(".idb") || d.erase.hides(name) {
+            if !name.ends_with(".idb") {
                 continue;
             }
             let Ok(meta) = e.metadata() else { continue };
+            if d.erase.hides(name) {
+                if d.erase.unread() {
+                    d.hidden.push(FileInfo { path: p, size: meta.len(), modified: mtime(&meta) });
+                }
+                continue;
+            }
             if let Some(ok) = d.header(&p) {
-                d.files.insert(ok, FileInfo { path: p, size: meta.len(), modified: mtime(&meta) });
+                d.keep_newest(ok, FileInfo { path: p, size: meta.len(), modified: mtime(&meta) });
             }
         }
         d
+    }
+
+    /// Un origen con dos archivos (se creo otro mientras el primero no se podia leer): vale el
+    /// ultimo que cambio y el otro se borra, para que no reaparezca al borrar el origen.
+    fn keep_newest(&mut self, ok: OriginKey, found: FileInfo) {
+        let older = match self.files.get(&ok) {
+            Some(have) if have.modified > found.modified => Some(found),
+            _ => self.files.insert(ok, found),
+        };
+        if let Some(name) = older.and_then(|f| f.path.file_name().and_then(|n| n.to_str()).map(str::to_string)) {
+            self.erase.remove(&name);
+        }
+    }
+
+    /// Borra, de los que no se leen, los que cumplen `pred` (particion, origen, ultimo cambio). Leer
+    /// de quien son no es usar lo que guardan; si no se puede saber, origen vacio.
+    pub(crate) fn clear_hidden(&mut self, pred: impl Fn(&str, &str, i64) -> bool) {
+        let mut gone = Vec::new();
+        for f in std::mem::take(&mut self.hidden) {
+            let (partition, origin) = self.header(&f.path).unwrap_or_default();
+            if !pred(&partition, &origin, f.modified) {
+                self.hidden.push(f);
+            } else if let Some(name) = f.path.file_name().and_then(|n| n.to_str()) {
+                gone.push(name.to_string());
+            }
+        }
+        self.erase.remove_all(gone.iter().map(String::as_str));
     }
 
     fn header(&self, p: &Path) -> Option<OriginKey> {

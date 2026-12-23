@@ -726,7 +726,7 @@ impl Processes {
         // Lo pendiente de escribir es de ahora.
         self.flush_service_workers();
         let older: HashSet<Key> = match &self.sw.store {
-            Some(s) if !incognito => s.listing().filter(|x| x.2 < since).map(|x| x.0.clone()).collect(),
+            Some(s) if !incognito => s.older(since),
             _ => HashSet::new(),
         };
         self.sw_clear(incognito, |key| !older.contains(key));
@@ -735,6 +735,7 @@ impl Processes {
     fn sw_clear(&mut self, incognito: bool, pred: impl Fn(&Key) -> bool) {
         // Tambien lo que esta en disco y aun no se ha leido.
         if let Some(store) = self.sw.store.as_mut().filter(|_| !incognito) {
+            store.clear_hidden(&pred);
             let gone: Vec<Key> = store.listing().map(|x| x.0).filter(|k| pred(k)).cloned().collect();
             let usage = self.cache.usage(incognito);
             for key in gone {

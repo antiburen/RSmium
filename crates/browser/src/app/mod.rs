@@ -745,13 +745,12 @@ impl App {
 
     pub fn save(&mut self) {
         self.s.profile.save();
+        self.s.normal.client.retry_pending();
         self.s.procs.idb.flush();
         self.s.procs.cache.flush();
         self.s.procs.flush_service_workers();
         self.s.autofill.save();
-        if let Some(items) = self.s.normal.storage.take_dirty() {
-            self.s.profile.save_storage(items);
-        }
+        self.s.profile.flush_storage(&self.s.normal.storage);
         // La sesion es la de las ventanas normales. Sin ninguna abierta no se toca: queda la de la
         // ultima que hubo, aunque sigan las de incognito (como Chrome). Se compara con la
         // guardada y asi entra todo lo que cambie (pestana activa, orden, tamano...).
@@ -783,7 +782,13 @@ impl App {
         }
         self.clear_on_exit();
         self.s.procs.cache.flush_wait();
-        let _ = self.s.normal.client.flush();
+        if let Err(e) = self.s.normal.client.close() {
+            eprintln!("rsmium: cookies sin guardar: {e}");
+        }
+        // Lo del perfil que no se pudo escribir antes, una vez mas.
+        if !(self.s.profile.save() && self.s.profile.flush_storage(&self.s.normal.storage)) {
+            eprintln!("rsmium: perfil sin guardar");
+        }
         // Lo que quede a medias no sobrevive a la sesion: se cancela y se borra el temporal.
         for d in &mut self.s.downloads {
             if let Some(c) = d.cancel.take() {
