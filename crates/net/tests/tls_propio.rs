@@ -156,3 +156,62 @@ fn vuelta_a_schannel_solo_con_tls12() {
 fn apagado_por_defecto() {
     assert!(!Config::default().own_tls13);
 }
+
+/// Cada conexion, en su hilo: las `h2` primeras negocian HTTP/2 y se despiden sin atender nada (GOAWAY
+/// con ultimo flujo 0); las siguientes contestan por HTTP/1.1. Devuelve cuantas conexiones hubo hasta la
+/// de [`STOP`].
+fn spawn_goaway(h2: usize) -> (SocketAddr, JoinHandle<usize>) {
+    ca();
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    let thread = std::thread::spawn(move || {
+        let mut conns = 0;
+        loop {
+            let Ok((s, _)) = l.accept() else { break };
+            s.set_read_timeout(Some(server::SAFETY_TIMEOUT)).unwrap();
+            let mut b = [0u8; 1];
+            if s.peek(&mut b).unwrap_or(0) == 1 && b[0] == STOP {
+                break;
+            }
+            let mut setup = setup(Faults::default());
+            if conns < h2 {
+                setup.alpn = vec![b"h2".to_vec()];
+                // SETTINGS vacio y GOAWAY(0, sin error).
+                setup.http_reply = Some([&[0, 0, 0, 4, 0, 0, 0, 0, 0][..], &[0, 0, 8, 7, 0, 0, 0, 0, 0], &[0; 8]].concat());
+            }
+            conns += 1;
+            std::thread::spawn(move || server::serve(s, &setup));
+        }
+        conns
+    });
+    (addr, thread)
+}
+
+/// POST a `addr` y el numero de conexiones que costo. Los plazos solo evitan que la prueba cuelgue.
+fn post_counting(addr: SocketAddr, thread: JoinHandle<usize>) -> (Result<u16, NetError>, usize) {
+    let c =
+        Client::new(Config { own_tls13: true, response_timeout: Duration::from_secs(60), read_timeout: Duration::from_secs(60), ..Config::default() }).unwrap();
+    let mut req = Request::navigate(Url::parse(&format!("https://127.0.0.1:{}/", addr.port())).unwrap());
+    req.method = Method::Post;
+    req.body = Body::from(b"x=1".to_vec());
+    let r = c.fetch(req).collect().map(|(head, _, _)| head.status);
+    std::net::TcpStream::connect(addr).unwrap().write_all(&[STOP]).unwrap();
+    (r, thread.join().unwrap())
+}
+
+#[test]
+fn un_post_rechazado_dos_veces_se_sirve_al_tercer_intento() {
+    let (addr, thread) = spawn_goaway(2);
+    let (r, conns) = post_counting(addr, thread);
+    assert!(matches!(r, Ok(200)), "{r:?}");
+    assert_eq!(conns, 3);
+}
+
+#[test]
+fn tras_dos_repeticiones_no_se_intenta_mas() {
+    let (addr, thread) = spawn_goaway(usize::MAX);
+    let (r, conns) = post_counting(addr, thread);
+    // El error depende de si el GOAWAY llego antes o despues de mandar la peticion.
+    assert!(r.is_err(), "{r:?}");
+    assert_eq!(conns, 3);
+}

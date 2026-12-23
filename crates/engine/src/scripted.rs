@@ -316,7 +316,9 @@ impl Doc {
     /// Proximo instante en el que los scripts tienen trabajo.
     pub(crate) fn script_wakeup(&self, now: Instant) -> Option<Instant> {
         let s = self.dom.script()?;
-        if !self.loads.is_empty() || !self.view.anims.events.is_empty() {
+        // `drain` da como mucho `MAX_DRAIN_ROUNDS` vueltas: lo que quede en la cola (una ristra de
+        // scripts ya llegados, donde ejecutar uno pide el siguiente) sigue en la vuelta inmediata.
+        if !self.loads.is_empty() || !self.view.anims.events.is_empty() || !s.q.borrow().is_idle() {
             return Some(now);
         }
         let at = s.window.next_wakeup().map(|ms| if ms <= 0.0 { now } else { s.instant(ms).max(now) });
@@ -601,14 +603,21 @@ impl Doc {
             }
         }
         for sid in q.aborts {
-            let id = self.fetches.iter().find(|(_, f)| matches!(f, Fetch::Script(s, ..) if *s == sid)).map(|(id, _)| *id);
+            let of = |f: &Fetch| matches!(f, Fetch::Script(s, ..) if *s == sid);
+            let id = self.fetches.iter().find(|(_, f)| of(f)).map(|(id, _)| *id);
             if let Some(id) = id {
                 self.fetches.remove(&id);
                 if id < RequestId::MAX / 2 {
                     host.cancel_fetch(id);
                 }
+                // Su sitio queda libre: sin esto, lo que esperaba turno no salia hasta que
+                // terminase otra peticion, y si se abortaban todas, nunca.
+                self.next_queued(host);
                 self.resume(host);
                 self.report(host);
+            } else {
+                // Aun esperaba turno: no llega a salir.
+                self.queue.retain(|q| !of(&q.1));
             }
         }
         // Historial y navegacion.

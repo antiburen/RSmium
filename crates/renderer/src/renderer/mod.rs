@@ -179,7 +179,8 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
     if chan.send(&ToBrowser::Hello { version: PROTOCOL_VERSION }.encode()).is_err() {
         return 4;
     }
-    // Los scripts se compilan en otros hilos: que no le quiten tiempo al principal.
+    // La compilacion por adelantado, que nadie espera, no le quita tiempo al principal. Los scripts
+    // que alguien espera se compilan a prioridad normal (ver `set_compile_thread_init`).
     rsm_engine::set_compile_thread_init(Box::new(|| {
         let _ = rsm_sys::process::lower_current_thread();
     }));
