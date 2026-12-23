@@ -14,7 +14,7 @@ mod frames
 mod javascript
 mod windows
 mod written
-windows: fn close(cx: &Cx)
+windows: fn close(cx: &Cx, foreign: Option<(u32, Rc<Cx>)>)
 windows: fn closing(cx: &Cx) -> bool
 windows: fn open(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult
 windows: fn opener(cx: &Cx, rt: &mut Runtime) -> HostResult

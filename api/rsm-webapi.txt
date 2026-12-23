@@ -59,6 +59,7 @@ Window:: fn javascript_frame(&mut self, node: NodeId, again: bool)
 Window:: fn js_heap_bytes(&self) -> usize
 Window:: fn layer_entry(&self, node: NodeId) -> u32
 Window:: fn lend(&mut self, agent: &mut Agent)
+Window:: fn lent_runtime(&mut self) -> Option<&mut Runtime>
 Window:: fn listens_to(&self, types: &[&str]) -> bool
 Window:: fn media_changed(&mut self)
 Window:: fn media_notice(&mut self, node: NodeId, notice: crate::MediaNotice)

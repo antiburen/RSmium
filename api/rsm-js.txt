@@ -82,6 +82,7 @@ Runtime:: fn has_async_waits(&self) -> bool
 Runtime:: fn has_pending_microtasks(&self) -> bool
 Runtime:: fn has_property(&mut self, obj: Value, name: &str) -> Result<bool, JsError>
 Runtime:: fn heap_stats(&self) -> HeapStats
+Runtime:: fn hold_values<T>(&mut self, f: impl FnOnce(&mut Runtime) -> T) -> T
 Runtime:: fn host_class_slots(&self) -> usize
 Runtime:: fn host_data(&self, v: Value) -> Option<(ClassId, u64)>
 Runtime:: fn host_link(&mut self, o: Value) -> Value
@@ -283,6 +284,7 @@ modules: struct DynamicImport
 modules: struct ModuleId(pub(crate) u32)
 modules: struct ModuleRequest
 runtime: Limits.call_depth: usize
+runtime: Limits.gc_stress: bool
 runtime: Limits.heap_bytes: usize
 runtime: Limits.native_depth: u32
 runtime: Limits.parse_depth: u32
