@@ -823,6 +823,9 @@ impl e::Host for Bridge<'_> {
     fn frame_detach(&mut self, key: u32) {
         self.0.frame_detach(key);
     }
+    fn meta_policy(&mut self, policy: &str) {
+        self.0.meta_policy(policy);
+    }
     fn frame_rendered(&mut self, key: u32, rendered: bool) {
         self.0.frame_rendered(key, rendered);
     }

@@ -1498,6 +1498,16 @@ fn hostile_main() -> ! {
         ports: Vec::new(),
     };
     if !framed {
+        // "meta_ampliar": intenta abrir con un `<meta>` lo que la cabecera niega. "meta_enorme":
+        // una politica que no cabe en el mensaje.
+        if scenario == "meta_ampliar" {
+            for policy in ["frame-src *", "default-src *; frame-src *, child-src *"] {
+                send(&ToBrowser::MetaPolicy { page, doc, policy: policy.into() });
+            }
+        }
+        if scenario == "meta_enorme" {
+            send(&ToBrowser::MetaPolicy { page, doc, policy: "a".repeat(rsm_protocol::limits::MAX_META_CSP + 1) });
+        }
         send(&ToBrowser::FrameNavigate {
             page,
             doc,
@@ -3449,4 +3459,75 @@ onload = async () => {
     // El marco aislado con documento propio no se alcanza (Chrome si, y tampoco corre nada en el).
     assert_eq!(seen.title(), "fin libre=true csp=true caja=TypeError blanco=true | libre-escrito libre-atributo libre-insertado", "{:#?}", p.console(page));
     assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// La `Content-Security-Policy` de un `<meta>` rige tambien los marcos: su `frame-src` decide que
+/// entra en ellos (antes y despues de redirigir) y los documentos sin red (`srcdoc`, `data:`,
+/// `blob:`) heredan la vigente al crearlos. `sandbox`, `frame-ancestors` y `report-uri` no
+/// cuentan en un `<meta>`. Como Chrome 159 con estas mismas paginas.
+#[test]
+fn meta_policies_rule_frames_and_are_inherited() {
+    let (a, b) = (Site::start("127.0.0.1"), Site::start("127.0.0.2"));
+    a.page(
+        "/",
+        &r##"<!DOCTYPE html><head><meta http-equiv=content-security-policy content="sandbox; frame-ancestors 'none'; report-uri /informe"></head>
+<title>espera</title><body><script>
+const dichos = []; let cargas = 0;
+function pinta() { document.title = 'cargas=' + cargas + ' ' + dichos.sort().join(' | '); }
+addEventListener('message', e => { dichos.push(e.data); pinta(); });
+function pon(attrs, despues) { const f = document.createElement('iframe'); Object.entries(attrs).forEach(([k, v]) => f.setAttribute(k, v)); f.onload = () => { cargas++; pinta(); if (despues) despues(); }; document.body.append(f); }
+function meta(c) { const m = document.createElement('meta'); m.httpEquiv = 'Content-Security-Policy'; m.content = c; document.head.append(m); }
+const sonda = n => "<script>let e = 'si'; try { new Function('') } catch (x) { e = 'no' } parent.postMessage('" + n + " eval=' + e, '*')<\/script>";
+addEventListener('load', () => pon({ srcdoc: sonda('antes') }, () => {
+  meta("script-src 'unsafe-inline'");
+  meta("frame-src 'self' data: blob:");
+  pon({ srcdoc: sonda('srcdoc') });
+  pon({ src: 'data:text/html,' + sonda('data') });
+  pon({ src: URL.createObjectURL(new Blob([sonda('blob')], { type: 'text/html' })) });
+  pon({ src: '/propio' });
+  pon({ src: 'FUERA/directo' });
+  pon({ src: '/redirige' });
+  const b = document.createElement('iframe'); document.body.append(b);
+  let e = 'si'; try { b.contentWindow.eval('1') } catch (x) { e = 'no' }
+  dichos.push('blank eval=' + e); pinta();
+}));
+</script>"##
+            .replace("FUERA", &b.base),
+    );
+    a.page("/propio", "<!DOCTYPE html><script>let e = 'si'; try { new Function('') } catch (x) { e = 'no' } parent.postMessage('red eval=' + e, '*')</script>");
+    a.page_with("/redirige", &format!("Location: {}\r\n", b.url("/redirigido")), "");
+    let secreto = "<!DOCTYPE html><script>parent.postMessage('COLADO', '*')</script>";
+    b.page("/directo", secreto);
+    b.page("/redirigido", secreto);
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    let page = load(&mut p, &net(), &a.url("/"));
+    pump_progress(&mut p, &mut seen, page, Duration::from_secs(40), |_, s| s.title().starts_with("cargas=7") && s.title().matches(" | ").count() >= 5);
+    pump(&mut p, &mut seen, Duration::from_millis(500), |_, _| false);
+    assert_eq!(seen.title(), "cargas=7 antes eval=si | blank eval=no | blob eval=no | data eval=no | red eval=si | srcdoc eval=no", "{:#?}", p.console(page));
+    assert!(b.requests("/directo").is_empty(), "lo negado no sale");
+    assert!(a.requests("/informe").is_empty());
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Lo que un renderer dice que puso un `<meta>` solo restringe (no abre lo que la cabecera
+/// niega) y esta acotado: una politica que no cabe lo expulsa.
+#[test]
+fn hostile_renderer_cannot_widen_a_policy_with_a_meta_one() {
+    for scenario in ["meta_ampliar", "meta_enorme"] {
+        let (a, b) = (Site::start("127.0.0.1"), Site::start("127.0.0.2"));
+        a.page_with("/", "Content-Security-Policy: frame-src 'self'\r\n", "pestana");
+        b.page("/marco", "marco");
+        let env = vec![("RSM_HOSTIL".into(), scenario.into()), ("RSM_MARCO".into(), b.url("/marco").into()), ("RSM_ARRIBA".into(), a.base.clone().into())];
+        let mut p = processes("hostile_child_entry", env);
+        let page = load(&mut p, &net(), &a.url("/"));
+        let mut seen = Seen::default();
+        if scenario == "meta_enorme" {
+            assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(30), |p, _| !p.violations.is_empty()), "{scenario}");
+        } else {
+            assert!(console_has(&mut p, &mut seen, page, "frame-src"), "{:#?}", p.console(page));
+            assert!(p.violations.is_empty(), "{:?}", p.violations);
+        }
+        assert!(b.requests("/marco").is_empty(), "{scenario}");
+    }
 }

@@ -381,6 +381,9 @@ wire_enum! {
         PictureInPicture = 70 { page: PageId, doc: DocumentId, player: PlayerId, ask: PipAsk, width: u32, height: u32 },
         /// Cambio lo que suena en el documento; `None`, ya nada.
         MediaPanel = 72 { page: PageId, doc: DocumentId, panel: Option<MediaPanelInfo> },
+        /// La `Content-Security-Policy` de un `<meta>` del documento, para lo que decide el navegador
+        /// (que entra en sus marcos y que heredan los que no vienen de la red). Solo restringe.
+        MetaPolicy = 81 { page: PageId, doc: DocumentId, policy: String },
         /// Carga `url` (o `srcdoc`) en el marco `frame` del documento, creandolo si no existia.
         FrameNavigate = 60 {
             page: PageId, doc: DocumentId, frame: u32, url: String, srcdoc: Option<String>, name: String,
@@ -830,6 +833,7 @@ impl ToBrowser {
             MediaCommand { command, .. } => check(command.is_valid(), "orden de medios"),
             MediaMse { op, .. } => check(op.is_valid(), "MediaSource"),
             AudioOpen { sample_rate, .. } => check((MIN_AUDIO_RATE..=MAX_AUDIO_RATE).contains(sample_rate), "frecuencia de audio"),
+            MetaPolicy { policy, .. } => max_len(policy, limits::MAX_META_CSP, "politica"),
             FrameNavigate { url, srcdoc, name, sandbox, look, allow, .. } => {
                 check_url(url)?;
                 check(srcdoc.as_ref().is_none_or(|s| s.len() <= limits::MAX_SRCDOC), "srcdoc")?;

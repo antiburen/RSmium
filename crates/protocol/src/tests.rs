@@ -409,6 +409,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
             allow: "fullscreen; cross-origin-isolated".into(),
             allowfullscreen: true,
         },
+        ToBrowser::MetaPolicy { page: 1, doc: 2, policy: "frame-src 'none'".into() },
         ToBrowser::Fullscreen { page: 1, doc: 2, request: 3, on: true },
         ToBrowser::PointerLock { page: 1, doc: 2, request: 3, on: true, unadjusted: false },
         ToBrowser::ZoomWheel { page: 1, zoom_in: true },
@@ -700,6 +701,9 @@ fn surface_layout() {
 
 #[test]
 fn frame_messages_are_bounded() {
+    let meta = |len: usize| ToBrowser::MetaPolicy { page: 1, doc: 1, policy: "a".repeat(len) };
+    assert!(meta(limits::MAX_META_CSP).validate().is_ok());
+    assert!(meta(limits::MAX_META_CSP + 1).validate().is_err());
     let nav = |name: &str, sandbox: u32| ToBrowser::FrameNavigate {
         page: 1,
         doc: 1,

@@ -535,6 +535,7 @@ impl Doc {
                         // Tambien sin scripts: la CSP rige lo que pide el motor.
                         self.csp_policies.extend(rsm_webapi::CspPolicy::parse_list(&content));
                         self.sync_style_csp();
+                        host.meta_policy(&content);
                         self.js(move |w| w.add_csp(&content));
                     }
                 } else if e.attr("name").is_some_and(|h| trim(h).eq_ignore_ascii_case("referrer")) {
