@@ -130,7 +130,8 @@ impl Doc {
     /// Estilos, layout y recursos al dia antes de generar un fotograma.
     pub(crate) fn prepare(&mut self, host: &mut dyn Host, now: Instant) {
         if let Some(s) = self.dom.script().filter(|_| self.view.env.composited) {
-            let list = s.window.wheel_blockers();
+            let mut list = s.window.wheel_blockers();
+            list.extend(s.window.frame_wheel_blockers().into_iter().map(Some));
             if list != self.view.wheel_blockers {
                 self.view.wheel_blockers = list;
                 self.view.canvas.stale = true;
@@ -194,7 +195,12 @@ impl Doc {
             self.input.snap_after = None;
             self.view.settle_snap(doc, n, Some(from), now);
         }
-        let moved = !self.view.advance_glides(doc, now).is_empty();
+        let mut moved = !self.view.advance_glides(doc, now).is_empty();
+        if self.advance_frame_glides(now) {
+            // Su `scroll` lo da el siguiente paso.
+            host.request_frame();
+            moved = true;
+        }
         if std::mem::take(&mut self.moved) || moved {
             self.rehover(host);
         }

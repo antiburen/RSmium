@@ -431,6 +431,8 @@ pub(crate) struct View {
     /// Desplazamientos que no son cero, para conservarlos al cambiar de fuentes.
     scrolled: HashMap<NodeId, (f32, f32)>,
     glides: Vec<Glide>,
+    /// El viewport se movio y aun no se dio su `scroll` (lo usan los documentos de dentro).
+    pub(crate) root_moved: bool,
     hidden_since: Option<Instant>,
     /// Hojas de los arboles de sombra.
     shadow: crate::shadow::ShadowSheets,
@@ -556,6 +558,7 @@ impl View {
             sheets_to_check: false,
             scrolled: HashMap::new(),
             glides: Vec::new(),
+            root_moved: false,
             hidden_since: (!env.visible).then(Instant::now),
             shadow: Default::default(),
             style_csp: Vec::new(),
@@ -1504,6 +1507,7 @@ impl View {
         } else if moved {
             self.canvas.stale = true;
         }
+        self.root_moved |= moved && root;
         if moved && !root {
             self.scroll_gen += 1;
             if at == (0.0, 0.0) {
@@ -1540,6 +1544,11 @@ impl View {
         }
         for n in self.shared.forms.borrow().scrollable() {
             add(n, (false, true), false);
+        }
+        for (n, (_, view)) in &self.frames {
+            if view.takes_wheel() {
+                add(*n, (true, true), false);
+            }
         }
         let viewport = rsm_gfx::IRect::new(0, 0, self.env.width as i32, self.env.height as i32);
         // Un oyente de ventana, documento o `<body>` manda en todo el viewport.
@@ -1682,7 +1691,30 @@ impl View {
     /// Hay que seguir pidiendo fotogramas.
     pub fn animating(&mut self) -> bool {
         self.animate |= self.anims.running();
-        self.animate || !self.glides.is_empty() || self.blank.animating
+        self.animate || self.gliding() || self.blank.animating
+    }
+
+    /// Algo se esta desplazando con suavidad aqui o en un documento de dentro.
+    pub(crate) fn gliding(&self) -> bool {
+        !self.glides.is_empty() || self.frames.values().any(|f| f.1.gliding())
+    }
+
+    /// El viewport de este documento de dentro, o de uno suyo, se movio sin dar su aviso.
+    pub(crate) fn frames_moved(&self) -> bool {
+        self.root_moved || self.frames.values().any(|f| f.1.frames_moved())
+    }
+
+    /// La rueda sobre este documento de dentro puede no ser de quien lo contiene: algo suyo, o de
+    /// uno de mas dentro, se desplaza.
+    fn takes_wheel(&self) -> bool {
+        let moves = |n| {
+            let m = self.layout.scroll_metrics(n);
+            m.max_left - m.min_left > 0.5 || m.max_top > 0.5
+        };
+        (!self.env.no_scrollbars && self.root.is_some_and(moves))
+            || self.layout.scroll_boxes().into_iter().any(moves)
+            || self.shared.forms.borrow().scrollable().into_iter().next().is_some()
+            || self.frames.values().any(|f| f.1.takes_wheel())
     }
 
     /// Vistas de documentos en blanco que cuelgan de esta, a cualquier profundidad.

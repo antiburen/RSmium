@@ -160,6 +160,9 @@ impl FrameView for FrameBridge<'_> {
     fn scroll_metrics(&mut self, doc: &Document, node: Option<NodeId>) -> w::ScrollMetrics {
         self.0.scroll_metrics(doc, node)
     }
+    fn scroll(&mut self, doc: &Document, node: Option<NodeId>, to: (f64, f64), behavior: w::ScrollBehavior, relative: bool) {
+        self.0.scroll(doc, node, to, behavior, relative);
+    }
     fn offset_box(&mut self, doc: &Document, node: NodeId) -> w::OffsetBox {
         self.0.offset_box(doc, node)
     }

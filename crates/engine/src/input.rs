@@ -235,11 +235,21 @@ impl Doc {
         // El viewport solo se desplaza por el usuario si su `overflow` lo permite.
         let cut = |o: Overflow| matches!(o, Overflow::Hidden | Overflow::Clip);
         let (ox, oy) = self.view.layout.viewport_overflow();
-        ((dy != 0.0 && !cut(oy)) || (dx != 0.0 && !cut(ox))).then_some(root)
+        let (dx, dy) = (if cut(ox) { 0.0 } else { dx }, if cut(oy) { 0.0 } else { dy });
+        // El de un documento de dentro, solo si aun puede moverse: si no, se desplaza quien lo
+        // contiene.
+        if self.in_blank_frame() {
+            let m = self.view.layout.scroll_metrics(root);
+            let moves_y = dy != 0.0 && if dy > 0.0 { m.top < m.max_top - 0.5 } else { m.top > 0.5 };
+            let moves_x = dx != 0.0 && if dx > 0.0 { m.left < m.max_left - 0.5 } else { m.left > m.min_left + 0.5 };
+            return (moves_x || moves_y).then_some(root);
+        }
+        (dx != 0.0 || dy != 0.0).then_some(root)
     }
 
-    fn scroll_by(&mut self, from: Option<NodeId>, dx: f32, dy: f32, smooth: bool) {
-        let Some(n) = self.scroller(from, dx, dy) else { return };
+    /// Desplaza lo que corresponda desde `from`; `false` si nada se puede.
+    fn scroll_by(&mut self, from: Option<NodeId>, dx: f32, dy: f32, smooth: bool) -> bool {
+        let Some(n) = self.scroller(from, dx, dy) else { return false };
         let now = self.now();
         let doc = self.dom.doc();
         if smooth {
@@ -256,6 +266,7 @@ impl Doc {
                 self.input.snap_after = Some((now + SNAP_IDLE, n, from));
             }
         }
+        true
     }
 
     /// Desplaza lo necesario para que un rectangulo del viewport quede a la vista.
@@ -330,6 +341,12 @@ impl Doc {
     /// Recalcula lo que hay bajo el raton tras un desplazamiento o un cambio de layout.
     pub(crate) fn rehover(&mut self, host: &mut dyn Host) {
         if let Some((x, y)) = self.input.mouse {
+            // Lo pulsado dentro de un marco sigue siendo de su documento.
+            if let Some((step, cx, cy)) = self.held_point(x, y)
+                && self.in_frame(step, |d| d.hover(host, cx, cy))
+            {
+                return;
+            }
             self.hover(host, x, y);
         }
     }
@@ -348,15 +365,21 @@ impl Doc {
         }
         self.flush();
         let mut hit = self.view.hit_test(self.dom.doc(), x, y);
-        // Con el puntero capturado por la pagina, lo de dentro de un marco no se entera.
-        let free = self.view.popup.is_none() && self.input.captured.is_none();
+        // Con el puntero capturado por la pagina, o algo suyo pulsado, lo de dentro de un marco no
+        // se entera.
+        let dragging = self.input.left && self.input.pressed.is_some();
+        let free = self.view.popup.is_none() && self.input.captured.is_none() && !dragging;
         let mut inner = if free { self.frame_under(hit, x, y) } else { None };
         self.leave_frame(inner.map(|i| i.0));
         if self.dom.scripted() && self.view.popup.is_none() {
             match inner {
                 // Dentro de un marco la pagina ve que entro en el `<iframe>`, no moverse.
                 Some(_) => self.hover_events(hit.map(|h| h.element), x, y, false),
-                None => self.move_events(hit.map(|h| h.element), x, y),
+                // En un documento de dentro, fuera de el (algo suyo sigue pulsado) lo oye su raiz.
+                None => {
+                    let outside = self.dom.doc().document_element().filter(|_| self.in_blank_frame());
+                    self.move_events(hit.map(|h| h.element).or(outside), x, y);
+                }
             }
             // Los oyentes pudieron cambiar lo que hay bajo el raton.
             self.flush();
@@ -660,9 +683,7 @@ impl Doc {
         let Some(h) = hit else { return };
         if h.scrollbar {
             self.input.pressed = None;
-            if !self.in_blank_frame() {
-                self.press_bar(h.element, x, y);
-            }
+            self.press_bar(h.element, x, y);
             return;
         }
         if let Some(g) = self.frameset_gap(h.element, x, y) {
@@ -894,7 +915,12 @@ impl Doc {
 
     fn release(&mut self, host: &mut dyn Host, button: MouseButton, x: f32, y: f32, mods: Modifiers) {
         let doc = self.dom.doc();
-        let hit = self.view.hit_test(self.dom.doc(), x, y).filter(|h| !h.scrollbar).map(|h| h.element);
+        let under = self.view.hit_test(self.dom.doc(), x, y);
+        // Lo pulsado en un documento de dentro y soltado fuera de el lo oye su raiz. Arrastrar
+        // una barra no da sucesos.
+        let outside = under.is_none() && self.in_blank_frame() && !matches!(self.input.drag, Drag::Bar(..));
+        let outside = doc.document_element().filter(|_| outside);
+        let hit = under.filter(|h| !h.scrollbar).map(|h| h.element);
         match button {
             MouseButton::Left => {
                 self.view.set_active(doc, None);
@@ -925,7 +951,7 @@ impl Doc {
                     self.dispatch(n, DomEvent::Simple("change"));
                 }
                 self.input.click_captured = None;
-                if let Some(h) = hit.or(self.input.captured) {
+                if let Some(h) = hit.or(self.input.captured).or(outside) {
                     self.dispatch(h, DomEvent::Mouse { kind: "mouseup", x, y, button: 0, clicks: 1 });
                 }
                 let target = self.input.click_captured.take().or(target);
@@ -1072,8 +1098,17 @@ impl Doc {
     }
 
     fn follow(&mut self, host: &mut dyn Host, link: NodeId, url: Url, disposition: Disposition, target: Option<&str>) {
-        // Los enlaces de dentro de un marco aun no navegan.
+        // Lo de dentro de un marco (aqui llega con el boton central) lo pide su documento, para
+        // que salga con sus reglas.
         if self.in_blank_frame() {
+            let u = url.into_string();
+            self.js(move |w| w.open_link(&u, link));
+            if disposition == Disposition::BackgroundTab
+                && let Some(s) = self.dom.script()
+                && let Some(n) = s.q.borrow_mut().blank_navigations.last_mut()
+            {
+                n.background = true;
+            }
             return;
         }
         if !matches!(url.scheme(), "http" | "https") {
@@ -1236,14 +1271,45 @@ impl Doc {
         self.input.mods = *mods;
         if self.dom.script().is_some_and(|s| s.window.listens_to(&["wheel", "mousewheel"])) {
             let (x, y) = self.css(*x, *y);
-            self.flush();
-            let hit = self.view.hit_test(self.dom.doc(), x, y).map(|h| h.element);
-            self.wheel_event(x, y, -dx * WHEEL_STEP, -dy * WHEEL_STEP, hit);
+            self.wheel_notify(x, y, -dx * WHEEL_STEP, -dy * WHEEL_STEP);
+        } else if !self.view.frames.is_empty() {
+            // Puede escucharla el documento de un marco.
+            let (x, y) = self.css(*x, *y);
+            self.wheel_notify(x, y, -dx * WHEEL_STEP, -dy * WHEEL_STEP);
         }
     }
 
+    /// El aviso de la rueda en `(x, y)`, en el documento que haya ahi.
+    fn wheel_notify(&mut self, x: f32, y: f32, dx: f32, dy: f32) {
+        self.flush();
+        let hit = self.view.hit_test(self.dom.doc(), x, y);
+        if let Some((step, cx, cy)) = self.frame_under(hit, x, y)
+            && self.in_frame(step, |d| d.wheel_notify(cx, cy, dx, dy))
+        {
+            return;
+        }
+        self.wheel_event(x, y, dx, dy, hit.map(|h| h.element));
+    }
+
     #[allow(clippy::too_many_arguments)]
-    fn wheel(&mut self, host: &mut dyn Host, x: f32, y: f32, dx: f32, dy: f32, precise: bool, mods: Modifiers) {
+    /// `false` si nada de este documento ni de los de dentro la uso.
+    fn wheel(&mut self, host: &mut dyn Host, x: f32, y: f32, dx: f32, dy: f32, precise: bool, mods: Modifiers) -> bool {
+        // Sobre un marco con documento en blanco la rueda es de ese documento; lo que no use
+        // desplaza a quien lo contiene, desde el marco y sin otro aviso.
+        let mut unused = None;
+        if self.view.popup.is_none() && self.view.ui.pointer_lock.is_none() {
+            let hit = self.view.hit_test(self.dom.doc(), x, y);
+            if let Some((step, cx, cy)) = self.frame_under(hit, x, y) {
+                let mut used = false;
+                if self.in_frame(step, |d| used = d.wheel(host, cx, cy, dx, dy, precise, mods)) {
+                    // Un oyente pudo quitar el marco: entonces no queda nada que desplazar.
+                    if used || !self.dom.doc().is_connected(step.element) {
+                        return true;
+                    }
+                    unused = Some(step.element);
+                }
+            }
+        }
         let notches = dy;
         let (mut dx, mut dy) = (-dx * WHEEL_STEP, -dy * WHEEL_STEP);
         if mods.ctrl {
@@ -1252,10 +1318,13 @@ impl Doc {
             if self.wheel_event(x, y, dx, dy, hit) && !precise && notches != 0.0 {
                 host.wheel_zoom(notches > 0.0);
             }
-            return;
+            return true;
         }
         if mods.shift && dx == 0.0 {
             (dx, dy) = (dy, 0.0);
+        }
+        if let Some(frame) = unused {
+            return self.scroll_by(Some(frame), dx, dy, !precise);
         }
         let doc = self.dom.doc();
         if let Some(p) = &mut self.view.popup {
@@ -1263,11 +1332,11 @@ impl Doc {
             let max = n.saturating_sub(controls::POPUP_PAGE);
             p.top = (p.top as i64 + if dy > 0.0 { 3 } else { -3 }).clamp(0, max as i64) as usize;
             self.view.canvas.stale = true;
-            return;
+            return true;
         }
         let hit = self.view.ui.pointer_lock.or_else(|| self.view.hit_test(self.dom.doc(), x, y).map(|h| h.element));
         if !self.wheel_event(x, y, dx, dy, hit) {
-            return;
+            return true;
         }
         let doc = self.dom.doc();
         // Un area de texto o una lista desplazan su propio contenido.
@@ -1288,11 +1357,11 @@ impl Doc {
                 if to != c.scroll.1 {
                     c.scroll.1 = to;
                     v.canvas.stale = true;
-                    return;
+                    return true;
                 }
             }
         }
-        self.scroll_by(hit, dx, dy, !precise);
+        self.scroll_by(hit, dx, dy, !precise)
     }
 
     fn context_menu(&mut self, host: &mut dyn Host, x: f32, y: f32) {
@@ -1521,13 +1590,13 @@ impl Doc {
         let Some(root) = doc.document_element() else { return };
         let from = focus.or(self.view.ui.hover.first().copied());
         match key {
-            Key::Down => self.scroll_by(from, 0.0, ARROW_STEP, true),
-            Key::Up => self.scroll_by(from, 0.0, -ARROW_STEP, true),
-            Key::Right => self.scroll_by(from, ARROW_STEP, 0.0, true),
-            Key::Left => self.scroll_by(from, -ARROW_STEP, 0.0, true),
-            Key::PageDown => self.scroll_by(from, 0.0, page, true),
-            Key::PageUp => self.scroll_by(from, 0.0, -page, true),
-            Key::Space => self.scroll_by(from, 0.0, if mods.shift { -page } else { page }, true),
+            Key::Down => _ = self.scroll_by(from, 0.0, ARROW_STEP, true),
+            Key::Up => _ = self.scroll_by(from, 0.0, -ARROW_STEP, true),
+            Key::Right => _ = self.scroll_by(from, ARROW_STEP, 0.0, true),
+            Key::Left => _ = self.scroll_by(from, -ARROW_STEP, 0.0, true),
+            Key::PageDown => _ = self.scroll_by(from, 0.0, page, true),
+            Key::PageUp => _ = self.scroll_by(from, 0.0, -page, true),
+            Key::Space => _ = self.scroll_by(from, 0.0, if mods.shift { -page } else { page }, true),
             Key::Home | Key::End if !matches!(self.view.layout.viewport_overflow().1, Overflow::Hidden | Overflow::Clip) => {
                 let m = self.view.layout.scroll_metrics(root);
                 let to = if key == Key::Home { 0.0 } else { m.max_top };

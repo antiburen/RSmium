@@ -44,6 +44,7 @@ Window:: fn focused(&self) -> Option<NodeId>
 Window:: fn fragment_navigated(&mut self, url: &str, link: NodeId)
 Window:: fn frame_for_input(&mut self, element: NodeId) -> Option<u32>
 Window:: fn frame_fullscreen(&mut self, node: NodeId, on: bool)
+Window:: fn frame_wheel_blockers(&self) -> Vec<NodeId>
 Window:: fn fullscreen_from_controls(&mut self, node: NodeId)
 Window:: fn fullscreen_reply(&mut self, id: u32, on: bool)
 Window:: fn gc_count(&self) -> u64
@@ -87,6 +88,7 @@ Window:: fn new(host: Box<dyn Host>, options: WindowOptions) -> Result<Window, S
 Window:: fn new_in(agent: &mut Agent, page: u32, host: Box<dyn Host>, o: WindowOptions, parser: Parser) -> Result<NewIn, String>
 Window:: fn next_wakeup(&self) -> Option<f64>
 Window:: fn node_count(&self) -> usize
+Window:: fn open_link(&mut self, url: &str, link: NodeId)
 Window:: fn page_transition(&mut self, show: bool, persisted: bool)
 Window:: fn parser(&self) -> Option<RefMut<'_, Parser>>
 Window:: fn parser_inserted(&mut self, list: Vec<rsm_html::Insertion>)

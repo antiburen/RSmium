@@ -24,9 +24,10 @@
 use crate::clipboard::ClipboardOp;
 use crate::hooks::DomEvent;
 use crate::host::*;
+use crate::input::Align;
 use crate::limits::*;
 use crate::page::{Doc, Fetch};
-use crate::script::{self, DocTime, Queue};
+use crate::script::{self, DocTime, Queue, align};
 use crate::util::{collapse, trim};
 use rsm_dom::NodeId;
 use rsm_editing::point::byte_of;
@@ -369,12 +370,13 @@ impl Doc {
         let Some(q) = self.dom.script().map(|s| s.q.clone()) else { return false };
         let mark = {
             let q = q.borrow();
-            (q.navigations.len(), q.window_navs.len(), q.go.len(), q.reload, q.messages.len())
+            (q.navigations.len(), q.window_navs.len(), q.go.len(), q.reload, q.messages.len(), q.blank_navigations.len())
         };
         let wants = self.js(|w| w.before_unload_within(UNLOAD_BUDGET)).unwrap_or(false);
         {
             let mut q = q.borrow_mut();
             q.navigations.truncate(mark.0);
+            q.blank_navigations.truncate(mark.5);
             q.window_navs.truncate(mark.1);
             q.go.truncate(mark.2);
             q.reload = mark.3;
@@ -569,6 +571,7 @@ impl Doc {
             let root = self.dom.doc().root();
             self.dispatch(root, DomEvent::Simple("scroll"));
         }
+        self.frame_scrolls();
         let Some(s) = self.dom.script() else { return };
         let ms = s.now_ms();
         self.video_frame_callbacks(ms);
@@ -887,8 +890,124 @@ impl Doc {
             }
         }
         self.send_navigations(host, navigations);
+        for n in q.blank_navigations {
+            self.send_blank_navigation(host, n);
+        }
+        for (chain, node, block) in q.blank_reveals {
+            self.reveal_in_frame(&chain, node, align(&block));
+        }
         if q.scrolled {
             self.view.canvas.stale = true;
+        }
+    }
+
+    /// La disposicion de una navegacion que pide un script o un gesto, por las teclas pulsadas.
+    fn disposition(&self, user_gesture: bool, blank: bool) -> Disposition {
+        let mods = self.input.mods;
+        if user_gesture && mods.ctrl {
+            Disposition::BackgroundTab
+        } else if user_gesture && mods.shift {
+            Disposition::NewWindow
+        } else if !blank {
+            Disposition::CurrentTab
+        } else {
+            Disposition::ForegroundTab
+        }
+    }
+
+    /// Una navegacion pedida desde el documento en blanco de un marco: se resuelve desde su
+    /// sitio, con lo que le deja su `sandbox`, y sale como de esta pagina.
+    fn send_blank_navigation(&mut self, host: &mut dyn Host, n: w::BlankNavigation) {
+        let w::BlankNavigation { request, frame, depth, rel, referrer_policy, sandbox, background } = n;
+        let target = trim(&request.target);
+        let has = |want: &str| rel.split_ascii_whitespace().any(|t| t.eq_ignore_ascii_case(want));
+        let may_top = sandbox.top || (sandbox.top_by_user && request.user_gesture);
+        // Destino: el marco `frame` (`None`) o lo que diga `go`.
+        let to = if target == "_self" {
+            (depth == 0).then_some(None)
+        } else if target.eq_ignore_ascii_case("_parent") {
+            match depth {
+                // Su padre es esta pagina: con `sandbox` solo si es la pestana y puede navegarla.
+                0 => (!sandbox.sandboxed || (!self.view.env.subframe && may_top)).then_some(Some("_self")),
+                1 => (!sandbox.sandboxed).then_some(None),
+                _ => None,
+            }
+        } else if target.eq_ignore_ascii_case("_top") {
+            (!sandbox.sandboxed || may_top).then_some(Some("_top"))
+        } else if target.eq_ignore_ascii_case("_blank") {
+            sandbox.popups.then_some(Some("_blank"))
+        } else if sandbox.sandboxed {
+            // No navega marcos ni ventanas por su nombre: lo que no es suyo es una ventana nueva.
+            sandbox.popups.then_some(Some("_blank"))
+        } else {
+            Some(Some(target))
+        };
+        let Some(to) = to else {
+            return host.warn("navegacion de un marco bloqueada: su sandbox no la permite o el destino no se admite", target);
+        };
+        if request.form && !sandbox.forms {
+            return host.warn("envio de formulario bloqueado: marco aislado sin allow-forms", "");
+        }
+        let method = if request.method.eq_ignore_ascii_case("post") { "POST" } else { "GET" };
+        if method == "POST" && self.view.env.forms_blocked {
+            return host.warn("envio de formulario bloqueado: documento aislado sin allow-forms", "");
+        }
+        let disposition = if background { Disposition::BackgroundTab } else { self.disposition(request.user_gesture, to == Some("_blank")) };
+        let noreferrer = has("noreferrer");
+        let req = NavigationRequest {
+            opener: !has("noopener") && !noreferrer && (has("opener") || to != Some("_blank")),
+            referrer_policy: if noreferrer {
+                Some(ReferrerPolicy::NoReferrer)
+            } else {
+                referrer_policy.as_deref().and_then(ReferrerPolicy::parse).or(self.policy)
+            },
+            url: request.url,
+            method,
+            body: request.body.filter(|b| b.len() <= MAX_FORM_BODY),
+            content_type: request.content_type,
+            disposition,
+            user_gesture: request.user_gesture,
+            replace: request.replace,
+            form: request.form,
+        };
+        match to {
+            None if disposition == Disposition::CurrentTab => host.navigate_frame(Some(w::WindowRef::Child(crate::frames::key(frame))), "", req),
+            None => host.navigate(req),
+            Some(t) => {
+                if t == "_self" && disposition == Disposition::CurrentTab {
+                    self.js(|w| w.before_unload());
+                }
+                self.go(host, Some(t), req);
+            }
+        }
+    }
+
+    /// `scrollIntoView` en el documento en blanco al final de `chain`: se muestra en el, y en cada
+    /// uno de los de fuera se trae a la vista su marco.
+    fn reveal_in_frame(&mut self, chain: &[w::FrameStep], node: NodeId, to: Align) {
+        let Some((step, rest)) = chain.split_first() else {
+            return self.reveal(node, to);
+        };
+        let mut shown = false;
+        self.in_frame(*step, |d| {
+            shown = true;
+            d.reveal_in_frame(rest, node, to);
+        });
+        if shown {
+            self.reveal(step.element, Align::Nearest);
+        }
+    }
+
+    /// El `scroll` de los documentos de dentro que se movieron.
+    fn frame_scrolls(&mut self) {
+        for step in self.frame_steps(crate::view::View::frames_moved) {
+            self.in_frame(step, |d| {
+                if std::mem::take(&mut d.view.root_moved) {
+                    let root = d.dom.doc().root();
+                    d.dispatch(root, DomEvent::Simple("scroll"));
+                }
+                d.frame_scrolls();
+            });
         }
     }
 
@@ -897,17 +1016,7 @@ impl Doc {
         for n in navigations {
             let method = if n.method.eq_ignore_ascii_case("post") { "POST" } else { "GET" };
             let target = trim(&n.target).to_ascii_lowercase();
-            let own = target != "_blank";
-            let mods = self.input.mods;
-            let disposition = if n.user_gesture && mods.ctrl {
-                Disposition::BackgroundTab
-            } else if n.user_gesture && mods.shift {
-                Disposition::NewWindow
-            } else if own {
-                Disposition::CurrentTab
-            } else {
-                Disposition::ForegroundTab
-            };
+            let disposition = self.disposition(n.user_gesture, target == "_blank");
             if disposition == Disposition::CurrentTab {
                 // La pagina se entera de que se va, pero no puede impedirlo.
                 self.js(|w| w.before_unload());
@@ -1045,6 +1154,8 @@ impl Queue {
             && self.reads.is_empty()
             && self.ws.is_empty()
             && self.navigations.is_empty()
+            && self.blank_navigations.is_empty()
+            && self.blank_reveals.is_empty()
             && !self.reload
             && self.history.is_empty()
             && self.history_commands.is_empty()

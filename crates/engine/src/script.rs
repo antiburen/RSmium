@@ -64,6 +64,10 @@ pub(crate) struct Queue {
     /// Ordenes de WebSocket, en orden.
     pub ws: Vec<WsOp>,
     pub navigations: Vec<w::NavigationRequest>,
+    /// Las pedidas desde documentos en blanco de marcos.
+    pub blank_navigations: Vec<w::BlankNavigation>,
+    /// `scrollIntoView` en un documento en blanco: (por donde se llega, nodo, `block`).
+    pub blank_reveals: Vec<(Vec<w::FrameStep>, NodeId, String)>,
     /// Cuantas navegaciones se pidieron antes del primer `window.open`.
     pub navigations_first: Option<usize>,
     pub reload: bool,
@@ -778,15 +782,7 @@ impl w::Host for Bridge {
     fn scroll_into_view(&mut self, _doc: &Document, node: NodeId, block: &str, _inline: &str, _behavior: w::ScrollBehavior) {
         let mut q = self.q.borrow_mut();
         if q.reveal.len() < 64 {
-            use crate::input::Align;
-            let to = match block {
-                "center" => Align::Center,
-                "end" => Align::End,
-                "nearest" => Align::Nearest,
-                "center-if-needed" => Align::CenterIfNeeded,
-                _ => Align::Start,
-            };
-            q.reveal.push((node, to));
+            q.reveal.push((node, align(block)));
         }
     }
     fn element_from_point(&mut self, doc: &Document, x: f64, y: f64) -> Option<NodeId> {
@@ -1066,6 +1062,19 @@ impl w::Host for Bridge {
             q.navigations.push(request);
         }
     }
+    fn navigate_blank(&mut self, navigation: w::BlankNavigation) {
+        let mut q = self.q.borrow_mut();
+        if q.blank_navigations.len() < 16 {
+            q.blank_navigations.push(navigation);
+        }
+    }
+    fn reveal_blank(&mut self, chain: &[w::FrameStep], node: NodeId, block: &str) {
+        let mut q = self.q.borrow_mut();
+        if q.blank_reveals.len() < 64 {
+            q.blank_reveals.push((chain.to_vec(), node, block.to_string()));
+            q.scrolled = true;
+        }
+    }
     fn reload(&mut self) {
         self.q.borrow_mut().reload = true;
     }
@@ -1136,6 +1145,7 @@ impl w::Host for Bridge {
         // `window.stop()`: lo pedido antes a otro documento ya no sale.
         if matches!(command, w::HistoryCommand::Stop) {
             q.navigations.clear();
+            q.blank_navigations.clear();
             q.navigations_first = None;
             q.submitted.clear();
             q.reload = false;
@@ -1519,6 +1529,18 @@ impl w::Host for Bridge {
             self.view((), |v, _| v.style_changed(doc, node));
         }
         self.q.borrow_mut().resources.push(node);
+    }
+}
+
+/// El `block` de `scrollIntoView`.
+pub(crate) fn align(block: &str) -> crate::input::Align {
+    use crate::input::Align;
+    match block {
+        "center" => Align::Center,
+        "end" => Align::End,
+        "nearest" => Align::Nearest,
+        "center-if-needed" => Align::CenterIfNeeded,
+        _ => Align::Start,
     }
 }
 

@@ -763,6 +763,55 @@ pub struct NavigationRequest {
     /// Enlace o formulario que la pide: su `rel` y su `referrerpolicy` la rigen.
     pub source: Option<NodeId>,
 }
+/// Lo que dejan hacer los `sandbox` de los marcos en blanco desde los que se pide una navegacion:
+/// el del que la pide y los de los que lo contienen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlankSandbox {
+    /// Alguno lleva el atributo.
+    pub sandboxed: bool,
+    pub forms: bool,
+    /// Ventanas nuevas: la pestana no hereda el aislamiento, asi que hacen falta las dos banderas.
+    pub popups: bool,
+    pub top: bool,
+    pub top_by_user: bool,
+}
+
+impl Default for BlankSandbox {
+    fn default() -> BlankSandbox {
+        BlankSandbox { sandboxed: false, forms: true, popups: true, top: true, top_by_user: true }
+    }
+}
+
+impl BlankSandbox {
+    /// Manda lo mas estricto.
+    pub fn and(self, o: BlankSandbox) -> BlankSandbox {
+        BlankSandbox {
+            sandboxed: self.sandboxed || o.sandboxed,
+            forms: self.forms && o.forms,
+            popups: self.popups && o.popups,
+            top: self.top && o.top,
+            top_by_user: self.top_by_user && o.top_by_user,
+        }
+    }
+}
+
+/// Navegacion pedida desde el documento en blanco de un marco, o desde uno de dentro.
+#[derive(Clone, Debug)]
+pub struct BlankNavigation {
+    /// Sin `source`: el elemento es de otro documento.
+    pub request: NavigationRequest,
+    /// El marco de quien recibe por el que llega.
+    pub frame: NodeId,
+    /// Documentos en blanco entre quien recibe y el que la pide, sin contar este.
+    pub depth: u8,
+    /// `rel` y `referrerpolicy` del enlace o formulario que la pide.
+    pub rel: String,
+    pub referrer_policy: Option<String>,
+    pub sandbox: BlankSandbox,
+    /// En una pestana detras (boton central): lo pone el integrador.
+    pub background: bool,
+}
+
 /// El integrador. Lo implementa `rsm-engine`; en las pruebas, un `Host` de mentira.
 ///
 /// Ningun metodo puede volver a entrar en la [`crate::Window`]: se llaman con
@@ -890,6 +939,8 @@ pub trait FrameView {
     fn client_rects(&mut self, doc: &Document, node: NodeId) -> Vec<Rect>;
     fn range_rects(&mut self, doc: &Document, start: (NodeId, u32), end: (NodeId, u32)) -> Vec<Rect>;
     fn scroll_metrics(&mut self, doc: &Document, node: Option<NodeId>) -> ScrollMetrics;
+    /// `scrollTo` (o `scrollBy`, con `relative`) de `node`, o del documento.
+    fn scroll(&mut self, doc: &Document, node: Option<NodeId>, to: (f64, f64), behavior: ScrollBehavior, relative: bool);
     fn offset_box(&mut self, doc: &Document, node: NodeId) -> OffsetBox;
     fn box_sizes(&mut self, doc: &Document, node: NodeId) -> Option<BoxSizes>;
     fn element_from_point(&mut self, doc: &Document, x: f64, y: f64) -> Option<NodeId>;
@@ -1300,6 +1351,16 @@ pub trait Host {
     // ---- navegacion e historial ----
     fn navigate(&mut self, request: NavigationRequest) {
         let _ = request;
+    }
+    /// Una navegacion pedida desde el documento en blanco de un marco. Sale como de este
+    /// documento, con su origen, resuelta desde el sitio de quien la pide.
+    fn navigate_blank(&mut self, navigation: BlankNavigation) {
+        let _ = navigation;
+    }
+    /// `scrollIntoView` de `node`, en el documento en blanco al final de `chain` (ver
+    /// [`Host::open_frame_view`]).
+    fn reveal_blank(&mut self, chain: &[FrameStep], node: NodeId, block: &str) {
+        let _ = (chain, node, block);
     }
     /// Se va a enviar el formulario `form` (antes de su `navigate`): el integrador puede
     /// ofrecer guardar la contrasena.

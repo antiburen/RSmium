@@ -19,15 +19,27 @@ blanco al `history` de la página para navegar.
 Ese documento tiene estilo y geometría propios y **se ve** en el hueco de su elemento (recortado a la caja de contenido, con sus
 esquinas, transformaciones, opacidad y filtros; transparente salvo fondo propio o un `color-scheme` distinto, como en Chrome;
 también uno dentro de otro). Tampoco se ven sus imágenes ni el
-contenido de sus `<link>`, no carga fuentes web ni se desplaza con la rueda. Al cambiar el `src` del marco desaparece en el acto
+contenido de sus `<link>` y no carga fuentes web. Al cambiar el `src` del marco desaparece en el acto
 (Chrome deja lo anterior hasta que llega el documento nuevo). Los marcos vacíos u ocultos no tienen vista.
 
-**Recibe el ratón**: mover, pulsar, soltar, `click` y menú contextual van a su documento con sus coordenadas, con `:hover`,
-`:active`, cursor y `mouseover/out/enter/leave` en cada documento al cruzar el borde; la página ve el puntero sobre el
-`<iframe>` y nada más. El gesto del usuario es de toda la familia (la página y sus documentos en blanco) y consumirlo lo
-consume en todos: una pulsación, una ventana. **Todavía no**: la rueda (la atiende la página), su scroll y sus barras, el
-arrastre fuera del hueco, navegar con sus enlaces y formularios, el foco, el teclado, los controles de formulario, la
-selección y la edición. En estos documentos no actúa el autorrelleno ni se guarda el texto de sus formularios.
+**Recibe el ratón y la rueda**: mover, pulsar, soltar, `click` y menú contextual van a su documento con sus coordenadas, con
+`:hover`, `:active`, cursor y `mouseover/out/enter/leave` en cada documento al cruzar el borde; la página ve el puntero sobre
+el `<iframe>` y nada más. Lo que se arrastra desde dentro sigue siendo suyo fuera del hueco hasta soltar. El gesto del usuario
+es de toda la familia (la página y sus documentos en blanco) y consumirlo lo consume en todos: una pulsación, una ventana. La
+rueda desplaza la caja o el documento de dentro (con sus barras, que también se arrastran, y su `scroll`) y, cuando no dan más
+(o con `overflow: hidden` o `scrolling="no"`), lo que lo contiene, sin otro `wheel`. `scrollTo`, `scrollBy`, `scrollTop` y
+`scrollIntoView` funcionan; este último alinea dentro y en la página solo trae a la vista el marco.
+
+**Navega** con sus enlaces, formularios, `location` y `window.open` hacia sí o quien lo contiene. Sale por la página (su origen
+y su referente), resuelto desde el marco: `_self` es el marco, `_parent` la página y `_top` la pestaña; rigen `rel`,
+`referrerpolicy` y el `form-action` de su CSP, y un enlace que quita su marco al pulsarlo no navega nada. Con `sandbox` en el
+elemento: `_parent` y `_top` piden `allow-top-navigation` (o `-by-user-activation`; `_parent` solo si la página es la pestaña),
+las ventanas nuevas `allow-popups` y `allow-popups-to-escape-sandbox`, los formularios `allow-forms`, y un nombre no navega
+marcos ni ventanas que ya existan.
+
+**Todavía no**: el foco, el teclado, los controles de formulario, la selección y la edición; `_self` en un marco en blanco
+dentro de otro; y el ajuste de `scroll-snap` tras un gesto de panel táctil. En estos documentos no actúa el autorrelleno ni
+se guarda el texto de sus formularios.
 
 `window.open` desde él sale por la página (su origen, su CSP, su `referrerPolicy` y su gesto). Con `sandbox` en el elemento
 necesita `allow-popups` y `allow-popups-to-escape-sandbox`, como un marco cargado, y además las ventanas emergentes de quien

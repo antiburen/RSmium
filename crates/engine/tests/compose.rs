@@ -324,3 +324,31 @@ fn a_change_in_a_filter_primitive_repaints_the_html_element_that_cites_it() {
     after("gauss.setAttribute('stdDeviation', '8')", (34, 100), |p| p.0 < 250);
     after("gauss.setAttribute('stdDeviation', '0')", (34, 100), |p| p == (255, 255, 255));
 }
+
+/// Sobre un marco en blanco que puede desplazarse, o que puede cancelarla, la rueda no la mueve el
+/// compositor; sobre uno quieto, si.
+#[test]
+fn the_wheel_over_a_blank_frame_that_wants_it_goes_to_the_page() {
+    for (content, taken) in [
+        ("d.body.textContent = 'x'", true),
+        ("f.setAttribute('scrolling', 'no'); d.body.innerHTML = '<div style=\"height:500px\"></div>'", true),
+        ("d.body.innerHTML = '<div style=\"height:500px\"></div>'", false),
+        ("d.body.textContent = 'x'; f.contentWindow.addEventListener('wheel', e => e.preventDefault(), { passive: false })", false),
+    ] {
+        let html = format!(
+            "<!DOCTYPE html><body style='margin:0'><iframe id=f style='border:0;display:block;width:200px;height:100px'></iframe><div style='height:3000px'></div>\
+             <script>const d = f.contentDocument; {content}</script>"
+        );
+        let mut t = Test::scripted_composited();
+        // El marco pide su documento en blanco: sin contestarle la carga no terminaria.
+        t.load_pending(&html);
+        for k in t.host.frame_loads.iter().map(|f| f.0).collect::<Vec<_>>() {
+            t.page.frame_loaded(&mut t.host, k);
+        }
+        t.settle();
+        let mut s = Screen::new();
+        s.commit(&mut t);
+        assert_eq!(s.c.wheel(100, 50, (0.0, 50.0), false, Instant::now()), taken, "{content}");
+        assert!(s.c.wheel(100, 300, (0.0, 50.0), false, Instant::now()), "{content}");
+    }
+}
