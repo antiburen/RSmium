@@ -208,16 +208,15 @@ areas: Areas.webgl_context: fn(&Cx, &mut Runtime, Option<NodeId>, Value, Value, 
 areas: Areas.webgl_is_global: fn(&str) -> bool
 areas: Areas.webgl_register: Register
 areas: Areas.webgl_snapshot: fn(&Cx, &mut Runtime, Value) -> Res<Option<crate::Bitmap>>
-areas: Areas.window_close: fn(&Cx, Option<(u32, Rc<Cx>)>)
-areas: Areas.window_close: fn(&Cx)
 areas: Areas.websocket_register: Register
-areas: Areas.window_close: fn(&Cx)
+areas: Areas.window_close: fn(&Cx, Option<(u32, Rc<Cx>)>)
 areas: Areas.window_closing: fn(&Cx) -> bool
 areas: Areas.window_open: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult
 areas: Areas.window_opener: fn(&Cx, &mut Runtime) -> HostResult
 areas: Areas.window_parent: fn(&Cx, &mut Runtime) -> HostResult
 areas: Areas.window_top: fn(&Cx, &mut Runtime) -> HostResult
 areas: Areas.worker_main: fn(crate::worker::Init)
+areas: Areas.written_nodes: fn(&Cx, Vec<rsm_html::Notification>)
 areas: IdbState.activity: Cell<bool>
 areas: IdbState.broken: Cell<bool>
 areas: IdbState.busy: Cell<bool>
@@ -654,7 +653,7 @@ events: fn anyone_listens(cx: &Cx, rt: &mut Runtime, path: &[Value], ty: &str) -
 events: fn describe(cx: &Cx, rt: &mut Runtime, v: Value) -> (String, String, u32, u32)
 events: fn dispatch(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ev: Value, d: u64) -> Res<bool>
 events: fn dispatch_along(cx: &Cx, rt: &mut Runtime, path: &[Value], ev: Value, d: u64) -> Res<bool>
-events: fn erase_listeners(cx: &Cx)
+events: fn erase_listeners(cx: &Cx, rt: &mut Runtime) -> Res<()>
 events: fn event_ctor(class: &'static str, members: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult
 events: fn event_data(cx: &Cx, rt: &Runtime, v: Value) -> Option<u64>
 events: fn fire(cx: &Cx, rt: &mut Runtime, target: Tgt, ty: &str, bubbles: bool, cancelable: bool, trusted: bool) -> Res<bool>
@@ -1174,12 +1173,14 @@ scripts: ScriptState.current: Option<NodeId>
 scripts: ScriptState.dcl_fired: bool
 scripts: ScriptState.defer: Vec<Pending>
 scripts: ScriptState.fetches: HashMap<RequestId, (Vec<u8>, Option<String>, u16, String)>
+scripts: ScriptState.ignore_writes: u32
 scripts: ScriptState.in_order: Vec<Pending>
 scripts: ScriptState.module_nodes: Vec<NodeId>
 scripts: ScriptState.modules: crate::modules::State
 scripts: ScriptState.no_frame_load: bool
 scripts: ScriptState.parsing: bool
 scripts: ScriptState.policies: Vec<Policy>
+scripts: ScriptState.reopened: bool
 scripts: ScriptState.write_depth: u32
 scripts: const MAX_SCRIPT_BYTES: usize
 scripts: enum Done

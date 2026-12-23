@@ -142,6 +142,11 @@ pub fn child(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<Option<Child>> {
         p.ready_state = "complete";
         // Lo mismo que la CSP de quien lo crea.
         p.scripts.policies = cx.page.borrow().scripts.policies.clone();
+        // Aislado sin `allow-scripts`: en el no corre nada, tampoco lo que le escriban o inserten
+        // desde fuera. Queda asi aunque despues cambie el atributo.
+        if cx.doc().element(n).and_then(|e| e.attr("sandbox")).is_some_and(|s| !s.split_ascii_whitespace().any(|t| t.eq_ignore_ascii_case("allow-scripts"))) {
+            p.scripts.policies.extend(rsm_webapi_core::CspPolicy::parse_list("script-src 'none'"));
+        }
     }
     *me.borrow_mut() = c.me.borrow().clone();
     let ch = Child { cx: c, realm };

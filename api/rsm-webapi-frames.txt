@@ -21,5 +21,6 @@ windows: fn opener(cx: &Cx, rt: &mut Runtime) -> HostResult
 windows: fn set_opener(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult
 windows: fn state(cx: &Cx, s: WindowState)
 written: fn close(cx: &Cx, rt: &mut Runtime) -> Res<()>
+written: fn nodes(cx: &Cx, notes: Vec<Notification>)
 written: fn open(cx: &Cx, rt: &mut Runtime) -> Res<bool>
 written: fn resume(cx: &Cx, rt: &mut Runtime) -> Res<()>

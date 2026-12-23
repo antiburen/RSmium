@@ -27,6 +27,16 @@ fn elementos_con_nombre_en_la_ventana() {
         eq(window.nueva, undefined);
         window.caja = 5; eq(caja, 5, 'una asignacion la tapa');
         eq(typeof noexiste, 'undefined');
+        // Lo que la pagina pone en un prototipo de la cadena tambien tapa al id, mientras esta.
+        document.body.appendChild(document.createElement('div')).id = 'puesta';
+        for (const p of [Object.prototype, EventTarget.prototype, Window.prototype]) {
+            p.puesta = 'del prototipo';
+            eq([window.puesta, puesta, 'puesta' in window].join(), 'del prototipo,del prototipo,true');
+            // El objeto de los nombres deja de tenerlo si esta en su propia cadena (`Window.prototype` no lo esta).
+            eq(!!Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Window.prototype), 'puesta'), p === Window.prototype);
+            delete p.puesta;
+            eq(puesta.localName, 'div');
+        }
         "#,
     );
 }

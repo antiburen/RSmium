@@ -335,7 +335,12 @@ fn document_open_antes_de_la_carga_al_irse_y_con_tres_argumentos() {
         eq(document.readyState, 'loading');
         document.close();
         eq(cargas, 1);
-        document.open('otra.html', 'marco', 'noopener');
+        // Con tres argumentos abre una ventana de verdad, aunque la pagina haya cambiado `open`.
+        window.open = () => { throw new Error('la de la pagina'); };
+        eq(document.open('otra.html', 'marco', 'noopener'), null);
+        let e;
+        try { document.implementation.createHTMLDocument('').open('a', 'b', 'c'); } catch (x) { e = x.name; }
+        eq(e, 'InvalidAccessError');
         eq(!!document.getElementById('nuevo'), true);
         addEventListener('unload', () => { document.open(); document.write('<i>adios</i>'); });
         "#,
@@ -348,4 +353,18 @@ fn document_open_antes_de_la_carga_al_irse_y_con_tres_argumentos() {
     let doc = w.document();
     assert!(doc.element_by_id("nuevo").is_some(), "{:?}", errors(&sh));
     assert!(errors(&sh).is_empty(), "{:?}", errors(&sh));
+}
+
+#[test]
+fn la_csp_de_un_meta_escrito_rige_lo_que_sigue() {
+    let (mut w, sh) = load("<!DOCTYPE html><body></body>", &[], &[], &[]);
+    check(
+        &mut w,
+        r#"
+        document.write('<!DOCTYPE html><head><meta http-equiv=content-security-policy content="script-src \'none\'"></head><body><scr' + 'ipt>window.tras = 1</scr' + 'ipt><p id=p onclick="window.tras = 2">x</p>');
+        document.getElementById('p').click();
+        eq(window.tras, undefined);
+        "#,
+    );
+    assert!(errors(&sh).iter().any(|e| e.contains("Content Security Policy")), "{:?}", errors(&sh));
 }

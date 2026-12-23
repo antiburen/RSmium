@@ -3167,3 +3167,45 @@ fn what_is_kept_from_a_frame_does_not_reach_a_cross_origin_successor() {
     assert_eq!(seen.title(), "fin del primero|false|del primero|undefined|true|null|SecurityError", "{:#?}", p.console(page));
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
+
+/// Volver a abrir desde fuera el documento de un marco no afloja nada: la URL pasa a ser la de
+/// quien lo abre, y la CSP y el `sandbox` del marco siguen. Lo que no corre es lo que no corre
+/// en Chrome 159 con estas mismas paginas.
+#[test]
+fn reopening_a_frame_keeps_its_policy_and_sandbox() {
+    let a = Site::start("127.0.0.1");
+    a.page(
+        "/",
+        r##"<!DOCTYPE html><title>espera</title><body><script>
+var ran = [];
+</script><iframe id=libre src='/quieto'></iframe><iframe id=csp src='/csp'></iframe><iframe id=caja sandbox='allow-same-origin' src='/quieto'></iframe><script>
+onload = async () => {
+  const blanco = document.createElement('iframe'); blanco.id = 'blanco'; blanco.setAttribute('sandbox', 'allow-same-origin'); document.body.appendChild(blanco);
+  const r = [];
+  for (const id of ['libre', 'csp', 'caja', 'blanco']) {
+    const f = document.getElementById(id);
+    try {
+      const d = f.contentDocument;
+      d.open();
+      d.write('<scr' + 'ipt>parent.ran.push("' + id + '-escrito")</scr' + 'ipt><p onclick="parent.ran.push(\'' + id + '-atributo\')">x</p>');
+      d.close();
+      d.querySelector('p').click();
+      const s = d.createElement('script'); s.textContent = 'parent.ran.push("' + id + '-insertado")'; d.body.appendChild(s);
+      r.push(id + '=' + (d.URL === document.URL));
+    } catch (e) { r.push(id + '=' + e.name); }
+  }
+  await new Promise(ok => setTimeout(ok, 300));
+  document.title = 'fin ' + r.join(' ') + ' | ' + ran.join(' ');
+};
+</script>"##,
+    );
+    a.page("/quieto", "<!DOCTYPE html><body><p>marco</p></body>");
+    a.page_with("/csp", "Content-Security-Policy: script-src 'none'\r\n", "<!DOCTYPE html><body><p>marco</p></body>");
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    let page = load(&mut p, &net(), &a.url("/"));
+    pump_progress(&mut p, &mut seen, page, Duration::from_secs(40), |_, s| s.title().starts_with("fin "));
+    // El marco aislado con documento propio no se alcanza (Chrome si, y tampoco corre nada en el).
+    assert_eq!(seen.title(), "fin libre=true csp=true caja=TypeError blanco=true | libre-escrito libre-atributo libre-insertado", "{:#?}", p.console(page));
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
