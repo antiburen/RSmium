@@ -114,6 +114,14 @@ impl StreamParser {
         }
     }
 
+    /// Hay un segmento de medios empezado y sin terminar.
+    pub fn in_media_segment(&self) -> bool {
+        match &self.inner {
+            Inner::Mp4 { parser, .. } => parser.in_media_segment(),
+            Inner::WebM(w) => w.parser.in_media_segment(),
+        }
+    }
+
     /// Olvida lo que estuviera a medias (`abort()`, un error); los segmentos de inicializacion
     /// ya vistos siguen valiendo.
     pub fn reset(&mut self) {

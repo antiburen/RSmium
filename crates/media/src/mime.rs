@@ -121,7 +121,7 @@ fn codecs_param(mime: &str) -> Option<Vec<String>> {
 fn codec_name(container: Container, c: &str) -> Option<&'static str> {
     let head = c.split('.').next().unwrap_or("");
     Some(match (container, head) {
-        (Container::Mp4, "avc1" | "avc3") => codec::H264,
+        (Container::Mp4, "avc1" | "avc3") if avc_profile_decodes(c) => codec::H264,
         (Container::Mp4, "hev1" | "hvc1") => codec::HEVC,
         (Container::Mp4, "mp4a") => match c {
             "mp4a.40.2" | "mp4a.40.5" | "mp4a.40.29" | "mp4a.40.02" | "mp4a.40.05" | "mp4a.67" | "mp4a.40" | "mp4a" => codec::AAC,
@@ -140,6 +140,18 @@ fn codec_name(container: Container, c: &str) -> Option<&'static str> {
         (Container::Flac, "flac") => codec::FLAC,
         _ => return None,
     })
+}
+
+/// Si el perfil que dice `avc1.PPCCLL` (o el antiguo `avc1.PP.LL`, en decimal) es de los que
+/// decodifica el sistema: Baseline, Main y High. Sin perfil no hay nada que rechazar.
+fn avc_profile_decodes(c: &str) -> bool {
+    let Some((_, rest)) = c.split_once('.') else { return true };
+    let profile = match rest.split_once('.') {
+        Some((p, level)) => p.parse::<u8>().ok().filter(|_| level.parse::<u8>().is_ok()),
+        None if rest.len() == 6 && rest.bytes().all(|b| b.is_ascii_hexdigit()) => u8::from_str_radix(&rest[..2], 16).ok(),
+        None => None,
+    };
+    matches!(profile, Some(66 | 77 | 100))
 }
 
 /// Lo que el sistema decodifica de verdad: nombres de contenedor ([`Container::name`]) y de
@@ -390,6 +402,13 @@ mod tests {
         assert_eq!(f.can_play_type("video/mp4; codecs=\"avc1.42E01E, mp4a.40.2\""), "probably");
         assert_eq!(f.can_play_type("video/mp4; codecs=\"hev1.1.6.L93.B0\""), "");
         assert_eq!(f.can_play_type("video/mp4; codecs=\"av01.0.05M.08\""), "");
+        for (codec, played) in [("avc1", true), ("avc1.4d401f", true), ("avc3.640028", true), ("avc1.66.30", true)] {
+            assert_eq!(f.can_play_type(&format!("video/mp4; codecs={codec}")) == "probably", played, "{codec}");
+        }
+        // Perfiles que no existen o que el sistema no decodifica (High 10), y cadenas rotas.
+        for codec in ["avc1.999999", "avc1.6e001f", "avc1.42E0", "avc1.zzzzzz", "avc1."] {
+            assert_eq!(f.can_play_type(&format!("video/mp4; codecs={codec}")), "", "{codec}");
+        }
         assert_eq!(f.can_play_type("audio/mpeg"), "probably");
         assert_eq!(f.can_play_type("AUDIO/MPEG"), "probably");
         assert_eq!(f.can_play_type("audio/ogg"), "");
