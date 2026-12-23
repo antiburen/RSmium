@@ -267,6 +267,7 @@ Window:: fn is_visible(&self) -> bool
 Window:: fn lock_pointer(&self, unadjusted: bool) -> bool
 Window:: fn maximize(&self)
 Window:: fn minimize(&self)
+Window:: fn minimize_without_activating(&self)
 Window:: fn monitor_rect(&self) -> Rect
 Window:: fn monitor_work_area(&self) -> Rect
 Window:: fn new(el: &EventLoop, attrs: &WindowAttributes) -> io::Result<Window>

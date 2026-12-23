@@ -135,6 +135,7 @@ const SW_MAXIMIZE: i32 = 3;
 const SW_SHOWNOACTIVATE: i32 = 4;
 const SW_SHOW: i32 = 5;
 const SW_MINIMIZE: i32 = 6;
+const SW_SHOWMINNOACTIVE: i32 = 7;
 const SW_SHOWNA: i32 = 8;
 const SW_RESTORE: i32 = 9;
 
@@ -1667,8 +1668,17 @@ impl Window {
     }
 
     pub fn minimize(&self) {
+        self.show_state(SW_MINIMIZE);
+    }
+
+    /// Minimiza sin activar otra ventana (pruebas: no le quita el foco a nadie).
+    pub fn minimize_without_activating(&self) {
+        self.show_state(SW_SHOWMINNOACTIVE);
+    }
+
+    fn show_state(&self, command: i32) {
         // SAFETY: ventana valida.
-        unsafe { (self.u().ShowWindow)(self.hwnd(), SW_MINIMIZE) };
+        unsafe { (self.u().ShowWindow)(self.hwnd(), command) };
     }
 
     pub fn maximize(&self) {

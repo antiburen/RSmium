@@ -1300,6 +1300,16 @@ impl Runner {
                     }
                     let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(out.as_bytes()));
                 }
+                "minimizar" | "restaurar" => {
+                    // Sin activar ni quitar el foco. Los sucesos de la ventana se entregan al volver.
+                    let win = &app.windows[w].win;
+                    if cmd == "minimizar" {
+                        win.minimize_without_activating();
+                    } else {
+                        win.show(false);
+                    }
+                    return false;
+                }
                 "gpu_matar" => {
                     self.lost_at_kill = crate::host::media::gpu_stats()[3];
                     app.s.procs.gpu.crash_for_test();
