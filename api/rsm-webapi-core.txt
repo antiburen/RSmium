@@ -153,6 +153,7 @@ areas: Areas.fullscreen_run_events: fn(&Cx, &mut Runtime) -> Res<()>
 areas: Areas.fullscreen_shadow_element: fn(&Cx, &mut Runtime, NodeId) -> HostResult
 areas: Areas.fullscreen_video: fn(Cls) -> Cls
 areas: Areas.idl_apply: fn(&Cx, &mut Runtime, Value) -> Res<()>
+areas: Areas.inner_frame: fn(&Cx, &mut Runtime, Option<rsm_dom::NodeId>) -> Res<()>
 areas: Areas.is_media_source: fn(&ObjData) -> bool
 areas: Areas.is_window_proxy: fn(&Cx, &mut Runtime, Value) -> bool
 areas: Areas.lazy_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>

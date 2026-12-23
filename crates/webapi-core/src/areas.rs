@@ -60,6 +60,8 @@ pub struct Areas {
     /// Imagen actual de un lienzo con contexto WebGL, si lo tiene.
     pub webgl_snapshot: fn(&Cx, &mut Runtime, Value) -> Res<Option<crate::Bitmap>>,
     pub webgl_is_global: fn(&str) -> bool,
+    /// Un marco dentro de un documento en blanco (`None`: los que se acaban de escribir) da su `load`.
+    pub inner_frame: fn(&Cx, &mut Runtime, Option<rsm_dom::NodeId>) -> Res<()>,
     /// APIs que se instalan la primera vez que se tocan (IndexedDB, `BroadcastChannel`, Web
     /// Locks): sus nombres globales (que tambien existen en los workers) y la instalacion.
     pub lazy_is_global: fn(&str) -> bool,
@@ -224,6 +226,7 @@ static SIN_AREAS: Areas = Areas {
     webgl_context: |_, _, _, _, _, _, _, _| Ok(Value::NULL),
     webgl_snapshot: |_, _, _| Ok(None),
     webgl_is_global: |_| false,
+    inner_frame: |_, _, _| Ok(()),
     lazy_is_global: |_| false,
     lazy_install: |_, _| Ok(()),
     cache_install: |_, _| Ok(()),

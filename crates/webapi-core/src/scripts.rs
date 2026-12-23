@@ -782,7 +782,7 @@ fn write(cx: &Cx, rt: &mut Runtime, call: &CallInfo, newline: bool) -> HostResul
 #[doc(hidden)] // para rsm-webapi-frames
 pub fn pump_written(cx: &Cx, rt: &mut Runtime) -> Res<()> {
     run_written(cx, rt)?;
-    crate::insertion::written_frames(cx, rt)
+    (crate::areas::areas().inner_frame)(cx, rt, None)
 }
 
 fn run_written(cx: &Cx, rt: &mut Runtime) -> Res<()> {
