@@ -197,6 +197,8 @@ pub(crate) struct Doc {
     scanner: Option<crate::preload::Scanner>,
     /// Base que fijaria un `<base>` visto por el escaner.
     scan_base: Option<Url>,
+    /// La de `<meta name=referrer>` que el escaner vio por delante del parser.
+    scan_policy: Option<ReferrerPolicy>,
     preloads: Vec<Preload>,
     /// Sin scripts: el video cuyo boton pidio la pantalla completa y espera respuesta.
     pub(crate) pending_full: Option<NodeId>,

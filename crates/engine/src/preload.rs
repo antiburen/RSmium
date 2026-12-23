@@ -5,8 +5,8 @@
 //!
 //! El escaner no construye nada: reconoce etiquetas de apertura y sus atributos, salta
 //! comentarios y el texto de `script`, `style`, `textarea`, `title`, `noscript` y `template`, y
-//! se equivoca a favor de pedir de menos (`srcset`, `<picture>`, `loading=lazy` y modulos no se
-//! adelantan).
+//! se equivoca a favor de pedir de menos (`srcset`, `<picture>`, `loading=lazy`, `referrerpolicy` y
+//! modulos no se adelantan).
 
 use std::borrow::Cow;
 
@@ -20,6 +20,8 @@ pub(crate) enum Found {
     /// `<meta http-equiv=Content-Security-Policy>`: rige lo que se adelante despues, como en
     /// Chrome (aunque el parser aun no haya llegado).
     Csp(String),
+    /// `<meta name=referrer>`: la politica de lo que se adelante despues, como la del parser.
+    Referrer(String),
     Sheet {
         href: String,
         media: Option<String>,
@@ -140,15 +142,22 @@ impl Scanner {
                 {
                     out.push(Found::Csp(c));
                 }
+                if get("name").is_some_and(|n| n.trim().eq_ignore_ascii_case("referrer"))
+                    && let Some(c) = get("content")
+                {
+                    out.push(Found::Referrer(c));
+                }
             }
             "link" => {
                 let rel = get("rel").unwrap_or_default().to_ascii_lowercase();
                 let has = |w: &str| rel.split_ascii_whitespace().any(|r| r == w);
                 let css = get("type").is_none_or(|t| matches!(&*t.trim().to_ascii_lowercase(), "" | "text/css"));
                 if has("stylesheet")
+                    && !has("noreferrer")
                     && !has("alternate")
                     && css
                     && get("disabled").is_none()
+                    && get("referrerpolicy").is_none()
                     && let Some(href) = get("href").filter(|h| !h.trim().is_empty())
                 {
                     out.push(Found::Sheet { href, media: get("media"), cors: get("crossorigin"), nonce: get("nonce").unwrap_or_default() });
@@ -156,7 +165,10 @@ impl Scanner {
             }
             "script" => {
                 let classic = get("type").is_none_or(|t| is_js(&t)) && get("nomodule").is_none();
-                if classic && let Some(src) = get("src").filter(|s| !s.trim().is_empty()) {
+                if classic
+                    && get("referrerpolicy").is_none()
+                    && let Some(src) = get("src").filter(|s| !s.trim().is_empty())
+                {
                     out.push(Found::Script { src, cors: get("crossorigin"), nonce: get("nonce").unwrap_or_default() });
                 }
                 self.mode = Mode::Raw("script");
@@ -166,6 +178,7 @@ impl Scanner {
                 if self.picture == 0
                     && !lazy
                     && get("srcset").is_none()
+                    && get("referrerpolicy").is_none()
                     && let Some(src) = get("src").filter(|s| !s.trim().is_empty())
                 {
                     out.push(Found::Image { src, cors: get("crossorigin") });
@@ -365,6 +378,13 @@ mod tests {
             let chunks: Vec<&str> = html.as_bytes().chunks(size).map(|c| std::str::from_utf8(c).unwrap()).collect();
             assert_eq!(scan(&chunks), want, "trozos de {size}");
         }
+    }
+
+    #[test]
+    fn referrer_policies_are_reported_or_leave_the_element_to_the_parser() {
+        let html = "<meta name=Referrer content=no-referrer><img src=a.png referrerpolicy=origin>\
+            <script src=b.js referrerpolicy=origin></script><link rel=stylesheet href=c.css referrerpolicy=origin><link rel='stylesheet noreferrer' href=e.css><img src=d.png>";
+        assert_eq!(scan(&[html]), [Found::Referrer("no-referrer".into()), Found::Image { src: "d.png".into(), cors: None }]);
     }
 
     #[test]

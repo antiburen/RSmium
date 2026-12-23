@@ -533,6 +533,41 @@ fn csp_applies_to_preloaded_images_and_sheets() {
     assert_eq!(t.urls().iter().filter(|u| u.ends_with("bien.png")).count(), 1, "{:?}", t.urls());
 }
 
+/// Lo adelantado mientras el parser espera a un script respeta `base-uri`, venga la CSP en la
+/// cabecera o en un `<meta>` anterior: un `<base>` inyectado no manda las precargas a otro origen.
+#[test]
+fn preloads_obey_base_uri() {
+    for header in [true, false] {
+        let mut t = Test::scripted();
+        let meta = if header {
+            t.headers = vec![("Content-Security-Policy".into(), "base-uri 'self'".into())];
+            ""
+        } else {
+            "<meta http-equiv=Content-Security-Policy content=\"base-uri 'self'\">"
+        };
+        t.resource("https://example.test/dir/a.js", "text/javascript", "console.log('a')");
+        t.load(&format!("<!DOCTYPE html><head>{meta}<script src=a.js></script><base href=https://evil.test/></head><img src=x.png>"));
+        assert!(to(&t, "https://evil.test").is_empty(), "cabecera {header}: {:?}", t.urls());
+        assert_eq!(t.urls().iter().filter(|u| **u == "https://example.test/dir/x.png").count(), 1, "cabecera {header}: {:?}", t.urls());
+    }
+}
+
+/// Lo adelantado sale con la politica de referrer que tendra su elemento: la de una `<meta>` que el
+/// parser aun no alcanzo, y lo que la fija en el propio elemento se deja al parser.
+#[test]
+fn preloads_keep_the_referrer_policy() {
+    let mut t = Test::scripted();
+    t.resource("https://example.test/dir/a.js", "text/javascript", "console.log('a')");
+    t.load(
+        "<!DOCTYPE html><head><script src=a.js></script><meta name=referrer content=no-referrer>\
+         <link rel=stylesheet href=s.css></head><img src=x.png><img src=y.png referrerpolicy=origin>",
+    );
+    let policy = |t: &Test, end: &str| t.host.requests.iter().filter(|r| r.1.url.ends_with(end)).map(|r| r.1.referrer_policy).collect::<Vec<_>>();
+    assert_eq!(policy(&t, "/s.css"), [Some(ReferrerPolicy::NoReferrer)]);
+    assert_eq!(policy(&t, "/x.png"), [Some(ReferrerPolicy::NoReferrer)]);
+    assert_eq!(policy(&t, "/y.png"), [Some(ReferrerPolicy::Origin)]);
+}
+
 /// `<link rel=preload>` se juzga con la directiva del destino de su `as`: lo negado no sale y la
 /// pagina recibe `error`; lo admitido sale con sus listas.
 #[test]
