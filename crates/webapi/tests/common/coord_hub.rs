@@ -1,6 +1,6 @@
 //! Reparto de `BroadcastChannel` y Web Locks para una sola ventana (el documento y sus workers),
 //! para medir la API de los scripts con web-platform-tests sin el navegador. El de verdad, con
-//! ambitos, topes y varios procesos, es `rsm_host::coord`.
+//! ambitos, topes y varios procesos, es `rsm_coord`.
 
 use rsm_webapi::{CoordEvent, CoordOp, LockEntry, Window};
 use std::collections::{HashMap, VecDeque};

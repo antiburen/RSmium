@@ -1,0 +1,29 @@
+# Interfaz publica de rsm-coord (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Client.ctx: u32
+Client.doc: DocumentId
+Client.host: u32
+Client.page: PageId
+CoordHub:: fn broadcast(&mut self, c: Client, key: &Key, op: BroadcastOp, held: Option<Held>) -> Result<(), String>
+CoordHub:: fn forget_sender(&mut self, sender: u32)
+CoordHub:: fn gone(&mut self, f: impl Fn(&Client) -> bool)
+CoordHub:: fn has_out(&self) -> bool
+CoordHub:: fn locks(&mut self, c: Client, key: &Key, op: LockOp) -> Result<(), String>
+CoordHub:: fn new() -> CoordHub
+CoordHub:: fn pending_of(&self, host: u32) -> u64
+CoordHub:: fn post(&mut self, from: u32, targets: Vec<(Client, Vec<u32>)>, data: Vec<u8>, held: Option<Held>)
+CoordHub:: fn refuse_lock(&mut self, c: Client, id: u32)
+CoordHub:: fn returned(&mut self, c: Client, bytes: u64)
+CoordHub:: fn take_out(&mut self) -> Vec<Out>
+CoordHub:: fn targets(&mut self, c: Client, channel: u32) -> Vec<(Client, Vec<u32>)>
+Key.incognito: bool
+Key.origin: Origin
+Key.partition: String
+Out::Lock { to: Client, event: LockEvent }
+Out::Message { to: Client, channels: Vec<u32>, data: Arc<Vec<u8>>, from: u32, held: Option<Held> }
+enum Out
+fn client_id() -> Option<String>
+impl CoordHub
+struct Client
+struct CoordHub
+struct Key
+type Held = Arc<dyn std::any::Any + Send + Sync>

@@ -33,6 +33,7 @@ crate rsm-idb        1  rsm-codec dev:rsm-sys
 crate rsm-text       1  rsm-codec
 crate rsm-webgl-gpu  1  rsm-sys rsm-webgl
 crate rsm-crypto     1  rsm-sys rsm-url
+crate rsm-coord      1  rsm-sys rsm-url rsm-protocol
 crate rsm-cache-wire 2  rsm-idb
 crate rsm-sw         2  rsm-idb rsm-url
 crate rsm-cache      3  rsm-sys rsm-url rsm-idb rsm-cache-wire
@@ -96,7 +97,7 @@ crate rsm-webapi     6  rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-webapi-host 
 crate rsm-engine     7  rsm-url rsm-dom rsm-html rsm-css rsm-image rsm-text rsm-gfx rsm-layout rsm-js rsm-webapi rsm-media rsm-canvas rsm-anim rsm-editing rsm-strings rsm-svg dev:rsm-webgl-gpu dev:rsm-cache dev:rsm-idb dev:rsm-sys dev:rsm-shmem dev:rsm-codec
 
 # Capa 7 (con el motor): broker (ver `prohibido`).
-crate rsm-host       7  rsm-sys rsm-url rsm-codec rsm-encoding rsm-net rsm-protocol rsm-media rsm-idb rsm-sw rsm-cache rsm-cache-wire rsm-gfx rsm-text rsm-webgl rsm-webapi rsm-strings rsm-profile rsm-mediaproc rsm-gpuproc
+crate rsm-host       7  rsm-sys rsm-url rsm-codec rsm-encoding rsm-net rsm-protocol rsm-media rsm-idb rsm-sw rsm-coord rsm-cache rsm-cache-wire rsm-gfx rsm-text rsm-webgl rsm-webapi rsm-strings rsm-profile rsm-mediaproc rsm-gpuproc
 
 # Capa 8: proceso renderer (en sandbox; ver `prohibido`).
 crate rsm-renderer   8  rsm-sys rsm-url rsm-image rsm-text rsm-gfx rsm-protocol rsm-engine rsm-media rsm-webapi rsm-webgl rsm-strings rsm-pdf

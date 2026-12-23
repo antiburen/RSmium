@@ -15,6 +15,7 @@ rsm-protocol.workspace = true
 rsm-media.workspace = true
 rsm-idb.workspace = true
 rsm-sw.workspace = true
+rsm-coord.workspace = true
 rsm-cache.workspace = true
 rsm-cache-wire.workspace = true
 rsm-gfx.workspace = true

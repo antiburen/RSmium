@@ -20,6 +20,9 @@
 //! por cliente; las demas esperan a que la pagina lea las anteriores. El trabajo de cada orden es
 //! lineal en lo que toca.
 
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
+
 use rsm_protocol::{BroadcastOp, DocumentId, LockEvent, LockInfo, LockOp, PageId, limits};
 use rsm_url::Origin;
 use std::collections::{HashMap, VecDeque};
@@ -234,7 +237,7 @@ pub struct CoordHub {
 
 /// `clientId` nuevo: 128 bits al azar (no deja ver cuantos clientes hay de otros origenes).
 /// `None`: el sistema no los da.
-pub(crate) fn client_id() -> Option<String> {
+pub fn client_id() -> Option<String> {
     let mut b = [0u8; 16];
     rsm_sys::crypto::random_bytes(&mut b).ok()?;
     let h: String = b.iter().map(|x| format!("{x:02x}")).collect();

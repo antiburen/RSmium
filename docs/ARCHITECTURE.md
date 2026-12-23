@@ -111,7 +111,7 @@ connections, transactions and requests are chosen by the renderer and checked by
 are evaluated on the stored clone with `rsm-webapi` functions that the browser passes to the engine.
 
 ## BroadcastChannel and Web Locks
-The browser distributes them (`rsm_host::coord::CoordHub`). The scope is that of `localStorage`: profile (normal or
+The browser distributes them (`rsm_coord::CoordHub`). The scope is that of `localStorage`: profile (normal or
 incognito), partition and origin, which the browser takes from the document; an opaque origin only finds itself. The
 renderer (`rsm-webapi-coord`) only picks channel and request numbers, private to each document or worker, in
 `Broadcast`, `Locks` and `CoordGone` messages. Each message goes out once per receiving client, with the list of its
@@ -206,6 +206,7 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | crypto | sys, url | WebCrypto: algorithms, key formats (DER, JWK) and operations; TLS crypto base (`prim`: own SHA-2, HMAC/HKDF, ChaCha20-Poly1305, AES and AES-GCM, X25519, CNG behind the same interface for the rest; `x509`) |
 | tls | crypto | own TLS 1.3 client without I/O plus a blocking stream: records, handshake, key schedule, verifier interface (used by net only behind `own_tls13`, off) |
 | cache-wire | idb | Cache Storage: format of the messages between renderer and browser (the receiver validates) |
+| coord | sys, url, protocol | `BroadcastChannel` and Web Locks, browser side, without I/O: channels, locks, queues and per-process limits |
 | sw | idb, url | service workers, browser side, without I/O: registrations, job queues, life cycle, clients and messages |
 | cache | sys, idb, cache-wire | the browser's Cache Storage: caches per partition, queries, batches, quotas and filling |
 | text | codec | TrueType/CFF, shaping, glyph rasterization |
@@ -244,7 +245,7 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | svg | url, dom, html, css, image, text, gfx, layout | SVG to drawing commands, its geometry and hit testing (no JavaScript) |
 | engine | the renderer ones | page lifecycle, style, layout and painting |
 | protocol | - | browser-renderer messages, with decoding that validates everything |
-| host | sys, url, net, protocol, media, idb, gfx, text, webgl, webapi, strings, profile, mediaproc, gpuproc | broker: orchestration of renderers and of the media and GPU processes, network broker, frames, ports, sockets, the browser's IndexedDB; never the renderer or the engine (`prohibido`) |
+| host | sys, url, net, protocol, media, idb, coord, gfx, text, webgl, webapi, strings, profile, mediaproc, gpuproc | broker: orchestration of renderers and of the media and GPU processes, network broker, frames, ports, sockets, the browser's IndexedDB; never the renderer or the engine (`prohibido`) |
 | profile | sys, url, protocol | browser profile (broker only): encrypted files, `localStorage`, passwords, downloads, language |
 | renderer | sys, url, image, text, gfx, protocol, engine, media, webapi, webgl, strings | sandboxed renderer process: page engines, compositor, fonts, identity read from the environment; never network, broker, profile or other processes (`prohibido`) |
 | gpuproc | sys, media, protocol, webgl, webgl-gpu | isolated GPU process: window compositing, video with DXVA, WebGL on Direct3D 11 |

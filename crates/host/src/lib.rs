@@ -8,13 +8,13 @@
 #![doc(test(attr(forbid(unsafe_code))))]
 
 // Modulos de otros crates con sus rutas de siempre (`crate::media`...).
+use rsm_coord as coord;
 use rsm_gpuproc::gpu;
 use rsm_mediaproc::media;
 use rsm_profile::storage;
 use rsm_strings as strings;
 
 pub mod cache;
-pub mod coord;
 mod csp;
 mod delivery;
 pub mod embed;
