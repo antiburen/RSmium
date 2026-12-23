@@ -1022,6 +1022,7 @@ fn una_ventana_de_un_agente_sin_su_runtime_no_hace_nada() {
         w.fire_load();
         w.finish_parsing();
         w.run_blocking_script();
+        let root = w.document().root();
         w.run_tasks(8);
         w.next_wakeup();
         w.run_animation_frame(1.0);
@@ -1036,8 +1037,8 @@ fn una_ventana_de_un_agente_sin_su_runtime_no_hace_nada() {
         w.page_transition(false, true);
         w.resized();
         w.media_changed();
-        w.history_traversed("about:blank", 0);
-        w.fragment_navigated("about:blank#a");
+        w.history_traversed("about:blank", 0, None);
+        w.fragment_navigated("about:blank#a", root);
         w.fail_pending_fetches();
         w.perf_presented();
         w.set_focus(None);
