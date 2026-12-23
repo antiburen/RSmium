@@ -268,3 +268,38 @@ fn popovers_segun_el_estandar() {
     w.dispatch_event(t, e);
     check(&mut w, "eq(p.matches(':popover-open') + ' ' + m.matches(':popover-open'), 'false true'); m.remove(); eq(m.matches(':popover-open'), false);");
 }
+
+#[test]
+fn ruta_de_un_objeto_que_no_es_nodo_y_current_target_sin_oyentes() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const t = new EventTarget();
+        const e = new Event('x');
+        eq(t.dispatchEvent(e), true);
+        eq(e.currentTarget, null, 'sin oyentes');
+        eq(e.target, t);
+        eq(e.composedPath().length, 0);
+        let visto;
+        const f = ev => { visto = [ev.composedPath().length, ev.composedPath()[0] === t, ev.currentTarget === t, ev.eventPhase].join(); };
+        t.addEventListener('x', f);
+        t.dispatchEvent(e);
+        eq(visto, '1,true,true,2');
+        eq(e.currentTarget, null, 'al acabar');
+        eq(e.composedPath().length, 0, 'fuera del despacho');
+        t.removeEventListener('x', f);
+        visto = 'no';
+        t.dispatchEvent(e);
+        eq(visto, 'no');
+        eq(e.currentTarget, null);
+        eq(e.eventPhase, 0);
+        // En un nodo suelto tambien.
+        const n = document.createElement('p');
+        n.addEventListener('x', ev => { visto = ev.composedPath().length + ',' + (ev.composedPath()[0] === n); });
+        n.dispatchEvent(e);
+        eq(visto, '1,true');
+        eq(e.currentTarget, null);
+        "#,
+    );
+}

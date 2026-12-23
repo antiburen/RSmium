@@ -512,9 +512,8 @@ fn prevent_default(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 
 fn composed_path(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     this_event(cx, rt, call)?;
-    let p = cx.slot_get(rt, call.this, "path")?;
     let (dispatching, path) = event_data(cx, rt, call.this).and_then(|d| with_event(cx, d, |e| (e.dispatching, e.path.clone()))).unwrap_or((false, None));
-    if dispatching && p.is_object() {
+    if dispatching {
         // El despacho solo envuelve los nodos con oyentes: aqui se ensenan todos.
         if let Some(path) = path {
             let visible = match &path.seen {
@@ -527,8 +526,12 @@ fn composed_path(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
             }
             return array(rt, &all);
         }
-        let f = cx.misc(rt, "arrayCopy");
-        return call_fn(cx, rt, f, &[p]);
+        // Las rutas que da el anfitrion ([`dispatch_along`]) estan en el evento.
+        let p = cx.slot_get(rt, call.this, "path")?;
+        if p.is_object() {
+            let f = cx.misc(rt, "arrayCopy");
+            return call_fn(cx, rt, f, &[p]);
+        }
     }
     array(rt, &[])
 }
@@ -600,6 +603,15 @@ pub(crate) struct AddOptions {
     pub signal: Value,
 }
 
+/// La funcion guardada para el oyente `id`. Las claves son numeros: se leen como indices, sin
+/// formar la cadena en cada despacho.
+fn listener_fn(cx: &Cx, rt: &mut Runtime, store: Value, id: u64) -> Res<Value> {
+    match u32::try_from(id) {
+        Ok(i) if i < u32::MAX => rt.get_index(store, i).map_err(|e| cx.jerr(e)),
+        _ => get(cx, rt, store, &id.to_string()),
+    }
+}
+
 /// `addEventListener` con todo ya convertido. Devuelve el id del oyente.
 pub(crate) fn add_listener(cx: &Cx, rt: &mut Runtime, target: Value, key: u64, ty: &str, cb: Value, o: AddOptions) -> Res<Option<u64>> {
     if cb.is_nullish() {
@@ -617,7 +629,7 @@ pub(crate) fn add_listener(cx: &Cx, rt: &mut Runtime, target: Value, key: u64, t
     if !existing.is_empty() {
         let store = cx.slot_obj(rt, target, slot::LISTENERS)?;
         for l in existing {
-            let f = get(cx, rt, store, &l.id.to_string())?;
+            let f = listener_fn(cx, rt, store, l.id)?;
             if rt.strict_equals(f, cb) {
                 return Ok(None);
             }
@@ -759,7 +771,7 @@ fn remove_event_listener(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResu
     }
     let store = cx.slot_obj(rt, target, slot::LISTENERS)?;
     for id in cands {
-        let f = get(cx, rt, store, &id.to_string())?;
+        let f = listener_fn(cx, rt, store, id)?;
         if rt.strict_equals(f, cb) {
             remove_listener_id(cx, key, id);
             rt.delete_property(store, &id.to_string()).map_err(|e| cx.jerr(e))?;
@@ -826,12 +838,16 @@ fn event_path(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ev: Val
             }
             (path.iter().skip(1).map(|p| p.0).collect(), Some(path.iter().map(|p| p.1).collect()))
         } else {
-            (d.ancestors(n).collect(), None)
+            // De una vez: crecer a tirones es lo que mas cuesta en una ruta corta.
+            let mut anc = Vec::with_capacity(16);
+            anc.extend(d.ancestors(n));
+            (anc, None)
         };
         let main = anc.last().copied().unwrap_or(n) == d.root() || n == d.root();
         (anc, seen, main)
     };
-    let mut path = vec![(target, target_val)];
+    let mut path = Vec::with_capacity(ancestors.len() + 2);
+    path.push((target, target_val));
     for a in ancestors {
         let v = node_value_if_needed(cx, rt, a, ty)?;
         path.push((Tgt::Node(a), v));
@@ -998,21 +1014,26 @@ fn dispatch_inner(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ev:
     }
     let path = Rc::new(path);
     let seen = seen.map(Rc::new);
-    let vals: Vec<Value> = path.iter().map(|p| p.1).filter(|v| !v.is_undefined()).collect();
-    let pv = array(rt, &vals)?;
-    let nodes = matches!(target, Tgt::Node(_)).then(|| Path { route: path.clone(), seen: seen.clone(), at: 0 });
+    // Los envoltorios de los antepasados no tienen por que alcanzarse desde otro sitio mientras
+    // dure el despacho: se guardan en el evento. El del objetivo ya lo esta (`target`).
+    if path.len() > 1 {
+        let mut vals = Vec::with_capacity(path.len());
+        vals.extend(path.iter().map(|p| p.1).filter(|v| !v.is_undefined()));
+        let pv = array(rt, &vals)?;
+        cx.slot_set(rt, ev, "path", pv)?;
+    }
     // Mientras dure el despacho sus nodos no se liberan, tengan envoltorio o no.
-    let _held = nodes.as_ref().map(|p| Held::new(cx, p.route.clone()));
+    let _held = matches!(target, Tgt::Node(_)).then(|| Held::new(cx, path.clone()));
     // Lo mismo los `relatedTarget` redirigidos, que no tienen por que estar en la ruta.
     let _related = seen.as_ref().map(|s| {
         let related: Vec<(Tgt, Value)> = s.iter().filter_map(|x| x.related).map(|n| (Tgt::Node(n), Value::UNDEFINED)).collect();
         Held::new(cx, Rc::new(related))
     });
+    let route = Path { route: path.clone(), seen: seen.clone(), at: 0 };
     with_event(cx, d, |e| {
         e.dispatching = true;
-        e.path = nodes;
+        e.path = Some(route);
     });
-    cx.slot_set(rt, ev, "path", pv)?;
     let bubbles = with_event(cx, d, |e| e.bubbles).unwrap_or(false);
     // Un antepasado sin envoltorio al empezar puede tenerlo ya (un oyente puede anadirle otro).
     // Solo se busca si desde entonces se ha creado algun envoltorio.
@@ -1051,7 +1072,10 @@ fn dispatch_inner(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ev:
         let in_shadow = seen.as_ref().is_some_and(|s| s[i].in_shadow);
         invoke_listeners(cx, rt, t, v, ev, d, &ty, (capture, phase, in_shadow))?;
     }
-    cx.slot_set(rt, ev, "currentTarget", Value::NULL)?;
+    // Sin ningun oyente llamado, `currentTarget` no se ha tocado.
+    if with_event(cx, d, |e| e.phase != NONE).unwrap_or(true) {
+        cx.slot_set(rt, ev, "currentTarget", Value::NULL)?;
+    }
     // Al acabar quedan los del ultimo punto en el que el objetivo cambia, salvo que esten dentro
     // de una sombra ("clear targets").
     if let Some(&last) = seen.as_ref().and_then(|s| s.iter().rev().find(|x| x.at_target)) {
@@ -1113,23 +1137,25 @@ fn invoke_listeners(cx: &Cx, rt: &mut Runtime, t: Tgt, tv: Value, ev: Value, d: 
     };
     // Manejador de atributo aun no registrado (nodos del parser).
     ensure_attribute_handler(cx, rt, t, tv, key, ty)?;
-    let listening =
-        |ty: &str| -> Vec<Listener> { cx.s.borrow().listeners.get(&key).map_or_else(Vec::new, |v| v.iter().filter(|l| *l.ty == *ty).cloned().collect()) };
+    // `None` si nadie escucha ese tipo; si no, los de esta vuelta (captura o no).
+    let listening = |ty: &str| -> Option<Vec<Listener>> {
+        let s = cx.s.borrow();
+        let mut of_type = s.listeners.get(&key)?.iter().filter(|l| *l.ty == *ty).peekable();
+        of_type.peek()?;
+        Some(of_type.filter(|l| l.capture == capture).cloned().collect())
+    };
     let mut list = listening(ty);
     // Si aqui nadie escucha un evento del navegador, se ofrece con su tipo antiguo.
     let mut legacy = None;
-    if list.is_empty()
+    if list.is_none()
         && let Some(old) = legacy_type(ty)
         && with_event(cx, d, |e| e.trusted).unwrap_or(false)
     {
         ensure_attribute_handler(cx, rt, t, tv, key, old)?;
         list = listening(old);
-        legacy = (!list.is_empty()).then_some(old);
+        legacy = list.is_some().then_some(old);
     }
-    list.retain(|l| l.capture == capture);
-    if list.is_empty() {
-        return Ok(());
-    }
+    let Some(list) = list.filter(|l| !l.is_empty()) else { return Ok(()) };
     let current = ty;
     let ty = legacy.unwrap_or(ty);
     if let Some(old) = legacy {
@@ -1148,7 +1174,7 @@ fn invoke_listeners(cx: &Cx, rt: &mut Runtime, t: Tgt, tv: Value, ev: Value, d: 
         let cb = if l.handler {
             handler_value(cx, rt, t, tv, ty)?
         } else if store.is_object() {
-            get(cx, rt, store, &l.id.to_string())?
+            listener_fn(cx, rt, store, l.id)?
         } else {
             Value::UNDEFINED
         };
@@ -1426,11 +1452,14 @@ pub(crate) fn attribute_handler_changed(cx: &Cx, rt: &mut Runtime, el: NodeId, t
 }
 
 fn ensure_attribute_handler(cx: &Cx, rt: &mut Runtime, t: Tgt, tv: Value, key: u64, ty: &str) -> Res<()> {
+    // Solo los nodos y la ventana tienen atributos `on*`.
+    if matches!(t, Tgt::Obj(_)) {
+        return Ok(());
+    }
     let already = cx.s.borrow().listeners.get(&key).is_some_and(|v| v.iter().any(|l| l.handler && *l.ty == *ty));
     if already {
         return Ok(());
     }
-    let marker = format!("seen:{ty}");
     let src = match t {
         Tgt::Node(n) => {
             let d = cx.doc();
@@ -1450,12 +1479,17 @@ fn ensure_attribute_handler(cx: &Cx, rt: &mut Runtime, t: Tgt, tv: Value, key: u
                 return Ok(());
             }
             let d = cx.doc();
-            crate::document::body_of(&d, d.root()).and_then(|b| d.element(b).and_then(|e| e.attr(&format!("on{ty}")).map(str::to_string)))
+            // Como `attr("on{ty}")`, sin formar el nombre.
+            let on = |e: &rsm_dom::Element| {
+                e.attributes.iter().find(|a| a.prefix.is_none() && a.name.as_str().strip_prefix("on") == Some(ty)).map(|a| a.value.to_string())
+            };
+            crate::document::body_of(&d, d.root()).and_then(|b| d.element(b).and_then(on))
         }
         Tgt::Obj(_) => None,
     };
     let Some(src) = src else { return Ok(()) };
     // Solo una vez por objetivo y tipo: si el script lo quito, no se resucita.
+    let marker = format!("seen:{ty}");
     let store = handler_store(cx, rt, tv)?;
     if !get(cx, rt, store, &marker)?.is_undefined() {
         return Ok(());

@@ -246,7 +246,6 @@ function inspect(v, depth) {
 return {
   stamp: o => { const s = create(null); new S(o, s); return s; },
   slots: o => S.g(o),
-  nobj: () => create(null),
   setProto: (o, p) => { setProto(o, p); return o; },
   isProtoOf: function (v) { return v !== null && (typeof v === 'object' || typeof v === 'function') && apply(isProto, this, [v]); },
   arrayCopy: a => { const out = []; for (let i = 0; i < a.length; i++) push(out, a[i]); return out; },
@@ -377,8 +376,6 @@ fn install_held(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: D
     };
     let slots = rt.new_host_slot_key();
     let slots = rt.root(slots);
-    let nobj = get(rt, "nobj")?;
-    let nobj = rt.root(nobj);
     let c2 = cx.clone();
     let tramp = rt.new_function("", 0, move |rt, _| {
         let job = c2.job.borrow_mut().take();
@@ -388,7 +385,7 @@ fn install_held(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: D
         Ok(Value::UNDEFINED)
     });
     let tramp = rt.root(tramp);
-    cx.h.set(Helpers { slots, nobj, terminate, trampoline: tramp, misc: RefCell::new(Default::default()) }).map_err(|_| "helpers".to_string())?;
+    cx.h.set(Helpers { slots, terminate, trampoline: tramp, misc: RefCell::new(Default::default()) }).map_err(|_| "helpers".to_string())?;
     for name in HELPER_NAMES {
         let v = get(rt, name)?;
         cx.set_misc(rt, name, v);

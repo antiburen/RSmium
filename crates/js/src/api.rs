@@ -586,12 +586,17 @@ impl Runtime {
 
     /// Ejecuta `f`, preparativos del anfitrion fuera de una tarea, sin que las llamadas de dentro
     /// suelten lo ya entregado: todo valor obtenido en `f` sigue valido hasta que termina, aunque
-    /// se ejecute codigo por medio. Lo de dentro no se libera hasta despues: solo para trabajo
-    /// acotado por el anfitrion, como instalar su API.
+    /// se ejecute codigo por medio. Al terminar, si no hay nada en marcha, se suelta lo de dentro
+    /// (lo que deba seguir vivo se enraiza): solo para trabajo acotado por el anfitrion, como
+    /// instalar su API.
     pub fn hold_values<T>(&mut self, f: impl FnOnce(&mut Runtime) -> T) -> T {
+        let mark = self.tmp.len();
         self.held += 1;
         let out = f(self);
         self.held -= 1;
+        if self.may_drop_values() {
+            self.tmp.truncate(mark);
+        }
         out
     }
 
@@ -893,6 +898,17 @@ impl Runtime {
     pub fn object(&mut self) -> Value {
         let v = Value::obj(self.new_object());
         self.api_alloc(v)
+    }
+    /// Objeto vacio sin prototipo, como `Object.create(null)` ejecutado en `realm`, pero sin
+    /// ejecutar codigo. Si `realm` ya no existe, es del activo.
+    pub fn null_object(&mut self, realm: RealmId) -> Value {
+        let active = self.heap.realm;
+        if self.realm_global(realm).is_some() {
+            self.heap.realm = realm.0;
+        }
+        let o = self.new_obj_proto(Value::NULL, Kind::Plain);
+        self.heap.realm = active;
+        self.api_alloc(Value::obj(o))
     }
     /// Array con los elementos dados. Error de memoria como [`Runtime::string`] (vacio nunca
     /// falla).

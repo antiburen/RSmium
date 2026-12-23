@@ -288,7 +288,6 @@ impl State {
 #[doc(hidden)] // interno de rsm-webapi
 pub struct Helpers {
     pub slots: Rooted,
-    pub nobj: Rooted,
     pub terminate: Value,
     pub trampoline: Rooted,
     pub misc: RefCell<FastMap<&'static str, Rooted>>,
@@ -478,8 +477,10 @@ impl Cx {
     }
     /// Objeto sin prototipo, invisible para el script si no se le entrega.
     pub fn nobj(&self, rt: &mut Runtime) -> Res<Value> {
-        let f = self.hp().nobj.get(rt);
-        rt.call_raw(f, Value::UNDEFINED, &[])
+        // Del realm de la ventana (durante la instalacion, el activo), sin entrar en la maquina:
+        // lo pide cada envoltorio y cada evento.
+        let realm = self.realm.get().unwrap_or_else(|| rt.current_realm());
+        Ok(rt.null_object(realm))
     }
     /// Objeto sin prototipo guardado en una ranura, creado si falta.
     pub fn slot_obj(&self, rt: &mut Runtime, o: Value, key: &str) -> Res<Value> {
