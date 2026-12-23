@@ -41,6 +41,8 @@ use window::{BrowserWindow, Focus, Overlay};
 /// Presentaciones de lienzos WebGL compuestos por la GPU que pidieron volver a presentar la ventana
 /// (diagnostico: modo de prueba).
 pub(crate) static GL_FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Pinturas de ventana presentadas por GDI, sin el proceso de GPU (diagnostico: modo de prueba).
+pub(crate) static GDI_FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Veces que una pagina se dio por colgada (diagnostico: modo de prueba).
 pub(crate) static HANGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -300,9 +302,9 @@ pub struct App {
     pub test: Option<crate::testmode::Runner>,
     fast_timer: Option<TimerId>,
     last_save: Instant,
+    /// Lo que hay escrito en disco de las pestanas (ver `session_store`).
+    pub(crate) written: crate::session_store::Written,
     /// La marca `restaurando` mientras cargan las pestanas recien restauradas.
-    /// Ver `session_store`.
-    pub(crate) storage_stamps: Vec<crate::session_store::Stamp>,
     restoring: Option<PathBuf>,
     last_mem: Instant,
     low_mem: Option<rsm_sys::system::LowMemoryMonitor>,
@@ -404,8 +406,10 @@ pub fn run(opts: Options, started: Instant) -> i32 {
     let request = Launch { incognito: opts.incognito, urls: opts.urls.clone() };
     let forward = opts.test_script.is_none() || opts.handoff_in_test;
     // Las versiones publicadas antes de esta no se anunciaban: con el perfil de siempre se mira si
-    // hay una abierta.
-    let own = std::env::current_exe().ok().and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned()));
+    // hay una abierta. En las pruebas cuenta la ruta entera: otra copia de las mismas pruebas en
+    // marcha se llama igual.
+    let own = std::env::current_exe().ok().and_then(|p| if opts.test_script.is_some() { Some(p) } else { p.file_name().map(PathBuf::from) });
+    let own = own.map(|p| p.to_string_lossy().into_owned());
     let mut older = Vec::new();
     if forward && !opts.custom_profile && (opts.test_script.is_none() || opts.profile_answer.is_some()) {
         older.extend(own.as_deref());
@@ -550,7 +554,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         test: None,
         fast_timer: None,
         last_save: Instant::now(),
-        storage_stamps: Vec::new(),
+        written: Default::default(),
         restoring: None,
         last_mem: Instant::now(),
         low_mem: rsm_sys::system::LowMemoryMonitor::new().ok(),
@@ -703,6 +707,10 @@ impl App {
     /// corra ningun script: si no, `screenX` y compania valdrian 0 hasta el primer repintado).
     fn push_screen_to(&mut self, w: usize, page: rsm_protocol::PageId) {
         let win = &self.windows[w];
+        // Minimizada no esta en ningun sitio: sus paginas siguen viendo el ultimo.
+        if win.win.is_minimized() {
+            return;
+        }
         let r = |r: rsm_sys::window::Rect| rsm_protocol::Rect::new(r.x, r.y, r.width, r.height);
         let (screen, avail, window) = (r(win.win.monitor_rect()), r(win.win.monitor_work_area()), r(win.win.frame_rect()));
         self.s.procs.set_tab_screen(page, screen, avail, window);
@@ -1757,6 +1765,7 @@ impl App {
             | PageEvent::HistoryTraverse { page, .. }
             | PageEvent::HistoryTraverseCanceled { page, .. }
             | PageEvent::NavigationState { page, .. }
+            | PageEvent::StopNavigation { page }
             | PageEvent::Scrolled { page, .. }
             | PageEvent::Reload { page }
             | PageEvent::Download { page, .. }
@@ -1862,13 +1871,16 @@ impl App {
             }
             PageEvent::Title { title, .. } => {
                 let tb = &mut self.windows[w].tabs[t];
-                if let Some(en) = tb.entry_mut() {
+                // Una pagina que repite su titulo no rehace lo guardado.
+                if tb.entry().is_some_and(|e| e.title != title)
+                    && let Some(en) = tb.entry_mut()
+                {
                     en.title = title.clone();
-                    if !incog {
-                        let u = en.url.as_str().to_string();
-                        self.s.profile.history.set_title(&u, &title);
-                        self.s.profile.dirty_history = true;
-                    }
+                }
+                if !incog && let Some(en) = tb.entry() {
+                    let u = en.url.as_str().to_string();
+                    self.s.profile.history.set_title(&u, &title);
+                    self.s.profile.dirty_history = true;
                 }
                 let win = &mut self.windows[w];
                 if active {
@@ -1877,8 +1889,9 @@ impl App {
                 win.damage_strip();
             }
             PageEvent::Favicon { image, .. } => {
-                if let Some(en) = self.windows[w].tabs[t].entry_mut() {
-                    en.favicon = Some(image);
+                let tb = &mut self.windows[w].tabs[t];
+                if let Some(i) = tb.index {
+                    tb.entries.set_favicon(i, image);
                 }
                 self.windows[w].damage_strip();
             }
@@ -1964,13 +1977,8 @@ impl App {
             }
             PageEvent::Clipboard { data, reply, .. } => self.page_copies(w, t, data, reply),
             PageEvent::SameDocument { url, replace, key, id, state, history_state, .. } => {
-                let tb = &mut self.windows[w].tabs[t];
-                if !replace {
-                    tb.page_adds_entry();
-                }
                 let state = crate::history::EntryState { key, id, state, history_state, ..Default::default() };
-                let entry = tb.same_document_entry(url, replace, state);
-                tb.commit_entry(entry, Transition::Link, replace);
+                self.windows[w].tabs[t].commit_same_document(url, replace, state);
                 self.windows[w].damage_strip();
             }
             PageEvent::HistoryTraverse { key, .. } => {
@@ -1986,6 +1994,14 @@ impl App {
                 }
             }
             PageEvent::NavigationState { state, .. } => self.windows[w].tabs[t].hold_navigation_state(state),
+            // Solo lo que pidio una pagina y aun no ha llegado.
+            PageEvent::StopNavigation { .. } => {
+                if self.windows[w].tabs[t].nav.as_ref().is_some_and(|n| n.from_page && n.doc.is_none()) {
+                    self.cancel_nav(w, t);
+                    self.windows[w].tabs[t].loading = false;
+                    self.windows[w].redraw();
+                }
+            }
             PageEvent::Scrolled { x, y, .. } => self.windows[w].tabs[t].note_scroll(page, (x, y)),
             PageEvent::TextInput { editable, caret, .. } => {
                 if active {
@@ -2364,6 +2380,7 @@ impl App {
             Cmd::Page(a) => self.page_action(el, w, a),
             Cmd::RemoveHistory(u) => {
                 self.s.profile.history.remove(&u);
+                self.forget_tab_url(&u);
                 self.s.profile.dirty_history = true;
                 self.windows[w].redraw();
             }
@@ -2619,7 +2636,7 @@ impl App {
             self.s.profile.history.clear_since(since);
             self.s.profile.dirty_history = true;
             self.s.closed.retain(|c| c.incognito);
-            self.forget_tab_history();
+            self.forget_tab_history(since);
         }
         let ctx = self.s.ctx(incognito).clone();
         let filter = rsm_net::ClearFilter::since(since);

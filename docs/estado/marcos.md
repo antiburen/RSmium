@@ -109,7 +109,9 @@ No soportado o pendiente:
 - El documento inicial en blanco no se pinta, ni siquiera lo que se escribe en él (lo que se ve es un `about:blank` vacío
   aparte), no tiene layout (la geometría da ceros), no crea workers y `requestAnimationFrame` no avanza en él. De la red
   descarga sus scripts, sus imágenes y sus hojas, con la CSP heredada (de una imagen, `src` o el primero de `srcset`, sin
-  `sizes` ni `<picture>`; las hojas dan `load` pero no se aplican; sin fuentes ni medios). Un nodo de una ventana pasa al documento de
+  `sizes` ni `<picture>`; las hojas dan `load` pero no se aplican; sin fuentes ni medios). Salen como las de
+  la página (los mismos esquemas), por turnos: como mucho 64 en vuelo, sin dejar detrás las de la página ni retrasar su
+  `load`. Los marcos que haya dentro de él no cargan nada: su `load` llega igual, los vacíos tienen su documento inicial, y los que llevan `src` o `srcdoc` se quedan con `contentDocument` nulo, como los que fallan. Un nodo de una ventana pasa al documento de
   otra al insertarlo (`appendChild`, `append`, `adoptNode`...), conservando su objeto y los de su `style`, `classList`,
   `dataset`, `attributes`, `children` y `childNodes`, y sus oyentes de eventos (un `signal` de esos ya no los quita),
   salvo si él o sus descendientes tienen raíz de sombra o estado propio fuera del árbol (elementos personalizados,
@@ -145,7 +147,7 @@ No soportado o pendiente:
 - Política de permisos (`allow`, `allowfullscreen` y la cabecera `Permissions-Policy`, con la de cada documento de arriba):
   solo `fullscreen`, `picture-in-picture`, `cross-origin-isolated`, `clipboard-read` y `clipboard-write`. Se analizan 4 KiB de `allow`, en directivas enteras.
   Sin `-Report-Only`, informes ni `document.featurePolicy`.
-- `credentialless`, la directiva `sandbox` de CSP y `frame-src` en un `<meta>`. Los permisos que pide un marco se deniegan, salvo el acceso al almacenamiento y leer el portapapeles con `allow="clipboard-read"` (se pregunta por el origen de arriba).
+- `credentialless`. Los permisos que pide un marco se deniegan, salvo el acceso al almacenamiento y leer el portapapeles con `allow="clipboard-read"` (se pregunta por el origen de arriba).
 - Storage Access API: sin `requestStorageAccessFor`, sin `requestStorageAccess({...})` para otros almacenamientos ni la
   cabecera `Sec-Fetch-Storage-Access`; el acceso no pasa a la siguiente carga del marco (se vuelve a pedir, sin
   preguntar). El marco aislado necesita `allow-storage-access-by-user-activation`.

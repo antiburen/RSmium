@@ -22,7 +22,7 @@ pub use types::*;
 pub use wire::{Bytes, DecodeError};
 
 /// Version del protocolo; ambos extremos deben coincidir.
-pub const PROTOCOL_VERSION: u16 = 51;
+pub const PROTOCOL_VERSION: u16 = 53;
 
 /// Codigo de salida de un renderer al que llego del navegador un mensaje que no puede leer: esta
 /// base mas la etiqueta del mensaje (0 si no se llega a leer). Ver
@@ -62,6 +62,8 @@ pub mod limits {
     pub const MAX_TIMING: u32 = 36_000_000;
     pub const MAX_HEADER_NAME: usize = 256;
     pub const MAX_HEADER_VALUE: usize = 8192;
+    /// Politica `Content-Security-Policy` de un `<meta>`.
+    pub const MAX_META_CSP: usize = 64 << 10;
     pub const MAX_REQUEST_BODY: usize = 4 << 20;
     pub const MAX_DATA_CHUNK: usize = 1 << 20;
     pub const MAX_DAMAGE_RECTS: usize = 64;
@@ -81,7 +83,9 @@ pub mod limits {
     pub const MAX_FIND_TEXT: usize = 1024;
     /// Codigo de una orden `js` del modo de prueba.
     pub const MAX_TEST_CODE: usize = 64 << 10;
-    pub const MAX_INPUT_TEXT: usize = 4096;
+    /// Texto de una entrada. Una composicion de Windows llega a 8192 unidades UTF-16 (dictado), que
+    /// son hasta 24576 bytes.
+    pub const MAX_INPUT_TEXT: usize = 32 << 10;
     pub const MAX_FONT_FILES: u32 = 8192;
     /// Cambios de hora de la zona del usuario que se envian al renderer.
     pub const MAX_TIME_CHANGES: usize = 1024;

@@ -87,6 +87,15 @@ impl Site {
                     let req = String::from_utf8_lossy(&buf).to_string();
                     log.lock().unwrap().push(req.clone());
                     let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
+                    // Cargas que fallan por la red: sin respuesta, o con una que no es HTTP.
+                    match path.as_str() {
+                        "/cortada" => return,
+                        "/basura" => {
+                            let _ = s.write_all(b"esto no es HTTP\r\n\r\n");
+                            return;
+                        }
+                        _ => {}
+                    }
                     let found = routes.lock().unwrap().get(path.split('?').next().unwrap_or("/")).cloned();
                     let (status, extra, body) = match found {
                         Some((extra, body)) if extra.starts_with("Location:") => ("302 Found", extra, body),
@@ -1498,6 +1507,16 @@ fn hostile_main() -> ! {
         ports: Vec::new(),
     };
     if !framed {
+        // "meta_ampliar": intenta abrir con un `<meta>` lo que la cabecera niega. "meta_enorme":
+        // una politica que no cabe en el mensaje.
+        if scenario == "meta_ampliar" {
+            for policy in ["frame-src *", "default-src *; frame-src *, child-src *"] {
+                send(&ToBrowser::MetaPolicy { page, doc, policy: policy.into() });
+            }
+        }
+        if scenario == "meta_enorme" {
+            send(&ToBrowser::MetaPolicy { page, doc, policy: "a".repeat(rsm_protocol::limits::MAX_META_CSP + 1) });
+        }
         send(&ToBrowser::FrameNavigate {
             page,
             doc,
@@ -3210,13 +3229,14 @@ const RETIRABLE: &str = "<!DOCTYPE html><body><form id=m></form><script>
     function actua(marca) {
       const intenta = f => { try { const r = f(); if (r && r.then) r.then(null, () => {}); } catch (e) {} };
       const url = que => '/sale?' + que + '-' + marca;
-      intenta(() => fetch(url('fetch')));
-      intenta(() => { const x = new XMLHttpRequest(); x.open('GET', url('xhr')); x.send(); });
+      const salio = que => () => { top.salidas.push(que + '-' + marca); };
+      intenta(() => fetch(url('fetch')).finally(salio('fetch')));
+      intenta(() => { const x = new XMLHttpRequest(); x.open('GET', url('xhr')); x.onloadend = salio('xhr'); x.send(); });
       intenta(() => navigator.sendBeacon(url('beacon'), 'x'));
-      intenta(() => { new Image().src = url('img'); });
-      intenta(() => { const s = document.createElement('script'); s.src = url('script'); document.body.appendChild(s); });
-      intenta(() => import(url('import')));
-      intenta(() => new WebSocket('ws://' + location.host + url('ws')));
+      intenta(() => { const i = new Image(); i.onload = i.onerror = salio('img'); i.src = url('img'); });
+      intenta(() => { const s = document.createElement('script'); s.src = url('script'); s.onload = s.onerror = salio('script'); document.body.appendChild(s); });
+      intenta(() => import(url('import')).finally(salio('import')));
+      intenta(() => { new WebSocket('ws://' + location.host + url('ws')).onclose = salio('ws'); });
       intenta(() => localStorage.setItem('local-' + marca, '1'));
       intenta(() => { document.cookie = 'cookie_' + marca + '=1'; });
       intenta(() => indexedDB.open('idb-' + marca));
@@ -3253,7 +3273,7 @@ fn retire(way: &str) -> (String, Vec<String>) {
         "/",
         &format!(
             "<!DOCTYPE html><title>espera</title><body><script>
-            var relojes = []; const vistos = []; let puertos = 0, cargas = 0, hecho = false;
+            var relojes = [], salidas = []; const vistos = []; let puertos = 0, cargas = 0, hecho = false;
             const apunta = x => {{ vistos.push(x); comprueba(); }};
             let claves;
             onmessage = e => {{ if (e.data && e.data.claves) {{ claves(e.data.claves); return; }} if (e.data === 'puerto') {{ e.ports[0].onmessage = m => apunta(m.data); puertos++; empieza(); return; }} apunta(e.data); }};
@@ -3268,10 +3288,11 @@ fn retire(way: &str) -> (String, Vec<String>) {
               actua('vivo');
               g.contentWindow.navega('vivo');
               // El cerrojo se apunta mientras vive: al irse su documento, se suelta. Se espera
-              // tambien a que el otro marco haya navegado (su carga es la tercera).
+              // tambien a que el otro marco haya navegado (su carga es la tercera) y a que lo que
+              // pidio a la red haya vuelto: `import` y el WebSocket no salen en el mismo turno.
               const vivo = setInterval(async () => {{
                 const tomado = (await navigator.locks.query()).held.some(l => l.name === 'cerrojo-vivo');
-                if (relojes.includes('reloj-vivo') && tomado && cargas > 2 && !vistos.includes('cerrojo-vivo')) {{ clearInterval(vivo); apunta('cerrojo-vivo'); }}
+                if (relojes.includes('reloj-vivo') && tomado && cargas > 2 && ['fetch', 'xhr', 'img', 'script', 'import', 'ws'].every(q => salidas.includes(q + '-vivo')) && !vistos.includes('cerrojo-vivo')) {{ clearInterval(vivo); apunta('cerrojo-vivo'); }}
               }}, 5);
             }}
             function comprueba() {{
@@ -3475,5 +3496,214 @@ onload = async () => {
     pump_progress(&mut p, &mut seen, page, Duration::from_secs(40), |_, s| s.title().starts_with("fin "));
     // El marco aislado con documento propio no se alcanza (Chrome si, y tampoco corre nada en el).
     assert_eq!(seen.title(), "fin libre=true csp=true caja=TypeError blanco=true | libre-escrito libre-atributo libre-insertado", "{:#?}", p.console(page));
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// La `Content-Security-Policy` de un `<meta>` rige tambien los marcos: su `frame-src` decide que
+/// entra en ellos (antes y despues de redirigir) y los documentos sin red (`srcdoc`, `data:`,
+/// `blob:`) heredan la vigente al crearlos. `sandbox`, `frame-ancestors` y `report-uri` no
+/// cuentan en un `<meta>`. Como Chrome 159 con estas mismas paginas.
+#[test]
+fn meta_policies_rule_frames_and_are_inherited() {
+    let (a, b) = (Site::start("127.0.0.1"), Site::start("127.0.0.2"));
+    a.page(
+        "/",
+        &r##"<!DOCTYPE html><head><meta http-equiv=content-security-policy content="sandbox; frame-ancestors 'none'; report-uri /informe"></head>
+<title>espera</title><body><script>
+const dichos = []; let cargas = 0;
+function pinta() { document.title = 'cargas=' + cargas + ' ' + dichos.sort().join(' | '); }
+addEventListener('message', e => { dichos.push(e.data); pinta(); });
+function pon(attrs, despues) { const f = document.createElement('iframe'); Object.entries(attrs).forEach(([k, v]) => f.setAttribute(k, v)); f.onload = () => { cargas++; pinta(); if (despues) despues(); }; document.body.append(f); }
+function meta(c) { const m = document.createElement('meta'); m.httpEquiv = 'Content-Security-Policy'; m.content = c; document.head.append(m); }
+const sonda = n => "<script>let e = 'si'; try { new Function('') } catch (x) { e = 'no' } parent.postMessage('" + n + " eval=' + e, '*')<\/script>";
+addEventListener('load', () => pon({ srcdoc: sonda('antes') }, () => {
+  meta("script-src 'unsafe-inline'");
+  meta("frame-src 'self' data: blob:");
+  pon({ srcdoc: sonda('srcdoc') });
+  pon({ src: 'data:text/html,' + sonda('data') });
+  pon({ src: URL.createObjectURL(new Blob([sonda('blob')], { type: 'text/html' })) });
+  pon({ src: '/propio' });
+  pon({ src: 'FUERA/directo' });
+  pon({ src: '/redirige' });
+  const b = document.createElement('iframe'); document.body.append(b);
+  let e = 'si'; try { b.contentWindow.eval('1') } catch (x) { e = 'no' }
+  dichos.push('blank eval=' + e); pinta();
+}));
+</script>"##
+            .replace("FUERA", &b.base),
+    );
+    a.page("/propio", "<!DOCTYPE html><script>let e = 'si'; try { new Function('') } catch (x) { e = 'no' } parent.postMessage('red eval=' + e, '*')</script>");
+    a.page_with("/redirige", &format!("Location: {}\r\n", b.url("/redirigido")), "");
+    let secreto = "<!DOCTYPE html><script>parent.postMessage('COLADO', '*')</script>";
+    b.page("/directo", secreto);
+    b.page("/redirigido", secreto);
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    let page = load(&mut p, &net(), &a.url("/"));
+    pump_progress(&mut p, &mut seen, page, Duration::from_secs(40), |_, s| s.title().starts_with("cargas=7") && s.title().matches(" | ").count() >= 5);
+    pump(&mut p, &mut seen, Duration::from_millis(500), |_, _| false);
+    assert_eq!(seen.title(), "cargas=7 antes eval=si | blank eval=no | blob eval=no | data eval=no | red eval=si | srcdoc eval=no", "{:#?}", p.console(page));
+    assert!(b.requests("/directo").is_empty(), "lo negado no sale");
+    assert!(a.requests("/informe").is_empty());
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Lo que un renderer dice que puso un `<meta>` solo restringe (no abre lo que la cabecera
+/// niega) y esta acotado: una politica que no cabe lo expulsa.
+#[test]
+fn hostile_renderer_cannot_widen_a_policy_with_a_meta_one() {
+    for scenario in ["meta_ampliar", "meta_enorme"] {
+        let (a, b) = (Site::start("127.0.0.1"), Site::start("127.0.0.2"));
+        a.page_with("/", "Content-Security-Policy: frame-src 'self'\r\n", "pestana");
+        b.page("/marco", "marco");
+        let env = vec![("RSM_HOSTIL".into(), scenario.into()), ("RSM_MARCO".into(), b.url("/marco").into()), ("RSM_ARRIBA".into(), a.base.clone().into())];
+        let mut p = processes("hostile_child_entry", env);
+        let page = load(&mut p, &net(), &a.url("/"));
+        let mut seen = Seen::default();
+        if scenario == "meta_enorme" {
+            assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(30), |p, _| !p.violations.is_empty()), "{scenario}");
+        } else {
+            assert!(console_has(&mut p, &mut seen, page, "frame-src"), "{:#?}", p.console(page));
+            assert!(p.violations.is_empty(), "{:?}", p.violations);
+        }
+        assert!(b.requests("/marco").is_empty(), "{scenario}");
+    }
+}
+
+/// Un marco del mismo origen cuya carga falla por la red se queda sin documento, como en Chrome
+/// (su pagina de error es de otro origen): ni el inicial en blanco ni uno del mismo agente.
+#[test]
+fn a_frame_that_fails_to_load_has_no_document() {
+    let a = Site::start("127.0.0.1");
+    // Un puerto en el que ya no escucha nadie.
+    let closed = TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+    a.page(
+        "/",
+        &format!(
+            "<!DOCTYPE html><title>espera</title><body><script>
+            const r = [], antes = [];
+            const t = g => {{ try {{ return String(g()); }} catch (e) {{ return e.name; }} }};
+            for (const [id, src] of [['cortada', '/cortada'], ['basura', '/basura'], ['cerrado', 'http://127.0.0.1:{closed}/']]) {{
+              const f = document.createElement('iframe');
+              f.onload = () => {{
+                r.push(id + '=' + t(() => f.contentDocument) + ',' + t(() => f.contentWindow.document));
+                if (r.length === 3) document.title = 'fin ' + r.sort().join(' ') + ' antes=' + antes.join();
+              }};
+              f.src = src;
+              document.body.append(f);
+              antes.push(t(() => f.contentDocument !== null));
+            }}
+            </script>"
+        ),
+    );
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    let page = load(&mut p, &net(), &a.url("/"));
+    pump_progress(&mut p, &mut seen, page, Duration::from_secs(40), |_, s| s.title().starts_with("fin "));
+    let expected = "fin basura=null,SecurityError cerrado=null,SecurityError cortada=null,SecurityError antes=true,true,false";
+    assert_eq!(seen.title(), expected, "{:#?}", p.console(page));
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Cada byte que no es letra ni digito, con `%XX`: para meter una pagina en una URL `data:`.
+fn percent(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+/// El documento en blanco de un marco de origen opaco (`data:`) pide con lo mismo que el propio
+/// marco: sin las cookies ni el origen de la pagina. Uno aislado por `sandbox`, tambien `data:`,
+/// no alcanza el de su marco, asi que no tiene por donde pedir por el.
+#[test]
+fn a_blank_frame_of_an_opaque_document_asks_as_that_document() {
+    let a = Site::start("127.0.0.1");
+    let script = |who: &str| {
+        format!(
+            "const ask = (d, name) => {{ for (const cors of [false, true]) {{ const i = d.createElement('img'); \
+             if (cors) i.crossOrigin = 'anonymous'; i.src = '{}/' + name + (cors ? '-cors' : ''); d.body.appendChild(i); }} \
+             const l = d.createElement('link'); l.rel = 'stylesheet'; l.href = '{}/' + name + '.css'; d.body.appendChild(l); }}; \
+             ask(document, '{who}'); \
+             const f = document.body.appendChild(document.createElement('iframe')); \
+             if (f.contentDocument) ask(f.contentDocument, '{who}-hija');",
+            a.base, a.base
+        )
+    };
+    let opaque = |who: &str| percent(&format!("<body><script>{}</script>", script(who)));
+    a.page("/aislada", &format!("<!DOCTYPE html><body><script>{}</script>", script("aislada")));
+    a.page_with(
+        "/pagina",
+        "Set-Cookie: k=secreto; Path=/\r\n",
+        &format!(
+            "<!DOCTYPE html><title>espera</title><body><script>new Image().src = '/control'; \
+             for (const [src, sandbox] of [['data:text/html,{}', null], ['data:text/html,{}', 'allow-scripts'], ['/aislada', 'allow-scripts']]) {{ \
+             const f = document.createElement('iframe'); if (sandbox) f.sandbox = sandbox; f.src = src; document.body.append(f); }}</script>",
+            opaque("data"),
+            opaque("datasbx")
+        ),
+    );
+    let net = net();
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    load(&mut p, &net, &a.url("/pagina"));
+    let names = ["data", "data-cors", "data.css", "data-hija", "data-hija-cors", "data-hija.css", "datasbx.css", "aislada", "aislada-cors", "aislada.css"];
+    let all = pump_progress(&mut p, &mut seen, 1, Duration::from_secs(40), |_, _| names.iter().all(|n| !a.requests(&format!("/{n}")).is_empty()));
+    let missing: Vec<&str> = names.iter().copied().filter(|n| a.requests(&format!("/{n}")).is_empty()).collect();
+    assert!(all, "faltan {missing:?}; consola: {:#?}", p.console(1));
+    assert!(a.requests("/control")[0].contains("k=secreto"), "{}", a.requests("/control")[0]);
+    let headers = |name: &str| {
+        let req = a.requests(&format!("/{name}"))[0].to_ascii_lowercase();
+        let mut h: Vec<String> =
+            req.lines().filter(|l| ["cookie:", "origin:", "referer:", "sec-fetch-"].iter().any(|p| l.starts_with(p))).map(str::to_string).collect();
+        h.sort();
+        h
+    };
+    for (own, child) in [("data", "data-hija"), ("data-cors", "data-hija-cors"), ("data.css", "data-hija.css")] {
+        assert_eq!(headers(child), headers(own), "{child}");
+        assert!(!headers(child).iter().any(|h| h.starts_with("cookie:")), "{child}: {:?}", headers(child));
+    }
+    assert!(headers("data-hija-cors").iter().any(|h| h == "origin: null"), "{:?}", headers("data-hija-cors"));
+    // Los aislados por `sandbox` no tienen documento en blanco que pedir por ellos.
+    for n in ["datasbx-hija", "datasbx-hija-cors", "datasbx-hija.css", "aislada-hija", "aislada-hija-cors", "aislada-hija.css"] {
+        assert!(a.requests(&format!("/{n}")).is_empty(), "{n}");
+    }
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// 32 documentos en blanco que piden 4096 imagenes cada uno: salen por turnos, la pagina no
+/// queda detras y ni el navegador ni el renderer mueren.
+#[test]
+fn blank_frames_asking_for_thousands_of_images_only_slow_down() {
+    let a = Site::start("127.0.0.1");
+    a.page_with("/i.svg", "Content-Type: image/svg+xml\r\nCache-Control: max-age=600\r\n", "<svg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/>");
+    a.page(
+        "/muchas",
+        "<!DOCTYPE html><title>espera</title><body><script>
+         let heard = 0;
+         for (let i = 0; i < 32; i++) {
+           const d = document.body.appendChild(document.createElement('iframe')).contentDocument;
+           for (let j = 0; j < 4096; j++) {
+             const img = d.createElement('img');
+             img.onload = () => heard++;
+             img.src = '/i.svg?' + i + '-' + j;
+             d.body.appendChild(img);
+           }
+         }
+         new Image().src = '/de-la-pagina';
+         setInterval(() => document.title = 'oidas ' + heard, 100);
+         </script>",
+    );
+    let net = net();
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    load(&mut p, &net, &a.url("/muchas"));
+    let heard = |s: &Seen| s.title().strip_prefix("oidas ").and_then(|n| n.parse::<u32>().ok()).unwrap_or(0);
+    for want in [200, 600] {
+        let ok = pump_progress(&mut p, &mut seen, 1, Duration::from_secs(60), |_, s| heard(s) >= want);
+        assert!(ok, "titulos: {:?}; consola: {:#?}", seen.titles.last(), p.console(1));
+    }
+    // La de la pagina salio con las primeras, no detras de las de sus marcos.
+    let log = a.log.lock().unwrap();
+    let at = log.iter().position(|r| r.split_whitespace().nth(1) == Some("/de-la-pagina"));
+    assert!(at.is_some_and(|at| at < 200), "{at:?} de {}", log.len());
+    drop(log);
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }

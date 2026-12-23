@@ -384,6 +384,8 @@ pub(crate) struct View {
     pub restyled_elements: u64,
     /// Veces que se leyo de nuevo la hoja de un `<style>` que cambio un script.
     pub style_installs: u64,
+    /// Imagenes que un elemento pidio y dejo por otra, ver [`View::image_awaited`].
+    pub(crate) left_images: HashSet<Rc<str>>,
     /// Ya hubo una pasada completa: los avisos del DOM sirven de algo.
     pub(crate) laid_out: bool,
     check_fonts: bool,
@@ -515,6 +517,7 @@ impl View {
             boxes_laid_out: 0,
             restyled_elements: 0,
             style_installs: 0,
+            left_images: HashSet::new(),
             laid_out: false,
             check_fonts: true,
             script_faces: Vec::new(),

@@ -107,6 +107,7 @@ renderer::engine: EngineHost: fn media_mse(&mut self, player: PlayerId, op: rsm_
 renderer::engine: EngineHost: fn media_open(&mut self, player: PlayerId, url: &str, cors: MediaCors, mime: &str, csp_src: Vec<Vec<String>>)
 renderer::engine: EngineHost: fn media_open_mse(&mut self, player: PlayerId)
 renderer::engine: EngineHost: fn media_panel(&mut self, panel: Option<rsm_protocol::MediaPanelInfo>)
+renderer::engine: EngineHost: fn meta_policy(&mut self, policy: &str)
 renderer::engine: EngineHost: fn navigate(&mut self, req: NavigationRequest)
 renderer::engine: EngineHost: fn navigate_frame(&mut self, window: Option<rsm_protocol::WindowRef>, name: &str, req: NavigationRequest)
 renderer::engine: EngineHost: fn net_read(&mut self, id: RequestId, bytes: usize)

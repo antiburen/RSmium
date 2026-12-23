@@ -1,18 +1,22 @@
 //! Corredor de web-platform-tests sobre los procesos del navegador: el intermediario de red y sus
 //! renderers en sandbox, sin ventanas, con los marcos cargandose de verdad desde el proxy de
-//! `server`. Un archivo acaba cuando el arnes de la pagina termina; si no, con un fallo con
-//! nombre ([`End`]).
+//! `server`. Cada pestana lleva su historial con las reglas del navegador (`rsmium::app::tab`),
+//! sin cache de ida y vuelta, y los clics de `test_driver` entran como los del raton. Un archivo
+//! acaba cuando el arnes de la pagina termina; si no, con un fallo con nombre ([`End`]).
 
 mod server;
 
 use crate::wptserve::files::{collect, variants};
 use rsm_net::{Client, Config, Proxy, Request};
+use rsm_protocol::{InputEvent, Modifiers, MouseButton};
 use rsm_url::Url;
+use rsmium::app::tab::{Entry, Tab as SessionTab, Transition};
+use rsmium::history::EntryState;
 use rsmium::host::fonts::FontShare;
-use rsmium::host::{HostConfig, NetContext, PageEvent, PageNavigation, PageOptions, Processes, SiteKey};
+use rsmium::host::{HostConfig, NetContext, PageEvent, PageNavigation, PageOptions, Processes, SiteKey, Traversal};
 use rsmium::storage::LocalStorage;
 use server::{REPORT_PATH, Server, host_names};
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -61,6 +65,32 @@ const REPORT: &str = r#"
 })();
 "#;
 
+/// `testdriver-vendor.js`: la pagina dice donde pide el clic (en coordenadas de la ventana,
+/// pasando por sus marcos del mismo origen) y el corredor lo da con el raton.
+const TESTDRIVER: &str = r#"
+(function () {
+  if (!window.test_driver_internal) return;
+  var log = console.log.bind(console);
+  test_driver_internal.click = function (element, at) {
+    var x = at.x, y = at.y, w = element.ownerDocument.defaultView;
+    while (w !== w.top) {
+      var f = w.frameElement;
+      if (!f) return Promise.reject(new Error('test_driver: clic en un marco de otro origen, sin cubrir'));
+      var r = f.getBoundingClientRect(), s = f.ownerDocument.defaultView.getComputedStyle(f);
+      x += r.left + f.clientLeft + (parseFloat(s.paddingLeft) || 0);
+      y += r.top + f.clientTop + (parseFloat(s.paddingTop) || 0);
+      w = f.ownerDocument.defaultView;
+    }
+    var q = w.__rsmClicks || (w.__rsmClicks = {});
+    var id = Math.random().toString(36).slice(2);
+    return new Promise(function (done) {
+      q[id] = done;
+      log('@wpt k ' + id + ' ' + Math.round(x) + ' ' + Math.round(y));
+    });
+  };
+})();
+"#;
+
 #[derive(Clone, Default)]
 pub struct Options {
     /// Argumentos con los que el binario de prueba hace de renderer y de proceso de medios.
@@ -72,6 +102,16 @@ pub struct Options {
     /// para sus perfiles temporales, que se borran.
     pub other: Option<(PathBuf, PathBuf)>,
     pub verbose: bool,
+}
+
+impl Options {
+    /// El navegador que corre las pruebas, para la cabecera de los informes.
+    pub fn browser(&self) -> String {
+        match &self.other {
+            Some((exe, _)) => format!("OTRO NAVEGADOR ({}), no rsmium", exe.file_name().unwrap_or_default().to_string_lossy()),
+            None => "rsmium".to_string(),
+        }
+    }
 }
 
 /// Como acabo un archivo.
@@ -188,6 +228,9 @@ fn jobs(root: &Path, dirs: &[String], other: bool) -> (VecDeque<Job>, Skipped) {
                 let mut overlay: HashMap<String, (String, Vec<u8>)> =
                     extra.into_iter().map(|(p, body)| (p, ("text/javascript".to_string(), body.into_bytes()))).collect();
                 overlay.insert("/resources/testharnessreport.js".into(), ("text/javascript".into(), report.clone().into_bytes()));
+                if !other {
+                    overlay.insert("/resources/testdriver-vendor.js".into(), ("text/javascript".into(), TESTDRIVER.into()));
+                }
                 if let Some(html) = html {
                     overlay.insert(url.split('?').next().unwrap_or("").into(), ("text/html; charset=utf-8".into(), html.into_bytes()));
                 }
@@ -258,6 +301,17 @@ struct Tab {
     page: u32,
     /// Las ventanas que abre la pagina, cada una con su pestana: su numero y su pagina.
     popups: HashMap<u64, u32>,
+    /// Lo que el navegador guarda de cada pestana: el historial y su `sessionStorage`.
+    sessions: HashMap<u64, (SessionTab, Arc<LocalStorage>)>,
+    /// Lo que falta por cargar, una navegacion por pestana: se atiende despues de los demas
+    /// eventos, como en el navegador (que la pide aparte y la pagina aun puede detenerla).
+    pending: BTreeMap<u64, Pending>,
+}
+
+struct Pending {
+    request: Request,
+    transition: Transition,
+    replace: bool,
 }
 
 /// La pestana del archivo que se ejecuta.
@@ -268,45 +322,171 @@ impl Tab {
         PageOptions { key, net: net.clone(), width: 800, height: 600, scale: 1.0, zoom: 1.0, visible: true }
     }
 
-    /// Pide el documento de nivel superior y lo entrega al renderer de su sitio, en la pestana
-    /// que habia si sirve.
-    fn load(&mut self, request: Request) -> Result<(), String> {
-        self.page = self.load_in(MAIN_TAB, Some(self.page), request)?;
-        Ok(())
+    fn page_of(&self, tab: u64) -> Option<u32> {
+        if tab == MAIN_TAB { Some(self.page) } else { self.popups.get(&tab).copied() }
     }
 
-    /// Carga `request` en la pestana `tab`, que muestra `page`; devuelve la que muestra ahora.
-    fn load_in(&mut self, tab: u64, page: Option<u32>, request: Request) -> Result<u32, String> {
+    /// La pestana que muestra `page`; `None` si es la de un marco.
+    fn tab_of(&self, page: u32) -> Option<u64> {
+        if page == self.page { Some(MAIN_TAB) } else { self.popups.iter().find(|p| *p.1 == page).map(|p| *p.0) }
+    }
+
+    /// Pide un documento de nivel superior y lo entrega al renderer de su sitio, en la pestana
+    /// `tab` (con su pagina si sirve) y en su historial.
+    fn load(&mut self, tab: u64, request: Request, transition: Transition, replace: bool) -> Result<(), String> {
         let (head, body, _) = self.net.client.fetch(request).collect().map_err(|e| format!("{e:?}"))?;
         let content_type = head.headers.get("content-type").unwrap_or("").to_string();
-        let fits = page.filter(|p| self.procs.page_key(*p).is_some_and(|k| k.fits(&head.url, &content_type)));
+        let old = self.page_of(tab);
+        let fits = old.filter(|p| self.procs.page_key(*p).is_some_and(|k| k.fits(&head.url, &content_type)));
         let page = match fits {
             Some(p) => p,
             None => {
                 let new = self.procs.create_page(Tab::options(&self.net, SiteKey::for_url(&head.url, false)))?;
-                if let Some(old) = page {
+                if let Some(old) = old {
                     self.procs.close_page(old);
                 }
                 new
             }
         };
+        if tab == MAIN_TAB {
+            self.page = page;
+        } else {
+            self.popups.insert(tab, page);
+        }
         self.procs.tab_page(tab, page);
-        let doc = self.procs.load_document(page, &head, String::new(), 1).ok_or("el renderer no admite el documento")?;
+        let (history, storage) = self.sessions.entry(tab).or_insert_with(|| (SessionTab::new(tab), Arc::new(LocalStorage::new())));
+        let mut entry = Entry { url: head.url.clone(), title: String::new(), favicon: None, post: false, doc: None, state: EntryState::default() };
+        history.prepare_entry(&mut entry, transition, replace);
+        self.procs.set_history(page, history.history_view_after(&entry, transition, replace));
+        self.procs.set_navigation_kind(
+            page,
+            match transition {
+                Transition::Reload => 1,
+                Transition::BackForward(_) => 2,
+                _ => 0,
+            },
+        );
+        self.procs.set_session_storage(page, storage.clone());
+        let length = history.length_after(transition, replace);
+        let doc = self.procs.load_document(page, &head, String::new(), length).ok_or("el renderer no admite el documento")?;
+        entry.doc = Some((page, doc));
+        // Sin la pagina de la pestana, recorrer entradas del mismo documento lo recargaria.
+        history.page = Some(page);
+        history.commit_entry(entry, transition, replace);
         if !self.procs.document_data(page, doc, &body) {
             return Err("no se pudo enviar el documento".into());
         }
         self.procs.document_end(page, doc, None);
-        Ok(page)
+        Ok(())
     }
 
-    /// Lo que pide una ventana abierta o una pestana nueva; una navegacion que falla no es del
-    /// archivo que se prueba.
-    fn navigate_popup(&mut self, tab: u64, nav: &PageNavigation) {
-        let page = self.popups.get(&tab).copied();
-        if let Some(r) = Tab::request(nav)
-            && let Ok(page) = self.load_in(tab, page, r)
-        {
-            self.popups.insert(tab, page);
+    /// Carga lo pendiente. Una navegacion que falla en otra ventana no es del archivo que se prueba.
+    fn load_pending(&mut self) -> Result<(), String> {
+        for (tab, p) in std::mem::take(&mut self.pending) {
+            let result = self.load(tab, p.request, p.transition, p.replace);
+            if tab == MAIN_TAB {
+                result?;
+            }
+        }
+        Ok(())
+    }
+
+    fn navigate(&mut self, tab: u64, nav: &PageNavigation) {
+        if let Some(request) = Tab::request(nav) {
+            self.pending.insert(tab, Pending { request, transition: Transition::Link, replace: nav.replace });
+        }
+    }
+
+    /// `history.back()` y los demas recorridos que pide una pagina, a la entrada `j`.
+    fn traverse(&mut self, tab: u64, j: usize) {
+        let Some((history, _)) = self.sessions.get_mut(&tab) else { return };
+        let Some(url) = history.entries.get(j).map(|e| e.url.clone()) else { return };
+        self.pending.remove(&tab);
+        // Otra entrada del mismo documento: sin recargar nada.
+        if let Some((page, doc, index)) = history.same_document_index(j) {
+            let cancelable = history.ask_traversal(j, false);
+            let view = history.history_view_at(j);
+            if self.procs.restore_same_document(page, doc, &url, index, view, Traversal { user: false, cancelable }) {
+                history.index = Some(j);
+                return;
+            }
+        }
+        self.pending.insert(tab, Pending { request: Request::navigate(url), transition: Transition::BackForward(j), replace: false });
+    }
+
+    /// Lo que la pagina de una pestana pide de su historial. Devuelve `false` si es otra cosa.
+    fn history_event(&mut self, event: &PageEvent) -> bool {
+        match event {
+            PageEvent::SameDocument { page, url, replace, key, id, state, history_state } => {
+                if let Some((history, _)) = self.tab_of(*page).and_then(|t| self.sessions.get_mut(&t)) {
+                    let state =
+                        EntryState { key: key.clone(), id: id.clone(), state: state.clone(), history_state: history_state.clone(), ..Default::default() };
+                    history.commit_same_document(url.clone(), *replace, state);
+                }
+            }
+            PageEvent::NavigationState { page, state } => {
+                if let Some((history, _)) = self.tab_of(*page).and_then(|t| self.sessions.get_mut(&t)) {
+                    history.hold_navigation_state(state.clone());
+                }
+            }
+            PageEvent::HistoryGo { page, delta } => {
+                if let Some(tab) = self.tab_of(*page)
+                    && let Some(at) = self.sessions.get(&tab).and_then(|s| s.0.index)
+                    && let Some(j) = at.checked_add_signed(*delta as isize)
+                {
+                    self.traverse(tab, j);
+                }
+            }
+            PageEvent::HistoryTraverse { page, key } => {
+                if let Some(tab) = self.tab_of(*page)
+                    && let Some(j) = self.sessions.get(&tab).and_then(|s| s.0.entry_with_key(key))
+                {
+                    self.traverse(tab, j);
+                }
+            }
+            PageEvent::HistoryTraverseCanceled { page, key } => {
+                if let Some((history, _)) = self.tab_of(*page).and_then(|t| self.sessions.get_mut(&t))
+                    && let Some(url) = history.cancel_traversal(key)
+                {
+                    self.procs.restore_canceled(*page, &url);
+                }
+            }
+            PageEvent::Reload { page } => {
+                if let Some(tab) = self.tab_of(*page)
+                    && let Some(url) = self.sessions.get(&tab).and_then(|s| s.0.url().cloned())
+                {
+                    self.pending.insert(tab, Pending { request: Request::navigate(url), transition: Transition::Reload, replace: false });
+                }
+            }
+            // `window.stop()`: lo que esa pagina pidio y aun no se ha cargado.
+            PageEvent::StopNavigation { page } => {
+                if let Some(tab) = self.tab_of(*page)
+                    && self.pending.get(&tab).is_some_and(|p| p.transition == Transition::Link)
+                {
+                    self.pending.remove(&tab);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Da los clics que hayan pedido las paginas de `console` (ver [`TESTDRIVER`]), como el raton:
+    /// por la entrada del navegador a la pagina de la pestana.
+    fn click(&mut self, page: u32, console: &[String], done: &mut HashSet<String>) {
+        for line in console {
+            let Some((_, rest)) = line.split_once("@wpt k ") else { continue };
+            let mut f = rest.split(' ');
+            let (Some(id), Some(x), Some(y)) = (f.next(), f.next().and_then(|v| v.parse().ok()), f.next().and_then(|v| v.parse().ok())) else { continue };
+            if !id.bytes().all(|b| b.is_ascii_alphanumeric()) || !done.insert(id.to_string()) {
+                continue;
+            }
+            let (button, mods) = (MouseButton::Left, Modifiers::default());
+            self.procs.set_window_focused(page, true);
+            self.procs.input(page, InputEvent::MouseMove { x, y, buttons: 0, mods });
+            self.procs.input(page, InputEvent::MouseDown { button, x, y, clicks: 1, mods });
+            self.procs.input(page, InputEvent::MouseUp { button, x, y, mods });
+            self.procs.test_eval(page, &format!("var q=window.__rsmClicks,f=q&&q['{id}'];if(f){{delete q['{id}'];f()}}"));
         }
     }
 
@@ -314,14 +494,9 @@ impl Tab {
         if let Some(page) = self.popups.remove(&tab) {
             self.procs.close_page(page);
         }
+        self.pending.remove(&tab);
+        self.sessions.remove(&tab);
         self.procs.tab_closed(tab);
-    }
-
-    fn navigate(&mut self, nav: &PageNavigation) -> Result<(), String> {
-        match Tab::request(nav) {
-            Some(r) => self.load(r),
-            None => Ok(()),
-        }
     }
 
     fn request(nav: &PageNavigation) -> Option<Request> {
@@ -365,35 +540,35 @@ fn run_ours(server: &Server, job: &Job, options: &Options, fonts: &Arc<FontShare
     let mut procs = Processes::new(cfg, fonts.clone(), Arc::new(|| {}));
     let url = Url::parse(&format!("{ORIGIN}{}", job.url)).map_err(|_| "url invalida")?;
     let page = procs.create_page(Tab::options(&net, SiteKey::for_url(&url, false)))?;
-    let mut tab = Tab { procs, net, page, popups: HashMap::new() };
+    let mut tab = Tab { procs, net, page, popups: HashMap::new(), sessions: HashMap::new(), pending: BTreeMap::new() };
     let started = Instant::now();
-    tab.load(Request::navigate(url.clone()))?;
+    tab.load(MAIN_TAB, Request::navigate(url), Transition::Typed, false)?;
+    let mut clicked = HashSet::new();
     let cap = if job.long { CAP * 2 } else { CAP };
     let mut report = Report::default();
     let (mut mark, mut last) = (String::new(), Instant::now());
     let (mut events, mut asked) = (0u64, None::<(End, Instant)>);
-    let mut current = url;
     let mut next_popup = MAIN_TAB;
     loop {
         let mut out = Vec::new();
         tab.procs.poll(&mut out);
         for event in out {
+            if tab.history_event(&event) {
+                events += 1;
+                continue;
+            }
             match event {
                 PageEvent::Navigate { page, nav } if nav.disposition == rsm_protocol::Disposition::CurrentTab => {
                     events += 1;
-                    match tab.popups.iter().find(|p| *p.1 == page).map(|p| *p.0) {
-                        Some(popup) => tab.navigate_popup(popup, &nav),
-                        None => {
-                            current = nav.url.clone();
-                            tab.navigate(&nav)?;
-                        }
+                    if let Some(id) = tab.tab_of(page) {
+                        tab.navigate(id, &nav);
                     }
                 }
                 // `target=_blank` sin `opener`: otra pestana.
                 PageEvent::Navigate { nav, .. } => {
                     events += 1;
                     next_popup += 1;
-                    tab.navigate_popup(next_popup, &nav);
+                    tab.navigate(next_popup, &nav);
                 }
                 PageEvent::Window { window, nav, .. } => {
                     events += 1;
@@ -406,7 +581,7 @@ fn run_ours(server: &Server, job: &Job, options: &Options, fonts: &Arc<FontShare
                         }
                     };
                     if let Some(nav) = nav {
-                        tab.navigate_popup(id, &nav);
+                        tab.navigate(id, &nav);
                     }
                 }
                 PageEvent::CloseWindow { window, .. } => {
@@ -417,13 +592,6 @@ fn run_ours(server: &Server, job: &Job, options: &Options, fonts: &Arc<FontShare
                 }
                 PageEvent::PopupBlocked { .. } => {
                     result.notes.insert("ventana bloqueada".into());
-                }
-                PageEvent::Reload { .. } => {
-                    events += 1;
-                    tab.load(Request::navigate(current.clone()))?;
-                }
-                PageEvent::HistoryGo { .. } => {
-                    result.notes.insert("history.go / back / forward".into());
                 }
                 PageEvent::Dialog { page, dialog, .. } => tab.procs.dialog_reply(page, dialog, true, None),
                 PageEvent::Permission { page, request, .. } => tab.procs.permission_dismiss(page, request),
@@ -442,16 +610,22 @@ fn run_ours(server: &Server, job: &Job, options: &Options, fonts: &Arc<FontShare
                     result.end = End::Unresponsive;
                     return Ok(());
                 }
-                PageEvent::Title { .. } | PageEvent::LoadState { .. } | PageEvent::SameDocument { .. } => events += 1,
+                PageEvent::Title { .. } | PageEvent::LoadState { .. } => events += 1,
                 _ => {}
             }
         }
+        tab.load_pending()?;
         if let Some(v) = tab.procs.violations.first() {
             result.end = End::Violation(format!("{v:?}"));
             return Ok(());
         }
         let console = tab.procs.console(tab.page);
         report.read(&console);
+        tab.click(tab.page, &console, &mut clicked);
+        for page in tab.popups.values().copied().collect::<Vec<_>>() {
+            let lines = tab.procs.console(page);
+            tab.click(page, &lines, &mut clicked);
+        }
         for line in console.iter().filter(|l| l.contains("[Error] ") && !l.contains("@wpt ")) {
             if result.errors.len() < MAX_ERRORS {
                 result.errors.insert(line.chars().take(400).collect());
@@ -640,9 +814,10 @@ pub fn summary(results: &[FileResult]) -> String {
 }
 
 /// Todo, subprueba a subprueba, en columnas separadas por tabuladores.
-pub fn details(results: &[FileResult], skipped: &Skipped) -> String {
+pub fn details(results: &[FileResult], skipped: &Skipped, browser: &str) -> String {
     let flat = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-    let mut out = String::new();
+    // La primera linea dice quien corrio: los dos informes se parecen demasiado.
+    let mut out = format!("N\t{}\n", flat(browser));
     for r in results {
         let harness = r.harness.map_or_else(|| "-".to_string(), |h| h.to_string());
         let notes = r.notes.iter().cloned().collect::<Vec<_>>().join(" | ");

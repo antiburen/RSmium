@@ -285,6 +285,7 @@ impl Script {
             frame_depth: frame.map_or(0, |f| f.depth.max(1)),
             frame_name: frame.map(|f| f.name.clone()).unwrap_or_default(),
             origin: if opaque { Some("null".to_string()) } else { frame.map(|f| f.origin.clone()) },
+            sandboxed_origin: opaque,
             base_url: frame.filter(|f| !f.base.is_empty() && url.scheme() == "about").map(|f| f.base.clone()),
             budget: o.budget.clone(),
             canvas_noise: o.canvas_noise,
@@ -1123,6 +1124,13 @@ impl w::Host for Bridge {
     }
     fn history_command(&mut self, command: w::HistoryCommand) {
         let mut q = self.q.borrow_mut();
+        // `window.stop()`: lo pedido antes a otro documento ya no sale.
+        if matches!(command, w::HistoryCommand::Stop) {
+            q.navigations.clear();
+            q.navigations_first = None;
+            q.submitted.clear();
+            q.reload = false;
+        }
         if q.history_commands.len() < 64 {
             q.history_commands.push(command);
         }

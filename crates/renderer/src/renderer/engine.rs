@@ -239,6 +239,8 @@ pub trait EngineHost {
     /// Carga algo en el marco `frame` del documento.
     fn frame_navigate(&mut self, frame: u32, req: FrameNavigation);
     fn frame_detach(&mut self, frame: u32);
+    /// La CSP de un `<meta>` del documento.
+    fn meta_policy(&mut self, policy: &str);
     /// `postMessage` a otra ventana del arbol de marcos.
     fn post_message(&mut self, target: rsm_protocol::WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>);
     /// Mensaje para un puerto que esta en otra ventana.

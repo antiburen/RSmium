@@ -167,6 +167,9 @@ pub fn element(c: Cls) -> Cls {
                 let m = "Failed to set the 'srcObject' property on 'HTMLMediaElement': The provided value is not of type '(MediaSourceHandle or MediaStream)'.";
                 return Err(cx.type_error(rt, m));
             };
+            if object.is_some() {
+                crate::remote::assign(cx, rt, v);
+            }
             cx.slot_set(rt, call.this, "srcObject", if object.is_some() { v } else { Value::UNDEFINED })?;
             act(cx, n, MediaAction::Object(object));
             UNDEF

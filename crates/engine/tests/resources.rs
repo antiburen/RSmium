@@ -929,6 +929,18 @@ fn what_delays_the_window_load() {
         "<object data=a.png type=image/png></object>",
         "<input type=image src=a.png>",
         "<video poster=a.png></video>",
+        "<video src=a.mp4></video>",
+        "<audio preload=metadata src=a.mp4></audio>",
+        "<video autoplay muted><source src=a.mp4></video>",
+        "<script>new Audio('a.mp4')</script>",
+        "<video src=a.mp4></video><script>document.querySelector('video').remove()</script>",
+        // Como Chrome: tambien lo que hoy no se aplica o no se ve.
+        "<link rel='alternate stylesheet' title=b href=a.css>",
+        "<style>@import 'a.css' print;</style>",
+        "<svg><use href=a.svg#s></use></svg>",
+        "<svg style='display:none'><use xlink:href=a.svg#s></use></svg>",
+        "<embed src=a.png type=image/png>",
+        "<embed src=a.png>",
         // Lo que se pide al maquetar lo que se ve.
         "<style>@font-face{font-family:F;src:url(a.woff2)}p{font-family:F}</style><p>texto</p>",
         "<style>div{width:9px;height:9px;background:url(a.png)}</style><div></div>",
@@ -958,7 +970,7 @@ fn what_delays_the_window_load() {
     ];
     let state = |markup: &str| {
         let mut t = Test::scripted();
-        for name in ["a.js", "a.mjs", "a.css", "a.png", "a.woff2", "a.html", "a.txt", "a.mp4", "a.vtt"] {
+        for name in ["a.js", "a.mjs", "a.css", "a.png", "a.woff2", "a.html", "a.txt", "a.mp4", "a.vtt", "a.svg"] {
             t.host.stalled.push(format!("https://example.test/dir/{name}"));
         }
         t.load_pending(&format!("<!DOCTYPE html><body>{markup}"));
@@ -969,6 +981,70 @@ fn what_delays_the_window_load() {
     }
     for markup in does_not_wait {
         assert_eq!(state(markup), "complete", "{markup}");
+    }
+}
+
+/// `load` llega siempre: lo que se abandona se suelta ya, y lo que solo se quita del arbol o se
+/// oculta (Chrome lo sigue esperando) se suelta cuando su peticion acaba, bien o mal.
+#[test]
+fn load_arrives_once_nothing_is_left_to_wait_for() {
+    const DOC: &str = "https://example.test/dir/";
+    let start = |markup: &str| {
+        let mut t = Test::scripted();
+        for name in ["a.js", "a.css", "a.png", "a.woff2", "a.html", "a.mp4", "a.svg"] {
+            t.host.stalled.push(format!("{DOC}{name}"));
+        }
+        t.resource(&format!("{DOC}b.css"), "text/css", "p{color:red}");
+        t.load_pending(&format!("<!DOCTYPE html><body>{markup}"));
+        assert_eq!(t.js("document.readyState"), "interactive", "{markup}");
+        t
+    };
+    let settle = |t: &mut Test| {
+        for _ in 0..4 {
+            t.serve();
+            t.tick(1);
+            t.paint();
+        }
+        t.js("document.readyState")
+    };
+    let abandoned = [
+        ("<img src=a.png>", "document.querySelector('img').removeAttribute('src')"),
+        ("<img src=a.png>", "document.querySelector('img').src = 'b.png'"),
+        ("<script>var i = new Image(); i.src = 'a.png'</script>", "i.src = ''"),
+        ("<script>var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'a.css'; document.head.append(l)</script>", "l.href = 'b.css'"),
+        ("<iframe src=a.html></iframe>", "document.querySelector('iframe').remove()"),
+        ("<video src=a.mp4></video>", "var v = document.querySelector('video'); v.removeAttribute('src'); v.load()"),
+    ];
+    for (markup, action) in abandoned {
+        let mut t = start(markup);
+        t.js(action);
+        assert_eq!(settle(&mut t), "complete", "{markup} {action}");
+    }
+    let remove = "document.querySelector('#x').remove()";
+    let hide = "document.querySelector('#x').style.display = 'none'";
+    let kept = [
+        ("<img id=x src=a.png>", remove),
+        ("<img id=x src=a.png>", hide),
+        ("<img src=a.png><img id=x src=a.png>", "document.querySelector('#x').src = 'b.png'"),
+        ("<script>var s = document.createElement('script'); s.id = 'x'; s.src = 'a.js'; document.head.append(s)</script>", remove),
+        ("<script>var l = document.createElement('link'); l.id = 'x'; l.rel = 'stylesheet'; l.href = 'a.css'; document.head.append(l)</script>", remove),
+        ("<style id=x>@import 'a.css';</style>", remove),
+        ("<link id=x rel='alternate stylesheet' title=b href=a.css>", remove),
+        ("<object id=x data=a.png type=image/png></object>", remove),
+        ("<embed id=x src=a.png type=image/png>", remove),
+        ("<video id=x poster=a.png></video>", remove),
+        ("<svg><image id=x width=9 height=9 href=a.png></image></svg>", remove),
+        ("<svg id=x><use href=a.svg#s></use></svg>", remove),
+        ("<style>@font-face{font-family:F;src:url(a.woff2)}p{font-family:F}</style><p id=x>texto</p>", remove),
+        ("<style>div{width:9px;height:9px;background:url(a.png)}</style><div id=x></div>", remove),
+    ];
+    for (markup, action) in kept {
+        let mut t = start(markup);
+        t.js(action);
+        assert_eq!(settle(&mut t), "interactive", "{markup} {action}");
+        // La peticion acaba (aqui, mal: no hay tal recurso).
+        t.unstall();
+        assert_eq!(settle(&mut t), "complete", "{markup} {action}");
     }
 }
 

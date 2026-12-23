@@ -1142,6 +1142,12 @@ impl Window {
             let _ = history::leaving(cx, rt, &key);
         });
     }
+    /// El usuario detuvo la carga: la navegacion interceptada se abandona.
+    pub fn navigation_stop(&mut self) {
+        self.run(|cx, rt| {
+            let _ = history::stopped(cx, rt);
+        });
+    }
     /// El historial volvio a la entrada `index` de este documento (0, la que lo cargo), con `url`.
     pub fn history_traversed(&mut self, url: &str, index: u32, list: Option<HistoryList>) {
         let url = url.to_string();
@@ -1600,6 +1606,11 @@ impl Window {
             self.cx.collect(rt);
         }
     }
+    /// Elementos alimentados ahora por el `MediaSource` de un worker.
+    #[doc(hidden)] // para las pruebas
+    pub fn media_handle_count(&self) -> usize {
+        self.cx.page.borrow().media_handles.len()
+    }
     /// Nodos vivos en la arena (incluidos los separados).
     pub fn node_count(&self) -> usize {
         self.cx.doc().len()
@@ -1634,9 +1645,11 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     media_handle_is: rsm_webapi_media::remote::is_handle,
     media_handle_export: rsm_webapi_media::remote::export,
     media_handle_import: rsm_webapi_media::remote::import,
+    media_handle_dropped: rsm_webapi_media::remote::dropped,
     media_up: rsm_webapi_media::remote::up,
     media_gone: rsm_webapi_media::remote::gone,
     webgl_register: crate::webgl::register,
+    inner_frame: rsm_webapi_frames::written::inner_frame,
     canvas_register: rsm_webapi_canvas::canvas2d::register,
     canvas_install: rsm_webapi_canvas::canvas2d::install,
     crypto_register: crate::subtle::register,
@@ -1699,6 +1712,7 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     navigation_to: rsm_webapi_navigation::document::navigate_own,
     navigation_form: rsm_webapi_navigation::document::form_navigation,
     navigation_reload: rsm_webapi_navigation::document::reload,
+    window_stop: rsm_webapi_navigation::document::window_stop,
     perf_request: rsm_webapi_perf::resource::request,
     csp_violation: crate::violation::fire,
     fonts_install: rsm_webapi_fonts::install,

@@ -547,6 +547,7 @@ impl EngineHost for PageCtx {
         self.out.push(match command {
             C::Traverse { key } => ToBrowser::HistoryTraverse { page, doc, key },
             C::CancelTraverse { key } => ToBrowser::HistoryTraverseCanceled { page, doc, key },
+            C::Stop => ToBrowser::HistoryStop { page, doc },
             C::NavigationState { state } => ToBrowser::HistoryNavigationState { page, doc, state: rsm_protocol::Bytes(state) },
             // La vista la mueve el motor, y el recorrido aplazado ya lo sabe el navegador.
             C::Scroll(_) | C::Traversed { .. } => return,
@@ -581,6 +582,11 @@ impl EngineHost for PageCtx {
         let engine::FrameNavigation { url, srcdoc, name, sandbox, referrer_policy, replace, look, allow, allowfullscreen } = req;
         let (page, doc) = (self.id, self.doc);
         self.out.push(ToBrowser::FrameNavigate { page, doc, frame, url, srcdoc, name, sandbox, referrer_policy, replace, look, allow, allowfullscreen });
+    }
+    fn meta_policy(&mut self, policy: &str) {
+        // Una que no cabe no se pierde: el navegador lo niega todo.
+        let policy = if policy.len() > limits::MAX_META_CSP { "default-src 'none'" } else { policy };
+        self.out.push(ToBrowser::MetaPolicy { page: self.id, doc: self.doc, policy: policy.to_string() });
     }
     fn frame_detach(&mut self, frame: u32) {
         self.out.push(ToBrowser::FrameDetach { page: self.id, doc: self.doc, frame });
@@ -675,9 +681,17 @@ impl EngineHost for PageCtx {
         }
     }
     fn media_mse(&mut self, player: PlayerId, op: rsm_protocol::MseOp) {
-        if op.is_valid() {
-            self.out.push(ToBrowser::MediaMse { page: self.id, player, op });
+        if !op.is_valid() {
+            return;
         }
+        // De varios "fin del medio" seguidos solo cuenta el ultimo: un script los alterna sin
+        // esperar a nada y cada uno seria un mensaje.
+        if matches!(op, rsm_protocol::MseOp::End { .. })
+            && matches!(self.out.last(), Some(ToBrowser::MediaMse { page, player: p, op: rsm_protocol::MseOp::End { .. } }) if *page == self.id && *p == player)
+        {
+            self.out.pop();
+        }
+        self.out.push(ToBrowser::MediaMse { page: self.id, player, op });
     }
     fn fullscreen(&mut self, id: u32, on: bool) {
         self.out.push(ToBrowser::Fullscreen { page: self.id, doc: self.doc, request: id, on });

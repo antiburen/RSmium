@@ -439,6 +439,10 @@ pub enum PageEvent {
         page: PageId,
         key: String,
     },
+    /// `window.stop()` de la pagina.
+    StopNavigation {
+        page: PageId,
+    },
     /// Estado de la Navigation API de la navegacion que la pagina pide a continuacion.
     NavigationState {
         page: PageId,
@@ -1604,6 +1608,7 @@ impl Processes {
     }
 
     pub fn input(&mut self, page: PageId, mut event: InputEvent) {
+        event.fit();
         if let InputEvent::Key { key, pressed: true, mods, .. } = event
             && self.system_media_keys
             && (0xB0..=0xB3).contains(&key)
@@ -2571,10 +2576,12 @@ impl Processes {
             | B::ScrollPosition { page, doc, .. }
             | B::HistoryTraverse { page, doc, .. }
             | B::HistoryTraverseCanceled { page, doc, .. }
+            | B::HistoryStop { page, doc }
             | B::HistoryNavigationState { page, doc, .. }
             | B::Frozen { page, doc, .. }
             | B::BeforeUnloadReply { page, doc, .. }
             | B::BeforeUnloadListeners { page, doc, .. }
+            | B::MetaPolicy { page, doc, .. }
             | B::FrameNavigate { page, doc, .. }
             | B::FrameDetach { page, doc, .. }
             | B::PostMessage { page, doc, .. }
@@ -2668,6 +2675,7 @@ impl Processes {
                     | B::Navigate { .. }
                     | B::HistoryGo { .. }
                     | B::HistoryTraverse { .. }
+                    | B::HistoryStop { .. }
                     | B::Reload { .. }
                     | B::Window { .. }
             )
@@ -2712,6 +2720,12 @@ impl Processes {
         match m {
             B::FrameNavigate { frame, url, srcdoc, name, sandbox, referrer_policy, look, allow, allowfullscreen, .. } => {
                 return self.on_frame_navigate(page, frame, &url, srcdoc, (name, look), (allow, allowfullscreen), sandbox, referrer_policy);
+            }
+            B::MetaPolicy { policy, .. } => {
+                if let Some(p) = self.pages.get_mut(&page) {
+                    crate::csp::add_meta_policy(&mut p.tree.meta_csp, &policy);
+                }
+                return;
             }
             B::FrameDetach { frame, .. } => return self.on_frame_detach(page, frame, out),
             B::FramePlacements { frames, .. } => return self.on_placements(page, frames, out),
@@ -3186,6 +3200,11 @@ impl Processes {
                     out.push(PageEvent::HistoryTraverseCanceled { page, key });
                 }
             }
+            B::HistoryStop { .. } => {
+                if !framed {
+                    out.push(PageEvent::StopNavigation { page });
+                }
+            }
             B::ScrollPosition { x, y, .. } => {
                 if !framed {
                     out.push(PageEvent::Scrolled { page, x, y });
@@ -3223,6 +3242,7 @@ impl Processes {
             B::BeforeUnloadReply { .. } => {}
             B::Hello { .. } | B::Pong { .. } | B::Waited { .. } | B::FontRequest { .. } | B::Dialog { .. } => {}
             B::FrameNavigate { .. } | B::FrameDetach { .. } | B::FramePlacements { .. } | B::PostMessage { .. } | B::NavigateFrame { .. } => {}
+            B::MetaPolicy { .. } => {}
             B::Window { .. } => {}
             B::PortMessage { .. }
             | B::MessagePart { .. }

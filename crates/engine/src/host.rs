@@ -571,6 +571,11 @@ pub trait Host {
     fn frame_navigate(&mut self, key: u32, req: FrameRequest) {
         let _ = (key, req);
     }
+    /// Un `<meta>` del documento puso la `Content-Security-Policy` `policy`: quien decide que
+    /// entra en los marcos tambien tiene que cumplirla.
+    fn meta_policy(&mut self, policy: &str) {
+        let _ = policy;
+    }
     /// El elemento del marco `key` salio del documento.
     fn frame_detach(&mut self, key: u32) {
         let _ = key;

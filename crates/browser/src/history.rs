@@ -1,11 +1,13 @@
 //! El historial de sesion de una pestaña como lo ven los documentos (`history`, Navigation API):
 //! la identidad y los estados de cada entrada, el tramo del mismo origen que se le cuenta a un
-//! documento y los recorridos que puede cancelar. Las entradas viven solo en memoria: la sesion
-//! que se guarda lleva direcciones y titulos, como `history.state`.
+//! documento y los recorridos que puede cancelar. Lo que de ellas va a disco lo lleva
+//! `session_store`.
 
 use crate::app::tab::{Entry, Tab, Transition};
 use rsm_protocol::{Bytes, HistoryItem, HistoryView, PageId};
 use rsm_url::{Origin, Url};
+use std::ops::{Deref, DerefMut};
+use std::sync::Arc;
 
 /// Entradas de una pestaña.
 pub const MAX_ENTRIES: usize = 200;
@@ -33,6 +35,74 @@ pub struct EntryState {
     pub skip: bool,
     /// Desplazamiento del documento, para volver a el.
     pub scroll: (f32, f32),
+    /// Cuando se confirmo por ultima vez (segundos Unix): al borrar historial de un periodo se
+    /// van las de ese periodo.
+    pub visited: i64,
+}
+
+/// Las entradas de una pestana. Lo que se guarda de ellas en disco solo se rehace cuando sus
+/// contadores cambian: `version` sube cada vez que se piden para cambiarlas (`DerefMut`), y
+/// `scrolls` cuando solo cambia un desplazamiento.
+#[derive(Default)]
+pub struct Entries {
+    list: Vec<Entry>,
+    version: u64,
+    scrolls: u64,
+}
+
+impl Deref for Entries {
+    type Target = Vec<Entry>;
+
+    fn deref(&self) -> &Vec<Entry> {
+        &self.list
+    }
+}
+
+impl DerefMut for Entries {
+    fn deref_mut(&mut self) -> &mut Vec<Entry> {
+        self.version += 1;
+        &mut self.list
+    }
+}
+
+impl<'a> IntoIterator for &'a mut Entries {
+    type Item = &'a mut Entry;
+    type IntoIter = std::slice::IterMut<'a, Entry>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter_mut()
+    }
+}
+
+impl<'a> IntoIterator for &'a Entries {
+    type Item = &'a Entry;
+    type IntoIter = std::slice::Iter<'a, Entry>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl Entries {
+    pub(crate) fn version(&self) -> u64 {
+        self.version
+    }
+
+    pub(crate) fn scrolls(&self) -> u64 {
+        self.scrolls
+    }
+
+    fn scroll_to(&mut self, i: usize, at: (f32, f32)) {
+        if let Some(e) = self.list.get_mut(i).filter(|e| e.state.scroll != at) {
+            e.state.scroll = at;
+            self.scrolls += 1;
+        }
+    }
+
+    /// El icono no se guarda: no cuenta como cambio.
+    pub(crate) fn set_favicon(&mut self, i: usize, image: Arc<rsm_gfx::Image>) {
+        if let Some(e) = self.list.get_mut(i) {
+            e.favicon = Some(image);
+        }
+    }
 }
 
 /// El recorrido que se le ha pedido a un documento y aun puede cancelar.
@@ -71,7 +141,7 @@ pub(crate) fn new_id() -> String {
 impl Tab {
     /// Pone a `e` la identidad y los estados que le tocan al confirmarla asi. No cambia los que
     /// ya trae.
-    pub(crate) fn prepare_entry(&self, e: &mut Entry, transition: Transition, replace: bool) {
+    pub fn prepare_entry(&self, e: &mut Entry, transition: Transition, replace: bool) {
         let old = match transition {
             Transition::BackForward(i) => self.entries.get(i),
             Transition::Reload => self.entry(),
@@ -129,7 +199,7 @@ impl Tab {
     }
 
     /// Guarda el estado de la navegacion que pide la pagina actual, para la entrada que cree.
-    pub(crate) fn hold_navigation_state(&mut self, state: Vec<u8>) {
+    pub fn hold_navigation_state(&mut self, state: Vec<u8>) {
         self.pending_state = self.entry().and_then(origin_of).map(|o| (o, state));
     }
 
@@ -185,8 +255,8 @@ impl Tab {
 
     /// El documento de `page` esta desplazado hasta `at`: es lo de la entrada actual.
     pub(crate) fn note_scroll(&mut self, page: PageId, at: (f32, f32)) {
-        if let Some(e) = self.index.and_then(|i| self.entries.get_mut(i)).filter(|e| e.doc.is_some_and(|d| d.0 == page)) {
-            e.state.scroll = at;
+        if let Some(i) = self.index.filter(|&i| self.entries.get(i).is_some_and(|e| e.doc.is_some_and(|d| d.0 == page))) {
+            self.entries.scroll_to(i, at);
         }
     }
 
@@ -203,18 +273,24 @@ impl Tab {
         self.index = Some(before);
     }
 
+    /// Borrar el historial desde `since` (segundos Unix) quita las entradas confirmadas desde
+    /// entonces, sea cual sea su direccion, y deja las anteriores (como Chrome).
+    pub(crate) fn forget_since(&mut self, since: i64) {
+        self.forget_entries(|e| e.state.visited >= since);
+    }
+
     /// El historial tal como lo ve el documento actual.
     pub(crate) fn history_view(&self) -> HistoryView {
         self.index.map_or_else(HistoryView::default, |i| Tab::view_of(&self.entries, i))
     }
 
     /// El historial que vera el documento de la entrada `j`, al volver a ella.
-    pub(crate) fn history_view_at(&self, j: usize) -> HistoryView {
+    pub fn history_view_at(&self, j: usize) -> HistoryView {
         Tab::view_of(&self.entries, j)
     }
 
     /// Lo que vera el documento nuevo de `e`, ya preparada, antes de confirmarla.
-    pub(crate) fn history_view_after(&self, e: &Entry, transition: Transition, replace: bool) -> HistoryView {
+    pub fn history_view_after(&self, e: &Entry, transition: Transition, replace: bool) -> HistoryView {
         let mut entries = self.entries.clone();
         let mut index = self.index;
         place(&mut entries, &mut index, e.clone(), transition, replace);
@@ -242,7 +318,7 @@ impl Tab {
     }
 
     /// La entrada de clave `key` entre las que ve el documento actual.
-    pub(crate) fn entry_with_key(&self, key: &str) -> Option<usize> {
+    pub fn entry_with_key(&self, key: &str) -> Option<usize> {
         let view = self.history_view();
         let at = self.index?;
         let found = view.entries.iter().position(|e| e.key == key)?;
@@ -267,8 +343,13 @@ impl Tab {
     fn set_skip(&mut self, skip: bool) {
         let Some(at) = self.index else { return };
         let doc = self.entries.get(at).and_then(|e| e.doc);
+        let goes = |i: usize, e: &Entry| (i == at || doc.is_some() && e.doc == doc) && e.state.skip != skip;
+        // Cada pulsacion pasa por aqui: sin nada que cambiar no se tocan.
+        if !self.entries.iter().enumerate().any(|(i, e)| goes(i, e)) {
+            return;
+        }
         for (i, e) in self.entries.iter_mut().enumerate() {
-            if i == at || doc.is_some() && e.doc == doc {
+            if goes(i, e) {
                 e.state.skip = skip;
             }
         }
@@ -289,7 +370,7 @@ impl Tab {
     /// El usuario (o la pagina) pide ir de la entrada actual a `to`, del mismo documento:
     /// devuelve si puede cancelarlo. Desde la interfaz, solo si el usuario hizo algo en la
     /// pagina desde la ultima vez que ella cancelo uno: nunca dos seguidos.
-    pub(crate) fn ask_traversal(&mut self, to: usize, user: bool) -> bool {
+    pub fn ask_traversal(&mut self, to: usize, user: bool) -> bool {
         let cancelable = !user || self.input_seq != self.canceled_at;
         self.pending_traversal =
             self.index.zip(self.entries.get(to)).map(|(from, e)| PendingTraversal { from, to, key: e.state.key.clone(), cancelable, user });
@@ -298,7 +379,7 @@ impl Tab {
 
     /// La pagina cancelo el recorrido a la entrada `key`: la pestaña vuelve donde estaba, si
     /// podia cancelarlo y no ha pasado nada entretanto. Devuelve la direccion de vuelta.
-    pub(crate) fn cancel_traversal(&mut self, key: &str) -> Option<Url> {
+    pub fn cancel_traversal(&mut self, key: &str) -> Option<Url> {
         let p = self.pending_traversal.take()?;
         if !p.cancelable || p.key != key || self.index != Some(p.to) || self.entries.get(p.from)?.doc != self.entries.get(p.to)?.doc {
             return None;

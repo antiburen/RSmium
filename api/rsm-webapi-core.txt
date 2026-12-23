@@ -157,6 +157,7 @@ areas: Areas.fullscreen_run_events: fn(&Cx, &mut Runtime) -> Res<()>
 areas: Areas.fullscreen_shadow_element: fn(&Cx, &mut Runtime, NodeId) -> HostResult
 areas: Areas.fullscreen_video: fn(Cls) -> Cls
 areas: Areas.idl_apply: fn(&Cx, &mut Runtime, Value) -> Res<()>
+areas: Areas.inner_frame: fn(&Cx, &mut Runtime, Option<rsm_dom::NodeId>) -> Res<()>
 areas: Areas.is_media_source: fn(&ObjData) -> bool
 areas: Areas.is_window_proxy: fn(&Cx, &mut Runtime, Value) -> bool
 areas: Areas.lazy_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>
@@ -166,6 +167,7 @@ areas: Areas.media_audio_ctor: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult
 areas: Areas.media_document: fn(Cls) -> Cls
 areas: Areas.media_element: fn(Cls) -> Cls
 areas: Areas.media_gone: fn(&Cx, u32)
+areas: Areas.media_handle_dropped: fn(&crate::obj::ObjData) -> Option<u64>
 areas: Areas.media_handle_export: fn(&Cx, &mut Runtime, Value) -> Res<u64>
 areas: Areas.media_handle_import: fn(&Cx, &mut Runtime, u64) -> Res<Value>
 areas: Areas.media_handle_is: fn(&Cx, &Runtime, Value) -> bool
@@ -225,6 +227,7 @@ areas: Areas.window_closing: fn(&Cx) -> bool
 areas: Areas.window_open: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult
 areas: Areas.window_opener: fn(&Cx, &mut Runtime) -> HostResult
 areas: Areas.window_parent: fn(&Cx, &mut Runtime) -> HostResult
+areas: Areas.window_stop: fn(&Cx, &mut Runtime) -> Res<()>
 areas: Areas.window_top: fn(&Cx, &mut Runtime) -> HostResult
 areas: Areas.worker_main: fn(crate::worker::Init)
 areas: Areas.written_nodes: fn(&Cx, Vec<rsm_html::Notification>)
@@ -758,6 +761,7 @@ global: WindowOptions.navigation: crate::host::NavigationTiming
 global: WindowOptions.origin: Option<String>
 global: WindowOptions.pdf_viewer: bool
 global: WindowOptions.referrer: String
+global: WindowOptions.sandboxed_origin: bool
 global: WindowOptions.task_time_limit: Duration
 global: WindowOptions.time_origin: f64
 global: WindowOptions.url: String
@@ -1136,6 +1140,7 @@ page: PageState.focus_visible: bool
 page: PageState.focused: Option<NodeId>
 page: PageState.frame: crate::frames::FrameState
 page: PageState.fullscreen: crate::fullscreen::FullscreenState
+page: PageState.handle_seq: u32
 page: PageState.handle_sources: std::collections::HashMap<u64, rsm_js::Rooted>
 page: PageState.has_been_active: bool
 page: PageState.hidden: bool
@@ -1146,6 +1151,7 @@ page: PageState.last_activation: Option<std::time::Instant>
 page: PageState.last_modified: String
 page: PageState.leaving: Option<&'static str>
 page: PageState.media: crate::areas::Pending
+page: PageState.media_budget: Option<SendBudget>
 page: PageState.media_handles: std::collections::HashMap<u64, RemoteMedia>
 page: PageState.media_sources: std::collections::HashMap<String, rsm_js::Rooted>
 page: PageState.mo: crate::mutation::MoState
@@ -1156,6 +1162,8 @@ page: PageState.pointer_lock: crate::pointerlock::PointerLockState
 page: PageState.popovers: Vec<NodeId>
 page: PageState.ready_state: &'static str
 page: PageState.referrer: String
+page: PageState.remote_media: bool
+page: PageState.sandboxed_origin: bool
 page: PageState.scripts: crate::scripts::ScriptState
 page: PageState.scroll_restoration_manual: bool
 page: PageState.storage_access: (u32, std::collections::HashMap<u32, rsm_js::Rooted>)
@@ -1168,8 +1176,10 @@ page: PageState.ws: crate::websocket::WsState
 page: RemoteMedia.buffered: Vec<(f64, f64)>
 page: RemoteMedia.duration: Option<f64>
 page: RemoteMedia.live: Option<(f64, f64)>
-page: RemoteMedia.node: Option<NodeId>
-page: RemoteMedia.used: bool
+page: RemoteMedia.node: NodeId
+page: SendBudget.at: f64
+page: SendBudget.bytes: f64
+page: SendBudget.messages: f64
 page: const ACTIVATION_EXPIRY: std::time::Duration
 page: fn base_url(cx: &Cx) -> Url
 page: fn consume_activation(cx: &Cx)
@@ -1181,6 +1191,7 @@ page: fn secure_context(cx: &Cx) -> bool
 page: fn transient_activation(cx: &Cx) -> bool
 page: struct PageState
 page: struct RemoteMedia
+page: struct SendBudget
 pointerlock: const CAPTURE_PENDING: &str
 pointerlock: const LOCKED: u8
 pointerlock: const RELEASED: u8
@@ -1385,6 +1396,7 @@ worker: Item::Str(Vec<u16>)
 worker: Item::Undef
 worker: MediaDown::Attach(u64)
 worker: MediaDown::Detach(u64)
+worker: MediaDown::Drop(u64)
 worker: MediaDown::Time(u64, f64)
 worker: MediaUp::Live(u64, Option<(f64, f64)>)
 worker: MediaUp::Request(u64, crate::host::MseRequest)

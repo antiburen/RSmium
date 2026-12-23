@@ -7,6 +7,7 @@ document: fn navigate_own(cx: &Cx, rt: &mut Runtime, url: &Url, replace: bool, s
 document: fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()>
 document: fn reload(cx: &Cx, rt: &mut Runtime) -> Res<()>
 document: fn user_navigation(cx: &Cx, rt: &mut Runtime, url: Url, source: NodeId, post: Option<Option<NodeId>>) -> Res<bool>
+document: fn window_stop(cx: &Cx, rt: &mut Runtime) -> Res<()>
 fn install(cx: &Rc<cx::Cx>, rt: &mut Runtime) -> cx::Res<()>
 history: Announce.can_intercept: bool
 history: Announce.cancelable: bool
@@ -51,6 +52,7 @@ history: fn popstate(cx: &Cx, rt: &mut Runtime, state: Value) -> Res<()>
 history: fn rewritable(cur: &Url, to: &Url) -> bool
 history: fn serialize(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Vec<u8>>
 history: fn state_value(cx: &Cx, rt: &mut Runtime) -> Res<Value>
+history: fn stopped(cx: &Cx, rt: &mut Runtime) -> Res<()>
 history: fn traverse(cx: &Cx, rt: &mut Runtime, delta: i32) -> Res<()>
 history: fn traverse_announce(cx: &Cx, rt: &mut Runtime, url: &str, index: u32, list: Option<&HistoryList>, user: bool, cancelable: bool) -> Res<Outcome>
 history: fn traversed(cx: &Cx, rt: &mut Runtime, url: &str, index: u32, list: Option<HistoryList>) -> Res<()>

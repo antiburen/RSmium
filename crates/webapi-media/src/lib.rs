@@ -17,6 +17,7 @@ pub mod media;
 #[doc(hidden)]
 pub mod mse;
 mod mse_parse;
+mod pace;
 #[doc(hidden)]
 pub mod pip;
 #[doc(hidden)]

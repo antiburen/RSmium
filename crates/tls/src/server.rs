@@ -346,6 +346,9 @@ pub fn connect(addr: SocketAddr) -> TcpStream {
     s
 }
 
+/// Grupos con los que sabe acordar claves: X25519 y P-256.
+const GROUPS: [u16; 2] = [0x1d, 0x17];
+
 struct Conn {
     s: TcpStream,
     d: Deframer,
@@ -448,7 +451,9 @@ impl Conn {
             self.send_tls12_hello(&offer, downgrade)?;
             return Ok(Vec::new());
         }
-        if let Some(g) = f.retry_group {
+        // Sin ninguna clave de un grupo que entienda (las pone cada cliente a su gusto), pide otra.
+        let retry = f.retry_group.or_else(|| offer.shares.iter().all(|s| !GROUPS.contains(&s.0)).then_some(GROUPS[1]));
+        if let Some(g) = retry {
             for round in 0..1 + usize::from(f.second_retry) {
                 let mut b = vec![3, 3];
                 b.extend_from_slice(&hello::HRR_RANDOM);
@@ -486,7 +491,10 @@ impl Conn {
             }
         }
         transcript.add(&ch);
-        let (group, peer) = offer.shares.first().cloned().ok_or("no key share")?;
+        let (group, peer) = offer.shares.iter().find(|s| GROUPS.contains(&s.0)).cloned().ok_or_else(|| {
+            let offered: Vec<u16> = offer.shares.iter().map(|s| s.0).collect();
+            format!("no known key share: shares {offered:x?}, groups {:x?}, versions {:x?}", offer.groups, offer.versions)
+        })?;
         let (public, shared) = match group {
             0x1d => {
                 let k = X25519Key::generate().unwrap();

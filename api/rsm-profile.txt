@@ -10,7 +10,6 @@ AddressBook:: fn remove(&mut self, i: usize)
 AddressBook:: fn save(&mut self)
 History:: fn add_visit(&mut self, url: &str, title: &str, typed: bool)
 History:: fn clear_since(&mut self, since: i64)
-History:: fn contains(&self, url: &str) -> bool
 History:: fn entries(&self) -> &[HistoryEntry]
 History:: fn from_entries(mut entries: Vec<HistoryEntry>) -> History
 History:: fn remove(&mut self, url: &str)
@@ -52,6 +51,7 @@ PasswordStore:: fn set_pref(&mut self, bit: u32, on: bool)
 PasswordStore:: fn upsert(&mut self, origin: &Origin, username: &str, password: &str) -> bool
 PasswordStore:: fn used(&mut self, i: usize)
 Profile:: fn download_dir(&self, custom_profile: bool) -> PathBuf
+Profile:: fn has_session_back(&self) -> bool
 Profile:: fn has_session_storage(&self) -> bool
 Profile:: fn is_bookmarked(&self, url: &str) -> bool
 Profile:: fn load_storage(&self) -> Vec<(String, String, String, String)>
@@ -59,10 +59,12 @@ Profile:: fn memory() -> Profile
 Profile:: fn net_dir(&self) -> Option<PathBuf>
 Profile:: fn open(dir: &Path) -> Profile
 Profile:: fn read_session_back(&self) -> Vec<SessionBack>
+Profile:: fn read_session_scroll(&self) -> Vec<SessionScroll>
 Profile:: fn read_session_storage(&self) -> Vec<SessionArea>
 Profile:: fn save(&mut self)
 Profile:: fn save_session(&mut self, windows: Vec<SessionWindow>)
 Profile:: fn save_session_back(&mut self, back: &[SessionBack])
+Profile:: fn save_session_scroll(&self, scrolls: &[SessionScroll])
 Profile:: fn save_session_storage(&mut self, areas: &[SessionArea])
 Profile:: fn save_storage(&self, items: Vec<(String, String, String, String)>)
 Profile:: fn toggle_bookmark(&mut self, url: &str, title: &str) -> bool
@@ -212,6 +214,11 @@ profile: SessionEntry.skip: bool
 profile: SessionEntry.state: Bytes
 profile: SessionEntry.title: String
 profile: SessionEntry.url: String
+profile: SessionEntry.visited: i64
+profile: SessionScroll.at: (f32, f32)
+profile: SessionScroll.tab: u32
+profile: SessionScroll.url: String
+profile: SessionScroll.window: u32
 profile: SessionTab.pinned: bool
 profile: SessionTab.title: String
 profile: SessionTab.url: String
@@ -259,6 +266,7 @@ profile: struct Profile
 profile: struct SessionArea
 profile: struct SessionBack
 profile: struct SessionEntry
+profile: struct SessionScroll
 profile: struct SessionTab
 profile: struct SessionWindow
 profile: struct Settings

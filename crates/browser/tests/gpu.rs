@@ -224,9 +224,13 @@ salir
     assert_eq!(r.len(), 4);
     assert!(r[0].contains("Running") && r[0].contains(&name), "{}", r[0]);
     assert!(r[0].contains("ventana 0 normal gpu"), "la ventana debe presentarse por GPU: {}", r[0]);
-    assert!(r[1].contains("ventana 0 normal gdi"), "tras la caida, GDI en el acto: {}", r[1]);
+    // Tras la caida, GDI en el acto. El proceso nuevo puede llegar antes de mirar: se cuentan las
+    // pinturas, no donde esta la ventana en ese momento.
+    let gdi = |s: &str| s.lines().find_map(|l| l.strip_prefix("pinturas_gdi ")?.parse::<u64>().ok()).unwrap();
+    assert!(gdi(&r[1]) > gdi(&r[0]), "tras la caida, GDI en el acto: {} y {}", r[0], r[1]);
     assert!(r[2].contains("ventana 0 normal gpu"), "relanzado, de vuelta a la GPU: {}", r[2]);
     let pid = |s: &str, w: usize| s.lines().find(|l| l.starts_with(&format!("ventana {w} "))).and_then(|l| l.rsplit(' ').next()?.parse::<u32>().ok());
+    assert_ne!(pid(&r[0], 0), pid(&r[1], 0), "la ventana no sigue en el proceso muerto");
     assert_ne!(pid(&r[0], 0), pid(&r[2], 0), "debe ser otro proceso");
     // Incognito tiene su propio proceso de GPU: el normal nunca ve sus pixeles.
     // Sin ventanas de incognito su proceso de GPU no existe (no gasta memoria).

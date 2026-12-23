@@ -44,10 +44,10 @@ impl View {
     fn choose(&mut self, doc: &Document, n: NodeId, base: &Url) -> Result<(Rc<str>, f32), bool> {
         let Some(e) = doc.element(n) else { return Err(false) };
         let picked = if e.namespace == Namespace::Svg {
-            svg_image(e).map(|s| (s.to_string(), 1.0))
+            svg_href(e).map(|s| (s.to_string(), 1.0))
         } else if e.is_html("img") {
             pick_source(doc, n, &mut self.styles)
-        } else if e.is_html("object") {
+        } else if e.is_html("object") || e.is_html("embed") {
             object_image(e).map(|s| (s.to_string(), 1.0))
         } else {
             let a = if e.is_html("video") { "poster" } else { "src" };
@@ -71,7 +71,9 @@ impl View {
         let (key, density) = match self.choose(doc, n, base) {
             Ok(v) => v,
             Err(declared) => {
-                if self.shared.nodes.borrow_mut().remove(&n).is_some() {
+                let old = self.shared.nodes.borrow_mut().remove(&n);
+                if let Some(old) = old {
+                    self.leave_images(old, None);
                     self.content_resized(doc, n);
                 }
                 return if declared { Update::Invalid } else { Update::None };
@@ -100,11 +102,29 @@ impl View {
             None => NodeImage { key: key.clone(), density, next: None },
         };
         let shown = new.next.is_none();
-        self.shared.nodes.borrow_mut().insert(n, new);
+        let old = self.shared.nodes.borrow_mut().insert(n, new);
+        if let Some(old) = old {
+            self.leave_images(old, Some(&key));
+        }
         if shown {
             self.content_resized(doc, n);
         }
         Update::Set(key)
+    }
+
+    /// Un elemento deja las imagenes que tenia por `now`: como en Chrome, `load` deja de
+    /// esperarlas (quitar el elemento, en cambio, no las suelta).
+    fn leave_images(&mut self, old: NodeImage, now: Option<&str>) {
+        for key in std::iter::once(old.key).chain(old.next.map(|x| x.0)) {
+            if now != Some(&*key) && self.left_images.len() < MAX_IMAGES {
+                self.left_images.insert(key);
+            }
+        }
+    }
+
+    /// El `load` de la ventana espera a esta imagen: nadie la dejo, o alguien la sigue usando.
+    pub(crate) fn image_awaited(&self, key: &str) -> bool {
+        !self.left_images.contains(key) || self.shared.nodes.borrow().values().any(|i| &*i.key == key || i.next.as_ref().is_some_and(|x| &*x.0 == key))
     }
 
     /// Estado de la imagen de un `<img>` tal como lo ven los scripts, aunque el cambio que
@@ -152,17 +172,17 @@ impl View {
     }
 }
 
-/// URL de un `<image>` de SVG: `href`, o `xlink:href` si no lo hay.
-fn svg_image(e: &rsm_dom::Element) -> Option<&str> {
+/// `href` de un elemento SVG, o `xlink:href` si no lo hay.
+pub(crate) fn svg_href(e: &rsm_dom::Element) -> Option<&str> {
     let href = || e.attributes.iter().filter(|a| a.name == *"href");
     href().find(|a| a.prefix.is_none()).or_else(|| href().find(|a| a.prefix.as_ref().is_some_and(|p| *p == *"xlink"))).map(|a| &*a.value)
 }
 
-/// URL de un `<object>` que se muestra como imagen. Sin complementos ni documentos anidados, es
+/// URL de un `<object>` o `<embed>` que se muestra como imagen. Sin complementos ni documentos anidados, es
 /// lo unico que puede mostrar: el resto usa su contenido alternativo, como cuando falla la
 /// imagen. Su `type` (o el de una URL `data:`) debe ser de imagen; sin tipo, vale la extension.
 pub(crate) fn object_image(e: &rsm_dom::Element) -> Option<&str> {
-    let data = e.attr("data")?;
+    let data = e.attr(if e.is_html("embed") { "src" } else { "data" })?;
     let image = |t: &str| trim(t).to_ascii_lowercase().starts_with("image/");
     if let Some(t) = e.attr("type").filter(|t| !trim(t).is_empty()) {
         return image(t).then_some(data);

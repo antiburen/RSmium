@@ -205,6 +205,13 @@ fn announce(cx: &cx::Cx, rt: &mut Runtime, a: &Announce) -> cx::Res<Outcome> {
     })
 }
 
+/// `window.stop()`: sin la interfaz instalada no hay nada en curso.
+fn stop(cx: &cx::Cx, rt: &mut Runtime) -> cx::Res<()> {
+    let Some((module, f)) = hook(cx, rt, "stop")? else { return Ok(()) };
+    bind::call(cx, rt, f, module, &[])?;
+    Ok(())
+}
+
 /// La entrada actual cambio: `currententrychange`, `dispose` y lo interceptado.
 /// Devuelve si el cambio es el de una navegacion interceptada.
 fn changed(cx: &cx::Cx, rt: &mut Runtime, kind: NavKind) -> cx::Res<bool> {

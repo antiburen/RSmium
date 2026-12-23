@@ -67,6 +67,7 @@ Window:: fn lend(&mut self, agent: &mut Agent)
 Window:: fn lent_runtime(&mut self) -> Option<&mut Runtime>
 Window:: fn listens_to(&self, types: &[&str]) -> bool
 Window:: fn media_changed(&mut self)
+Window:: fn media_handle_count(&self) -> usize
 Window:: fn media_notice(&mut self, node: NodeId, notice: crate::MediaNotice)
 Window:: fn media_object_attach(&mut self, object: u64, node: NodeId) -> bool
 Window:: fn media_session_action(&mut self, action: &'static str, seek_time: Option<f64>) -> bool
@@ -79,6 +80,7 @@ Window:: fn message_from(&mut self, source: crate::WindowRef, origin: &str, data
 Window:: fn module_scripts(&self) -> Vec<NodeId>
 Window:: fn navigating(&mut self, url: &str, source: NodeId, post: Option<Option<NodeId>>) -> bool
 Window:: fn navigation_body(&mut self, body: &crate::BodyTiming)
+Window:: fn navigation_stop(&mut self)
 Window:: fn new(host: Box<dyn Host>, options: WindowOptions) -> Result<Window, String>
 Window:: fn new_in(agent: &mut Agent, page: u32, host: Box<dyn Host>, o: WindowOptions, parser: Parser) -> Result<NewIn, String>
 Window:: fn next_wakeup(&self) -> Option<f64>

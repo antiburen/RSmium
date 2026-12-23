@@ -6,12 +6,12 @@
 //!   documento que se va a incrustar ([`embedding_allowed`]). Si hay `frame-ancestors`, manda
 //!   ella y `X-Frame-Options` se ignora, como en el estandar.
 //! - `frame-src` (o `child-src`, o `default-src`) de la `Content-Security-Policy` del
-//!   documento que incrusta ([`frame_src_allowed`]). Solo cuentan las cabeceras, y
-//!   la politica que hereda un documento `about:srcdoc` o `data:`.
+//!   documento que incrusta ([`frame_src_allowed`]): la de sus cabeceras, la que hereda un
+//!   documento `about:srcdoc`, `blob:` o `data:` y la de sus `<meta>`.
 //! - `object-src` (o `default-src`) para un PDF en un marco, que muestra el visor como un
 //!   complemento ([`object_src_allowed`]).
 //!
-//! No soportado: `frame-src` en un `<meta>`, la directiva `sandbox`, `report-uri`/`report-to`, `Content-Security-Policy-Report-Only` y
+//! No soportado: la directiva `sandbox`, `report-uri`/`report-to`, `Content-Security-Policy-Report-Only` y
 //! `ALLOW-FROM` de `X-Frame-Options` (obsoleto: se ignora, como en Chrome).
 
 use rsm_url::{Origin, Url};

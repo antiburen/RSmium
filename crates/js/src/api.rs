@@ -725,6 +725,14 @@ impl Runtime {
         Value::obj(self.global)
     }
 
+    /// Hace de `global` el global de una ventana (`WindowProxy` en HTML): su prototipo ya no
+    /// cambia y `preventExtensions` falla.
+    pub fn pin_window(&mut self, global: Value) {
+        if let Some(o) = global.as_obj() {
+            self.heap.obj_mut(o).flags |= oflags::PINNED;
+        }
+    }
+
     // ---- realms ----
     /// Realm activo: el de [`Runtime::global_object`], donde se evalua lo que pida el anfitrion
     /// y al que pertenecen los objetos que se creen. Al llamar a una funcion se activa el suyo.

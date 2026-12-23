@@ -134,6 +134,8 @@ impl Doc {
             fetches: HashMap::new(),
             script_csp: HashMap::new(),
             queue: VecDeque::new(),
+            blank_queue: VecDeque::new(),
+            blank_flying: 0,
             buffers: HashMap::new(),
             counts: (0, 0),
             lazy: Vec::new(),
@@ -504,6 +506,13 @@ impl Doc {
         if e.namespace != Namespace::Html {
             if e.namespace == Namespace::Svg && e.name == *"image" {
                 self.picture(host, n, false);
+            } else if e.namespace == Namespace::Svg && e.name == *"use" {
+                // El archivo de un `<use>` externo se pide al insertarlo: `load` lo espera.
+                let file = crate::pictures::svg_href(e).and_then(|h| h.split_once('#')).filter(|(f, i)| !f.is_empty() && !i.is_empty());
+                if let Some(url) = file.and_then(|(f, _)| self.base.join(trim(f)).ok()) {
+                    self.view.shared.sprites.borrow_mut().get(url.as_str());
+                    self.start_wanted(host);
+                }
             }
             return;
         }
@@ -535,6 +544,7 @@ impl Doc {
                         // Tambien sin scripts: la CSP rige lo que pide el motor.
                         self.csp_policies.extend(rsm_webapi::CspPolicy::parse_list(&content));
                         self.sync_style_csp();
+                        host.meta_policy(&content);
                         self.js(move |w| w.add_csp(&content));
                     }
                 } else if e.attr("name").is_some_and(|h| trim(h).eq_ignore_ascii_case("referrer")) {
@@ -552,6 +562,7 @@ impl Doc {
                     if self.retarget_sheet(n) {
                         return;
                     }
+                    self.abandon_sheet(host, n);
                     self.drop_sheets(n);
                 }
                 self.link(host, n)
@@ -575,7 +586,12 @@ impl Doc {
                     self.view.shared.media.borrow_mut().tracks_changed(doc, p);
                 }
             }
-            "iframe" | "frame" | "embed" => self.frame_changed(host, n, scripted),
+            // Un `<embed>` puede ser una imagen, como un `<object>`.
+            "embed" => {
+                self.picture(host, n, false);
+                self.frame_changed(host, n, scripted);
+            }
+            "iframe" | "frame" => self.frame_changed(host, n, scripted),
             "input" | "select" | "textarea" | "button" => {
                 // Un script pudo darle valor o marca antes de insertarlo: se conservan.
                 self.view.shared.forms.borrow_mut().refresh(doc, n);

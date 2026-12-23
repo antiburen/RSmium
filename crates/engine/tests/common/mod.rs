@@ -119,6 +119,8 @@ pub struct Fake {
     pub zooms: Vec<bool>,
     /// Lo pedido de la ventana flotante: (reproductor, que, ancho, alto del video).
     pub pip: Vec<(u32, rsm_engine::host::PictureInPictureAsk, u32, u32)>,
+    /// Lo pedido a `BroadcastChannel` y Web Locks.
+    pub coord: Vec<rsm_webapi::CoordOp>,
     /// Peticiones de claves de acceso de la pagina.
     pub credentials: Vec<rsm_webapi::credentials::CredentialsOp>,
 }
@@ -219,6 +221,9 @@ impl Host for Fake {
     }
     fn ws_abort(&mut self, socket: u32) {
         self.sockets.push(WsCall::Abort { socket });
+    }
+    fn coord_send(&mut self, _ctx: u32, op: rsm_webapi::CoordOp) {
+        self.coord.push(op);
     }
     fn set_title(&mut self, title: &str) {
         self.titles.push(title.into());
@@ -610,6 +615,14 @@ impl Test {
         self
     }
 
+    /// Lo que no se contestaba ([`Fake::stalled`]) vuelve a la cola: la siguiente [`Test::serve`]
+    /// lo contesta con lo que haya, o lo da por fallido.
+    pub fn unstall(&mut self) {
+        let first = self.host.requests.iter().position(|r| self.host.stalled.contains(&r.1.url));
+        self.host.served = first.unwrap_or(self.host.served);
+        self.host.stalled.clear();
+    }
+
     fn send_document(&mut self, url: &str, content_type: &str, body: &[u8]) {
         let mut h = head(url, content_type);
         h.headers = self.headers.clone();
@@ -696,7 +709,9 @@ impl Test {
 
     /// Como [`Self::pump_media`], con los bytes de los medios de `fetch` (otro servidor).
     pub fn pump_media_with(&mut self, fetch: &mut player::Fetch<'_>) -> usize {
-        let calls = std::mem::take(&mut self.host.media_calls);
+        let mut calls = std::mem::take(&mut self.host.media_calls);
+        // Un medio que no contesta: su reproductor no dice nada.
+        calls.retain(|c| !matches!(c, player::Call::Open { url, .. } if self.host.stalled.contains(url)));
         let mut players = std::mem::take(&mut self.host.players);
         let updates = players.pump(calls, self.now, fetch);
         self.host.players = players;

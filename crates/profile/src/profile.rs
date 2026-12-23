@@ -226,10 +226,6 @@ pub struct History {
 }
 
 impl History {
-    pub fn contains(&self, url: &str) -> bool {
-        self.index.contains_key(url)
-    }
-
     pub fn from_entries(mut entries: Vec<HistoryEntry>) -> History {
         let limit = now() - HISTORY_MAX_AGE;
         entries.retain(|e| e.last_visit >= limit && e.url.len() <= 8192);
@@ -361,6 +357,19 @@ wire_struct! {
         pub scroll: (f32, f32),
         /// Atras y adelante de la interfaz no se paran en ella.
         pub skip: bool,
+        /// Cuando se confirmo por ultima vez (segundos Unix).
+        pub visited: i64,
+    }
+}
+
+wire_struct! {
+    /// Donde esta desplazada la entrada actual de la pestana `tab` de la ventana `window`, que
+    /// esta en `url`: lo que mas cambia, aparte para no rehacer el historial.
+    pub struct SessionScroll {
+        pub window: u32,
+        pub tab: u32,
+        pub url: String,
+        pub at: (f32, f32),
     }
 }
 
@@ -404,10 +413,8 @@ pub struct Profile {
     pub downloads: Vec<DownloadRecord>,
     pub session: Vec<SessionWindow>,
     /// El atras y adelante y el `sessionStorage` de las pestanas de la sesion van en archivos aparte
-    /// que no se quedan en memoria: solo se leen al restaurar. Resumen de lo escrito del primero,
-    /// para no reescribirlo igual (`None`: no hay archivo).
-    session_back_sum: Option<u64>,
-    /// Hay archivo del segundo.
+    /// que no se quedan en memoria: solo se leen al restaurar. Si hay cada uno.
+    session_back_file: bool,
     session_storage_file: bool,
     pub dirty_settings: bool,
     pub dirty_history: bool,
@@ -424,7 +431,10 @@ const F_SESSION_STORAGE: &str = "sesion-almacen.bin";
 const F_SESSION_BACK: &str = "sesion-historial.bin";
 /// Formato de ese archivo, delante de su contenido: se cambia con sus campos, y uno de otro
 /// formato no se lee (la sesion vuelve sin historial, sin perder pestanas).
-const SESSION_BACK_FORMAT: u16 = 1;
+const SESSION_BACK_FORMAT: u16 = 2;
+/// Los desplazamientos posteriores a ese archivo; se borra al reescribirlo.
+const F_SESSION_SCROLL: &str = "sesion-desplazamiento.bin";
+const SESSION_SCROLL_FORMAT: u16 = 1;
 pub const F_STORAGE: &str = "almacenamiento.bin";
 const E_HISTORY: &[u8] = b"rsmium-historial-v1";
 const E_BOOKMARKS: &[u8] = b"rsmium-marcadores-v1";
@@ -432,6 +442,7 @@ const E_SESSION: &[u8] = b"rsmium-sesion-v1";
 const E_DOWNLOADS: &[u8] = b"rsmium-descargas-v1";
 const E_SESSION_STORAGE: &[u8] = b"rsmium-sesion-almacen-v1";
 const E_SESSION_BACK: &[u8] = b"rsmium-sesion-historial-v1";
+const E_SESSION_SCROLL: &[u8] = b"rsmium-sesion-desplazamiento-v1";
 pub const E_STORAGE: &[u8] = b"rsmium-almacenamiento-v1";
 
 /// Carpeta de perfil por defecto: `<datos locales>\RSmium\Perfil`.
@@ -449,7 +460,7 @@ impl Profile {
             bookmarks: Vec::new(),
             downloads: Vec::new(),
             session: Vec::new(),
-            session_back_sum: None,
+            session_back_file: false,
             session_storage_file: false,
             dirty_settings: false,
             dirty_history: false,
@@ -494,8 +505,7 @@ impl Profile {
         {
             p.session = v;
         }
-        // Sin leerlos: el resumen de uno que ya estaba no se conoce y se reescribe.
-        p.session_back_sum = dir.join(F_SESSION_BACK).exists().then_some(0);
+        p.session_back_file = dir.join(F_SESSION_BACK).exists();
         p.session_storage_file = dir.join(F_SESSION_STORAGE).exists();
         p
     }
@@ -553,22 +563,36 @@ impl Profile {
         file.filter(|f| f.0 == SESSION_BACK_FORMAT).map(|f| f.1).unwrap_or_default()
     }
 
+    /// Hay archivo del atras y adelante.
+    pub fn has_session_back(&self) -> bool {
+        self.session_back_file
+    }
+
     /// Guarda el atras y adelante de las pestanas de la sesion, cifrado; vacio, borra el archivo.
+    /// Los desplazamientos sueltos que hubiera quedan atras y se borran.
     pub fn save_session_back(&mut self, back: &[SessionBack]) {
         let Some(dir) = &self.dir else { return };
+        let _ = std::fs::remove_file(dir.join(F_SESSION_SCROLL));
         let path = dir.join(F_SESSION_BACK);
         if back.is_empty() {
-            if self.session_back_sum.take().is_some() {
-                let _ = std::fs::remove_file(path);
-            }
-            return;
+            let _ = std::fs::remove_file(path);
+            self.session_back_file = false;
+        } else {
+            self.session_back_file = save_file(&path, Some(E_SESSION_BACK), &encode(&(SESSION_BACK_FORMAT, back.to_vec()))).is_ok() || self.session_back_file;
         }
-        let data = encode(&(SESSION_BACK_FORMAT, back.to_vec()));
-        let mut hasher = std::hash::DefaultHasher::new();
-        std::hash::Hash::hash(&data, &mut hasher);
-        let sum = std::hash::Hasher::finish(&hasher);
-        if self.session_back_sum != Some(sum) && save_file(&path, Some(E_SESSION_BACK), &data).is_ok() {
-            self.session_back_sum = Some(sum);
+    }
+
+    /// Los desplazamientos que cambiaron despues de guardar el atras y adelante.
+    pub fn read_session_scroll(&self) -> Vec<SessionScroll> {
+        let data = self.dir.as_ref().and_then(|d| load_file(&d.join(F_SESSION_SCROLL), Some(E_SESSION_SCROLL)));
+        let file = data.and_then(|d| decode::<(u16, Vec<SessionScroll>)>(&d).ok());
+        file.filter(|f| f.0 == SESSION_SCROLL_FORMAT).map(|f| f.1).unwrap_or_default()
+    }
+
+    pub fn save_session_scroll(&self, scrolls: &[SessionScroll]) {
+        if let Some(dir) = &self.dir {
+            let data = encode(&(SESSION_SCROLL_FORMAT, scrolls.to_vec()));
+            let _ = save_file(&dir.join(F_SESSION_SCROLL), Some(E_SESSION_SCROLL), &data);
         }
     }
 
@@ -665,6 +689,37 @@ mod tests {
         // Archivo danado: se ignora.
         std::fs::write(d.join(F_SETTINGS), b"RSMP\x01\x00\x00\xFF\xFF").unwrap();
         assert_eq!(Profile::open(&d).settings.search_engine, 0);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn rewriting_the_history_file_drops_the_loose_scrolls() {
+        let d = tmp("desplazamiento");
+        let mut p = Profile::open(&d);
+        let entry = SessionEntry {
+            url: "https://a.example/".into(),
+            title: String::new(),
+            key: "k".into(),
+            id: "i".into(),
+            origin: None,
+            state: Bytes(Vec::new()),
+            history_state: Bytes(Vec::new()),
+            scroll: (0.0, 10.0),
+            skip: false,
+            visited: 1,
+        };
+        let back = [SessionBack { window: 0, tab: 0, url: entry.url.clone(), entries: vec![entry], current: 0 }];
+        let at = [SessionScroll { window: 0, tab: 0, url: "https://a.example/".into(), at: (0.0, 20.0) }];
+        p.save_session_back(&back);
+        p.save_session_scroll(&at);
+        let q = Profile::open(&d);
+        assert!(q.has_session_back());
+        assert_eq!((q.read_session_back(), q.read_session_scroll()), (back.to_vec(), at.to_vec()));
+        p.save_session_back(&back);
+        assert!(p.read_session_scroll().is_empty());
+        p.save_session_scroll(&at);
+        p.save_session_back(&[]);
+        assert!(!p.has_session_back() && p.read_session_back().is_empty() && p.read_session_scroll().is_empty());
         let _ = std::fs::remove_dir_all(&d);
     }
 

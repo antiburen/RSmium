@@ -950,6 +950,8 @@ pub enum MediaUp {
 pub enum MediaDown {
     Attach(u64),
     Detach(u64),
+    /// La ventana perdio el handle sin adjuntarlo.
+    Drop(u64),
     /// Instante del elemento (para la expulsion por cuota).
     Time(u64, f64),
 }
@@ -1832,7 +1834,7 @@ pub(crate) fn finalized(cx: &Cx, data: &[u64]) {
         None => return,
     };
     // El que alimenta a un elemento sigue: el video no se queda sin datos porque nadie lo mire.
-    let feeds = |id: u32| cx.page.borrow().media_handles.iter().any(|(h, m)| m.node.is_some() && (*h >> 32) as u32 == id);
+    let feeds = |id: u32| cx.page.borrow().media_handles.keys().any(|h| (*h >> 32) as u32 == id);
     let ids: Vec<u32> = ids.into_iter().filter(|id| !feeds(*id)).collect();
     for id in ids {
         terminate(cx, id);

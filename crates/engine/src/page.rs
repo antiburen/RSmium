@@ -4,7 +4,7 @@
 //! Con scripts ([`ScriptOptions`]), el documento pasa a ser de la ventana de `rsm-webapi` y
 //! este modulo solo lo lee; lo que los scripts provocan se atiende en `scripted.rs`.
 //!
-//! No soportado: `frame-src` de un `<meta>` de `Content-Security-Policy`, `<embed>` y `<object>` salvo con imagenes (`pictures.rs`) o con un PDF (los marcos, `<iframe>`, `<frame>` y los PDF incrustados, estan en `frames.rs`), `<meta name=viewport>` (el viewport es siempre el de la ventana), hojas
+//! No soportado: `<embed>` y `<object>` salvo con imagenes (`pictures.rs`) o con un PDF (los marcos, `<iframe>`, `<frame>` y los PDF incrustados, estan en `frames.rs`), `<meta name=viewport>` (el viewport es siempre el de la ventana), hojas
 //! alternativas y el icono implicito `/favicon.ico`, que la pagina no pide.
 
 use crate::compose::{Frame, ScrollOrder};
@@ -68,8 +68,9 @@ pub(crate) enum Fetch {
     Icon,
     /// Archivo SVG citado por un `<use>`.
     Sprite(Rc<str>),
-    /// `<link rel=preload>`: al acabar, `load` o `error` en su elemento.
-    Preload(NodeId),
+    /// `<link rel=preload>`, u otro recurso que solo hace falta pedir: al acabar, `load` o `error`
+    /// en su elemento. `true` si retrasa el `load` de la ventana (una hoja `alternate`).
+    Preload(NodeId, bool),
     /// Imagen u hoja (`true`) del documento en blanco de un marco: su clave en la ventana.
     Blank(u32, bool),
 }
@@ -161,6 +162,10 @@ pub(crate) struct Doc {
     /// `connect-src` de las peticiones de scripts que aun no salieron, por su numero en la ventana.
     pub(crate) script_csp: HashMap<u64, Vec<Vec<String>>>,
     pub(crate) queue: VecDeque<(FetchRequest, Fetch, Option<CspLists>)>,
+    /// Cargas de documentos en blanco de marcos que esperan turno, y las que estan en vuelo.
+    /// Van aparte: pueden ser muchas y no deben dejar detras las de la pagina.
+    blank_queue: VecDeque<rsm_webapi::BlankLoad>,
+    blank_flying: usize,
     buffers: HashMap<RequestId, (ResponseHead, Vec<u8>)>,
     /// Recursos pedidos y terminados, para el progreso.
     counts: (u32, u32),
@@ -1029,6 +1034,7 @@ impl Page {
     pub fn stop(&mut self, host: &mut dyn Host) {
         if let Some(d) = &mut self.doc {
             d.cancel_all(host);
+            d.js(|w| w.navigation_stop());
             d.stopped = true;
             d.refresh = None;
             d.finish(host);

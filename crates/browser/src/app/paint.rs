@@ -217,6 +217,7 @@ impl BrowserWindow {
                 }
             }
             None => {
+                crate::app::GDI_FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let _ = self.win.draw(w, h, &changed, paint);
             }
         }

@@ -64,6 +64,7 @@ pub(crate) fn after_insert(cx: &Cx, rt: &mut Runtime, parent: NodeId, nodes: &[N
         // Antes que los scripts del mismo lote: su politica ya los rige.
         meta_policy(cx, r);
         cx.with_host(|h, d| h.resource_element_changed(d, r));
+        (crate::areas::areas().inner_frame)(cx, rt, Some(r))?;
     }
     for s in scripts {
         crate::scripts::on_connected(cx, rt, s)?;
@@ -220,6 +221,7 @@ pub(crate) fn attribute_steps(cx: &Cx, rt: &mut Runtime, el: NodeId, local: &str
         // Un `<link>` al que se le pone el valor que ya tenia no se vuelve a pedir ni avisa otra vez,
         // como en Chrome: `onload="this.rel='stylesheet'"` entraria en bucle y `load` no llegaria.
         ("link", _) if old == crate::domcore::get_attr(&cx.doc(), el, local).as_deref() => {}
+        ("iframe" | "frame", "src" | "srcdoc") if connected() && crate::blank::is_blank_frame(cx) => (crate::areas::areas().inner_frame)(cx, rt, Some(el))?,
         (n, "src" | "href" | "srcset" | "rel" | "media" | "type" | "disabled" | "data") if is_resource(n) && connected() => {
             cx.with_host(|h, d| h.resource_element_changed(d, el));
         }

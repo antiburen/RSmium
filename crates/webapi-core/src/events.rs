@@ -655,6 +655,9 @@ pub(crate) fn add_listener(cx: &Cx, rt: &mut Runtime, target: Value, key: u64, t
         removed: Rc::new(Cell::new(false)),
         handler: false,
     });
+    if ty == "change" {
+        crate::window_api::hold_mql(cx, rt, target, key)?;
+    }
     if o.signal.is_object() {
         crate::eventloop::signal_add_listener_removal(cx, rt, o.signal, key, id)?;
     }
@@ -1456,6 +1459,9 @@ pub(crate) fn set_handler(cx: &Cx, rt: &mut Runtime, tv: Value, ty: &str, f: Val
     if f.is_object() {
         define(cx, rt, store, ty, f)?;
         ensure_handler_listener(cx, key, ty);
+        if ty == "change" {
+            crate::window_api::hold_mql(cx, rt, owner, key)?;
+        }
     } else {
         rt.delete_property(store, ty).map_err(|e| cx.jerr(e))?;
         remove_handler_listener(cx, key, ty);
