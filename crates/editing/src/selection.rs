@@ -38,13 +38,18 @@ fn breaks(doc: &Document, styles: &StyleEngine, n: NodeId) -> bool {
         && !std::iter::once(n).chain(doc.ancestors(n)).take(512).any(|a| styles.style(a).is_some_and(|s| s.layout.display == Display::None))
 }
 
+/// `n` es un elemento que se ve sin texto: un `<br>`, una imagen o un control.
+fn replaced(doc: &Document, n: NodeId) -> bool {
+    doc.element(n).is_some_and(|e| ["br", "img", "input", "textarea", "select", "button", "video", "canvas", "iframe"].iter().any(|t| e.is_html(t)))
+}
+
 /// Detras de `n`, hasta el final de su bloque, no hay nada que ver: es el `<br>` que solo sujeta
 /// la linea.
 fn ends_block(doc: &Document, styles: &StyleEngine, n: NodeId) -> bool {
     let block = block_of(doc, styles, n);
     let content = |x: NodeId| match doc.get(x).and_then(|y| y.as_text()) {
         Some(t) => !t.trim_ascii().is_empty(),
-        None => doc.element(x).is_some_and(|e| ["br", "img", "input", "textarea", "select", "button"].iter().any(|t| e.is_html(t))),
+        None => replaced(doc, x),
     };
     let mut x = n;
     for _ in 0..512 {
@@ -61,6 +66,44 @@ fn ends_block(doc: &Document, styles: &StyleEngine, n: NodeId) -> bool {
         }
     }
     true
+}
+
+/// El `<p>` de bloque que contiene a `n`: como Chrome, al salir de el se deja una linea en blanco.
+fn paragraph_of(doc: &Document, styles: &StyleEngine, n: NodeId) -> Option<NodeId> {
+    doc.ancestors(n).take(512).find(|&a| {
+        doc.element(a).is_some_and(|e| e.is_html("p")) && styles.style(a).is_some_and(|s| !matches!(s.layout.display, Display::Inline | Display::InlineBlock))
+    })
+}
+
+/// Acaba la linea de lo copiado: sin los espacios que se colapsan y con un salto, si no lo tiene.
+fn end_line(out: &mut String, collapsed: bool) {
+    while collapsed && out.ends_with(' ') {
+        out.pop();
+    }
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+}
+
+/// Lo seleccionado sigue mas alla del final del bloque `b`: no contiene el extremo `end` y, como en
+/// Chrome, detras hay algo que se ve y se puede seleccionar (`end` es el nodo del extremo).
+fn goes_on(doc: &Document, styles: &StyleEngine, b: NodeId, end: NodeId) -> bool {
+    let up = |n: NodeId| std::iter::once(n).chain(doc.ancestors(n)).take(512);
+    let seen = |n: NodeId| {
+        let text = doc.get(n).and_then(|x| x.as_text());
+        let owner = if text.is_some() { doc.get(n).and_then(|x| x.parent()) } else { Some(n) };
+        text.map_or_else(|| replaced(doc, n), |t| !t.trim_ascii().is_empty())
+            && owner.and_then(|x| styles.style(x)).is_some_and(|s| s.inherited.visibility == Visibility::Visible && s.misc.user_select != UserSelect::None)
+            && !up(n).any(|a| styles.style(a).is_some_and(|s| s.layout.display == Display::None))
+    };
+    // No se mira fuera de lo que contiene a la vez el bloque y el extremo.
+    let Some(limit) = up(end).find(|&a| up(b).any(|x| x == a)) else { return false };
+    limit != b
+        && !up(end).any(|a| a == b)
+        && std::iter::successors(following(doc, b), |&n| doc.children(n).next().or_else(|| following(doc, n)))
+            .take(512)
+            .take_while(|&n| up(n).any(|a| a == limit))
+            .any(seen)
 }
 
 /// El nodo siguiente a `n` y a todo lo que contiene.
@@ -143,10 +186,12 @@ impl Selection {
         out
     }
 
-    /// Texto seleccionado, con un salto de linea entre bloques.
+    /// Texto seleccionado, con un salto de linea entre bloques y una linea en blanco tras cada `<p>`.
     pub fn text(&self, doc: &Document, styles: &StyleEngine) -> String {
         let mut out = String::new();
         let mut block = None;
+        // El `<p>` de lo ultimo escrito, y si sus espacios se colapsan.
+        let (mut paragraph, mut collapsed) = (None, true);
         // Lo ultimo escrito es el salto de un `<br>` que solo sujeta su linea.
         let mut holds = false;
         let ranges = self.ranges(doc);
@@ -154,6 +199,12 @@ impl Selection {
         // Los nodos de texto van con su trozo; los `<br>` de en medio, como salto de linea.
         for n in self.nodes(doc) {
             if breaks(doc, styles, n) && out.len() < MAX_COPY {
+                let p = paragraph_of(doc, styles, n);
+                if paragraph.is_some() && paragraph != p {
+                    end_line(&mut out, collapsed);
+                    out.push('\n');
+                }
+                paragraph = p;
                 if block_of(doc, styles, n) != block && block.is_some() && !out.ends_with('\n') {
                     out.push('\n');
                 }
@@ -171,13 +222,23 @@ impl Selection {
             if gone || st.inherited.visibility != Visibility::Visible || st.misc.user_select == UserSelect::None || out.len() + t.len() > MAX_COPY {
                 continue;
             }
-            holds &= t.trim_ascii().is_empty();
+            let collapse = st.text.white_space_collapse == WhiteSpaceCollapse::Collapse;
             let b = block_of(doc, styles, n);
-            if block.is_some() && block != b && !out.ends_with('\n') && !out.is_empty() {
+            // El blanco entre bloques no se ve: ni se copia ni separa nada.
+            if collapse && block.is_some() && block != b && t.trim_ascii().is_empty() {
+                continue;
+            }
+            holds &= t.trim_ascii().is_empty();
+            let p = paragraph_of(doc, styles, n);
+            if paragraph.is_some() && paragraph != p {
+                end_line(&mut out, collapsed);
                 out.push('\n');
             }
-            block = b;
-            if st.text.white_space_collapse == WhiteSpaceCollapse::Collapse {
+            if block.is_some() && block != b {
+                end_line(&mut out, collapsed);
+            }
+            (paragraph, collapsed, block) = (p, collapse, b);
+            if collapse {
                 let mut space = out.ends_with([' ', '\n']) || out.is_empty();
                 for c in t.chars() {
                     let w = c.is_ascii_whitespace();
@@ -193,6 +254,16 @@ impl Selection {
         // Como Chrome, al final de lo copiado ese `<br>` no anade linea.
         if holds && out.ends_with('\n') {
             out.pop();
+        }
+        // Y si se sigue mas alla del ultimo bloque, su salto (y el de su parrafo) si salen.
+        let end = self.ordered(doc).1.node;
+        if let Some(b) = block
+            && goes_on(doc, styles, b, end)
+        {
+            end_line(&mut out, collapsed);
+            if paragraph.is_some_and(|p| goes_on(doc, styles, p, end)) {
+                out.push('\n');
+            }
         }
         out.trim_end_matches(' ').to_string()
     }
@@ -360,12 +431,12 @@ mod tests {
         let z = edge(&doc, &s, true).unwrap();
         let point = |p: TextPosition| Point::from_position(&doc, p);
         let sel = Selection { anchor: point(z), focus: point(TextPosition { offset: 1, ..a }) };
-        assert_eq!(sel.text(&doc, &s), "no dos\ntres cuatro");
+        assert_eq!(sel.text(&doc, &s), "no dos\n\ntres cuatro");
         let ranges = sel.ranges(&doc);
         assert_eq!((ranges.len(), ranges[0].clone()), (3, (a.node, 1..4)));
         // Con extremos entre elementos: los dos parrafos enteros.
         let body = doc.descendants(doc.root()).find(|n| doc.element(*n).is_some_and(|e| e.is_html("body"))).unwrap();
         let all = Selection { anchor: Point::new(body, 0), focus: Point::new(body, 2) };
-        assert_eq!(all.text(&doc, &s), "uno dos\ntres cuatro");
+        assert_eq!(all.text(&doc, &s), "uno dos\n\ntres cuatro");
     }
 }

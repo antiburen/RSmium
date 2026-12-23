@@ -241,7 +241,7 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime, primordials: Value) -> Res<()> {
     for (name, arity, f) in prims() {
         let (c, s) = (cx.clone(), st.clone());
         let v = rt.new_function(name, arity, move |rt, call| f(&c, rt, call, &s));
-        rt.set_property(n, name, v).map_err(|e| cx.jerr(e))?;
+        rt.define_property(n, name, v, false).map_err(|e| cx.jerr(e))?;
     }
     call(cx, rt, init, Value::UNDEFINED, &[n, primordials])?;
     drop((keep, keep_p));

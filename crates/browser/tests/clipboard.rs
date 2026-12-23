@@ -258,7 +258,7 @@ const seen = [];
 let cancel = '';
 addEventListener('keydown', e => { if (e.ctrlKey && e.key !== 'Control') { seen.push(e.key); if (cancel.includes(e.key)) e.preventDefault(); } });
 addEventListener('keyup', e => { if (e.ctrlKey && e.key !== 'Control') seen.push('^' + e.key); });
-window.block = k => { cancel = k; };
+window.block = k => { cancel = k; document.title = 'b' + k; };
 window.ver = n => document.title = n + ' ' + seen.splice(0).join() + ' [' + h.textContent + ']';
 document.title = 'listo';
 </script>"#;

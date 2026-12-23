@@ -37,7 +37,7 @@ pub(crate) fn perf_notify(cx: &Cx, rt: &mut Runtime, entry: Value) -> Res<()> {
         let buf = cx.slot_get(rt, o, "buffer")?;
         let n = get(cx, rt, buf, "length")?.as_number().unwrap_or(0.0) as u32;
         if n < 1 << 16 {
-            rt.set_index(buf, n, entry).map_err(|e| cx.jerr(e))?;
+            rt.define_property(buf, &n.to_string(), entry, true).map_err(|e| cx.jerr(e))?;
         }
     }
     if !cx.ex.observer_task.replace(true) {
@@ -164,7 +164,7 @@ fn observe(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> HostResult {
             if types.contains(&to_str(cx, rt, et)?) {
                 let buf = cx.slot_get(rt, c.this, "buffer")?;
                 let n = get(cx, rt, buf, "length")?.as_number().unwrap_or(0.0) as u32;
-                rt.set_index(buf, n, e).map_err(|e| cx.jerr(e))?;
+                rt.define_property(buf, &n.to_string(), e, true).map_err(|e| cx.jerr(e))?;
             }
         }
         if !cx.ex.observer_task.replace(true) {

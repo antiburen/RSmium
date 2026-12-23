@@ -61,7 +61,7 @@ fn len(cx: &Cx, rt: &mut Runtime, a: Value) -> Res<u32> {
 
 fn push(cx: &Cx, rt: &mut Runtime, a: Value, v: Value) -> Res<()> {
     let n = len(cx, rt, a)?;
-    rt.set_index(a, n, v).map_err(|e| cx.jerr(e))
+    rt.define_property(a, &n.to_string(), v, true).map_err(|e| cx.jerr(e))
 }
 
 fn pending_key(id: RequestId) -> String {
