@@ -8,6 +8,12 @@ use std::time::{Duration, Instant};
 /// Cuanto se junta lo escrito antes de contarlo (el segundo de Chrome).
 const FORM_SYNC: Duration = Duration::from_secs(1);
 
+/// La posicion de la actual entre las entradas de su documento.
+pub(crate) fn document_index(v: &rsm_protocol::HistoryView) -> u32 {
+    let at = (v.current as usize).min(v.entries.len());
+    v.entries[..at].iter().rev().take_while(|e| e.same_document).count() as u32
+}
+
 /// Las entradas del historial como las espera la API de la pagina.
 pub(crate) fn list(v: rsm_protocol::HistoryView) -> rsm_webapi::HistoryList {
     let entry = |e: rsm_protocol::HistoryItem| rsm_webapi::HistoryEntry { key: e.key, id: e.id, url: e.url, same_document: e.same_document, state: e.state.0 };

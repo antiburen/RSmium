@@ -797,16 +797,26 @@ impl App {
         self.s.procs.media.reconcile(|page, player| shown.contains(&(page, player)));
     }
 
+    /// Los botones de atras o adelante que llevan apretados lo bastante sacan su menu.
+    pub(crate) fn tick_history_press(&mut self) {
+        let now = self.s.clock.now();
+        for w in &mut self.windows {
+            w.tick_history_press(now);
+        }
+    }
+
     fn tick(&mut self, el: &EventLoop) {
         self.pump(el);
         self.s.autofill.tick(self.s.clipboard);
         self.tick_permissions();
         self.release_held_downloads();
         self.tick_fullscreen();
+        self.tick_history_press();
         let loading = self.windows.iter().any(|w| w.tabs.iter().any(|t| t.loading));
-        if loading && self.fast_timer.is_none() {
+        let soon = loading || self.windows.iter().any(|w| w.history_press.is_some());
+        if soon && self.fast_timer.is_none() {
             self.fast_timer = el.set_timer(Duration::from_millis(60)).ok();
-        } else if !loading && let Some(t) = self.fast_timer.take() {
+        } else if !soon && let Some(t) = self.fast_timer.take() {
             el.kill_timer(t);
         }
         for win in &mut self.windows {
@@ -1421,6 +1431,22 @@ impl App {
             }
             j as usize
         };
+        self.traverse_to(w, t, j, user);
+    }
+
+    /// Desde el menu de atras y adelante: la entrada elegida, aunque los botones la salten.
+    fn go_to_entry(&mut self, w: usize, t: usize, j: usize, key: &str) {
+        let tab = &mut self.windows[w].tabs[t];
+        let found = tab.entries.get(j).filter(|e| e.state.key == key).map(|_| j).or_else(|| tab.entries.iter().position(|e| e.state.key == key));
+        if let Some(j) = found.filter(|&j| Some(j) != tab.index) {
+            tab.activated = false;
+            self.traverse_to(w, t, j, true);
+        }
+    }
+
+    /// Recorre el historial hasta la entrada `j`.
+    fn traverse_to(&mut self, w: usize, t: usize, j: usize, user: bool) {
+        let tab = &self.windows[w].tabs[t];
         // A otro documento: el que se deja ve `navigate` (`history.back()` ya lo aviso el).
         if user && tab.same_document_index(j).is_none() {
             let key = tab.entries[j].state.key.clone();
@@ -2121,6 +2147,7 @@ impl App {
             }
             Cmd::Back => self.go_history(w, active, -1, true),
             Cmd::Forward => self.go_history(w, active, 1, true),
+            Cmd::GoToEntry(j, key) => self.go_to_entry(w, active, j, &key),
             Cmd::Reload => self.reload(w, active, false),
             Cmd::HardReload => self.reload(w, active, true),
             Cmd::Stop => {
@@ -2318,13 +2345,12 @@ impl App {
                 }
             }
             Cmd::DuplicateTab(i) => {
-                if let Some(u) = self.windows[w].tabs.get(i).and_then(|t| t.url().cloned()) {
+                if self.windows[w].tabs.get(i).is_some_and(|t| t.url().is_some()) {
                     let t = self.new_tab(w, i + 1, true);
-                    self.windows[w].tabs[t].storage.copy_from(&self.windows[w].tabs[i].storage);
-                    match Internal::from_url(&u) {
-                        Some(int) => self.navigate_internal(w, t, int, Transition::Typed),
-                        None => self.navigate(w, t, u, Transition::Typed, None),
-                    }
+                    // La copia queda despues del original, que no se mueve.
+                    let (before, copy) = self.windows[w].tabs.split_at_mut(t);
+                    copy[0].duplicate_from(&before[i]);
+                    self.reload(w, t, false);
                 }
             }
             Cmd::ReloadTab(i) => self.reload(w, i, false),

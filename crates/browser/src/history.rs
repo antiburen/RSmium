@@ -42,6 +42,10 @@ pub struct EntryState {
     pub form: Option<Arc<FormState>>,
     /// Su documento llego con `Cache-Control: no-store`: lo escrito en el no va a disco.
     pub no_store: bool,
+    /// Las entradas de un mismo documento comparten numero (0: aun sin confirmar), como el
+    /// `document sequence number` de Chrome. Se guarda: al volver a cargar el documento de una,
+    /// las demas vuelven a ser suyas.
+    pub group: u64,
 }
 
 /// Las entradas de una pestana. Lo que se guarda de ellas en disco solo se rehace cuando sus
@@ -165,9 +169,11 @@ impl Tab {
             _ => None,
         };
         let reload = matches!(transition, Transition::Reload | Transition::BackForward(_));
-        // Volver a la misma direccion devuelve donde se estaba, tenga o no origen.
+        // Volver a la misma direccion devuelve donde se estaba, tenga o no origen, y el documento
+        // que se cargue sigue siendo el de las entradas que compartian el suyo.
         if let Some(old) = old.filter(|old| reload && old.url == e.url) {
             e.state.scroll = old.state.scroll;
+            e.state.group = old.state.group;
             // Lo escrito, al recorrer el historial y al cargar una entrada restaurada o
             // descartada; recargar a la vista empieza de cero, como en Chrome.
             let loaded = old.doc.is_some_and(|d| Some(d.0) == self.page);
@@ -209,10 +215,11 @@ impl Tab {
         let current = self.entry();
         let title = current.map(|e| e.title.clone()).unwrap_or_default();
         state.origin = current.and_then(|e| e.state.origin.clone());
-        // Sigue donde estaba, con lo que hubiera escrito.
+        // Sigue donde estaba, en el mismo documento y con lo que hubiera escrito.
         state.form = current.and_then(|e| e.state.form.clone());
         state.no_store = current.is_some_and(|e| e.state.no_store);
         state.scroll = current.map_or((0.0, 0.0), |e| e.state.scroll);
+        state.group = current.map_or(0, |e| e.state.group);
         match current {
             // Al sustituir, la clave es la de la entrada; una nueva no repite la de otra.
             Some(e) if replace => state.key.clone_from(&e.state.key),
@@ -294,6 +301,16 @@ impl Tab {
         }
     }
 
+    /// La pestana recien creada como copia de `from` (duplicar, como Chrome): las mismas
+    /// entradas, con sus claves, ids, estados y desplazamiento, todavia sin documento, y una copia
+    /// de su `sessionStorage`.
+    pub(crate) fn duplicate_from(&mut self, from: &Tab) {
+        self.storage.copy_from(&from.storage);
+        self.entries.clear();
+        self.entries.extend(from.entries.iter().map(|e| Entry { doc: None, ..e.clone() }));
+        self.index = from.index;
+    }
+
     /// Quita del atras y adelante las entradas que no son la actual y cumplen `gone`.
     pub(crate) fn forget_entries(&mut self, gone: impl Fn(&Entry) -> bool) {
         let Some(at) = self.index else { return };
@@ -318,9 +335,29 @@ impl Tab {
         self.index.map_or_else(HistoryView::default, |i| Tab::view_of(&self.entries, i))
     }
 
-    /// El historial que vera el documento de la entrada `j`, al volver a ella.
+    /// El historial que vera el documento de la entrada `j`, al volver a ella, con donde estaba
+    /// desplazada: tras restaurar, el documento no lo sabe.
     pub fn history_view_at(&self, j: usize) -> HistoryView {
-        Tab::view_of(&self.entries, j)
+        let mut view = Tab::view_of(&self.entries, j);
+        view.scroll = self.entries.get(j).map(|e| e.state.scroll).filter(|at| *at != (0.0, 0.0));
+        view
+    }
+
+    /// Con la entrada actual recien confirmada: si es nueva, estrena grupo; y las de su grupo
+    /// pasan a ser de su documento.
+    pub(crate) fn settle_document(&mut self) {
+        let Some(at) = self.index.filter(|&i| i < self.entries.len()) else { return };
+        let mut group = self.entries[at].state.group;
+        if group == 0 {
+            group = 1 + self.entries.iter().map(|e| e.state.group).max().unwrap_or(0);
+            self.entries[at].state.group = group;
+        }
+        let (Some(doc), no_store) = (self.entries[at].doc, self.entries[at].state.no_store) else { return };
+        if self.entries.iter().any(|e| e.state.group == group && e.doc != Some(doc)) {
+            for e in self.entries.iter_mut().filter(|e| e.state.group == group) {
+                (e.doc, e.state.no_store) = (Some(doc), no_store);
+            }
+        }
     }
 
     /// Lo que vera el documento nuevo de `e`, ya preparada, antes de confirmarla.
@@ -329,13 +366,15 @@ impl Tab {
         let mut index = self.index;
         place(&mut entries, &mut index, e.clone(), transition, replace);
         let Some(at) = index else { return HistoryView::default() };
-        // El documento aun no tiene identidad: es suya solo la entrada nueva.
+        // El documento aun no tiene identidad: son suyas la entrada nueva y las que ya compartian
+        // el documento que se vuelve a cargar.
         let mut view = Tab::view_of(&entries, at);
         if let Some(form) = entries[at].state.form.as_deref().filter(|f| f.url == e.url.as_str()) {
             view.form = form.clone();
         }
+        let low = at - view.current as usize;
         for (i, item) in view.entries.iter_mut().enumerate() {
-            item.same_document = i == view.current as usize;
+            item.same_document = i == view.current as usize || e.state.group != 0 && entries[low + i].state.group == e.state.group;
         }
         view.scroll = matches!(transition, Transition::Reload | Transition::BackForward(_)).then_some(e.state.scroll);
         view.kind = match transition {

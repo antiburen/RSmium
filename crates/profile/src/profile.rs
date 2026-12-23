@@ -367,6 +367,8 @@ wire_struct! {
         pub skip: bool,
         /// Cuando se confirmo por ultima vez (segundos Unix).
         pub visited: i64,
+        /// Las de un mismo documento comparten numero.
+        pub group: u64,
     }
 }
 
@@ -457,7 +459,7 @@ const F_SESSION_STORAGE: &str = "sesion-almacen.bin";
 const F_SESSION_BACK: &str = "sesion-historial.bin";
 /// Formato de ese archivo, delante de su contenido: se cambia con sus campos, y uno de otro
 /// formato no se lee (la sesion vuelve sin historial, sin perder pestanas).
-const SESSION_BACK_FORMAT: u16 = 2;
+const SESSION_BACK_FORMAT: u16 = 3;
 /// Los desplazamientos posteriores a ese archivo; se borra al reescribirlo.
 const F_SESSION_SCROLL: &str = "sesion-desplazamiento.bin";
 const SESSION_SCROLL_FORMAT: u16 = 1;
@@ -778,6 +780,7 @@ mod tests {
             scroll: (0.0, 10.0),
             skip: false,
             visited: 1,
+            group: 1,
         };
         let back = [SessionBack { window: 0, tab: 0, url: entry.url.clone(), entries: vec![entry], current: 0 }];
         let at = [SessionScroll { window: 0, tab: 0, url: "https://a.example/".into(), at: (0.0, 20.0) }];

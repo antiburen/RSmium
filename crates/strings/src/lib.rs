@@ -350,6 +350,7 @@ pub const LEAVE_RELOAD: &Text = &Text::new("Volver a cargar", "Reload");
 // Descargas
 pub const RECENT_DOWNLOADS: &Text = &Text::new("Descargas recientes", "Recent downloads");
 pub const SHOW_ALL_DOWNLOADS: &Text = &Text::new("Mostrar todas las descargas", "Show all downloads");
+pub const SHOW_FULL_HISTORY: &Text = &Text::new("Mostrar historial completo", "Show Full History");
 pub const DOWNLOADS_EMPTY: &Text = &Text::new("No hay descargas.", "No downloads.");
 pub const CLEAR_ALL: &Text = &Text::new("Borrar todo", "Clear all");
 pub const COPY_PATH: &Text = &Text::new("Copiar ruta", "Copy path");
@@ -604,6 +605,7 @@ pub const ALL: &[(&str, &Text)] = &[
     ("REOPEN_CLOSED", REOPEN_CLOSED),
     ("UNLOADED_TITLE", UNLOADED_TITLE),
     ("HISTORY", HISTORY),
+    ("SHOW_FULL_HISTORY", SHOW_FULL_HISTORY),
     ("DOWNLOADS", DOWNLOADS),
     ("BOOKMARKS", BOOKMARKS),
     ("BOOKMARK_THIS", BOOKMARK_THIS),

@@ -22,6 +22,7 @@ mod download_flow;
 pub(crate) mod download_queue;
 mod form_privacy;
 pub mod history;
+mod history_menu;
 pub mod identity;
 mod instance;
 mod media_panel;

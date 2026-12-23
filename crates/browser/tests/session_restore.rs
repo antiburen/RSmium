@@ -71,6 +71,11 @@ fn server() -> (u16, Asked) {
         function q(n) { return document.querySelector('[name=' + n + ']') } q('vista').type = 'text'; addEventListener('unload', function () {}); \
         setInterval(function () { document.title = ['f', q('nombre').value, q('nota').value, +q('casilla').checked, \
         document.querySelector('[name=r]:checked').value, q('lista').value, q('suelto').value, q('clave').value + q('vista').value].join('_') }, 20)</script>";
+    // Alta. En el titulo, cuantas veces se ha cargado un documento en la pestana, la parte de la
+    // direccion, `history.state.p` y el desplazamiento.
+    const DOC: &str = "<!doctype html><title>doc</title><body style='height:5000px'><script>\
+        var n = +(sessionStorage.getItem('c') || 0) + 1; sessionStorage.setItem('c', n); setInterval(function () { \
+        document.title = ['d', n, location.pathname.slice(5) || 'a', history.state ? history.state.p : '-', Math.round(scrollY)].join('_') }, 20)</script>";
     // Pone en el titulo las cookies que ve.
     const COOKIE: &str = "<!doctype html><title>galleta</title><script>document.title = 'c_' + (document.cookie || 'ninguna')</script>";
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -115,6 +120,8 @@ fn server() -> (u16, Asked) {
                         STORED
                     } else if asks("/formulario") || asks("/formulario/privado") {
                         FORM
+                    } else if asks("/doc") || asks("/doc/b") || asks("/doc/c") {
+                        DOC
                     } else if asks("/alta") || asks("/alta/dos") {
                         TALL
                     } else {
@@ -784,5 +791,55 @@ fn typed_form_text_of_a_no_store_page_stays_in_memory() {
     assert!(!file.exists());
     b.run("esperar_titulo f___0_a_1__ 180\nsalir\n");
     assert!(!file.exists());
+    b.remove();
+}
+
+/// Restaurada o duplicada, la pestana recorre las entradas de un mismo documento sin volver a
+/// cargarlo, y el menu de atras y adelante las lista y lleva a la elegida.
+#[test]
+fn a_restored_or_duplicated_tab_goes_back_within_its_document_without_loading_it_again() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let b = Browser::new("documento");
+    let first = [
+        "orden inicio_continuar\n".to_string(),
+        format!("navegar http://127.0.0.1:{}/doc\nesperar_carga\nesperar_titulo d_1_a_-_0 180\n", b.port),
+        // Cada desplazamiento, ya anotado por el navegador antes de seguir.
+        "clic 200 300\njs scrollTo(0, 100)\nesperar_desplazamiento 100 180\n".into(),
+        "js history.pushState({ p: 2 }, '', '/doc/b'); scrollTo(0, 200)\nesperar_titulo d_1_b_2_200 180\nesperar_desplazamiento 200 180\n".into(),
+        "clic 200 300\njs history.pushState({ p: 3 }, '', '/doc/c'); scrollTo(0, 300)\nesperar_titulo d_1_c_3_300 180\nesperar_desplazamiento 300 180\nsalir\n"
+            .into(),
+    ];
+    b.run(&first.concat());
+    // Los botones de atras (23, 65) y adelante (59, 65); la primera entrada del menu, en (60, 110).
+    // Delante de `/doc` (entrada 1) queda la de pestana nueva (0).
+    let second = [
+        "esperar_titulo d_2_c_3_300 180\n",
+        "tecla alt+left\nesperar_titulo d_2_b_2_200 180\n",
+        "tecla alt+left\nesperar_titulo d_2_a_-_100 180\n",
+        "tecla alt+right\nesperar_titulo d_2_b_2_200 180\n",
+        // Boton derecho.
+        "clic 23 65 derecho\nmenu atras.txt\nclic_menu GoToEntry(1,\nesperar_titulo d_2_a_-_100 180\n",
+        "clic 59 65 derecho\nmenu adelante.txt\nclic_menu GoToEntry(3,\nesperar_titulo d_2_c_3_300 180\n",
+        // Mantener apretado, bajar hasta una entrada y soltar en ella.
+        "pulsar 23 65\nreloj 600\nsoltar 60 110\nesperar_titulo d_2_b_2_200 180\n",
+        // Mantener apretado y soltar en el boton: el menu se queda y no se va atras.
+        "pulsar 23 65\nreloj 600\nsoltar 23 65\nmenu largo.txt\ntecla escape\n",
+        // La copia tiene las mismas entradas; la original no se mueve.
+        "orden duplicar\nesperar_titulo d_3_b_2_200 180\n",
+        "tecla alt+right\nesperar_titulo d_3_c_3_300 180\n",
+        "tecla alt+left\nesperar_titulo d_3_b_2_200 180\n",
+        "tecla ctrl+1\nesperar_titulo d_2_b_2_200 180\nsalir\n",
+    ];
+    b.run(&second.concat());
+    let menu = |name: &str| -> Vec<String> {
+        let text = std::fs::read_to_string(b.dir.join(name)).unwrap_or_default();
+        text.lines().map(|l| l.split([',', ' ']).next().unwrap_or_default().to_string()).collect()
+    };
+    let (sep, all) = ("None", "Some(Show(History))");
+    assert_eq!(menu("atras.txt"), ["Some(GoToEntry(1", "Some(GoToEntry(0", sep, all]);
+    assert_eq!(menu("adelante.txt"), ["Some(GoToEntry(2", "Some(GoToEntry(3", sep, all]);
+    assert_eq!(menu("largo.txt"), ["Some(GoToEntry(1", "Some(GoToEntry(0", sep, all]);
     b.remove();
 }

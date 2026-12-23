@@ -273,6 +273,8 @@ pub struct Page {
     window_context: Option<WindowState>,
     /// Desplazamiento al que volver en el proximo documento.
     restore_scroll: Option<(f32, f32)>,
+    /// Cual de las entradas del proximo documento es la que lo carga.
+    next_entry: u32,
     /// Lo que devolver a los formularios del proximo documento.
     pub(crate) form_restore: Option<crate::form_memory::FormRestore>,
     pub(crate) doc: Option<Doc>,
@@ -358,6 +360,7 @@ impl Page {
             frame_tree: None,
             window_context: None,
             restore_scroll: None,
+            next_entry: 0,
             form_restore: None,
             doc: None,
             agent: None,
@@ -668,6 +671,12 @@ impl Page {
         self.restore_scroll = to.filter(|p| *p != (0.0, 0.0));
     }
 
+    /// El proximo documento se carga en la entrada `index` de las suyas (0 salvo al volver a
+    /// cargar, restaurada o no, una posterior a otras del mismo documento).
+    pub fn starts_at_entry(&mut self, index: u32) {
+        self.next_entry = index;
+    }
+
     /// Desplazamiento que conviene recordar para volver a la entrada actual: nada mientras aun
     /// se vuelve a el, y el origen si la pagina lo pone ella (`scrollRestoration = "manual"`).
     pub fn saved_scroll(&mut self) -> Option<(f32, f32)> {
@@ -690,6 +699,7 @@ impl Page {
         let mut d = Doc::new(self.env.clone(), head, script, None, self.clock, self.frame.clone(), agent);
         d.visited = self.visited.clone();
         d.restore_scroll = self.restore_scroll.take();
+        d.entry = std::mem::take(&mut self.next_entry);
         d.form_restore = self.form_restore.take();
         self.doc = Some(d);
         self.frame_tree = None;
@@ -712,7 +722,7 @@ impl Page {
     fn restart_with(&mut self, host: &mut dyn Host, enc: Encoding) {
         let Some(mut d) = self.doc.take() else { return };
         let (head, raw, script) = (d.head(), d.raw.take().unwrap_or_default(), d.script_options.take());
-        let (restore, form_restore) = (d.restore_scroll, d.form_restore.take());
+        let (restore, form_restore, entry) = (d.restore_scroll, d.form_restore.take(), d.entry);
         d.cancel_all(host);
         d.media_close(host);
         d.detach_all_frames(host);
@@ -721,6 +731,7 @@ impl Page {
         let mut n = Doc::new(self.env.clone(), &head, script, Some(enc), self.clock, self.frame.clone(), agent);
         n.visited = self.visited.clone();
         n.restore_scroll = restore;
+        n.entry = entry;
         n.form_restore = form_restore;
         n.begin(host, &head);
         n.data(host, &raw);
@@ -1116,6 +1127,16 @@ impl Page {
             }
         }
         self.sync(host);
+    }
+
+    /// Donde estaba desplazada la entrada `index`, segun el navegador: un documento restaurado no
+    /// ha pasado por ella. Lo que el documento ya sepa manda.
+    pub fn remember_scroll(&mut self, index: u32, at: (f32, f32)) {
+        if let Some(d) = &mut self.doc
+            && d.entry_scroll.len() < MAX_ENTRY_SCROLLS
+        {
+            d.entry_scroll.entry(index).or_insert(at);
+        }
     }
 
     /// El usuario deja el documento desde la interfaz hacia la entrada `key` de su historial:

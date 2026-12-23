@@ -10,7 +10,7 @@ use rsm_gfx::Rect;
 use rsm_net::cookies::SiteRule;
 use rsm_protocol::{InputEvent, Modifiers, MouseButton as PB};
 use rsm_sys::window::{Cursor, HitArea, HitTestConfig, KeyEvent, MouseButton, Rect as SRect, SizeState, Window, WindowEvent, vk};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::page_fullscreen::PageFullscreen;
 use crate::page_pointer::PageLock;
@@ -106,7 +106,20 @@ pub enum MenuKind {
     App,
     Tab,
     Page,
+    History,
 }
+
+/// El boton de atras o adelante apretado: su menu sale si se mantiene (como en Chrome, medio
+/// segundo) o si se arrastra hacia abajo.
+#[derive(Clone, Copy, Debug)]
+pub struct HistoryPress {
+    forward: bool,
+    since: Instant,
+    y: f32,
+}
+
+const HISTORY_PRESS: Duration = Duration::from_millis(500);
+const HISTORY_DRAG: f32 = 8.0;
 
 #[derive(Clone, Debug)]
 pub struct Menu {
@@ -237,6 +250,7 @@ pub struct BrowserWindow {
     pub hover: Option<Hit>,
     pub caption_hover: Option<HitArea>,
     pub pressed: Option<Hit>,
+    pub(crate) history_press: Option<HistoryPress>,
     /// La pregunta pintada: solo se contesta la que ya se ha podido leer.
     pub(crate) question: crate::question_guard::QuestionGuard,
     pub mouse: (f32, f32),
@@ -313,6 +327,7 @@ impl BrowserWindow {
             hover: None,
             caption_hover: None,
             pressed: None,
+            history_press: None,
             question: Default::default(),
             mouse: (-1.0, -1.0),
             focus: Focus::Content,
@@ -548,6 +563,31 @@ impl BrowserWindow {
         }
     }
 
+    /// El menu con las entradas hacia atras o hacia delante, si el boton esta activo.
+    pub(crate) fn open_history_menu(&mut self, forward: bool) {
+        self.history_press = None;
+        let tab = self.tab();
+        let Some(at) = tab.index.filter(|_| if forward { tab.can_forward() } else { tab.can_back() }) else { return };
+        let items = crate::history_menu::items(&tab.entries, at, forward);
+        if items.is_empty() {
+            return;
+        }
+        let r = if forward { self.layout.forward } else { self.layout.back };
+        // Soltar el boton ya no va atras ni adelante.
+        self.pressed = None;
+        self.blur_omnibox();
+        self.overlay = Some(Overlay::Menu(Menu { kind: MenuKind::History, items, x: r.x, y: r.bottom() + 4.0, selected: None }));
+        self.redraw();
+    }
+
+    pub(crate) fn tick_history_press(&mut self, now: Instant) {
+        if let Some(p) = self.history_press
+            && now.duration_since(p.since) >= HISTORY_PRESS
+        {
+            self.open_history_menu(p.forward);
+        }
+    }
+
     pub fn close_overlay(&mut self) {
         if self.overlay.take().is_some() {
             self.redraw();
@@ -750,6 +790,11 @@ impl BrowserWindow {
             self.redraw();
             return;
         }
+        if let Some(p) = self.history_press
+            && dy - p.y > HISTORY_DRAG
+        {
+            self.open_history_menu(p.forward);
+        }
         let hit = self.hit_at(dx, dy);
         if hit != self.hover {
             self.hover = hit;
@@ -830,6 +875,11 @@ impl BrowserWindow {
         self.pressed = hit;
         self.question.press(s.clock.now());
         match (b, hit) {
+            (MouseButton::Left, Some(h @ (Hit::Back | Hit::Forward))) => {
+                self.history_press = Some(HistoryPress { forward: h == Hit::Forward, since: s.clock.now(), y: dy });
+                self.redraw();
+            }
+            (MouseButton::Right, Some(h @ (Hit::Back | Hit::Forward))) => self.open_history_menu(h == Hit::Forward),
             (MouseButton::Left, Some(Hit::Tab(i))) => {
                 out.push(Cmd::SelectTab(i));
                 let r = self.layout.tabs.get(i).copied().unwrap_or_default();
@@ -936,7 +986,11 @@ impl BrowserWindow {
         }
         let hit = self.hit_at(dx, dy);
         let pressed = self.pressed.take();
-        if b != MouseButton::Left || hit != pressed {
+        self.history_press = None;
+        // Se puede apretar el boton, bajar hasta una entrada de su menu y soltar en ella.
+        let dragged =
+            pressed.is_none() && matches!(hit, Some(Hit::MenuItem(_))) && matches!(&self.overlay, Some(Overlay::Menu(m)) if m.kind == MenuKind::History);
+        if b != MouseButton::Left || hit != pressed && !dragged {
             return;
         }
         let Some(h) = hit else { return };

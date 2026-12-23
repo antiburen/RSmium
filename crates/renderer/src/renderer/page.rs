@@ -1181,6 +1181,7 @@ impl PageEngine for Engine {
         self.doc = doc;
         self.page.set_window_context(self.opened.take().filter(|w| w.0 == doc).map(|w| w.1));
         self.scroll.load(&mut self.page, ctx.as_ref().and_then(|c| c.history.scroll));
+        self.page.starts_at_entry(ctx.as_ref().map_or(0, |c| crate::history::document_index(&c.history)));
         self.forms.load(&mut self.page, ctx.as_ref().map(|c| c.history.form.clone()).unwrap_or_default());
         let script = {
             let mut s = self.services.borrow_mut();
@@ -1492,6 +1493,9 @@ impl PageEngine for Engine {
         wants
     }
     fn restore_same_document(&mut self, host: &mut dyn EngineHost, url: &str, index: u32, history: rsm_protocol::HistoryView, user: bool, cancelable: bool) {
+        if let Some(at) = history.scroll {
+            self.page.remember_scroll(index, at);
+        }
         self.page.traverse(&mut Bridge(host), url, index, Some(crate::history::list(history)), user, cancelable);
     }
     fn traversal_leaving(&mut self, host: &mut dyn EngineHost, key: &str) {

@@ -171,6 +171,7 @@ fn entry_from(e: &SessionEntry, url: Url) -> Entry {
         visited: e.visited,
         form: None,
         no_store: false,
+        group: e.group,
     };
     Entry { url, title: e.title.clone(), favicon: None, post: false, doc: None, state }
 }
@@ -209,6 +210,7 @@ fn back_of(tab: &Tab, room: &mut usize, forgotten: impl Fn(&str) -> bool) -> Opt
             scroll: e.state.scroll,
             skip: e.state.skip,
             visited: e.state.visited,
+            group: e.state.group,
         });
     }
     current.map(|c| (entries, c))
@@ -432,6 +434,7 @@ mod tests {
             scroll: (0.0, 0.0),
             skip: false,
             visited,
+            group: 0,
         }
     }
 

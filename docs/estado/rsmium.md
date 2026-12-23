@@ -158,7 +158,10 @@ No soportado o pendiente:
   Faltan los formularios de marcos, los del árbol en sombra y los elementos propios; `contenteditable` no, como en
   Chrome. El
   desplazamiento vuelve también al recargar y al recorrer el historial, salvo con `history.scrollRestoration = "manual"`.
-  Tras restaurar, atrás y adelante entre entradas de un mismo documento lo vuelven a cargar (Chrome no). De los sitios que
+  Tras restaurar (y en una pestaña duplicada), atrás y adelante entre entradas de un mismo documento no lo vuelven a
+  cargar, como en Chrome. La pulsación larga, el arrastre hacia abajo o el botón derecho en atrás y adelante abren la
+  lista: las 12 entradas más cercanas (también las que los botones se saltan) y, si hay más, dónde cambia el sitio, con
+  sus iconos y «Mostrar historial completo». De los sitios que
   se borran al salir quedan las direcciones sin su estado; borrar el historial de un periodo quita las entradas
   visitadas en él, sea cual sea su dirección (menos la actual), borrar una dirección quita las suyas y borrar datos, el
   estado. Las cookies de sesión también vuelven con esa opción, cifradas como las demás; nunca las de incógnito ni las de
@@ -173,7 +176,7 @@ No soportado o pendiente:
 - `sessionStorage` en ventanas nuevas: la que conoce a quien la abrió (`window.open`, `rel=opener`) estrena una copia, y
   con `noopener`, `noreferrer` o un enlace `_blank` sin `rel` empieza vacía, como en Chrome (medido en la 159). La copia se
   hace al cargar, así que también lleva lo que la primera escriba justo después de abrirla (Chrome no). Duplicar pestaña
-  la copia; eso en Chrome no está medido.
+  la copia y copia su atrás y adelante, con las mismas claves, como hace el código de Chrome.
 - Un navegador por perfil: otro arranque le pasa sus direcciones (o pide una ventana nueva) y termina, como en Chrome.
   Si el abierto no contesta en 20 s se pregunta si cerrarlo y abrir de nuevo (solo entonces se termina, y solo si es
   el mismo ejecutable); si no se le puede cerrar (más privilegios, otro ejecutable) se avisa. Las versiones anteriores

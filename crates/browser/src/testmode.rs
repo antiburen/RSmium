@@ -1083,6 +1083,21 @@ impl Runner {
                     }
                     app.s.clock.advance(Duration::from_millis(num(0) as u64));
                     app.tick_permissions();
+                    app.tick_history_press();
+                }
+                // El boton izquierdo por separado: `pulsar x y` lo aprieta y `soltar x y` lo suelta.
+                "pulsar" | "soltar" => {
+                    app.windows[w].redraw();
+                    app.window_event(el, w, WindowEvent::RedrawRequested);
+                    let (x, y, button, m) = (px(num(0)), px(num(1)), MouseButton::Left, Modifiers::default());
+                    self.mouse = Some((x, y));
+                    app.window_event(el, w, WindowEvent::MouseMove { x, y, area: HitArea::Client, mods: m });
+                    let ev = if cmd == "pulsar" {
+                        WindowEvent::MouseDown { button, x, y, area: HitArea::Client, clicks: 1, mods: m }
+                    } else {
+                        WindowEvent::MouseUp { button, x, y, area: HitArea::Client, mods: m }
+                    };
+                    app.window_event(el, w, ev);
                 }
                 "clic" | "clic_pregunta" | "clic_menu" => {
                     let (x, y) = if cmd == "clic" {

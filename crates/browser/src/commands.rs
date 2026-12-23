@@ -118,6 +118,9 @@ pub enum Cmd {
     CopyText(String),
     PinTab(usize),
     DuplicateTab(usize),
+    /// Ir a una entrada del historial de la pestana activa (menu de atras y adelante): su
+    /// posicion y su clave, que manda si mientras tanto han cambiado.
+    GoToEntry(usize, String),
     ReloadTab(usize),
     CloseOthers(usize),
     CloseRight(usize),

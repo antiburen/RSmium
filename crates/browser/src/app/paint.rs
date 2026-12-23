@@ -2,6 +2,7 @@
 //! marcadores, contenido, buscador, globo de estado, dialogos, menus y burbujas.
 
 use super::Shared;
+use super::cmd::Cmd;
 use super::omnibox::SugKind;
 use super::tab::{Internal, Security, View};
 use super::window::*;
@@ -913,6 +914,10 @@ impl BrowserWindow {
     fn paint_menu(&self, p: &mut P, sh: &Shared, t: &Theme, m: &Menu, l: &Layout) {
         let w = match m.kind {
             MenuKind::App => 340.0,
+            MenuKind::History => {
+                let widest = m.items.iter().map(|i| sh.ui.measure(&i.label, 13.0, false)).fold(0.0f32, f32::max);
+                (widest + 90.0).clamp(200.0, 520.0)
+            }
             _ => {
                 let widest = m.items.iter().map(|i| sh.ui.measure(&i.label, 13.0, false) + sh.ui.measure(&i.accel, 12.0, false)).fold(0.0f32, f32::max);
                 (widest + 90.0).clamp(200.0, 420.0)
@@ -920,7 +925,8 @@ impl BrowserWindow {
         };
         let h: f32 = m.items.iter().map(|i| if i.separator { 9.0 } else { 32.0 }).sum::<f32>() + 16.0;
         let x = m.x.clamp(4.0, (l.w - w - 4.0).max(4.0));
-        let y = if m.y + h > l.h - 4.0 { (m.y - h).max(4.0) } else { m.y };
+        // El de atras y adelante no sube sobre su boton: al soltarlo se elegiria una entrada.
+        let y = if m.y + h > l.h - 4.0 && m.kind != MenuKind::History { (m.y - h).max(4.0) } else { m.y };
         let r = Rect::new(x, y, w, h);
         p.shadow(r, 8.0, 16.0, t.shadow);
         p.rrect(r, 8.0, t.menu);
@@ -959,13 +965,19 @@ impl BrowserWindow {
                 p.rect(row, t.menu_hover);
             }
             let col = if it.enabled { t.text } else { t.icon_disabled };
-            if let Some(ic) = it.icon {
+            let favicon = match it.cmd {
+                Some(Cmd::GoToEntry(j, _)) => self.tab().entries.get(j).and_then(|e| e.favicon.as_ref()),
+                _ => None,
+            };
+            if let Some(img) = favicon {
+                p.b.draw_image(img, Rect::new(row.x + 17.0, row.y + 8.0, 16.0, 16.0), ImageQuality::High);
+            } else if let Some(ic) = it.icon {
                 p.icon(ic, Rect::new(row.x + 16.0, row.y + 7.0, 18.0, 18.0), if it.enabled { t.icon } else { t.icon_disabled });
             }
             if it.checked {
                 p.icon(Icon::Check, Rect::new(row.right() - 34.0, row.y + 7.0, 18.0, 18.0), t.accent);
             }
-            let lx = if m.kind == MenuKind::App { row.x + 48.0 } else { row.x + 20.0 };
+            let lx = if matches!(m.kind, MenuKind::App | MenuKind::History) { row.x + 48.0 } else { row.x + 20.0 };
             let aw = if it.accel.is_empty() { 0.0 } else { sh.ui.measure(&it.accel, 12.0, false) + 24.0 };
             p.text_in(&it.label, Rect::new(lx, row.y, w - (lx - x) - aw - 16.0, row.h), 13.0, col, false, Align::Left);
             if !it.accel.is_empty() {
