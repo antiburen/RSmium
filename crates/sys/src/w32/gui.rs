@@ -25,6 +25,14 @@ pub struct POINT {
     pub y: i32,
 }
 
+/// Datos que `WM_COPYDATA` copia de un proceso a otro.
+#[repr(C)]
+pub struct COPYDATASTRUCT {
+    pub dwData: usize,
+    pub cbData: u32,
+    pub lpData: *const c_void,
+}
+
 #[repr(C)]
 pub struct WNDCLASSEXW {
     pub cbSize: u32,
@@ -238,6 +246,11 @@ dll_api! { pub struct User32 from "user32.dll" {
     fn IsWindowVisible(h: HWND) -> BOOL;
     fn EnumWindows(cb: unsafe extern "system" fn(HWND, isize) -> BOOL, param: isize) -> BOOL;
     fn GetWindowTextW(h: HWND, buf: *mut u16, len: i32) -> i32;
+    fn FindWindowExW(parent: HWND, after: HWND, class: *const u16, title: *const u16) -> HWND;
+    fn GetWindowThreadProcessId(h: HWND, pid: *mut u32) -> u32;
+    fn AllowSetForegroundWindow(pid: u32) -> BOOL;
+    fn SetForegroundWindow(h: HWND) -> BOOL;
+    fn SendMessageTimeoutW(h: HWND, m: u32, w: usize, l: isize, flags: u32, ms: u32, result: *mut usize) -> isize;
     fn OpenClipboard(h: HWND) -> BOOL;
     fn CloseClipboard() -> BOOL;
     fn EmptyClipboard() -> BOOL;

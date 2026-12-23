@@ -83,7 +83,7 @@ impl Browser {
 
     /// Carga la pagina `n` en la pestana activa.
     fn go(&self, n: &str) -> String {
-        format!("navegar http://127.0.0.1:{}/?{n}\nesperar_carga\nesperar_titulo lista 180\n", self.port)
+        format!("navegar {}\nesperar_carga\nesperar_titulo lista 180\n", self.url(n))
     }
 
     /// Las pestanas `a`, `b`... de la primera ventana, con «continuar donde lo dejaste».
@@ -96,12 +96,22 @@ impl Browser {
         script
     }
 
+    fn url(&self, n: &str) -> String {
+        format!("http://127.0.0.1:{}/?{n}", self.port)
+    }
+
     /// Arranca sin URLs (con la sesion, si la hay) y ejecuta el guion hasta que sale. Devuelve las
     /// lineas de `pestanas.txt`.
     fn run(&self, script: &str) -> Vec<String> {
+        self.start(script, false, &[])
+    }
+
+    /// Como [`Browser::run`], pidiendo lo que se pediria en la linea de ordenes.
+    fn start(&self, script: &str, incognito: bool, urls: &[&str]) -> Vec<String> {
         std::fs::write(self.dir.join("guion.txt"), script).unwrap();
         let _ = std::fs::remove_file(self.dir.join("pestanas.txt"));
-        run_script(&self.dir);
+        let urls = urls.iter().map(|n| self.url(n)).collect();
+        assert_eq!(rsmium::app::run(Options { incognito, urls, ..options(&self.dir, "guion.txt") }, Instant::now()), 0);
         let log = std::fs::read_to_string(self.dir.join("prueba.log")).unwrap_or_default();
         assert!(log.is_empty(), "{log}");
         std::fs::read_to_string(self.dir.join("pestanas.txt")).unwrap_or_default().lines().map(str::to_string).collect()
@@ -125,19 +135,26 @@ impl Browser {
     }
 }
 
-fn run_script(dir: &Path) {
-    let opts = Options {
+fn options(dir: &Path, script: &str) -> Options {
+    Options {
         profile_dir: Some(dir.join("perfil")),
         custom_profile: true,
-        test_script: Some(dir.join("guion.txt")),
+        test_script: Some(dir.join(script)),
         window_size: Some((900, 600)),
         child_launch: Some(ChildLaunch { renderer: args("engine_child_entry"), media: args("media_child_entry"), gpu: args("gpu_child_entry") }),
         no_gpu: true,
         // Los nombres de las paginas internas cambian con el idioma.
         lang: rsm_strings::Lang::parse("es"),
         ..Options::default()
-    };
-    assert_eq!(rsmium::app::run(opts, Instant::now()), 0);
+    }
+}
+
+/// La prueba se lanza a si misma para hacer de otro navegador. `sandbox::launch` no sirve: el
+/// navegador tiene que poder lanzar a su vez sus renderers.
+#[allow(clippy::disallowed_methods)]
+fn another_process(entry: &str, env: &[(&str, &std::ffi::OsStr)]) -> std::process::Child {
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command.args(args(entry)).envs(env.iter().copied()).stdout(std::process::Stdio::null()).spawn().unwrap()
 }
 
 const INCOGNITO: &str = "tecla ctrl+shift+n\nventana 1\nesperar 300\n";
@@ -246,7 +263,7 @@ const CUT: &str = "RSM_PRUEBA_CORTE";
 #[test]
 fn cut_session_child() {
     let Some(dir) = std::env::var_os(CUT).filter(|_| !sandbox::is_sandboxed_child()) else { return };
-    run_script(Path::new(&dir));
+    rsmium::app::run(options(Path::new(&dir), "guion.txt"), Instant::now());
 }
 
 #[test]
@@ -268,15 +285,7 @@ fn a_cut_browser_comes_back_as_it_was() {
     ]
     .concat();
     std::fs::write(b.dir.join("guion.txt"), script).unwrap();
-    // La prueba se lanza a si misma para hacer de navegador. `sandbox::launch` no sirve: el navegador
-    // tiene que poder lanzar a su vez sus renderers.
-    #[allow(clippy::disallowed_methods)]
-    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(args("cut_session_child"))
-        .env(CUT, &b.dir)
-        .stdout(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut child = another_process("cut_session_child", &[(CUT, b.dir.as_os_str())]);
     let ceiling = Instant::now() + Duration::from_secs(600);
     let ready = loop {
         if b.dir.join("listo.txt").exists() {
@@ -293,5 +302,100 @@ fn a_cut_browser_comes_back_as_it_was() {
     assert!(ready, "{log}");
     b.assert_no_incognito_on_disk();
     assert_eq!(b.restored(), "^a* c b");
+    b.remove();
+}
+
+#[test]
+fn addresses_on_the_command_line_are_added_to_the_restored_session() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let b = Browser::new("direcciones");
+    // Dos ventanas; la primera es la usada por ultima vez.
+    let script =
+        [b.tabs(&["a"]), "orden nueva_ventana\nventana 1\nesperar 300\n".into(), b.go("b"), "ventana 0\nenfocar\norden salir_navegador\n".into()].concat();
+    b.run(&script);
+    let seen = "esperar 300\npestanas pestanas.txt\nsalir\n";
+    assert_eq!(b.start(seen, false, &["x", "y"]), ["b* | a x* y"]);
+    // Y quedan en la sesion.
+    assert_eq!(b.restored(), "b* | a x* y");
+    b.remove();
+}
+
+#[test]
+fn starting_in_incognito_neither_restores_nor_touches_the_session() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let b = Browser::new("arranque-incognito");
+    b.run(&[b.tabs(&["a", "b"]), "salir\n".into()].concat());
+    let session = || std::fs::read(b.dir.join("perfil").join("sesion.bin")).unwrap();
+    let saved = session();
+    let seen = "esperar 300\npestanas pestanas.txt\nsalir\n";
+    assert_eq!(b.start(seen, true, &[]), ["incognito: nueva-pestana*"]);
+    assert_eq!(b.start(seen, true, &["secreto"]), ["incognito: secreto*"]);
+    assert_eq!(session(), saved);
+    b.assert_no_incognito_on_disk();
+    assert_eq!(b.restored(), "a b*");
+    b.remove();
+}
+
+/// Variables del arranque que hace de segundo: la carpeta y lo que pide.
+const SECOND: &str = "RSM_PRUEBA_SEGUNDO";
+const ASKED: &str = "RSM_PRUEBA_PEDIDO";
+
+/// El segundo arranque de [`another_start_hands_over_to_the_running_browser`], en su propio proceso.
+/// Sin las variables no hace nada.
+#[test]
+fn second_start_child() {
+    let Some(dir) = std::env::var_os(SECOND).filter(|_| !sandbox::is_sandboxed_child()) else { return };
+    let asked = std::env::var(ASKED).unwrap();
+    let mut words = asked.split_whitespace();
+    let incognito = words.next() == Some("incognito");
+    let urls = words.map(str::to_string).collect();
+    // Con guion, por si el otro no estuviera: no quitaria el foco a nadie.
+    let opts = Options { handoff_in_test: true, incognito, urls, ..options(Path::new(&dir), "segundo.txt") };
+    assert_eq!(rsmium::app::run(opts, Instant::now()), 0);
+}
+
+#[test]
+fn another_start_hands_over_to_the_running_browser() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let b = Browser::new("segundo");
+    std::fs::write(b.dir.join("segundo.txt"), "salir\n").unwrap();
+    // Lo que pide cada arranque y lo que tiene que haber despues en el que ya estaba abierto.
+    let asked = [
+        (format!("normal {}", b.url("x")), "a x*"),
+        ("normal".to_string(), "a x* | nueva-pestana*"),
+        (format!("incognito {}", b.url("secreto")), "a x* | nueva-pestana* | incognito: secreto*"),
+        (format!("incognito {}", b.url("mas")), "a x* | nueva-pestana* | incognito: secreto mas*"),
+        // A la ventana usada por ultima vez, que no es la mas nueva.
+        (format!("normal {}", b.url("y")), "a x y* | nueva-pestana* | incognito: secreto mas*"),
+    ];
+    let mut script = b.tabs(&["a"]);
+    for (i, (_, expected)) in asked.iter().enumerate() {
+        if i == asked.len() - 1 {
+            script += "ventana 0\nenfocar\n";
+        }
+        script += &format!("titulo listo{i}.txt\nesperar_pestanas 120 {expected}\n");
+    }
+    // Lo de incognito no esta en la sesion.
+    script += "esperar_sesion 60 nueva-pestana* | a x y*\nsalir\n";
+    let (dir, requests): (PathBuf, Vec<String>) = (b.dir.clone(), asked.iter().map(|(r, _)| r.clone()).collect());
+    let others = std::thread::spawn(move || {
+        for (i, asked) in requests.iter().enumerate() {
+            let ceiling = Instant::now() + Duration::from_secs(300);
+            while !dir.join(format!("listo{i}.txt")).exists() {
+                assert!(Instant::now() < ceiling, "el primero no llego al paso {i}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let mut second = another_process("second_start_child", &[(SECOND, dir.as_os_str()), (ASKED, asked.as_ref())]);
+            assert!(second.wait().unwrap().success(), "el arranque {i}");
+        }
+    });
+    b.run(&script);
+    others.join().unwrap();
     b.remove();
 }

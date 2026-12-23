@@ -21,6 +21,7 @@ pub mod autofill_ui;
 mod download_flow;
 pub(crate) mod download_queue;
 pub mod identity;
+mod instance;
 mod media_panel;
 pub mod omnibox;
 pub mod page_fullscreen;

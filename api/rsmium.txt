@@ -145,6 +145,7 @@ app: Options.gpu_block_vendor: Option<u32>
 app: Options.gpu_crash_window: Option<Duration>
 app: Options.gpu_start_cpu: Option<Duration>
 app: Options.gpu_test: Option<String>
+app: Options.handoff_in_test: bool
 app: Options.incognito: bool
 app: Options.input_hang_timeout: Option<Duration>
 app: Options.lang: Option<rsm_strings::Lang>
