@@ -1008,6 +1008,7 @@ types::sandbox: fn allows(flags: u32, bit: u32) -> bool
 types::sandbox: fn from_csp<'a>(headers: impl IntoIterator<Item = &'a str>) -> u32
 types::sandbox: fn inherit(parent: u32, own: u32) -> u32
 types::sandbox: fn inherited_by_popup(flags: u32) -> u32
+types::sandbox: fn navigation(flags: u32) -> Option<(bool, bool)>
 types::sandbox: fn parse(attr: Option<&str>) -> u32
 types::window_base: const CHILD: u8
 types::window_base: const FRAME: u8

@@ -982,6 +982,148 @@ fn una_url_javascript_sigue_la_csp_de_quien_crea_el_marco() {
 }
 
 #[test]
+fn navegar_a_una_url_javascript_corre_en_la_ventana_de_destino() {
+    let (mut w, sh) = window();
+    js(
+        &mut w,
+        r#"window.log = [];
+        document.body.innerHTML = '<iframe name=m></iframe><a id=a></a><map><area id=r></map><form id=f></form>';
+        const m = document.querySelector('iframe').contentWindow;
+        const go = (id, href, target) => { const e = document.getElementById(id); e.href = href; e.target = target || ''; e.click(); };
+        go('a', "javascript:log.push('enlace');void 0");
+        go('r', "javascript:log.push(%22area%22)", '_self');
+        go('a', "javascript:parent.log.push('marco ' + (window === parent))", 'm');
+        go('a', "javascript:log.push('ventana nueva')", '_blank');
+        const f = document.getElementById('f'); f.action = "javascript:log.push('formulario')"; f.submit();
+        location.href = "javascript:log.push('location')";
+        window.open("javascript:log.push('open')", '_self');
+        window.open("javascript:parent.log.push('open en el marco')", 'm'); 1"#,
+    );
+    // No es sincrono.
+    assert_eq!(js(&mut w, "log.join()"), "");
+    w.run_tasks(100);
+    assert_eq!(js(&mut w, "log.sort().join()"), "area,enlace,formulario,location,marco false,open,open en el marco");
+    // Una cadena es el documento nuevo del destino.
+    js(&mut w, r#"go('a', "javascript:'<p id=n>nuevo</p>'", 'm'); 1"#);
+    w.run_tasks(100);
+    assert_eq!(js(&mut w, "m.document.getElementById('n').textContent + ' ' + m.location.href"), "nuevo about:blank");
+    js(&mut w, r#"location.href = "javascript:'<p id=n>otro</p>'"; 1"#);
+    w.run_tasks(100);
+    assert_eq!(js(&mut w, "document.getElementById('n').textContent + ' ' + !!document.getElementById('a')"), "otro false");
+    assert!(sh.navigations.borrow().is_empty());
+    assert!(errors(&sh).is_empty(), "{:?}", errors(&sh));
+}
+
+#[test]
+fn navegar_a_una_url_javascript_sigue_la_csp_de_quien_navega() {
+    // El hash (el del integrador de pruebas) es el de la URL entera y solo vale con `'unsafe-hashes'`.
+    let hash = "'sha256-A0ebMfwsNB6EDJ7+2uWqOGrUVyfh9m3YoToCemEjcCI='";
+    let casos = [
+        ("script-src 'nonce-abc' 'unsafe-inline'".to_string(), "script-src-elem inline"),
+        (format!("script-src {hash}"), "script-src-elem inline"),
+        // `script-src-attr` no cuenta para navegar.
+        (format!("script-src-elem 'unsafe-hashes' {hash}; script-src-attr 'none'"), "corre"),
+        ("script-src 'unsafe-inline'".to_string(), "corre"),
+    ];
+    for (csp, want) in casos {
+        let (mut w, _) =
+            window_with("<!DOCTYPE html><body></body>", WindowOptions { url: "https://example.test/".into(), csp: vec![csp.clone()], ..Default::default() });
+        js(
+            &mut w,
+            "window.log = []; window.navigated = () => log.push('corre');
+             document.addEventListener('securitypolicyviolation', e => log.push(e.violatedDirective + ' ' + e.blockedURI));
+             const a = document.createElement('a'); a.href = 'javascript:navigated();'; document.body.appendChild(a); a.click(); 1",
+        );
+        w.run_tasks(100);
+        assert_eq!(js(&mut w, "log.join()"), want, "{csp}");
+    }
+}
+
+#[test]
+fn a_otra_ventana_por_su_location_decide_la_csp_de_quien_navega() {
+    let (mut w, _) = window_with(
+        "<!DOCTYPE html><body></body>",
+        WindowOptions { url: "https://example.test/".into(), csp: vec!["script-src 'self'".into()], ..Default::default() },
+    );
+    js(
+        &mut w,
+        "window.log = []; document.body.appendChild(document.createElement('iframe'));
+         document.addEventListener('securitypolicyviolation', e => log.push(e.effectiveDirective + ' ' + e.blockedURI));
+         document.querySelector('iframe').contentWindow.location.href = \"javascript:parent.log.push('corre')\"; 1",
+    );
+    w.run_tasks(100);
+    assert_eq!(js(&mut w, "log.join()"), "script-src-elem inline");
+}
+
+#[test]
+fn a_otra_ventana_decide_la_csp_de_quien_llama_este_donde_este() {
+    // Quien pide la navegacion es un documento en blanco con una politica mas estricta que la del
+    // destino: decide la suya, vaya a quien lo contiene o a un hermano.
+    let (mut w, _) = window();
+    js(
+        &mut w,
+        r#"window.log = []; window.corre = s => log.push(s);
+        document.body.innerHTML = '<iframe></iframe><iframe></iframe>';
+        const [a, b] = [...document.querySelectorAll('iframe')].map(f => f.contentWindow);
+        const meta = a.document.createElement('meta');
+        meta.httpEquiv = 'Content-Security-Policy'; meta.content = "script-src 'unsafe-eval'";
+        a.document.head.appendChild(meta);
+        a.document.addEventListener('securitypolicyviolation', e => log.push('aviso'));
+        b.corre = corre;
+        a.eval("parent.location.href = \"javascript:corre('padre')\"");
+        a.eval("parent.frames[1].location.href = \"javascript:corre('hermano')\"");
+        a.eval("parent.open(\"javascript:corre('open')\", '_self')");
+        a.eval("setTimeout(parent.location.assign.bind(parent.location, \"javascript:corre('atada')\"))"); 1"#,
+    );
+    w.run_tasks(100);
+    // La funcion atada no lleva a nadie en la pila: sin saber quien pide, no corre ni avisa.
+    assert_eq!(js(&mut w, "log.sort().join()"), "aviso,aviso,aviso");
+}
+
+#[test]
+fn un_marco_aislado_no_navega_con_javascript_a_quien_lo_contiene() {
+    // La misma regla que una navegacion normal: sin `allow-top-navigation` no toca la ventana de
+    // arriba, aunque sea de su origen; la suya si.
+    for (sandbox, want) in [
+        ("allow-scripts allow-same-origin", "propia"),
+        ("allow-scripts allow-same-origin allow-top-navigation", "location,open,parent,propia,top"),
+        // Solo con un gesto del usuario, y aqui no lo hay.
+        ("allow-scripts allow-same-origin allow-top-navigation-by-user-activation", "propia"),
+    ] {
+        let (mut w, _) = window();
+        js(
+            &mut w,
+            &format!(
+                r#"window.log = [];
+                const f = document.createElement('iframe'); f.setAttribute('sandbox', '{sandbox}'); document.body.appendChild(f);
+                const d = f.contentDocument;
+                const go = (target, name) => {{
+                    const a = d.createElement('a'); a.href = `javascript:top.log.push('${{name}}')`; a.target = target; d.body.appendChild(a); a.click();
+                }};
+                go('_top', 'top'); go('_parent', 'parent'); go('_self', 'propia');
+                f.contentWindow.eval("parent.location.href = \"javascript:top.log.push('location')\"");
+                f.contentWindow.eval("window.open(\"javascript:top.log.push('open')\", '_top')"); 1"#
+            ),
+        );
+        w.run_tasks(100);
+        assert_eq!(js(&mut w, "log.sort().join()"), want, "{sandbox}");
+    }
+    // El `sandbox` del documento de verdad, que dice el navegador, lo heredan sus marcos.
+    let (mut w, _) = window_with(
+        "<!DOCTYPE html><body></body>",
+        WindowOptions { url: "https://example.test/".into(), sandbox_navigation: Some((false, false)), ..Default::default() },
+    );
+    js(
+        &mut w,
+        r#"window.log = []; const f = document.createElement('iframe'); document.body.appendChild(f);
+        f.contentWindow.eval("parent.location.href = \"javascript:top.log.push('arriba')\"");
+        f.contentWindow.eval("location.href = \"javascript:top.log.push('propia')\""); 1"#,
+    );
+    w.run_tasks(100);
+    assert_eq!(js(&mut w, "log.join()"), "propia");
+}
+
+#[test]
 fn los_intrinsecos_de_un_marco_en_blanco_sirven_tras_quitarlo() {
     // Hay paginas que toman de un `about:blank` sus constructores sin tocar y quitan el marco.
     let (mut w, sh) = window();

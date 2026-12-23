@@ -203,6 +203,28 @@ pub(crate) fn check_worker_redirect(cx: &Cx, u: &Url) -> bool {
     check(cx, "worker-src", &u.origin().serialize(), |p| p.worker_list().is_none_or(|l| rsm_webapi_host::csp::redirect_allowed(&[l.to_vec()], u, &doc)))
 }
 
+/// Una importacion estatica de un worker de modulo (HTML la pide con los ajustes de quien lo
+/// creo): el worker solo la decide, y el aviso lo da quien lo creo, con [`report_worker_import`].
+pub(crate) fn check_worker_import(cx: &Cx, u: &Url, redirected: bool) -> bool {
+    let doc = crate::page::policy_url(cx);
+    let policies = cx.page.borrow().scripts.policies.clone();
+    let verdict = rsm_webapi_host::csp::evaluate(&policies, |p| worker_import_allowed(p, u, &doc, redirected));
+    if !verdict.violated.is_empty() {
+        cx.host().refused_import(u.as_str(), redirected);
+    }
+    verdict.allowed
+}
+
+pub(crate) fn report_worker_import(cx: &Cx, u: &Url, redirected: bool) {
+    let doc = crate::page::policy_url(cx);
+    let blocked = if redirected { u.origin().serialize() } else { u.as_str().to_string() };
+    check(cx, "worker-src", &blocked, |p| worker_import_allowed(p, u, &doc, redirected));
+}
+
+fn worker_import_allowed(p: &Policy, u: &Url, doc: &Url, redirected: bool) -> bool {
+    if redirected { p.worker_list().is_none_or(|l| rsm_webapi_host::csp::redirect_allowed(&[l.to_vec()], u, doc)) } else { p.allows_worker(u, doc) }
+}
+
 /// Aviso de una redireccion que el integrador no siguio por `connect-src`. `blocked` llega del
 /// navegador y solo puede ser un origen: si trae mas (camino, consulta), se queda en su origen.
 pub(crate) fn report_redirect_blocked(cx: &Cx, blocked: &str) {
@@ -215,6 +237,53 @@ pub(crate) fn report_blocked_as(cx: &Cx, blocked: &str, directive: &'static str,
     let policies = cx.page.borrow().scripts.policies.clone();
     let p = rsm_webapi_host::csp::blocking_policy(&policies, names, &url, &crate::page::policy_url(cx));
     report(cx, directive, url.origin().serialize(), &p.cloned().unwrap_or_default());
+}
+
+/// Archivo, linea y columna del guion del que sale un aviso.
+pub type Site = (String, u32, u32);
+
+/// Lo que lleva el evento `securitypolicyviolation`.
+pub struct Violation {
+    pub directive: String,
+    pub blocked: String,
+    pub original: String,
+    pub sample: String,
+    pub report_only: bool,
+    pub site: std::rc::Rc<std::cell::RefCell<Option<Site>>>,
+}
+
+/// Avisos dados y donde apuntar de que guion salen los ultimos: el evento sale despues, en una
+/// tarea, y para entonces ya no hay pila.
+#[derive(Default)]
+pub(crate) struct Reports {
+    count: u64,
+    /// El numero y el sitio de los [`MAX_PLACED`] ultimos: una comprobacion da uno por politica.
+    last: std::collections::VecDeque<(u64, std::rc::Rc<std::cell::RefCell<Option<Site>>>)>,
+}
+
+const MAX_PLACED: usize = 32;
+
+/// Antes de comprobar algo que pide un guion; [`locate`] apunta su linea a lo que se avise desde
+/// aqui.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn mark(cx: &Cx) -> u64 {
+    cx.reports.borrow().count
+}
+
+#[doc(hidden)] // interno de rsm-webapi
+pub fn locate(cx: &Cx, rt: &rsm_js::Runtime, mark: u64) {
+    // La pila solo se mira si se aviso de algo.
+    if self::mark(cx) != mark {
+        place(cx, mark, rt.caller_position());
+    }
+}
+
+/// Como [`locate`], con el sitio tomado antes (lo que corre en una tarea).
+#[doc(hidden)] // interno de rsm-webapi
+pub fn place(cx: &Cx, mark: u64, site: Option<Site>) {
+    for (_, cell) in cx.reports.borrow().last.iter().filter(|r| r.0 > mark) {
+        *cell.borrow_mut() = site.clone();
+    }
 }
 
 /// Aviso de lo que niega una politica: en la consola y, en una tarea, el evento
@@ -237,8 +306,15 @@ pub fn report_raw(cx: &Cx, directive: String, blocked: String, original: String,
 
 fn report_with(cx: &Cx, directive: String, blocked: String, original: String, sample: String, report_only: bool) {
     cx.console(crate::host::ConsoleLevel::Error, &rsm_webapi_host::csp::violation_message(&directive, &blocked, report_only));
-    crate::eventloop::queue_task(
-        cx,
-        Box::new(move |cx, rt| (crate::areas::areas().csp_violation)(cx, rt, &directive, &blocked, &original, &sample, report_only)),
-    );
+    let violation = Violation { directive, blocked, original, sample, report_only, site: Default::default() };
+    {
+        let mut reports = cx.reports.borrow_mut();
+        reports.count += 1;
+        let entry = (reports.count, violation.site.clone());
+        reports.last.push_back(entry);
+        if reports.last.len() > MAX_PLACED {
+            reports.last.pop_front();
+        }
+    }
+    crate::eventloop::queue_task(cx, Box::new(move |cx, rt| (crate::areas::areas().csp_violation)(cx, rt, &violation)));
 }

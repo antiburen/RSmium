@@ -158,9 +158,11 @@ fn create_policy(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     rsm_webapi_core::bind::need(cx, rt, call, 1, "createPolicy")?;
     let name = rsm_webapi_core::bind::arg_str(cx, rt, call, 0)?;
     let created = factory_names(cx, rt, call.this).ok_or_else(|| cx.type_error(rt, "Illegal invocation"))?;
+    let mark = rsm_webapi_core::csp::mark(cx);
     let allowed = rsm_webapi_core::csp::check_sample(cx, "trusted-types", "trusted-types-policy", &name, |p| {
         policy_name_allowed(p.effective(&["trusted-types"]), &name, &created)
     });
+    rsm_webapi_core::csp::locate(cx, rt, mark);
     if !allowed {
         return Err(cx.type_error(rt, &format!("Failed to execute 'createPolicy' on 'TrustedTypePolicyFactory': Policy \"{name}\" disallowed.")));
     }
@@ -338,7 +340,10 @@ fn compliant(cx: &Cx, rt: &mut Runtime, v: Value, kind: TrustedKind, sink: &str)
             failed = " and the 'default' policy failed to execute";
         }
     }
-    if !report_sink(cx, sink, &input) {
+    let mark = rsm_webapi_core::csp::mark(cx);
+    let refuse = report_sink(cx, sink, &input);
+    rsm_webapi_core::csp::locate(cx, rt, mark);
+    if !refuse {
         return Ok(input);
     }
     Err(cx.type_error(rt, &refused(sink, kind, failed)))

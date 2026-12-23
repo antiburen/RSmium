@@ -350,10 +350,16 @@ fn fetch_entry(cx: &Cx, url: &Url, json: bool, options: Rc<Options>, integrity: 
         if !crate::csp::check_connect(cx, url) {
             return refuse(format!("Refused to load the JSON module '{}' because it violates the Content Security Policy.", url.as_str()));
         }
-    } else if !(options.worker && crate::csp::check(cx, "worker-src", url.as_str(), |p| p.allows_worker(url, &doc_url)))
-        && (options.worker || !crate::csp::check(cx, "script-src-elem", url.as_str(), |p| p.allows_url(url, &doc_url, &options.nonce, options.parser_inserted)))
-    {
-        return refuse(format!("Refused to load the script '{}' because it violates the Content Security Policy.", url.as_str()));
+    } else {
+        let allowed = match (options.worker, depth) {
+            (false, _) => crate::csp::check(cx, "script-src-elem", url.as_str(), |p| p.allows_url(url, &doc_url, &options.nonce, options.parser_inserted)),
+            // El principal del worker ya lo decidio quien lo creo.
+            (true, 0) => crate::csp::check(cx, "worker-src", url.as_str(), |p| p.allows_worker(url, &doc_url)),
+            (true, _) => crate::csp::check_worker_import(cx, url, false),
+        };
+        if !allowed {
+            return refuse(format!("Refused to load the script '{}' because it violates the Content Security Policy.", url.as_str()));
+        }
     }
     let integrity = integrity.or_else(|| cx.page.borrow().scripts.modules.import_map.integrity.get(url.as_str()).cloned()).unwrap_or_default();
     // Un JSON se pide como dato (`connect-src`, tambien en cada redireccion y en el navegador).
@@ -759,15 +765,16 @@ pub fn fetch_head(cx: &Cx, id: RequestId, head: &ResponseHead) -> bool {
     let who = {
         let p = cx.page.borrow();
         let st = &p.scripts.modules;
-        st.transfers.get(&id).and_then(|t| st.entries.get(t.entry)).map(|e| (e.json, e.options.worker, e.options.nonce.clone()))
+        st.transfers.get(&id).and_then(|t| st.entries.get(t.entry)).map(|e| (e.json, e.options.worker.then_some(e.depth), e.options.nonce.clone()))
     };
     let Some((json, worker, nonce)) = who else { return false };
     let blocked = head.redirected
         && !head.url.is_empty()
         && Url::parse(&head.url).is_ok_and(|u| match (json, worker) {
             (true, _) => !crate::csp::check_connect(cx, &u),
-            (false, true) => !crate::csp::check_worker_redirect(cx, &u),
-            (false, false) => !crate::csp::check_script_redirect(cx, &head.url, &nonce),
+            (false, Some(0)) => !crate::csp::check_worker_redirect(cx, &u),
+            (false, Some(_)) => !crate::csp::check_worker_import(cx, &u, true),
+            (false, None) => !crate::csp::check_script_redirect(cx, &head.url, &nonce),
         });
     let mut p = cx.page.borrow_mut();
     let Some(t) = p.scripts.modules.transfers.get_mut(&id) else { return false };

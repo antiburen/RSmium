@@ -22,6 +22,7 @@ Policy:: fn allows_connect(&self, url: &Url, doc: &Url) -> bool
 Policy:: fn allows_eval(&self) -> bool
 Policy:: fn allows_inline(&self, kind: Kind, nonce: &str, source: &str, host: &mut dyn Host) -> bool
 Policy:: fn allows_inline_style(&self, attr: bool, nonce: &str, source: &str, digest: &mut dyn FnMut(DigestAlgorithm, &[u8]) -> Option<Vec<u8>>) -> bool
+Policy:: fn allows_javascript_url(&self, url: &str, host: &mut dyn Host) -> bool
 Policy:: fn allows_media(&self, url: &Url, doc: &Url) -> bool
 Policy:: fn allows_nonced(&self, names: &[&str], url: &Url, doc: &Url, nonce: &str) -> bool
 Policy:: fn allows_url(&self, url: &Url, doc: &Url, nonce: &str, parser_inserted: bool) -> bool
@@ -602,6 +603,7 @@ host: Host: fn prepare_frame_paint(&mut self, doc: &Document)
 host: Host: fn prompt(&mut self, message: &str, default: &str) -> Option<String>
 host: Host: fn random_bytes(&mut self, out: &mut [u8])
 host: Host: fn range_rects(&mut self, doc: &Document, start: (NodeId, u32), end: (NodeId, u32)) -> Vec<Rect>
+host: Host: fn refused_import(&mut self, _url: &str, _redirected: bool)
 host: Host: fn register_property(&mut self, registration: rsm_css::Registration) -> bool
 host: Host: fn reload(&mut self)
 host: Host: fn request_animation_frame(&mut self)

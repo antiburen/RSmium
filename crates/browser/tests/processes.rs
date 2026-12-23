@@ -779,6 +779,56 @@ fn hostile_main() -> ! {
         }
         // Ultimas escrituras de un documento retirado. Con `?pagina=P&doc=D` en la URL hace de
         // otro renderer que intenta usar la ventana del documento retirado de la pagina P.
+        // URL `javascript:` presentadas como navegaciones (el motor las ejecuta el mismo), y al
+        // final una normal.
+        "javascript" => {
+            let code = || "javascript:alert(1)".to_string();
+            let navigate = |url: String, disposition: rsm_protocol::Disposition| ToBrowser::Navigate {
+                page,
+                doc,
+                url,
+                method: "GET".into(),
+                body: None,
+                content_type: None,
+                disposition,
+                user_gesture: true,
+                replace: false,
+                referrer_policy: ReferrerPolicy::Default,
+                form: false,
+            };
+            let other = |window: Option<rsm_protocol::WindowRef>, name: &str| ToBrowser::NavigateFrame {
+                page,
+                doc,
+                window,
+                name: name.into(),
+                url: code(),
+                method: "GET".into(),
+                body: None,
+                content_type: None,
+                user_gesture: true,
+                replace: false,
+                form: false,
+                opener: true,
+                referrer_policy: ReferrerPolicy::Default,
+            };
+            send(&navigate(code(), rsm_protocol::Disposition::CurrentTab));
+            send(&navigate(code(), rsm_protocol::Disposition::NewForegroundTab));
+            send(&other(Some(rsm_protocol::WindowRef::Top {}), ""));
+            send(&other(None, "_top"));
+            send(&other(None, "_blank"));
+            send(&other(None, "nombrada"));
+            let open = rsm_protocol::WindowOp::Open {
+                key: 1,
+                url: code(),
+                name: String::new(),
+                features: None,
+                noopener: false,
+                referrer_policy: ReferrerPolicy::Default,
+                user_gesture: true,
+            };
+            send(&ToBrowser::Window { page, doc, op: open });
+            send(&navigate(format!("{url}centinela"), rsm_protocol::Disposition::CurrentTab));
+        }
         "retirado" => {
             use rsm_protocol::StorageOp;
             let set = |page: u32, doc: u64, request: u32, key: &str| ToBrowser::Storage {
@@ -1652,6 +1702,27 @@ fn media_on_a_frozen_page_is_a_violation() {
         assert_eq!(p.violations, [format!("{what} en la pagina congelada {page}")], "{scenario}");
         assert_eq!(p.media.audio_outputs(page), 0, "{scenario}");
     }
+}
+
+/// Una URL `javascript:` que llegue al navegador como navegacion es de un renderer comprometido:
+/// no sale ninguna, ni a la pestana ni a otra ventana.
+#[test]
+fn javascript_urls_never_become_navigations() {
+    let (port, _) = server();
+    let net = net();
+    let mut p = processes("hostile_child_entry", vec![("RSM_HOSTIL".into(), "javascript".into())]);
+    let (page, _) = load(&mut p, &net, &format!("http://127.0.0.1:{port}/"));
+    // La ultima que manda es una normal: al llegar, las anteriores ya estan decididas.
+    let evs = pump_until(&mut p, Duration::from_secs(30), |e| matches!(e, PageEvent::Navigate { .. }));
+    let asked: Vec<String> = evs
+        .iter()
+        .filter(|e| matches!(e, PageEvent::Navigate { .. } | PageEvent::Window { .. } | PageEvent::PopupBlocked { .. }))
+        .map(|e| format!("{e:?}"))
+        .collect();
+    assert!(asked.len() == 1 && asked[0].contains("/centinela"), "{asked:?}");
+    // Llegaron y se rechazaron, no se perdieron por mal formadas.
+    assert_eq!(p.console(page).iter().filter(|l| l.ends_with(": javascript")).count(), 2, "{:?}", p.console(page));
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
 
 /// Dos paginas con salidas del mismo numero: cerrar la de una no toca la de la otra.

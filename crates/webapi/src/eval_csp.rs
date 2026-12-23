@@ -37,6 +37,9 @@ fn refusal(cx: &Cx, rt: &mut Runtime, code: Value, how: Compile) -> Option<Strin
             return Some(UNTRUSTED.to_string());
         }
     }
-    let directive = check_eval(cx, || rt.value_to_string(code).unwrap_or_default())?;
+    let mark = rsm_webapi_core::csp::mark(cx);
+    let directive = check_eval(cx, || rt.value_to_string(code).unwrap_or_default());
+    rsm_webapi_core::csp::locate(cx, rt, mark);
+    let directive = directive?;
     Some(format!("{REFUSED}{directive}\".\n"))
 }

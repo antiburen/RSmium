@@ -11,6 +11,7 @@ frames: fn receive(cx: &Cx, rt: &mut Runtime, source: WindowRef, origin: &str, i
 frames: fn register(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()>
 frames: fn top(cx: &Cx, rt: &mut Runtime) -> HostResult
 javascript: fn frame(cx: &Cx, rt: &mut Runtime, n: NodeId, again: bool) -> Res<()>
+javascript: fn navigation(cx: &Cx, rt: &mut Runtime, url: &str, target: &str, initiator: Option<&Cx>) -> Res<()>
 loads: fn done(cx: &Cx, rt: &mut Runtime, id: u32, ok: bool, natural: Option<(u32, u32)>)
 loads: fn take(cx: &Cx, rt: &mut Runtime) -> Vec<BlankLoad>
 mod blank

@@ -185,7 +185,9 @@ fn construct(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     if url.port().is_some_and(|p| BAD_PORTS.contains(&p)) {
         return Err(dom_err(cx, rt, "SecurityError", &format!("The port {} is not allowed.", url.port().unwrap_or(0))));
     }
+    let mark = rsm_webapi_core::csp::mark(cx);
     let allowed = rsm_webapi_core::csp::check_connect(cx, &url);
+    rsm_webapi_core::csp::locate(cx, rt, mark);
     let c = cx.c().get("WebSocket");
     let origin = {
         let o = url.origin().serialize();

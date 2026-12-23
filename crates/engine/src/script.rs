@@ -225,6 +225,10 @@ impl Clock {
     }
 }
 
+/// Del `sandbox` del documento: si lo deja con origen opaco y lo que le deja navegar (ver
+/// `WindowOptions::sandbox_navigation`).
+pub(crate) type Sandbox = (bool, Option<(bool, bool)>);
+
 /// Ventana de scripts de un documento, con lo que comparte con su `Host`.
 pub(crate) struct Script {
     pub window: w::Window,
@@ -245,10 +249,9 @@ impl Script {
         csp: Vec<String>,
         clock: (Instant, DocTime),
         frame: Option<&host::FrameOptions>,
-        env: (host::Waker, std::sync::Arc<rsm_text::FontDb>, Option<(&mut w::Agent, u32)>, bool),
+        env: (host::Waker, std::sync::Arc<rsm_text::FontDb>, Option<(&mut w::Agent, u32)>, Sandbox),
     ) -> Result<Script, String> {
-        // El ultimo de `env`: el `sandbox` deja al documento con origen opaco.
-        let ((url, content_type, charset), (start, time), (waker, fonts, agent, opaque)) = (doc, clock, env);
+        let ((url, content_type, charset), (start, time), (waker, fonts, agent, (opaque, sandbox_navigation))) = (doc, clock, env);
         let loan: Loan<View> = Rc::default();
         let q: Rc<RefCell<Queue>> = Rc::default();
         // El reloj de la pagina cuenta desde que se pidio el documento: lo que tardo la respuesta ya
@@ -286,6 +289,7 @@ impl Script {
             frame_name: frame.map(|f| f.name.clone()).unwrap_or_default(),
             origin: if opaque { Some("null".to_string()) } else { frame.map(|f| f.origin.clone()) },
             sandboxed_origin: opaque,
+            sandbox_navigation,
             base_url: frame.filter(|f| !f.base.is_empty() && url.scheme() == "about").map(|f| f.base.clone()),
             budget: o.budget.clone(),
             canvas_noise: o.canvas_noise,

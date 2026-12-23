@@ -1216,8 +1216,15 @@ fn submit_form(cx: &Cx, rt: &mut Runtime, form: NodeId, submitter: Option<NodeId
     };
     // CSP `form-action` (sin respaldo de `default-src`): negada, no se envia.
     let doc = crate::page::policy_url(cx);
-    if !crate::csp::check(cx, "form-action", url.as_str(), |p| p.allows(&["form-action"], &url, &doc)) {
+    let mark = crate::csp::mark(cx);
+    let allowed = crate::csp::check(cx, "form-action", url.as_str(), |p| p.allows(&["form-action"], &url, &doc));
+    crate::csp::locate(cx, rt, mark);
+    if !allowed {
         return Ok(());
+    }
+    // Una accion `javascript:` no envia nada.
+    if scheme == "javascript" {
+        return (crate::areas::areas().javascript_navigation)(cx, rt, url.as_str(), &req.target, None);
     }
     cx.host().form_submitted(form);
     if (req.target.is_empty() || req.target.eq_ignore_ascii_case("_self"))

@@ -269,16 +269,28 @@ pub fn prepare(cx: &Cx, rt: &mut Runtime, n: NodeId, parser: bool) -> Res<Script
             !parser && !x.non_blocking_cleared(),
         )
     };
+    // El sitio de un guion que inserta otro es el de este; el del analizador no tiene pila.
+    let mark = crate::csp::mark(cx);
     if !has_src {
-        if !csp_inline(cx, Kind::Element, &nonce, &text) {
+        let allowed = csp_inline(cx, Kind::Element, &nonce, &text);
+        crate::csp::locate(cx, rt, mark);
+        if !allowed {
             return Ok(ScriptOutcome::Continue);
         }
-        match ty {
-            "module" => prepare_module(cx, rt, n, parser, Err(&text))?,
-            "importmap" => modules::register_import_map(cx, rt, &text)?,
+        // Las pilas del guion de la red cuentan desde el principio del documento.
+        let at = match &*cx.doc.borrow() {
+            crate::cx::DocSlot::Parsing(p) if parser => p.script_position(n),
+            _ => None,
+        };
+        rt.set_source_origin(at);
+        let run = match ty {
+            "module" => prepare_module(cx, rt, n, parser, Err(&text)),
+            "importmap" => modules::register_import_map(cx, rt, &text),
             // El que inserta el analizador no tiene codigo debajo, salvo `document.write`.
-            _ => execute_with(cx, rt, n, &text, None, None, parser)?,
-        }
+            _ => execute_with(cx, rt, n, &text, None, None, parser),
+        };
+        rt.set_source_origin(None);
+        run?;
         return Ok(ScriptOutcome::Continue);
     }
     let src = src.unwrap_or_default();
@@ -293,6 +305,7 @@ pub fn prepare(cx: &Cx, rt: &mut Runtime, n: NodeId, parser: bool) -> Res<Script
     }
     let doc_url = crate::page::policy_url(cx);
     let csp_ok = crate::csp::check(cx, "script-src-elem", url.as_str(), |p| p.allows_url(&url, &doc_url, &nonce, parser));
+    crate::csp::locate(cx, rt, mark);
     if !csp_ok {
         crate::eventloop::queue_fire(cx, rt, Tgt::Node(n), "error", false, false)?;
         return Ok(ScriptOutcome::Continue);
@@ -933,11 +946,16 @@ pub(crate) fn document_close(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Host
     UNDEF
 }
 
-/// Si la CSP deja ejecutar una URL `javascript:` (HTML, navegacion): como codigo en linea y como
-/// atributo, asi que un hash solo vale con `'unsafe-hashes'` y un `nonce` no vale.
+/// Si la CSP deja navegar a una URL `javascript:` (ver `Policy::allows_javascript_url`).
 #[doc(hidden)] // para rsm-webapi-frames
 pub fn javascript_url_allowed(cx: &Cx, url: &str) -> bool {
-    csp_inline(cx, Kind::Element, "", url) && csp_inline(cx, Kind::Attribute, "", url)
+    let policies = cx.page.borrow().scripts.policies.clone();
+    let oks: Vec<bool> = {
+        let mut h = cx.host();
+        policies.iter().map(|p| p.allows_javascript_url(url, &mut **h)).collect()
+    };
+    let mut it = oks.into_iter();
+    crate::csp::check(cx, "script-src-elem", "inline", |_| it.next().unwrap_or(true))
 }
 pub(crate) fn current_script(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let doc = crate::node::this_node(cx, rt, call)?;

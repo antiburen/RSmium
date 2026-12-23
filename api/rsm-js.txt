@@ -42,6 +42,7 @@ Runtime:: fn buffer_bytes_mut(&mut self, v: Value) -> Option<&mut [u8]>
 Runtime:: fn call_function(&mut self, f: Value, this: Value, args: &[Value]) -> Result<Value, JsError>
 Runtime:: fn call_raw(&mut self, f: Value, this: Value, args: &[Value]) -> HostResult
 Runtime:: fn caller_location(&self) -> Option<(String, u32)>
+Runtime:: fn caller_position(&self) -> Option<(String, u32, u32)>
 Runtime:: fn caller_realm(&self) -> RealmId
 Runtime:: fn can_block(&self) -> bool
 Runtime:: fn check_syntax_of(&mut self, source: &str, name: &str, module: bool) -> Result<(), JsError>
@@ -156,6 +157,7 @@ Runtime:: fn set_js_profiling(&mut self, on: bool)
 Runtime:: fn set_module_dependency(&mut self, module: ModuleId, index: usize, dependency: ModuleId)
 Runtime:: fn set_property(&mut self, obj: Value, name: &str, value: Value) -> Result<(), JsError>
 Runtime:: fn set_shared_budget(&mut self, b: std::sync::Arc<dyn rsm_shmem::Budget>)
+Runtime:: fn set_source_origin(&mut self, at: Option<(u32, u32)>)
 Runtime:: fn set_time_budget(&mut self, budget: Option<Duration>)
 Runtime:: fn set_timezone(&mut self, changes: &[(i64, i32)])
 Runtime:: fn set_timezone_offset(&mut self, minutes_east: i32)

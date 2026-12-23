@@ -903,7 +903,10 @@ fn start_fetch(cx: &Cx, rt: &mut Runtime, call: &CallInfo, in_box: bool) -> Host
         return Ok(p);
     };
     // CSP `connect-src` (tambien para `data:` y `blob:`): negada, error de red.
-    if !crate::csp::check_connect(cx, &u) {
+    let mark = crate::csp::mark(cx);
+    let allowed = crate::csp::check_connect(cx, &u);
+    crate::csp::locate(cx, rt, mark);
+    if !allowed {
         let e = csp_error(cx, rt);
         rt.reject_promise_with(p, e).map_err(|e| cx.jerr(e))?;
         return Ok(p);
@@ -1463,7 +1466,10 @@ fn xhr_send_sync(
         Err(dom_err(cx, rt, name, msg))
     };
     let u = Url::parse(&url).ok();
-    if u.as_ref().is_some_and(|u| !crate::csp::check_connect(cx, u)) {
+    let mark = crate::csp::mark(cx);
+    let refused = u.as_ref().is_some_and(|u| !crate::csp::check_connect(cx, u));
+    crate::csp::locate(cx, rt, mark);
+    if refused {
         return fail(cx, rt, "NetworkError", &format!("Failed to execute 'send' on 'XMLHttpRequest': Failed to load '{url}'."));
     }
     let (head, bytes, ok) = if let Some(u) = u.as_ref().filter(|u| matches!(u.scheme(), "data" | "blob")) {
@@ -1601,7 +1607,9 @@ fn xhr_send(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     xhr_progress(cx, rt, call.this, "loadstart", 0, 0)?;
     let u = Url::parse(&url).ok();
     // CSP `connect-src`: negada, error de red (como una URL que no se puede pedir).
+    let mark = crate::csp::mark(cx);
     let u = u.filter(|u| crate::csp::check_connect(cx, u));
+    crate::csp::locate(cx, rt, mark);
     if let Some(u) = u.as_ref().filter(|u| matches!(u.scheme(), "data" | "blob")) {
         let r = local_response(cx, rt, u)?;
         let me = rt.root(call.this);

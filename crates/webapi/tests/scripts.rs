@@ -428,3 +428,48 @@ fn un_meta_de_csp_puesto_por_un_script_rige_desde_ese_momento() {
         "#,
     );
 }
+
+/// Donde esta, segun su pila, la primera linea de la pila guardada en `name`.
+fn at(w: &mut rsm_webapi::Window, name: &str) -> String {
+    js(w, &format!("{name}.split('\\n')[1].trim()"))
+}
+
+#[test]
+fn las_pilas_de_un_guion_en_linea_cuentan_desde_el_documento() {
+    // Como Chrome: lineas y columnas del documento (la columna, solo en la primera linea del
+    // guion); lo escrito con `document.write` y lo que inserta otro guion, desde su principio.
+    let (mut w, _) = window_with(
+        "<!DOCTYPE html><body>\r\n<p>\u{e9}\u{1F600}<script>window.a = new Error().stack;</script>\r\n<script>\r\n\r\n  window.b = new Error().stack;\r\n</script>\n\
+         <script type=module>\nwindow.c = new Error().stack;\n</script>\n\
+         <script>document.write('<scr' + 'ipt>window.d = new Error().stack;</scr' + 'ipt>');\nconst s = document.createElement('script'); s.text = 'window.e = new Error().stack'; document.body.append(s);</script>",
+        WindowOptions { url: "https://example.test/p".into(), ..Default::default() },
+    );
+    w.run_tasks(20);
+    let p = "at https://example.test/p";
+    // `<p>`, la e, los dos de la cara y `<script>` van antes: 14 columnas.
+    assert_eq!(at(&mut w, "a"), format!("{p}:2:26"));
+    assert_eq!(at(&mut w, "b"), format!("{p}:5:14"));
+    assert_eq!(at(&mut w, "c"), format!("{p}:8:12"));
+    assert_eq!(at(&mut w, "d"), format!("{p}:1:12"));
+    assert_eq!(at(&mut w, "e"), format!("{p}:1:12"));
+}
+
+#[test]
+fn source_url_nombra_el_guion_y_cuenta_desde_el() {
+    let (mut w, _) = window_with(
+        "<!DOCTYPE html><body>\n<p>\n<script>\nwindow.a = new Error().stack;\n//# sourceURL=https://s.test/a.js?v=1\n</script>\n\
+         <script>window.b = new Error().stack;\n//# sourceURL=dos palabras\n</script>",
+        WindowOptions { url: "https://example.test/p".into(), ..Default::default() },
+    );
+    js(
+        &mut w,
+        "window.c = eval('new Error().stack\\n//@ sourceURL=viejo.js');
+         window.d = new Function('return new Error().stack\\n//# sourceURL=f.js')();
+         window.e = eval('const x = \"//# sourceURL=no.js\"; new Error().stack'); 1",
+    );
+    assert_eq!(at(&mut w, "a"), "at https://s.test/a.js?v=1:2:12");
+    assert_eq!(at(&mut w, "b"), "at https://example.test/p:7:20");
+    assert!(at(&mut w, "c").starts_with("at viejo.js:1:"), "{}", at(&mut w, "c"));
+    assert!(at(&mut w, "d").contains("f.js:3:"), "{}", at(&mut w, "d"));
+    assert!(!at(&mut w, "e").contains("no.js"), "{}", at(&mut w, "e"));
+}

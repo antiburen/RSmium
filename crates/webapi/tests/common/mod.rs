@@ -23,6 +23,8 @@ pub struct Shared {
     pub step: Cell<f64>,
     pub console: RefCell<Vec<(ConsoleLevel, String)>>,
     pub navigations: RefCell<Vec<NavigationRequest>>,
+    /// URL que se ha pedido cargar en otra ventana por su referencia.
+    pub window_navigations: RefCell<Vec<String>>,
     pub history: RefCell<Vec<(String, bool)>>,
     /// Navigation API: los cambios de entrada con sus datos, lo que se pidio al historial y lo que
     /// el navegador dice de el al cargar.
@@ -300,6 +302,9 @@ impl Host for TestHost {
     }
     fn navigate(&mut self, request: NavigationRequest) {
         self.0.navigations.borrow_mut().push(request);
+    }
+    fn navigate_window(&mut self, _target: rsm_webapi::WindowRef, url: &str, _replace: bool, _user_gesture: bool) {
+        self.0.window_navigations.borrow_mut().push(url.to_string());
     }
     /// Las ventanas abiertas se apuntan como las navegaciones.
     fn window_op(&mut self, op: WindowOp) {

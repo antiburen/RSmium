@@ -347,6 +347,7 @@ impl Page {
             frame_margin: (None, None),
             opaque_origin: false,
             forms_blocked: false,
+            sandbox_navigation: None,
             formats: None,
             video_overlay: false,
             gl_overlay: false,
@@ -385,6 +386,12 @@ impl Page {
     pub fn set_sandbox(&mut self, opaque_origin: bool, forms_blocked: bool) {
         self.env.opaque_origin = opaque_origin;
         self.env.forms_blocked = forms_blocked;
+    }
+
+    /// Lo que el `sandbox` deja navegar (ver `WindowOptions::sandbox_navigation`), para los
+    /// documentos que se carguen a partir de ahora.
+    pub fn set_sandbox_navigation(&mut self, limit: Option<(bool, bool)>) {
+        self.env.sandbox_navigation = limit;
     }
 
     /// Los documentos que se carguen a partir de ahora pueden reproducir con sonido sin gesto

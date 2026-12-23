@@ -413,6 +413,10 @@ impl TreeBuilder {
         }
     }
 
+    pub(crate) fn current_node(&self) -> Option<NodeId> {
+        self.current().map(|e| e.id)
+    }
+
     fn current(&self) -> Option<&Entry> {
         self.stack.last()
     }

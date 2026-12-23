@@ -1736,6 +1736,7 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     navigation_install: rsm_webapi_navigation::install,
     navigation_register: rsm_webapi_navigation::document::register,
     navigation_to: rsm_webapi_navigation::document::navigate_own,
+    javascript_navigation: rsm_webapi_frames::javascript::navigation,
     navigation_form: rsm_webapi_navigation::document::form_navigation,
     navigation_reload: rsm_webapi_navigation::document::reload,
     window_stop: rsm_webapi_navigation::document::window_stop,

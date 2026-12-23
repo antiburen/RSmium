@@ -321,6 +321,7 @@ pub struct Cx {
     pub realm: Cell<Option<rsm_js::RealmId>>,
     /// `window.event`: el evento cuyo oyente de esta ventana esta en marcha.
     pub(crate) current_event: Cell<rsm_js::Value>,
+    pub(crate) reports: RefCell<crate::csp::Reports>,
     /// Documentos iniciales `about:blank` de sus marcos y, si esta ventana es uno, quien la contiene.
     pub blank: crate::blank::Blank,
     /// El agente del que forma parte este documento y su pagina (ver `agent`).
@@ -388,6 +389,7 @@ impl Cx {
             me: RefCell::new(std::rc::Weak::new()),
             realm: Cell::new(None),
             current_event: Cell::new(rsm_js::Value::UNDEFINED),
+            reports: Default::default(),
             blank: Default::default(),
             agent: Default::default(),
             dead: Cell::new(false),

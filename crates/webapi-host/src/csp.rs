@@ -205,6 +205,16 @@ impl Policy {
         Self::has(list, "'unsafe-inline'") && !Self::has_nonce_or_hash(list) && !Self::has(list, "'strict-dynamic'")
     }
 
+    /// Navegar a una URL `javascript:` (`url` entera): decide `script-src-elem`, el nonce no vale y
+    /// un hash solo con `'unsafe-hashes'`. `script-src-attr` no cuenta (CSP3, navegacion).
+    pub fn allows_javascript_url(&self, url: &str, host: &mut dyn Host) -> bool {
+        let Some(list) = self.list(Kind::Element) else { return true };
+        if Self::has(list, "'unsafe-hashes'") && Self::hash_ok(list, url, &mut |a, d| host.digest(a, d)) {
+            return true;
+        }
+        Self::has(list, "'unsafe-inline'") && !Self::has_nonce_or_hash(list) && !Self::has(list, "'strict-dynamic'")
+    }
+
     /// Estilo en linea: un `<style>` (`attr` falso, con su `nonce`) o un atributo `style` (solo
     /// con hash y `'unsafe-hashes'`). `digest`: el resumen de su texto, para los hashes.
     pub fn allows_inline_style(&self, attr: bool, nonce: &str, source: &str, digest: &mut dyn FnMut(DigestAlgorithm, &[u8]) -> Option<Vec<u8>>) -> bool {

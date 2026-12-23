@@ -934,6 +934,10 @@ pub trait Host {
     /// Milisegundos monotonicos desde el inicio de la navegacion.
     fn now(&mut self) -> f64;
 
+    /// En un worker de modulo: su politica niega una importacion estatica (con `redirected`,
+    /// adonde redirige). Lo avisa quien lo creo.
+    fn refused_import(&mut self, _url: &str, _redirected: bool) {}
+
     // ---- consola y dialogos ----
     /// `source` y `line` situan el mensaje (vacio y 0 si no se conocen).
     fn console(&mut self, level: ConsoleLevel, message: &str, source: &str, line: u32) {
