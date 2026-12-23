@@ -1222,6 +1222,7 @@ fn hostile_sockets(send: &dyn Fn(&ToBrowser) -> bool, recv: &dyn Fn() -> Option<
             csp_src: Vec::new(),
             worker,
             paced: false,
+            priority: rsm_protocol::FetchPriority::Auto,
         });
     };
     open(page, doc, 1, 0, "localhost", "doc-ajeno");
