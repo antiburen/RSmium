@@ -15,15 +15,19 @@
   const clone = g.structuredClone, perfNow = g.performance ? g.performance.now : null, perf = g.performance;
   const MediaEl = g.HTMLMediaElement, WorkletC = typeof g.Worklet === 'function' ? g.Worklet : null;
   const mForEach = Map.prototype.forEach, idxOf = Array.prototype.indexOf, promReject = PromiseC.reject, promResolve = PromiseC.resolve, hasOwnF = O.prototype.hasOwnProperty, setProto = O.setPrototypeOf, create = O.create;
-  const P = O.freeze({ __proto__: null, g, O, dp, gopd, apply, ownKeys, TE, RE, DOMEx, PromiseC, StringC, NumberC, MathFloor, MathCeil, MathFround, MathMin, MathMax, isFiniteF, MapC, mGet, mSet, mDel, WM, wmGet, wmSet, WS, wsHas, wsAdd, F32, U8, ABC, f32Set, f32Sub, f32Slice, abLenG, abDetachedG, isView, taLenG, tagSym, iterSym, ET, EventC, addEL, prevDef, clone, perfNow, perf, MediaEl, WorkletC, mForEach, idxOf, promReject, promResolve, hasOwnF, setProto, create });
+  // Los accesores perezosos puestos: `audio.js` los sustituye, lo que puso la pagina no.
+  const lazy = new WS();
+  const P = O.freeze({ __proto__: null, lazy, g, O, dp, gopd, apply, ownKeys, TE, RE, DOMEx, PromiseC, StringC, NumberC, MathFloor, MathCeil, MathFround, MathMin, MathMax, isFiniteF, MapC, mGet, mSet, mDel, WM, wmGet, wmSet, WS, wsHas, wsAdd, F32, U8, ABC, f32Set, f32Sub, f32Slice, abLenG, abDetachedG, isView, taLenG, tagSym, iterSym, ET, EventC, addEL, prevDef, clone, perfNow, perf, MediaEl, WorkletC, mForEach, idxOf, promReject, promResolve, hasOwnF, setProto, create });
   const p = O.getPrototypeOf(g);
   if (p === null || p === O.prototype) return;
   for (let i = 0; i < names.length; i++) {
     const n = names[i];
-    dp(p, n, {
+    const d = {
       get() { install(P); return g[n]; },
       set(v) { dp(g, n, { value: v, writable: true, configurable: true, enumerable: false }); },
       enumerable: false, configurable: true,
-    });
+    };
+    apply(wsAdd, lazy, [d.get]);
+    dp(p, n, d);
   }
 })

@@ -28,6 +28,7 @@ mod proceso;
 mod protocolo;
 mod rust;
 mod suites;
+mod tabla;
 mod toml;
 mod vigilar;
 
@@ -46,7 +47,9 @@ cargo x <orden>
          [--diff] [--mostrar] de la entrada estandar una lista de rutas o un diff unificado.
                               Con --mostrar solo dice que crates probaria.
   probar completo             cargo test --workspace.
-  probar nocturno [--exigir]  Completo y suites externas comparadas con pruebas/minimos.txt.
+  probar estres               rsm-js con el recolector en cada punto seguro (RSM_JS_ESTRES).
+  probar nocturno [--exigir]  Completo, suites externas comparadas con pruebas/minimos.txt y estres
+         [--sin-estres]       (en CI el estres va en un trabajo aparte).
 
   Opciones de probar:
     --paralelo N   Binarios de pruebas a la vez en el corredor propio (RSM_PRUEBAS_PARALELO).
@@ -62,6 +65,11 @@ cargo x <orden>
   suites [--solo <suite>] [--salida <archivo>] [--exigir]
       Ejecuta las suites externas disponibles (variables RSM_TEST262_DIR, RSM_WPT_DIR,
       RSM_HTML5LIB_DIR) y compara con los minimos. Con --exigir falla si falta alguna.
+  tabla [--rapida] [--paralelo N] [--salida <archivo>]
+      Toda la tabla de pruebas/minimos.txt en partes a la vez (4 por omision); la parte que baja se
+      repite a solas y solo se dice lo que esta por debajo, inestable u omitido. Con --rapida, el
+      subconjunto de menos de diez minutos (CSSOM, observadores, medios, wasm y pdf). Con --salida,
+      escribe las cifras medidas. Mismas variables que `suites`.
   minimos comparar <resultados>
       Compara un archivo de resultados (`suite clave valor`) con pruebas/minimos.txt.
 
@@ -112,7 +120,8 @@ fn main() -> ExitCode {
                 Some("humo") => probar::humo(&raiz, &op),
                 Some("afectado") => probar::afectado(&raiz, &args[2..], &op),
                 Some("completo") => probar::completo(&raiz, &op),
-                Some("nocturno") => probar::nocturno(&raiz, tiene("--exigir"), !tiene("--sin-presupuestos"), &op),
+                Some("estres") => probar::estres(&raiz, &op),
+                Some("nocturno") => probar::nocturno(&raiz, tiene("--exigir"), !tiene("--sin-presupuestos"), !tiene("--sin-estres"), &op),
                 _ => {
                     eprint!("{AYUDA}");
                     return ExitCode::FAILURE;
@@ -128,6 +137,7 @@ fn main() -> ExitCode {
                 ejecucion::Veredicto::Inestable => ExitCode::from(3),
             };
         }
+        Some("tabla") => tabla::ejecutar(&raiz, tiene("--rapida"), valor("--paralelo").as_deref(), valor("--salida").as_deref()),
         Some("suites") => probar::suites(&raiz, valor("--solo").as_deref(), valor("--salida").as_deref(), tiene("--exigir")),
         Some("minimos") if args.get(1).map(String::as_str) == Some("comparar") => comparar_minimos(&raiz, args.get(2)),
         Some("vigilar-pruebas") => vigilar_pruebas(&raiz, args.get(1)),

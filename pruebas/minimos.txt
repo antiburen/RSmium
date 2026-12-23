@@ -5,42 +5,44 @@
 # RSM_HTML5LIB_DIR, WEBGL_CTS_DIR, RSM_WASM_SPEC_DIR, RSM_PDFJS_DIR (ver crates/xtask/README.md).
 
 # test262 (`cargo run -p rsm-js --example test262`): `language`, `built-ins` y `annexB` aplicables; `intl402` aparte.
-test262 aplicables 40699
-test262 intl402 1007
+test262 aplicables 43114
+test262 intl402 1185
 
 # web-platform-tests en el arnes de rsm-webapi (subpruebas superadas por carpeta).
-wpt-webapi IndexedDB 1328
-wpt-webapi dom 5617
-wpt-webapi domparsing 243
-wpt-webapi html/dom 59591
+wpt-webapi IndexedDB 1330
+wpt-webapi dom 5654
+wpt-webapi domparsing 483
+wpt-webapi html/dom 59906
+# `reflection-original.html`, que no usa testharness.js: comprobaciones superadas segun su propio arnes.
+wpt-webapi html/dom/reflection-original.html 170790
 
 # web-platform-tests a traves del motor (crates/engine/tests/wpt.rs): subpruebas superadas por carpeta en los
 # archivos que terminan (los que se cuelgan no cuentan: lo que suman antes depende de la maquina), con el servidor
 # de WPT del arnes (crates/engine/tests/wptserve). Medido dos veces con 24 hilos; se fija el menor.
-wpt-engine media-source 235
-wpt-engine html/semantics/embedded-content/media-elements 396
-wpt-engine fetch 3770
-wpt-engine streams 417
-wpt-engine xhr 852
-wpt-engine url 9806
-wpt-engine encoding 240502
-wpt-engine css/cssom 2313
-wpt-engine css/cssom-view 964
-wpt-engine pointerevents 301
-wpt-engine uievents 80
-wpt-engine custom-elements 3061
-wpt-engine shadow-dom 690
-wpt-engine web-animations 2188
-wpt-engine intersection-observer 149
-wpt-engine resize-observer 36
-wpt-engine html/webappapis 1284
-wpt-engine websockets 1384
-wpt-engine workers 655
+wpt-engine media-source 318
+wpt-engine html/semantics/embedded-content/media-elements 616
+wpt-engine fetch 4127
+wpt-engine streams 2798
+wpt-engine xhr 1167
+wpt-engine url 10878
+wpt-engine encoding 240781
+wpt-engine css/cssom 2544
+wpt-engine css/cssom-view 1240
+wpt-engine pointerevents 443
+wpt-engine uievents 215
+wpt-engine custom-elements 3072
+wpt-engine shadow-dom 738
+wpt-engine web-animations 2496
+wpt-engine intersection-observer 186
+wpt-engine resize-observer 78
+wpt-engine html/webappapis 2227
+wpt-engine websockets 1440
+wpt-engine workers 660
 wpt-engine webstorage 1179
-wpt-engine FileAPI 806
+wpt-engine FileAPI 1050
 wpt-engine service-workers/cache-storage 289
-wpt-engine storage 19
-wpt-engine infrastructure 63
+wpt-engine storage 109
+wpt-engine infrastructure 74
 # CSP `connect-src` (37 subpruebas). Las que faltan: XHR sincrono en la ventana, modulos `text`, `SharedWorker`,
 # `WebTransport`, los `.asis` del arnes y la CSP propia del script de un worker.
 wpt-engine content-security-policy/connect-src 22
@@ -55,9 +57,9 @@ wasm-spec legacy 164
 wasm-threads threads 456
 # web-platform-tests a traves del motor (crates/engine/tests/wpt.rs): WebCryptoAPI. Medido 51272 con las operaciones en
 # hilos y las variantes del arnes; el minimo deja margen por los plazos de los workers del arnes segun la carga.
-wpt-engine WebCryptoAPI 51272
-wpt-engine resource-timing 6
-wpt-engine wasm/jsapi 1900
+wpt-engine WebCryptoAPI 51521
+wpt-engine resource-timing 127
+wpt-engine wasm/jsapi 2078
 
 # Wycheproof por la interfaz de WebCrypto de rsm-crypto (crates/crypto/tests/wycheproof.rs): casos conformes por familia.
 crypto-vectores aes-cbc 216
@@ -85,19 +87,19 @@ codec-vp9 vectores 303
 
 # web-platform-tests en los procesos del navegador, con los marcos cargados (crates/browser/tests/wpt.rs): subpruebas
 # superadas en los archivos que terminan. Linea base con cada documento en su propio entorno JS.
-wpt-browser html/browsers/the-window-object 233
+wpt-browser html/browsers/the-window-object 239
 wpt-browser html/browsers/windows/nested-browsing-contexts 6
-wpt-browser html/browsers/origin 326
-wpt-browser html/browsers/the-windowproxy-exotic-object 30
-wpt-browser html/semantics/embedded-content/the-iframe-element 83
+wpt-browser html/browsers/origin 354
+wpt-browser html/browsers/the-windowproxy-exotic-object 38
+wpt-browser html/semantics/embedded-content/the-iframe-element 100
 wpt-browser webmessaging 237
 
 # Suites de Khronos de WebGL a traves del motor, en WARP (crates/engine/tests/webgl_cts.rs):
 # comprobaciones superadas y archivos sin fallos.
-webgl-khronos comprobaciones 72885
-webgl-khronos archivos 635
-webgl2-khronos comprobaciones 269166
-webgl2-khronos archivos 896
+webgl-khronos comprobaciones 73148
+webgl-khronos archivos 641
+webgl2-khronos comprobaciones 270728
+webgl2-khronos archivos 964
 
 # Corpus de pdf.js (crates/pdf/tests/corpus.rs, RSM_PDFJS_DIR): archivos que pasan cada etapa sin panico y dentro de su presupuesto.
 pdfjs lexico 1132

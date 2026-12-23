@@ -1355,3 +1355,89 @@ fn rev_authorization() {
     assert!(!seen.is_empty(), "la redireccion llega a B");
     assert!(!leaked(&seen), "{seen:?}");
 }
+
+/// Plazos que solo evitan que la prueba cuelgue.
+fn patient_client() -> Client {
+    let c = Client::new(Config { response_timeout: Duration::from_secs(60), read_timeout: Duration::from_secs(60), ..Config::default() }).unwrap();
+    c.allow_http("127.0.0.1");
+    c
+}
+
+fn send(c: &Client, url: Url, method: Method) -> Result<u16, NetError> {
+    let mut r = Request::navigate(url);
+    if method == Method::Post {
+        r.body = Body::from("a=1");
+    }
+    r.method = method;
+    c.fetch(r).collect().map(|x| x.0.status)
+}
+
+/// Una conexion reutilizada que se cierra al pedir: como Chrome, la peticion se repite en otra, sea
+/// GET o POST, si no llego nada de la respuesta; el servidor la recibe entonces dos veces, y una
+/// sola si llego algo.
+#[test]
+fn a_reused_connection_that_closes_is_retried_only_without_a_response() {
+    for method in [Method::Get, Method::Post] {
+        for (last_words, ok, times) in [
+            ("", true, 2),
+            ("HTTP/1.1 408 Request Timeout\r\nContent-Length: 0\r\n\r\n", true, 2),
+            ("HTTP/1.1 200 OK\r\nX-A: 1", false, 1),
+            ("HTTP/1.1 100 Continue\r\n\r\n", false, 1),
+        ] {
+            // La segunda peticion del servidor recibe `last_words` y el cierre.
+            let srv = serve(move |s, _, i| {
+                if i == 1 {
+                    let _ = s.write_all(last_words.as_bytes());
+                    return false;
+                }
+                respond(s, "200 OK", &[], b"ok")
+            });
+            let c = patient_client();
+            assert_eq!(send(&c, srv.url("/warm"), Method::Get).unwrap(), 200);
+            let r = send(&c, srv.url("/x"), method.clone());
+            assert_eq!(r.is_ok(), ok, "{method:?} {last_words:?}: {r:?}");
+            assert_eq!(srv.count(), 1 + times, "{method:?} {last_words:?}");
+        }
+    }
+}
+
+#[test]
+fn retries_are_bounded_and_a_new_connection_is_not_retried() {
+    // Siempre cierra: en una conexion nueva no se repite.
+    let srv = serve(|_, _, _| false);
+    assert!(send(&patient_client(), srv.url("/x"), Method::Post).is_err());
+    assert_eq!(srv.count(), 1);
+    // En una reutilizada se repite en una nueva, y ahi se acaba.
+    let srv = serve(|s, _, i| i == 0 && respond(s, "200 OK", &[], b"ok"));
+    let c = patient_client();
+    assert_eq!(send(&c, srv.url("/warm"), Method::Get).unwrap(), 200);
+    assert!(send(&c, srv.url("/x"), Method::Post).is_err());
+    assert_eq!(srv.count(), 3);
+    // Un 408 en una conexion nueva es una respuesta como las demas.
+    let srv = serve(|s, _, _| respond(s, "408 Request Timeout", &[], b""));
+    assert_eq!(send(&patient_client(), srv.url("/x"), Method::Post).unwrap(), 408);
+    assert_eq!(srv.count(), 1);
+}
+
+/// Cortada con RST (se cierra con datos sin leer), como con FIN.
+#[test]
+fn a_reused_connection_reset_by_the_server_is_retried() {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut first, _) = l.accept().unwrap();
+        read_req(&mut first).unwrap();
+        assert!(respond(&mut first, "200 OK", &[], b"ok"));
+        assert_eq!(first.read(&mut [0u8; 1]).unwrap(), 1);
+        drop(first);
+        let (mut second, _) = l.accept().unwrap();
+        let req = read_req(&mut second).unwrap();
+        assert!(respond(&mut second, "200 OK", &[], b"ok"));
+        req.body
+    });
+    let c = patient_client();
+    let url = Url::parse(&format!("http://{addr}/")).unwrap();
+    assert_eq!(send(&c, url.clone(), Method::Get).unwrap(), 200);
+    assert_eq!(send(&c, url, Method::Post).unwrap(), 200);
+    assert_eq!(server.join().unwrap(), b"a=1");
+}

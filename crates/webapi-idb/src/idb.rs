@@ -171,6 +171,7 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
                 Ok(Value::boolean(!o.is_opaque() && !crate::blank::is_blank_frame(cx)))
             }),
         ),
+        ("blocked", 0, Box::new(|cx, _, _| Ok(Value::boolean(cx.page.borrow().data_blocked)))),
         (
             "wake",
             0,

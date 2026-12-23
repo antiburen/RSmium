@@ -12,6 +12,7 @@ use rsm_sys::window::{Cursor, HitArea, HitTestConfig, KeyEvent, MouseButton, Rec
 use std::time::Instant;
 
 use crate::page_fullscreen::PageFullscreen;
+use crate::page_pointer::PageLock;
 
 pub const STRIP_H: f32 = 42.0;
 pub const TAB_TOP: f32 = 8.0;
@@ -61,6 +62,8 @@ pub enum Hit {
     Suggestion(usize),
     Page(usize),
     PageField,
+    /// El campo del sitio de las reglas de cookies.
+    SiteField,
     DialogOk,
     DialogCancel,
     DialogField,
@@ -119,6 +122,8 @@ pub enum Overlay {
     SiteInfo,
     /// Burbuja del indicador de cookies de terceros.
     ThirdParty,
+    /// Burbuja del zoom de la pestana.
+    Zoom,
     Downloads,
     BookmarkAdded(bool),
 }
@@ -148,6 +153,10 @@ pub struct PageUi {
     /// Campos del formulario en edicion de una pagina interna (contrasena o direccion).
     pub form: Vec<TextEdit>,
     pub form_field: usize,
+    /// Campo del sitio al que poner una regla de cookies, en los ajustes, y si es el que recibe
+    /// el teclado.
+    pub site: TextEdit,
+    pub on_site: bool,
 }
 
 impl PageUi {
@@ -156,6 +165,7 @@ impl PageUi {
         let i = self.form_field;
         match self.form.get_mut(i) {
             Some(e) => e,
+            None if self.on_site => &mut self.site,
             None => &mut self.search,
         }
     }
@@ -249,6 +259,8 @@ pub struct BrowserWindow {
     pub page_focus: Option<usize>,
     /// Una pagina ocupa toda la ventana (`requestFullscreen`).
     pub page_fullscreen: Option<PageFullscreen>,
+    pub page_lock: Option<PageLock>,
+    pub lock_memory: crate::page_pointer::LockMemory,
     /// La pulsacion de Escape que la termino: su soltado tampoco llega a la pagina.
     pub(crate) swallow_escape: bool,
 }
@@ -261,7 +273,7 @@ pub fn px_rect(r: Rect, s: f32) -> SRect {
     SRect::new(x0, y0, (x1 - x0).max(0), (y1 - y0).max(0))
 }
 
-fn mods(m: rsm_sys::window::Modifiers) -> Modifiers {
+pub(crate) fn mods(m: rsm_sys::window::Modifiers) -> Modifiers {
     Modifiers { shift: m.shift, ctrl: m.ctrl, alt: m.alt, meta: m.win }
 }
 
@@ -321,6 +333,8 @@ impl BrowserWindow {
             gpu_video_boxes: Vec::new(),
             page_focus: None,
             page_fullscreen: None,
+            page_lock: None,
+            lock_memory: Default::default(),
             swallow_escape: false,
         }
     }
@@ -571,6 +585,9 @@ impl BrowserWindow {
 
     /// Evento de la ventana. Lo que afecta a pestanas o procesos sale como `Cmd`.
     pub fn on_event(&mut self, s: &Shared, ev: &WindowEvent, out: &mut Vec<Cmd>) {
+        if self.page_lock.is_some() && self.locked_event(ev, out) {
+            return;
+        }
         match ev {
             WindowEvent::Resized { width, height, state } => {
                 self.maximized = *state == SizeState::Maximized;
@@ -738,7 +755,7 @@ impl BrowserWindow {
                 View::Web => sys_cursor(self.tab().cursor),
                 _ => Cursor::Arrow,
             }
-        } else if matches!(hit, Some(Hit::Omnibox | Hit::FindField | Hit::DialogField | Hit::PageField)) {
+        } else if matches!(hit, Some(Hit::Omnibox | Hit::FindField | Hit::DialogField | Hit::PageField | Hit::SiteField)) {
             Cursor::Text
         } else if matches!(hit, Some(Hit::Page(_) | Hit::Bookmark(_) | Hit::Suggestion(_) | Hit::MenuItem(_))) {
             Cursor::Hand
@@ -839,7 +856,8 @@ impl BrowserWindow {
                 self.redraw();
             }
             (MouseButton::Left, Some(Hit::DialogField)) => self.dialog_field(),
-            (MouseButton::Left, Some(Hit::PageField)) => {
+            (MouseButton::Left, Some(h @ (Hit::PageField | Hit::SiteField))) => {
+                self.page_ui.on_site = h == Hit::SiteField;
                 self.focus = Focus::PageField;
                 self.redraw();
             }
@@ -934,7 +952,11 @@ impl BrowserWindow {
                 self.redraw();
             }
             Hit::Star => out.push(Cmd::ToggleBookmark),
-            Hit::Zoom => out.push(Cmd::ZoomReset),
+            Hit::Zoom => {
+                self.overlay = if matches!(self.overlay, Some(Overlay::Zoom)) { None } else { Some(Overlay::Zoom) };
+                self.blur_omnibox();
+                self.redraw();
+            }
             Hit::Popup => out.push(Cmd::OpenPopup),
             Hit::ThirdParty => {
                 self.overlay = if matches!(self.overlay, Some(Overlay::ThirdParty)) { None } else { Some(Overlay::ThirdParty) };
@@ -1019,6 +1041,9 @@ impl BrowserWindow {
                     (Some(Overlay::SiteInfo), 2) => Some(Cmd::ZoomReset),
                     (Some(Overlay::SiteInfo), 3) => Some(Cmd::ToggleSiteScripts),
                     (Some(Overlay::SiteInfo), 4) | (Some(Overlay::ThirdParty), 0) => Some(Cmd::ToggleThirdPartyCookies),
+                    (Some(Overlay::SiteInfo), 5) => Some(Cmd::SiteCookieRule(true)),
+                    (Some(Overlay::SiteInfo), 6) => Some(Cmd::SiteCookieRule(false)),
+                    (Some(Overlay::Zoom), 0) => Some(Cmd::ZoomReset),
                     _ => None,
                 };
                 self.close_overlay();
@@ -1053,7 +1078,7 @@ impl BrowserWindow {
             }
             Focus::Dialog => self.dialog_text(t),
             Focus::PageField => {
-                let searching = self.page_ui.form.is_empty();
+                let searching = self.page_ui.form.is_empty() && !self.page_ui.on_site;
                 self.page_ui.field().insert(t);
                 if searching {
                     self.tab_mut().scroll = 0.0;

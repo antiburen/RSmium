@@ -13,7 +13,12 @@ const MAX_KEYFRAMES: u32 = 256;
 const MAX_KEYFRAME_TEXT: usize = 64 << 10;
 
 pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
-    Cls::new(cx, "RsmAnimHost").static_method("set", 3, set).static_method("frameTime", 0, frame_time).static_method("onFrame", 1, on_frame).plain(rt, reg);
+    Cls::new(cx, "RsmAnimHost")
+        .static_method("set", 3, set)
+        .static_method("frameTime", 0, frame_time)
+        .static_method("onFrame", 1, on_frame)
+        .static_method("task", 0, task)
+        .plain(rt, reg);
     let bind = rt.eval(include_str!("animations.js"), "rsm:animations").map_err(|e| cx.jerr(e))?;
     cx.set_misc(rt, "animBind", bind);
     Ok(())
@@ -41,6 +46,11 @@ pub(crate) fn bind_globals(cx: &Cx, rt: &mut Runtime) -> Res<()> {
 /// `RsmAnimHost.frameTime()`: instante del fotograma de animacion en curso, o `null` fuera de el.
 fn frame_time(cx: &Cx, _: &mut Runtime, _: &CallInfo) -> HostResult {
     Ok(cx.page.borrow().ev.frame_time.map_or(Value::NULL, Value::number))
+}
+
+/// `RsmAnimHost.task()`: numero de la tarea en curso.
+fn task(_: &Cx, _: &mut Runtime, _: &CallInfo) -> HostResult {
+    Ok(Value::number(crate::eventloop::task_serial() as f64))
 }
 
 /// `RsmAnimHost.onFrame(f)`: `f` corre al empezar cada fotograma (ver `Ev::anim_hook`).

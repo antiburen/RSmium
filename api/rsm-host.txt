@@ -20,6 +20,8 @@ CoordHub:: fn gone(&mut self, f: impl Fn(&Client) -> bool)
 CoordHub:: fn has_out(&self) -> bool
 CoordHub:: fn locks(&mut self, c: Client, key: &Key, op: LockOp) -> Result<(), String>
 CoordHub:: fn new() -> CoordHub
+CoordHub:: fn pending_of(&self, host: u32) -> u64
+CoordHub:: fn returned(&mut self, c: Client, bytes: u64)
 CoordHub:: fn take_out(&mut self) -> Vec<Out>
 DocContext:: fn features(&self) -> u32
 DocContext:: fn may_become(&self, url: &Url) -> bool
@@ -117,6 +119,7 @@ MediaHub:: fn new(cfg: MediaConfig, listener: HubListener) -> MediaHub
 MediaHub:: fn open(&self, host: u32, (page, doc): (PageId, DocumentId), id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>, client: Client, request: Request, mime: String, incognito: bool)
 MediaHub:: fn open_audio(&self, host: u32, (page, doc): (PageId, DocumentId), id: PlayerId, renderer: &SandboxedProcess, chan: &AsyncChannel, sample_rate: u32)
 MediaHub:: fn open_mse(&self, host: u32, (page, doc): (PageId, DocumentId), id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>, incognito: bool)
+MediaHub:: fn playing(&self, page: PageId, id: PlayerId) -> bool
 MediaHub:: fn poll_gpu(&self)
 MediaHub:: fn probe(&self)
 MediaHub:: fn processes(&self) -> Vec<(u32, u64, u64)>
@@ -126,6 +129,7 @@ MediaHub:: fn remember_gpu(&self, caps: Option<GpuCaps>)
 MediaHub:: fn renderer_formats(&self, incognito: bool) -> Option<Formats>
 MediaHub:: fn seeking(&self) -> bool
 MediaHub:: fn set_extensions(&self, on: bool)
+MediaHub:: fn set_floating(&self, shown: Option<(PageId, PlayerId)>)
 MediaHub:: fn set_gpu(&self, incognito: bool, gpu: GpuHost)
 MediaHub:: fn set_gpu_compositing(&self, incognito: bool, on: bool)
 MediaHub:: fn set_page_muted(&self, page: PageId, muted: bool)
@@ -153,9 +157,11 @@ Processes:: fn autofill_fill(&mut self, page: PageId, doc: DocumentId, field: u3
 Processes:: fn background_at_create(&self, page: PageId) -> Option<bool>
 Processes:: fn before_unload(&mut self, top: PageId) -> bool
 Processes:: fn bind_window(&mut self, window: u32, tab: u64)
+Processes:: fn broadcast_pending(&self, page: PageId) -> u64
 Processes:: fn clipboard_read_reply(&mut self, top: PageId, id: RequestId, result: Result<Contents, ClipboardStatus>)
 Processes:: fn clipboard_write_reply(&mut self, (page, doc, request): (PageId, DocumentId, u32), status: ClipboardStatus)
 Processes:: fn close_page(&mut self, page: PageId)
+Processes:: fn close_picture_in_picture(&mut self, pause: bool)
 Processes:: fn close_profile_requests(&mut self, incognito: bool)
 Processes:: fn composite_videos(&self, page: PageId, zone: (i32, i32, i32, i32), out: &mut [u8], stride: usize, origin: (i32, i32))
 Processes:: fn composite_videos_except(&self, page: PageId, zone: (i32, i32, i32, i32), out: &mut [u8], stride: usize, origin: (i32, i32), except: &[rsm_protocol::PlayerId])
@@ -181,11 +187,14 @@ Processes:: fn fullscreen_reply(&mut self, top: PageId, granted: bool)
 Processes:: fn gl_layers(&self, page: PageId) -> Vec<(u32, rsm_protocol::GlRect)>
 Processes:: fn has_frames(&self, top: PageId) -> bool
 Processes:: fn has_page(&self, page: PageId) -> bool
+Processes:: fn hold_input(&mut self, page: PageId)
 Processes:: fn in_background(&self, page: PageId) -> bool
 Processes:: fn input(&mut self, page: PageId, event: InputEvent)
+Processes:: fn keep_waiting(&mut self, page: PageId, out: &mut Vec<PageEvent>)
 Processes:: fn keepalive_in_flight(&self) -> usize
 Processes:: fn kill_page_renderer(&mut self, page: PageId, reason: GoneReason, out: &mut Vec<PageEvent>)
 Processes:: fn load_document(&mut self, page: PageId, head: &rsm_net::ResponseHead, referrer: String, history_length: u32) -> Option<DocumentId>
+Processes:: fn media_menu(&mut self, frame: PageId, action: MediaMenuAction)
 Processes:: fn memory_report(&self) -> Vec<ProcessInfo>
 Processes:: fn new(cfg: HostConfig, fonts: Arc<fonts::FontShare>, waker: Waker) -> Processes
 Processes:: fn page_at(&self, top: PageId, x: i32, y: i32) -> (PageId, (i32, i32))
@@ -194,26 +203,37 @@ Processes:: fn page_fetches(&self, page: PageId) -> usize
 Processes:: fn page_in_background(&self, page: PageId) -> Option<bool>
 Processes:: fn page_key(&self, page: PageId) -> Option<&SiteKey>
 Processes:: fn page_pid(&self, page: PageId) -> Option<u32>
+Processes:: fn paint_picture_in_picture(&self, out: &mut [u8], width: u32, height: u32, dest: Rect)
 Processes:: fn painted_doc(&self, page: PageId) -> Option<DocumentId>
 Processes:: fn passkey_pending(&self) -> bool
 Processes:: fn passkey_reply(&mut self, token: u64, owner: Option<Owner>)
 Processes:: fn permission_dismiss(&mut self, page: PageId, request: RequestId)
 Processes:: fn permission_reply(&mut self, page: PageId, request: RequestId, granted: bool)
+Processes:: fn picture_in_picture(&self) -> Option<PipVideo>
+Processes:: fn picture_in_picture_asked(&self) -> Option<PipVideo>
+Processes:: fn picture_in_picture_reply(&mut self, window: Option<(u32, u32)>) -> bool
+Processes:: fn picture_in_picture_resized(&mut self, width: u32, height: u32)
+Processes:: fn picture_in_picture_toggle(&mut self)
+Processes:: fn pointer_lock_reply(&mut self, top: PageId, result: PointerLockResult)
 Processes:: fn poll(&mut self, out: &mut Vec<PageEvent>)
 Processes:: fn priority_boosted(&self, page: PageId) -> bool
 Processes:: fn priority_restores(&self, page: PageId) -> u32
 Processes:: fn process_count(&self) -> usize
+Processes:: fn release_pointer(&mut self, top: PageId) -> bool
 Processes:: fn resize(&mut self, page: PageId, width: u32, height: u32, scale: f32)
 Processes:: fn restore_same_document(&mut self, page: PageId, doc: DocumentId, url: &Url, index: u32) -> bool
 Processes:: fn set_clipboard_permission(&mut self, page: PageId, decided: Option<bool>)
 Processes:: fn set_color_scheme(&mut self, dark: bool)
+Processes:: fn set_delivery(&mut self, page: PageId, test: TestDelivery)
 Processes:: fn set_gl_layers(&self, page: PageId, on: bool)
 Processes:: fn set_navigation_kind(&mut self, page: PageId, kind: u32)
 Processes:: fn set_notification_permission(&mut self, page: PageId, decided: Option<bool>)
 Processes:: fn set_pdf_viewer(&mut self, permissions: &mut Vec<(String, u32)>, on: bool)
+Processes:: fn set_queue_limits(&mut self, limit: usize, total_limit: usize)
 Processes:: fn set_tab_muted(&mut self, top: PageId, muted: bool)
 Processes:: fn set_tab_screen(&mut self, top: PageId, screen: Rect, avail: Rect, window: Rect)
 Processes:: fn set_visible(&mut self, page: PageId, visible: bool)
+Processes:: fn set_window_focused(&mut self, page: PageId, focused: bool)
 Processes:: fn set_zoom(&mut self, page: PageId, factor: f32)
 Processes:: fn shutdown(&mut self)
 Processes:: fn snapshot(&self, page: PageId) -> Option<Vec<u8>>
@@ -278,15 +298,30 @@ coord: struct Key
 embed: fn embedding_allowed(headers: &[(&str, &str)], url: &Url, ancestors: &[Origin]) -> Result<(), &'static str>
 embed: fn frame_src_allowed(policies: &[String], own: &Url, target: &Url) -> bool
 embed: fn object_src_allowed(policies: &[String], own: &Url, target: &Url) -> bool
+frames::pip: PipVideo.height: u32
+frames::pip: PipVideo.page: PageId
+frames::pip: PipVideo.player: PlayerId
+frames::pip: PipVideo.width: u32
+frames::pip: struct PipVideo
 frames::storage_access: const ACCESS_KIND: u32
 frames::storage_access: const ACCESS_PREFIX: &str
 frames::storage_access: const EXCEPTION_KIND: u32
 frames::storage_access: const EXCEPTION_PREFIX: &str
+frames::storage_access: const RULE_KIND: u32
+frames::storage_access: const RULE_PREFIX: &str
+frames::storage_access: const THIRD_PARTY_ALLOW: u32
+frames::storage_access: const THIRD_PARTY_BLOCK: u32
+frames::storage_access: const THIRD_PARTY_BLOCK_INCOGNITO: u32
+frames::storage_access: const THIRD_PARTY_KEY: &str
+frames::storage_access: fn apply_third_party(permissions: &[(String, u32)], jar: &CookieJar, incognito: bool)
 frames::storage_access: fn is_cookie_setting(key: &str) -> bool
 frames::storage_access: fn load(permissions: &[(String, u32)], jar: &CookieJar)
 frames::storage_access: fn parse_site(s: &str) -> Option<Site>
 frames::storage_access: fn remember_access(permissions: &mut Vec<(String, u32)>, embedded: &Site, top: &Site, decision: Option<bool>)
 frames::storage_access: fn remember_exception(permissions: &mut Vec<(String, u32)>, site: &Site, allow: bool)
+frames::storage_access: fn remember_rule(permissions: &mut Vec<(String, u32)>, host: &str, rule: Option<bool>)
+frames::storage_access: fn set_third_party_setting(permissions: &mut Vec<(String, u32)>, v: u32)
+frames::storage_access: fn third_party_setting(permissions: &[(String, u32)]) -> u32
 graphics::gpu: AdapterInfo.description: String
 graphics::gpu: AdapterInfo.device: u32
 graphics::gpu: AdapterInfo.driver: u64
@@ -296,7 +331,7 @@ graphics::gpu: AdapterInfo.dxva_vp9: (u32, u32)
 graphics::gpu: AdapterInfo.dxva_vp9_10: (u32, u32)
 graphics::gpu: AdapterInfo.vendor: u32
 graphics::gpu: GpuConfig.enabled: bool
-graphics::gpu: GpuConfig.launch_args: Option<Vec<OsString>>, pub launch_env: Vec<(OsString, OsString)>, pub start_stall: Option<Duration>, pub start_cpu_limit: Option<Duration>, pub extra_blocklist: Vec<(u32, Option<u32>, Option<u64>)>, pub incognito: bool,
+graphics::gpu: GpuConfig.launch_args: Option<Vec<OsString>>, pub launch_env: Vec<(OsString, OsString)>, pub start_stall: Option<Duration>, pub start_cpu_limit: Option<Duration>, pub crash_window: Option<Duration>, pub extra_blocklist: Vec<(u32, Option<u32>, Option<u64>)>, pub incognito: bool,
 graphics::gpu: GpuStatus::Idle
 graphics::gpu: GpuStatus::Off
 graphics::gpu: GpuStatus::Running(AdapterInfo)
@@ -328,7 +363,10 @@ host: GoneReason::UserKilled
 host: HostConfig.autofill_loopback_http: bool
 host: HostConfig.freeze_timeout: Duration
 host: HostConfig.gpu: gpu::GpuConfig
+host: HostConfig.hang_cap: Duration
+host: HostConfig.hang_probe_timeout: Duration
 host: HostConfig.hang_timeout: Duration
+host: HostConfig.input_hang_timeout: Duration
 host: HostConfig.launch_args: Vec<OsString>
 host: HostConfig.launch_env: Vec<(OsString, OsString)>
 host: HostConfig.launch_failures: u32
@@ -339,7 +377,7 @@ host: HostConfig.media: media::MediaConfig
 host: HostConfig.memory_limit: usize
 host: HostConfig.message_burst: u32
 host: HostConfig.message_rate: u32
-host: HostConfig.net_log: Option<Arc<crate::netlog::NetLog>>, pub passkeys: Option<Arc<dyn rsm_sys::webauthn::Authenticator>>,
+host: HostConfig.net_log: Option<Arc<crate::netlog::NetLog>>, pub first_paint_hold: Duration, pub passkeys: Option<Arc<dyn rsm_sys::webauthn::Authenticator>>,
 host: HostConfig.ping_interval: Duration
 host: HostConfig.popups_without_gesture: bool
 host: HostConfig.soft_memory_limit: u64
@@ -353,7 +391,7 @@ host: PageEvent::Frame { page: PageId, damage: Vec<Rect> }
 host: PageEvent::HoverLink { page: PageId, url: Option<Url> }
 host: PageEvent::Navigate { page: PageId, nav: Box<PageNavigation> }
 host: PageEvent::Title { page: PageId, title: String }
-host: PageEvent::Window { page: PageId, window: u32, nav: Option<Box<PageNavigation>>, features: Option<rsm_protocol::PopupFeatures> }, CloseWindow { page: PageId, window: u32 }, FocusWindow { page: PageId, window: u32 }, PopupBlocked { page: PageId, url: Url }, Dialog { page: PageId, dialog: u32, kind: DialogKind, message: String, default_text: String, origin: String, embedded: bool }, ContextMenu { page: PageId, info: ContextMenuInfo }, LoadState { page: PageId, state: LoadState, progress: f32 }, FindResult { page: PageId, find_id: u32, matches: u32, active: u32, final_update: bool }, Permission { page: PageId, request: RequestId, kind: PermissionKind, origin: Origin }, PasskeyRequest { page: PageId, token: u64 }, StorageAccess { page: PageId, frame: PageId, request: RequestId, origin: Origin }, Clipboard { page: PageId, data: rsm_sys::window::clipboard::Contents, reply: Option<(PageId, DocumentId, u32)> }, SameDocument { page: PageId, url: Url, replace: bool }, TextInput { page: PageId, editable: bool, caret: Rect }, Unresponsive { page: PageId, hung: bool }, HistoryGo { page: PageId, delta: i32 }, Reload { page: PageId }, Download { page: PageId, url: Url }, Gone { page: PageId, reason: GoneReason }, Frozen { page: PageId, ok: bool }, BeforeUnload { page: PageId, ask: bool, frame: bool }, Audible { page: PageId, audible: bool }, VideoFrame { page: PageId }, GlFrame { page: PageId }, FullscreenRequest { page: PageId, origin: String }, FullscreenEnded { page: PageId }, AutofillFocus { page: PageId, frame: PageId, doc: DocumentId, field: Option<rsm_protocol::autofill::AutofillField>, origin: Origin }, FormSubmitted { page: PageId, origin: Origin, url: Url, form: rsm_protocol::autofill::SubmittedForm, incognito: bool },
+host: PageEvent::Window { page: PageId, window: u32, nav: Option<Box<PageNavigation>>, features: Option<rsm_protocol::PopupFeatures> }, CloseWindow { page: PageId, window: u32 }, FocusWindow { page: PageId, window: u32 }, PopupBlocked { page: PageId, url: Url }, Dialog { page: PageId, dialog: u32, kind: DialogKind, message: String, default_text: String, origin: String, embedded: bool }, ContextMenu { page: PageId, frame: PageId, info: ContextMenuInfo }, LoadState { page: PageId, state: LoadState, progress: f32 }, FindResult { page: PageId, find_id: u32, matches: u32, active: u32, final_update: bool }, Permission { page: PageId, request: RequestId, kind: PermissionKind, origin: Origin }, PasskeyRequest { page: PageId, token: u64 }, StorageAccess { page: PageId, frame: PageId, request: RequestId, origin: Origin }, Clipboard { page: PageId, data: rsm_sys::window::clipboard::Contents, reply: Option<(PageId, DocumentId, u32)> }, SameDocument { page: PageId, url: Url, replace: bool }, TextInput { page: PageId, editable: bool, caret: Rect }, Unresponsive { page: PageId, hung: bool }, HistoryGo { page: PageId, delta: i32 }, Reload { page: PageId }, Download { page: PageId, url: Url }, Gone { page: PageId, reason: GoneReason }, Frozen { page: PageId, ok: bool }, BeforeUnload { page: PageId, ask: bool, frame: bool }, Audible { page: PageId, audible: bool }, VideoFrame { page: PageId }, GlFrame { page: PageId }, FullscreenRequest { page: PageId, origin: String }, FullscreenEnded { page: PageId }, PointerLockRequest { page: PageId, origin: String, unadjusted: bool }, PictureInPictureRequest { page: PageId }, PointerLockEnded { page: PageId, by_page: bool }, AutofillFocus { page: PageId, frame: PageId, doc: DocumentId, field: Option<rsm_protocol::autofill::AutofillField>, origin: Origin }, FormSubmitted { page: PageId, origin: Origin, url: Url, form: rsm_protocol::autofill::SubmittedForm, incognito: bool },
 host: PageNavigation.body: Option<Vec<u8>>, pub content_type: Option<String>, pub disposition: Disposition, pub user_gesture: bool, pub replace: bool, pub form_check: Option<rsm_net::RedirectCheck>,
 host: PageNavigation.initiator: Origin
 host: PageNavigation.method: String
@@ -386,10 +424,16 @@ host: struct ProcessInfo
 host: struct Processes
 host: struct SiteKey
 host: use crate::embed
+host: use crate::frames::pip::PipVideo
 host: use crate::frames::storage_access
 host: use crate::graphics::gpu
 host: use crate::network::{broker, scripts}
 host: use crate::playback::{gpu_memory, media, mixer}
+host: use delivery::TestDelivery
+host::delivery: TestDelivery::NoFrameTrees
+host::delivery: TestDelivery::Normal
+host::delivery: TestDelivery::Stalled
+host::delivery: enum TestDelivery
 host::fonts: FontShare.db: Arc<FontDb>
 host::fonts: FontShare.index: Arc<Vec<u8>>, pub files: u32,
 host::fonts: FontShare.source: Arc<DirSource>
@@ -493,13 +537,8 @@ network::scripts: fn set_webm_allowed(permissions: &mut Vec<(String, u32)>, on: 
 network::scripts: fn webm_allowed(permissions: &[(String, u32)]) -> bool
 network::scripts: fn zone_table(from: i64, to: i64, offset: &dyn Fn(i64) -> i32) -> Vec<(i64, i32)>
 network::scripts: struct ScriptPolicy
-playback::gpu_memory: Change::Forget
-playback::gpu_memory: Change::Keep
-playback::gpu_memory: Change::Save(GpuCaps)
-playback::gpu_memory: enum Change
-playback::gpu_memory: fn change(gpu: &GpuHost) -> Change
 playback::gpu_memory: fn load(dir: &Path) -> Option<GpuCaps>
-playback::gpu_memory: fn store(dir: &Path, change: &Change)
+playback::gpu_memory: fn note(media: &MediaHub, gpu: &GpuHost, dir: Option<&Path>)
 playback::media: GpuCaps.decided: bool
 playback::media: GpuCaps.hevc: bool
 playback::media: GpuCaps.ready: bool

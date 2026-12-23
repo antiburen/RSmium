@@ -142,8 +142,12 @@ impl Runtime {
         let v = self.heap.obj(o).slots[slot as usize];
         if attrs & A_ACC != 0 {
             let Some(c) = v.as_cell() else { return Own::None };
-            let d = self.heap.cells.items[c.0 as usize];
-            return Own::Acc(d.0, d.1, attrs);
+            let CellData(mut g, mut s) = self.heap.cells.items[c.0 as usize];
+            if s.is_empty() {
+                // Accesor de una clase del anfitrion leido por primera vez.
+                (g, s) = self.materialize_accessor(c, g);
+            }
+            return Own::Acc(g, s, attrs);
         }
         if v.is_empty() && key == atom::PROTOTYPE {
             return Own::Data(self.make_prototype(o, slot), attrs);

@@ -50,6 +50,8 @@ pub(crate) struct Conn {
     pos: usize,
     len: usize,
     pub reused: bool,
+    /// Ha llegado algo desde que se puso a falso (al mandar una peticion).
+    pub received: bool,
     pub idle_since: Instant,
 }
 
@@ -57,7 +59,7 @@ impl Conn {
     pub(crate) fn new(stream: Stream) -> Conn {
         // Lecturas cortas para poder comprobar la cancelacion.
         stream.set_read_timeout(Some(crate::connect::POLL));
-        Conn { stream, buf: vec![0; READ_BUF], pos: 0, len: 0, reused: false, idle_since: Instant::now() }
+        Conn { stream, buf: vec![0; READ_BUF], pos: 0, len: 0, reused: false, received: false, idle_since: Instant::now() }
     }
 
     fn available(&self) -> &[u8] {
@@ -89,6 +91,7 @@ impl Conn {
                 Ok(0) => return Ok(false),
                 Ok(n) => {
                     self.len += n;
+                    self.received = true;
                     return Ok(true);
                 }
                 Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {

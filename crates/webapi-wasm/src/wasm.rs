@@ -622,12 +622,19 @@ fn expose(st: &S, k: Ext, h: u32) {
     st.borrow_mut().exposed.insert((k, h));
 }
 
-fn bytes_arg(rt: &Runtime, v: Value) -> Option<Vec<u8>> {
-    rt.buffer_bytes(v).map(<[u8]>::to_vec)
+/// Los bytes de un modulo: un `ArrayBuffer` o una vista. Sobre memoria compartida, como Chrome, solo
+/// valen las vistas tipadas (se copian): ni el `SharedArrayBuffer` a secas ni un `DataView`.
+fn module_bytes(rt: &Runtime, v: Value) -> Option<std::borrow::Cow<'_, [u8]>> {
+    if rt.is_shared_source(v) && matches!(rt.typed_array_type(v), None | Some("DataView")) {
+        return None;
+    }
+    rt.allow_shared_bytes(v)
 }
 
 fn compile(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult {
-    let Some(bytes) = bytes_arg(rt, call.arg(0)) else { return err(rt, "T:WebAssembly.Module(): Argument 0 must be a buffer source") };
+    let Some(bytes) = module_bytes(rt, call.arg(0)).map(|b| b.into_owned()) else {
+        return err(rt, "T:WebAssembly.Module(): Argument 0 must be a buffer source");
+    };
     if !crate::scripts::wasm_allowed(cx) {
         return err(
             rt,
@@ -1257,10 +1264,8 @@ fn share_export(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Option<rsm_webapi_co
     };
     match shared {
         Some(x) => {
-            let isolated_only = match &x {
-                Shared::Module(m) => m.module.uses_shared_memory(),
-                Shared::Memory(..) => true,
-            };
+            // Un modulo no lleva memoria, aunque use una compartida: como Chrome, viaja sin aislamiento.
+            let isolated_only = matches!(x, Shared::Memory(..));
             Ok(Some(rsm_webapi_core::worker::WasmShared { isolated_only, object: Arc::new(x) }))
         }
         None => Err(rsm_webapi_core::exc::dom_err(cx, rt, "DataCloneError", "#<Memory> could not be cloned.")),
@@ -1274,10 +1279,7 @@ fn share_import(cx: &Cx, rt: &mut Runtime, w: rsm_webapi_core::worker::WasmShare
     let Some(st) = realm_state(cx) else { return Err(bad(cx, rt)) };
     let (kind, h) = match w.object.downcast_ref::<Shared>() {
         Some(Shared::Module(InFlight { module: m, .. })) => {
-            // Un modulo viaja por el grupo de agentes este o no aislado, salvo que use memoria compartida.
-            if m.uses_shared_memory() && !st.borrow().threads {
-                return Err(bad(cx, rt));
-            }
+            // Un modulo viaja por el grupo de agentes este o no aislado.
             let cost = m.memory_estimate() as u64;
             if st.borrow().modules.len() >= MAX_MODULES || !budget().try_charge(cost) {
                 return Err(cx.range_error(rt, "WebAssembly.Module(): Out of memory"));
@@ -1382,14 +1384,14 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, _reg: &mut crate::bind::Reg) -> R
     }
     // `validate` no sigue la CSP ni guarda nada.
     let validate =
-        rt.new_function("validate", 1, move |rt, call| Ok(Value::boolean(rt.buffer_bytes(call.arg(0)).is_some_and(|b| rsm_wasm::compile(b).is_ok()))));
+        rt.new_function("validate", 1, move |rt, call| Ok(Value::boolean(module_bytes(rt, call.arg(0)).is_some_and(|b| rsm_wasm::compile(&b).is_ok()))));
     rt.define_property(natives, "validate", validate, false).map_err(|e| cx.jerr(e))?;
     let copy = rt.new_function("copyBytes", 1, |rt, call| {
-        let b = rt.buffer_bytes(call.arg(0)).map(<[u8]>::to_vec).unwrap_or_default();
+        let b = module_bytes(rt, call.arg(0)).map(|b| b.into_owned()).unwrap_or_default();
         rt.array_buffer(&b).map_err(|e| rt.new_error(rsm_js::ErrorType::RangeError, &e.message))
     });
     rt.define_property(natives, "copyBytes", copy, false).map_err(|e| cx.jerr(e))?;
-    let is_buffer = rt.new_function("isBuffer", 1, |rt, call| Ok(Value::boolean(rt.buffer_bytes(call.arg(0)).is_some())));
+    let is_buffer = rt.new_function("isBuffer", 1, |rt, call| Ok(Value::boolean(module_bytes(rt, call.arg(0)).is_some())));
     rt.define_property(natives, "isBuffer", is_buffer, false).map_err(|e| cx.jerr(e))?;
     let js_tag = st.borrow().js_tag;
     rt.define_property(natives, "jsTag", Value::number(js_tag as f64), false).map_err(|e| cx.jerr(e))?;

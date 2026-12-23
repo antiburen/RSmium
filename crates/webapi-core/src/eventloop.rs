@@ -73,6 +73,11 @@ pub fn task_ended() {
     BATCH.with(|c| c.set(c.get() + 1));
 }
 
+/// Numero de la tarea en curso: cambia cada vez que acaba una.
+pub(crate) fn task_serial() -> u64 {
+    BATCH.with(Cell::get)
+}
+
 #[derive(Default)]
 #[doc(hidden)] // interno de rsm-webapi
 pub struct LoopState {
@@ -446,7 +451,7 @@ fn cancel_frame(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 #[doc(hidden)] // interno de rsm-webapi
 pub fn run_frames(cx: &Cx, rt: &mut Runtime, now: f64) -> Res<()> {
     // Los eventos de pantalla completa van antes que los callbacks, que incluyen los que pidan.
-    let _ = crate::fullscreen::run_events(cx, rt);
+    let _ = (crate::areas::areas().fullscreen_run_events)(cx, rt);
     let list = std::mem::take(&mut cx.page.borrow_mut().ev.frames);
     let ms = crate::window_api::coarse(now);
     let t = Value::number(ms);

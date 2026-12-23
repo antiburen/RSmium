@@ -174,21 +174,20 @@
   como en Chrome, la memoria compartida existe tambien sin `crossOriginIsolated` (no esta el global
   `SharedArrayBuffer`, pero el `buffer` de `Memory({shared: true})`, que exige `maximum`, lo es); sin
   aislamiento ni la memoria ni ese buffer se envian o clonan: `DataCloneError` en quien envia.
-- Clonado y mensajes (el grupo de agentes aqui es la ventana y sus workers dedicados): un `Module` sin
-  memoria compartida va a `structuredClone`, a la propia ventana y a los workers este o no aislada; una
-  `Memory` compartida, un `SharedArrayBuffer` y un `Module` que usa memoria compartida, solo aislada. Con el modulo somos
-  mas estrictos que Chrome 159, que sin aislar lo clona y lo entrega a un worker (no lleva memoria).
+- Clonado y mensajes (el grupo de agentes aqui es la ventana y sus workers dedicados): un `Module`, use o no
+  memoria compartida (no la lleva), va a `structuredClone`, a la propia ventana y a los workers este o no
+  aislada, como en Chrome 159; una `Memory` compartida y un `SharedArrayBuffer`, solo aislada.
 - Un worker `data:` nunca esta aislado (HTML, "run a worker"): sin `SharedArrayBuffer`, y lo compartido que
   le llega da `messageerror`. Chrome 159 y la norma se lo entregan (al recibir solo exigen el mismo grupo
   de agentes); aqui somos mas estrictos.
-- Vistas sobre un `SharedArrayBuffer` en las API, segun su Web IDL. Con `[AllowShared]` se copian o escriben
-  sus bytes: `TextDecoder`, `TextDecoderStream`, `TextEncoder.encodeInto`, todo WebGL y las claves de
-  IndexedDB. Sin el, `TypeError`: `Blob`/`File`, cuerpos de `fetch`/`Request`/`Response`/XHR,
+- Vistas sobre un `SharedArrayBuffer` en las API, como Chrome 159 (comprobado con y sin aislar), que no
+  siempre sigue el `[AllowShared]` de Web IDL. Se copian o escriben sus bytes: todo WebGL, las claves de
+  IndexedDB, los cuerpos de `fetch`/`Request`/`Response` (un `SharedArrayBuffer` a secas va como texto) y
+  `WebAssembly.validate`/`Module`/`compile`/`instantiate` (vistas tipadas; un `DataView` o el buffer a secas,
+  no). Dan `TypeError`: `TextDecoder`, `TextDecoderStream`, `TextEncoder.encodeInto`, `Blob`/`File`, XHR,
   `WebSocket.send`, `sendBeacon`, `crypto.getRandomValues`, WebCrypto, `ImageData`,
-  `SourceBuffer.appendBuffer`, las vistas de WebAudio (`copyToChannel`, `copyFromChannel`, el analizador,
-  `getFrequencyResponse`, `WaveShaperNode.curve`) y `WebAssembly.validate`/`Module`/`compile`/`instantiate`. Chrome 159 se aparta
-  del Web IDL en esto: rechaza la memoria compartida en `TextDecoder` y `encodeInto`, y la admite en los
-  cuerpos de `Request`/`Response` y en las vistas que compila WebAssembly. No hay WebCodecs.
+  `SourceBuffer.appendBuffer` y las vistas de WebAudio (`copyToChannel`, `copyFromChannel`, el analizador,
+  `getFrequencyResponse`, `WaveShaperNode.curve`). No hay WebCodecs.
 - API JS (`rsm-webapi-wasm`, area de la API web, en ventanas y workers): `Module`, `Instance`, `Memory`,
   `Table`, `Global`, `Tag`, `Exception`, `JSTag`, `compile`, `instantiate`, `validate`, `compileStreaming` e
   `instantiateStreaming` (exigen `Content-Type: application/wasm`, respuesta CORS legible y estado correcto),

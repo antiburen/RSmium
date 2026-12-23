@@ -36,6 +36,8 @@
 
 pub(crate) mod before_unload;
 pub(crate) mod fullscreen;
+pub mod pip;
+pub(crate) mod pointerlock;
 pub(crate) mod ports;
 pub mod storage_access;
 
@@ -128,6 +130,7 @@ pub(crate) struct Node {
     /// Pagina del dialogo abierto.
     pub(crate) dialog: Option<PageId>,
     pub(crate) fullscreen: fullscreen::Tab,
+    pub(crate) pointer_lock: pointerlock::Tab,
     /// El usuario silencio la pestana.
     muted: bool,
     /// Pantalla, area de trabajo y ventana de la pestana (ver `ToRenderer::Screen`).
@@ -149,7 +152,18 @@ pub(crate) enum FrameEv {
 pub(crate) enum Source {
     Blank,
     Srcdoc(String),
-    Net { url: Url, method: String, body: Option<Vec<u8>>, content_type: Option<String>, check: Option<rsm_net::RedirectCheck> },
+    /// Una URL `blob:` del origen de la pagina, con su contenido (que vive en su renderer).
+    Blob {
+        url: Url,
+        text: String,
+    },
+    Net {
+        url: Url,
+        method: String,
+        body: Option<Vec<u8>>,
+        content_type: Option<String>,
+        check: Option<rsm_net::RedirectCheck>,
+    },
 }
 
 fn irect(r: &Rect) -> rsm_gfx::IRect {
@@ -553,6 +567,15 @@ impl Processes {
             self.sync_frame_trees(top);
         }
         let source = match (srcdoc, Url::parse(url)) {
+            // El contenido lo da el renderer, como un `srcdoc`; que la URL sea de la pagina lo
+            // comprueba el navegador con el origen que conoce de ella.
+            (Some(text), Ok(u)) if u.scheme() == "blob" => {
+                if !parent_origin.is_opaque() && u.origin().same_origin(&parent_origin) {
+                    Source::Blob { url: u, text }
+                } else {
+                    Source::Blank
+                }
+            }
             (Some(s), _) => Source::Srcdoc(s),
             (None, Ok(u)) if matches!(u.scheme(), "http" | "https" | "data") => {
                 Source::Net { url: u, method: "GET".into(), body: None, content_type: None, check: None }
@@ -569,6 +592,44 @@ impl Processes {
             self.sync_frame_trees(top);
             self.recompose_all(top, out);
         }
+    }
+
+    /// Los documentos cuyo contenido llega con la peticion (`srcdoc` y `blob:`): del origen y con
+    /// la politica de quien los contiene.
+    fn load_written(&mut self, id: FrameId, url: Url, text: String) {
+        let Some((parent, policy)) = self.frames.get(&id).map(|f| (f.parent, f.referrer_policy)) else { return };
+        let Some(pp) = self.pages.get(&parent) else { return };
+        let Some(pctx) = pp.ctx.as_ref() else { return };
+        // La politica de quien lo escribio rige tambien para el: si no, un `srcdoc` inyectado
+        // serviria para saltarsela.
+        let csp = pp.tree.csp.clone();
+        let head = rsm_protocol::ResponseHead {
+            url: url.as_str().into(),
+            status: 200,
+            status_text: "OK".into(),
+            content_type: "text/html; charset=utf-8".into(),
+            headers: crate::csp::inherited_headers(&csp),
+            kind: rsm_protocol::ResponseKind::Basic,
+            redirected: false,
+        };
+        let isolation = Isolation::frame(&pctx.isolation, &url, &rsm_net::Headers::new());
+        let ctx = DocContext {
+            url,
+            origin: pctx.origin.clone(),
+            top_site: pctx.top_site.clone(),
+            top_origin: pctx.top_origin.clone(),
+            address_space: pctx.address_space,
+            isolation,
+            policy: Default::default(),
+        };
+        let headers = rsm_net::Headers::new();
+        // Ve de quien lo escribio lo que veria otra direccion: su origen, salvo otra politica.
+        let referrer = self.referrer_source(parent).and_then(|u| rsm_net::compute_referrer(Some(&u), &ctx.url, broker::referrer_policy(policy)));
+        let Some((page, doc)) = self.commit_frame(id, ctx, &headers, (head, referrer), (crate::timing::no_timing(), 0), csp, true) else {
+            return self.notify_loaded(id);
+        };
+        self.document_data(page, doc, text.as_bytes());
+        self.document_end(page, doc, None);
     }
 
     /// Bloquea la carga de un marco: queda vacio y la consola de la pestana dice por que.
@@ -617,38 +678,12 @@ impl Processes {
                 self.sync_frame_trees(top);
                 self.notify_loaded(id);
             }
-            Source::Srcdoc(text) => {
-                // La politica de quien lo escribio rige tambien para el: si no, un `srcdoc`
-                // inyectado serviria para saltarsela.
-                let csp = pp.tree.csp.clone();
-                let head = rsm_protocol::ResponseHead {
-                    url: "about:srcdoc".into(),
-                    status: 200,
-                    status_text: "OK".into(),
-                    content_type: "text/html; charset=utf-8".into(),
-                    headers: crate::csp::inherited_headers(&csp),
-                    kind: rsm_protocol::ResponseKind::Basic,
-                    redirected: false,
-                };
-                let url = Url::parse("about:srcdoc").expect("valida");
-                let isolation = Isolation::frame(&pctx.isolation, &url, &rsm_net::Headers::new());
-                let ctx = DocContext {
-                    url,
-                    origin: pctx.origin.clone(),
-                    top_site: pctx.top_site.clone(),
-                    top_origin: pctx.top_origin.clone(),
-                    address_space: pctx.address_space,
-                    isolation,
-                    policy: Default::default(),
-                };
-                let headers = rsm_net::Headers::new();
-                // Ve de quien lo escribio lo que veria otra direccion: su origen, salvo otra politica.
-                let referrer = self.referrer_source(parent).and_then(|u| rsm_net::compute_referrer(Some(&u), &ctx.url, broker::referrer_policy(policy)));
-                let Some((page, doc)) = self.commit_frame(id, ctx, &headers, (head, referrer), (crate::timing::no_timing(), 0), csp, true) else {
-                    return self.notify_loaded(id);
-                };
-                self.document_data(page, doc, text.as_bytes());
-                self.document_end(page, doc, None);
+            Source::Srcdoc(text) => self.load_written(id, Url::parse("about:srcdoc").expect("valida"), text),
+            Source::Blob { url, text } => {
+                if !embed::frame_src_allowed(&pp.tree.csp, &pctx.network_url().unwrap_or_else(|| pctx.url.clone()), &url) {
+                    return self.block_frame(id, url.as_str(), "frame-src");
+                }
+                self.load_written(id, url, text);
             }
             Source::Net { url, method, body, content_type, check } => {
                 let Some(ictx) = self.pages.get(&initiator).and_then(|p| p.ctx.as_ref()) else { return };
@@ -828,14 +863,17 @@ impl Processes {
             seen = Some(p.net.client.cookies().cookie_header(&cc).unwrap_or_default()).filter(|c| c.len() <= limits::MAX_COOKIE_STRING);
         }
         let opaque = p.ctx.as_ref().is_some_and(|c| c.origin.is_opaque());
-        if let ToRenderer::ScriptContext { enabled: e, cookies_allowed, cookies, time_origin_ms, navigation: timing, redirects: hops, .. } = &mut context {
+        if let ToRenderer::ScriptContext { enabled: e, cookies_allowed, data_blocked, cookies, time_origin_ms, navigation: timing, redirects: hops, .. } =
+            &mut context
+        {
             *hops = redirects;
             *time_origin_ms -= navigation.marks.last().map_or(0, |m| i64::from(*m / 10));
             *timing = navigation;
-            *cookies_allowed = enabled && !opaque;
+            *cookies_allowed = enabled && !opaque && !*data_blocked;
             *e = enabled;
             *cookies = seen.filter(|_| *cookies_allowed).unwrap_or_default();
         }
+        self.note_data_blocked(page, &context);
         self.send_page(page, context);
         let name: String = name.chars().take(256).collect();
         self.send_page(page, ToRenderer::FrameContext { page, doc, tab: top, depth, origin, base, sandbox: flags, name, cookies_blocked: third_party, look });
@@ -1626,6 +1664,7 @@ impl Processes {
             return false;
         }
         let (pointer, capture, focus) = (t.tree.pointer.unwrap_or(top), t.tree.capture, t.tree.focus.unwrap_or(top));
+        let t_lock = t.tree.pointer_lock.owner;
         let shift = |s: &Self, page: PageId, x: i32, y: i32| s.origin_in_top(page).map_or((x, y), |o| (x - o.0, y - o.1));
         let now = Instant::now();
         let send = |s: &mut Self, page: PageId, event: InputEvent| {
@@ -1648,6 +1687,20 @@ impl Processes {
                 out.push(PageEvent::HoverLink { page: top, url: None });
             }
         };
+        // Con el puntero bloqueado todo el raton es del documento que lo tiene.
+        if let Some(owner) = t_lock
+            && matches!(
+                event,
+                InputEvent::MouseMotion { .. }
+                    | InputEvent::MouseMove { .. }
+                    | InputEvent::MouseDown { .. }
+                    | InputEvent::MouseUp { .. }
+                    | InputEvent::Wheel { .. }
+            )
+        {
+            send(self, owner, event.clone());
+            return true;
+        }
         match event.clone() {
             InputEvent::MouseMove { x, y, buttons, mods } => {
                 let page = capture.unwrap_or_else(|| self.page_at(top, x, y).0);

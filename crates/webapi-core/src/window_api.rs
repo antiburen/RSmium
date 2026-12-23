@@ -246,7 +246,7 @@ pub(crate) fn navigate_from(cx: &Cx, rt: &mut Runtime, url: Url, replace: bool, 
 /// Los metodos de este `Location` aplicados al de otra ventana (`location.toString.call(...)`)
 /// no responden con la direccion propia: se niegan como cualquier acceso entre origenes.
 fn own_location(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<()> {
-    if call.this.is_object() && crate::frames::is_proxy(cx, rt, call.this) {
+    if call.this.is_object() && (crate::areas::areas().is_window_proxy)(cx, rt, call.this) {
         return Err(dom_err(cx, rt, "SecurityError", "Blocked a frame from accessing a cross-origin frame."));
     }
     Ok(())
@@ -1015,12 +1015,12 @@ fn register_window(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
         .getter("window", |_, rt, _| Ok(rt.global_object()))
         .getter("self", |_, rt, _| Ok(rt.global_object()))
         .getter("frames", |_, rt, _| Ok(rt.global_object()))
-        .getter("top", |cx, rt, _| crate::frames::top(cx, rt))
-        .getter("parent", |cx, rt, _| crate::frames::parent(cx, rt))
-        .accessor("opener", |cx, rt, _| crate::windows::opener(cx, rt), crate::windows::set_opener)
+        .getter("top", |cx, rt, _| (crate::areas::areas().window_top)(cx, rt))
+        .getter("parent", |cx, rt, _| (crate::areas::areas().window_parent)(cx, rt))
+        .accessor("opener", |cx, rt, _| (crate::areas::areas().window_opener)(cx, rt), |cx, rt, c| (crate::areas::areas().set_window_opener)(cx, rt, c))
         .getter("frameElement", |cx, rt, _| crate::blank::frame_element(cx, rt))
         .getter("length", |cx, _, _| num(f64::from(crate::frames::frame_count(cx))))
-        .getter("closed", |cx, _, _| boolean(crate::windows::closing(cx)))
+        .getter("closed", |cx, _, _| boolean((crate::areas::areas().window_closing)(cx)))
         .accessor(
             "name",
             |cx, rt, _| {
@@ -1084,11 +1084,11 @@ fn register_window(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
         .method("focus", 0, |_, _, _| UNDEF)
         .method("blur", 0, |_, _, _| UNDEF)
         .method("close", 0, |cx, _, _| {
-            crate::windows::close(cx);
+            (crate::areas::areas().window_close)(cx);
             UNDEF
         })
         .method("stop", 0, |_, _, _| UNDEF)
-        .method("open", 0, crate::windows::open)
+        .method("open", 0, |cx, rt, c| (crate::areas::areas().window_open)(cx, rt, c))
         .method("reportError", 1, |cx, rt, call| {
             need(cx, rt, call, 1, "reportError")?;
             crate::events::report_exception(cx, rt, call.arg(0))?;

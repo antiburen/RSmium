@@ -4,8 +4,8 @@
 //! Las credenciales salen hacia un renderer solo en `fill`, tras un clic del usuario en la lista
 //! que dibuja el navegador, y `Processes::autofill_fill` comprueba otra vez documento y origen.
 
-use super::window::{BrowserWindow, Focus, Hit};
-use super::{App, Shared};
+use crate::app::window::{BrowserWindow, Focus, Hit};
+use crate::app::{App, Shared};
 use crate::passwords::addresses::{Address, AddressBook};
 use crate::passwords::clipboard::{SecretCopy, System};
 use crate::passwords::store::{PREF_ADDRESSES, PREF_INCOGNITO, PREF_OFFER_SAVE};
@@ -140,7 +140,7 @@ impl AutofillState {
 
 impl App {
     /// El foco del teclado entro o salio de un campo rellenable.
-    pub(super) fn autofill_focus(&mut self, w: usize, t: usize, frame: PageId, doc: DocumentId, field: Option<AutofillField>, origin: Origin) {
+    pub(crate) fn autofill_focus(&mut self, w: usize, t: usize, frame: PageId, doc: DocumentId, field: Option<AutofillField>, origin: Origin) {
         let tab = self.windows[w].tabs[t].id;
         let incog = self.windows[w].incognito;
         let a = &mut self.s.autofill;
@@ -171,7 +171,7 @@ impl App {
     }
 
     /// Se envio un formulario con contrasena: quiza ofrecer guardarla.
-    pub(super) fn form_submitted(&mut self, w: usize, t: usize, origin: Origin, form: SubmittedForm, incognito: bool) {
+    pub(crate) fn form_submitted(&mut self, w: usize, t: usize, origin: Origin, form: SubmittedForm, incognito: bool) {
         let a = &mut self.s.autofill;
         // En incognito no se guarda nada; tampoco se pregunta.
         if incognito || self.windows[w].incognito || !a.store.pref(PREF_OFFER_SAVE) {
@@ -185,7 +185,7 @@ impl App {
     }
 
     /// Elige la fila `i` de la lista de sugerencias.
-    pub(super) fn autofill_pick(&mut self, el: &EventLoop, w: usize, i: usize) {
+    pub(crate) fn autofill_pick(&mut self, el: &EventLoop, w: usize, i: usize) {
         let Some(sg) = self.s.autofill.suggest.take() else { return };
         self.windows[w].redraw();
         if self.windows[w].tab().id != sg.tab {
@@ -213,8 +213,8 @@ impl App {
                 None => return,
             },
             Item::Manage => {
-                let target = if sg.field.role.is_credential() { super::tab::Internal::Passwords } else { super::tab::Internal::Addresses };
-                self.exec(el, w, super::cmd::Cmd::Show(target));
+                let target = if sg.field.role.is_credential() { crate::app::tab::Internal::Passwords } else { crate::app::tab::Internal::Addresses };
+                self.exec(el, w, crate::app::cmd::Cmd::Show(target));
                 return;
             }
         };
@@ -223,7 +223,7 @@ impl App {
     }
 
     /// Boton de la burbuja: 0 guardar o actualizar, 1 nunca, 2 ahora no.
-    pub(super) fn password_bubble(&mut self, w: usize, action: u8) {
+    pub(crate) fn password_bubble(&mut self, w: usize, action: u8) {
         let tab = self.windows[w].tab().id;
         let a = &mut self.s.autofill;
         let Some(offer) = a.bubbles.remove(&tab) else { return };
@@ -294,7 +294,7 @@ impl App {
         r.is_some()
     }
 
-    pub(super) fn password_action(&mut self, w: usize, act: PwAction) {
+    pub(crate) fn password_action(&mut self, w: usize, act: PwAction) {
         self.s.autofill.message = None;
         match act {
             PwAction::Reveal(i) => {

@@ -222,9 +222,12 @@ pub(crate) fn extract_body(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<(Vec<u8>,
     if let Some(b) = data::blob_of(cx, rt, v) {
         return Ok((b.bytes.to_vec(), if b.ty.is_empty() { None } else { Some(b.ty) }));
     }
-    data::reject_shared(cx, rt, v, "Failed to read the body")?;
-    if let Some(b) = rt.buffer_bytes(v) {
-        return Ok((b.to_vec(), None));
+    // Como Chrome, que aqui se aparta de Web IDL: de una vista sobre memoria compartida se copian los
+    // bytes, y un `SharedArrayBuffer` a secas es un objeto cualquiera (va como texto).
+    if (!rt.is_shared_source(v) || rt.typed_array_type(v).is_some())
+        && let Some(b) = rt.allow_shared_bytes(v)
+    {
+        return Ok((b.into_owned(), None));
     }
     if let Some(entries) = data::form_data_entries(cx, rt, v) {
         let mut r = [0u8; 12];
@@ -406,8 +409,7 @@ fn taken_stream(cx: &Cx, rt: &mut Runtime, this: Value) -> Res<Option<(Value, bo
     if !s.is_object() {
         return Ok(None);
     }
-    let locked = cx.slot_get(rt, s, "reader")?.is_object();
-    let disturbed = cx.slot_get(rt, s, "disturbed")? == Value::TRUE;
+    let (locked, disturbed) = data::stream_usage(cx, rt, s)?;
     Ok(Some((s, locked || disturbed)))
 }
 
@@ -445,13 +447,11 @@ fn consume(cx: &Cx, rt: &mut Runtime, this: Value, how: u8) -> HostResult {
     if let Some((s, _)) = taken {
         // Se lee el flujo entero; el resultado sale como el de una respuesta con esos bytes.
         if how == BOXED {
-            let f = cx.misc(rt, "boxStream");
-            return crate::bind::call(cx, rt, f, Value::UNDEFINED, &[s]);
+            return data::stream_hook(cx, rt, "boxStream", &[s]);
         }
-        let f = cx.misc(rt, "consumeStream");
         let m = rt.string(["text", "arrayBuffer", "json", "blob", "bytes", "formData"][usize::from(how.min(5))])?;
         let h = cx.slot_get(rt, this, "headers")?;
-        return crate::bind::call(cx, rt, f, Value::UNDEFINED, &[s, m, h]);
+        return data::stream_hook(cx, rt, "consumeStream", &[s, m, h]);
     }
     match body {
         Body::None => {
@@ -486,7 +486,7 @@ fn body_mixin(c: Cls) -> Cls {
         .getter("bodyUsed", |cx, rt, call| {
             let d = cx.obj_data(rt, call.this).and_then(|d| body_of(cx, d));
             let s = cx.slot_get(rt, call.this, "stream")?;
-            let disturbed = s.is_object() && cx.slot_get(rt, s, "disturbed")? == Value::TRUE;
+            let disturbed = s.is_object() && data::stream_usage(cx, rt, s)?.1;
             boolean(d.is_some_and(|x| x.1) || disturbed)
         })
         .getter("body", |cx, rt, call| {
@@ -671,7 +671,13 @@ fn build_request(cx: &Cx, rt: &mut Runtime, input: Value, init: Value, call_info
                     return Err(cx.type_error(rt, "Failed to construct 'Request': The `duplex` member must be specified for a request with a streaming body"));
                 }
                 req.body = Body::Failed;
-                return finish_request(cx, rt, req, headers, signal, call_info);
+                // `request.body` es el flujo que se dio (Fetch, "extract"): las bibliotecas lo
+                // cancelan para probar si hay cuerpos en flujo (axios, al cargarse).
+                let stream = rt.root(b);
+                let v = finish_request(cx, rt, req, headers, signal, call_info)?;
+                let s = stream.get(rt);
+                cx.slot_set(rt, v, "stream", s)?;
+                return Ok(v);
             }
             let (bytes, ct) = extract_body(cx, rt, b)?;
             if bytes.len() > MAX_BLOB_BYTES {
@@ -1515,6 +1521,7 @@ fn xhr_send(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let method = with_xhr(cx, d, |r| r.method.clone()).unwrap_or_default();
     let mut body = None;
     if !call.arg(0).is_nullish() && !matches!(method.as_str(), "GET" | "HEAD") {
+        data::reject_shared(cx, rt, call.arg(0), "Failed to execute 'send' on 'XMLHttpRequest'")?;
         let (b, ct) = extract_body(cx, rt, call.arg(0))?;
         with_xhr(cx, d, |r| {
             if let Some(ct) = ct
@@ -1859,8 +1866,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             }
             if let Some((s, _)) = taken {
                 // Ya se tomo `body` sin leerlo: el flujo se bifurca, como dice el estandar.
-                let f = cx.misc(rt, "tee");
-                let pair = crate::bind::call(cx, rt, f, Value::UNDEFINED, &[s])?;
+                let pair = data::stream_hook(cx, rt, "tee", &[s])?;
                 let (a, b) = (get(cx, rt, pair, "0")?, get(cx, rt, pair, "1")?);
                 cx.slot_set(rt, call.this, "stream", a)?;
                 let rd = with_resp(cx, d, |r| ResponseData {
@@ -2254,6 +2260,9 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
             None => Ok(Value::NULL),
         }
     });
+    // Lee su cuerpo con un lector de dentro de los flujos (ver `hostReader`).
+    let c4 = cx.clone();
+    rt.register_function("__rsm_reader", 1, move |rt, call| crate::data::stream_hook(&c4, rt, "hostReader", &[call.arg(0)]));
     let src = include_str!("eventsource.js").replace("__RSM_CSP_FETCH_ERROR__", CSP_FETCH_ERROR);
     rt.eval(&src, "rsm:eventsource").map_err(|e| cx.jerr(e))?;
     Ok(())

@@ -29,7 +29,7 @@ mod store;
 pub mod x509;
 
 pub use alg::{Alg, Member, Normalized, Op, Ty, Value, dictionary};
-pub use hmac::{MAX_HMAC_BITS, MAX_PBKDF2_BYTES, MAX_PBKDF2_WORK};
+pub use hmac::{MAX_HMAC_BITS, MAX_PBKDF2_BYTES, MAX_PBKDF2_WORK, STOPPED, stoppable};
 pub use jwk::Jwk;
 pub use key::{AlgValue, Key, KeyAlgorithm, KeyType, Usage, Usages};
 pub use ops::{

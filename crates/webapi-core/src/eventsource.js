@@ -14,14 +14,15 @@
   const href = read(g.URL, 'href'), originOf = read(g.URL, 'origin'), protocolOf = read(g.URL, 'protocol');
   const signalOf = read(g.AbortController, 'signal'), abort = call(g.AbortController.prototype.abort), decode = call(g.TextDecoder.prototype.decode);
   const statusOf = read(g.Response, 'status'), headersOf = read(g.Response, 'headers'), bodyOf = read(g.Response, 'body'), urlOf = read(g.Response, 'url');
-  const header = call(g.Headers.prototype.get), getReader = call(g.ReadableStream.prototype.getReader);
-  const closedOf = read(g.ReadableStreamDefaultReader, 'closed'), readChunk = call(g.ReadableStreamDefaultReader.prototype.read);
+  const header = call(g.Headers.prototype.get);
   // Para esperar una promesa sin que se consulte `Promise.prototype.constructor` de la pagina.
   const plain = p => dp(p, 'constructor', { __proto__: null, value: P });
   const ET = g.EventTarget, addListener = ET.prototype.addEventListener;
   const doFetch = g.fetch, URLc = g.URL, AC = g.AbortController, TD = g.TextDecoder, DE = g.DOMException;
   const setT = g.setTimeout, clearT = g.clearTimeout;
-  const nativeFire = g.__rsm_fire, nativeResolve = g.__rsm_resolve;
+  // El cuerpo se lee con un enganche de los flujos: tomar aqui sus metodos cargaria su modulo.
+  const nativeFire = g.__rsm_fire, nativeResolve = g.__rsm_resolve, nativeReader = g.__rsm_reader;
+  delete g.__rsm_reader;
   delete g.__rsm_fire;
   delete g.__rsm_resolve;
   // Cabecera con los bytes UTF-8 del texto, como la lleva Last-Event-ID.
@@ -105,13 +106,11 @@
   };
 
   const pump = async (es, s, ac, resp) => {
-    const reader = getReader(bodyOf(resp));
-    // Al cortar la conexion la promesa closed se rechaza: nadie la espera.
-    (async () => { try { await plain(closedOf(reader)); } catch (e) { /* cortada */ } })();
+    const next = nativeReader(bodyOf(resp));
     const dec = new TD('utf-8');
     for (;;) {
       let r;
-      try { r = await plain(readChunk(reader)); } catch (e) { break; }
+      try { r = await next(); } catch (e) { break; }
       if (s.ac !== ac || s.ready === CLOSED) return;
       if (r.done) break;
       feed(es, s, decode(dec, r.value, { __proto__: null, stream: true }));

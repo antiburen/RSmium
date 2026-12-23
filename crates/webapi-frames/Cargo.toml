@@ -1,0 +1,18 @@
+[package]
+name = "rsm-webapi-frames"
+description = "Otras ventanas vistas por los scripts: marcos, window.open, opener y postMessage"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+rsm-dom.workspace = true
+rsm-html.workspace = true
+rsm-js.workspace = true
+rsm-url.workspace = true
+rsm-webapi-core.workspace = true
+rsm-webapi-host.workspace = true
+
+[lints]
+workspace = true

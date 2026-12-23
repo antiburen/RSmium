@@ -257,6 +257,64 @@ fn text_wrap_changes_match_fresh_pages() {
     }
 }
 
+/// Todo lo que los scripts preguntan de un nodo.
+fn queries(l: &Layout, doc: &Document, n: NodeId) -> String {
+    let text = doc.get(n).and_then(|d| d.as_text()).map(|t| l.range_rects(n, 0..t.len()));
+    format!(
+        "{:?} {:?} {:?} {:?} {:?} {:?} {:?} {text:?}",
+        l.client_rects(n),
+        l.client_transform(n),
+        l.offset_rect(doc, n),
+        l.offset_parent(doc, n),
+        l.scroll_metrics(n),
+        l.client_rect(n),
+        l.anchor_of(n),
+    )
+}
+
+/// Vuelve a colocar lo mismo, para que no quede geometria calculada.
+fn forget_geometry(w: &mut World) {
+    w.layout.set_viewport(WIDTH + 1.0, HEIGHT);
+    w.layout.set_viewport(WIDTH, HEIGHT);
+    w.layout.update(&w.doc, &w.styles, StyleChange::None);
+}
+
+/// Una consulta tras un cambio solo coloca lo que lleva a la caja preguntada: debe dar lo mismo
+/// que con todo el documento colocado, tambien con desplazamientos, `sticky` y transformaciones.
+#[test]
+fn queries_on_one_path_match_the_whole_geometry() {
+    for seed in 1..=12 {
+        let mut w = World::new();
+        w.layout.set_viewport(WIDTH, HEIGHT);
+        let mut rng = Rng(seed * 0x51ED_2701);
+        for _ in 0..40 {
+            w.insert(&mut rng);
+        }
+        for step in 0..25 {
+            for _ in 0..1 + rng.next(3) {
+                w.mutate(&mut rng);
+            }
+            let s = w.styles.restyle(&w.doc, &NoState);
+            w.layout.update(&w.doc, &w.styles, s.into());
+            let mut scrolled = w.layout.scroll_boxes();
+            scrolled.sort_unstable();
+            scrolled.extend(w.doc.document_element());
+            for n in scrolled {
+                w.layout.set_scroll(n, rng.next(60) as f32, rng.next(300) as f32);
+            }
+            let nodes: Vec<NodeId> = w.doc.descendants(w.root).collect();
+            for _ in 0..12 {
+                let n = nodes[rng.next(nodes.len())];
+                forget_geometry(&mut w);
+                let path = queries(&w.layout, &w.doc, n);
+                forget_geometry(&mut w);
+                w.layout.paint();
+                assert_eq!(path, queries(&w.layout, &w.doc, n), "semilla {seed}, paso {step}, {:?}", w.doc.get(n));
+            }
+        }
+    }
+}
+
 /// Un cambio pequeno en un documento grande solo rehace lo que lo rodea.
 #[test]
 fn small_change_is_cheap() {

@@ -7,6 +7,7 @@ pub type BcryptHandle = *mut c_void;
 
 pub const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
 pub const BCRYPT_ALG_HANDLE_HMAC_FLAG: u32 = 0x0000_0008;
+pub const BCRYPT_HASH_REUSABLE_FLAG: u32 = 0x0000_0020;
 pub const _BCRYPT_BLOCK_PADDING: u32 = 0x0000_0001;
 pub const BCRYPT_PAD_PKCS1: u32 = 0x0000_0002;
 pub const BCRYPT_PAD_OAEP: u32 = 0x0000_0004;
@@ -161,17 +162,6 @@ unsafe extern "system" {
         dw_flags: u32,
     ) -> NtStatus;
     pub fn BCryptDestroySecret(h_secret: BcryptHandle) -> NtStatus;
-    pub fn BCryptDeriveKeyPBKDF2(
-        h_prf: BcryptHandle,
-        pb_password: *const u8,
-        cb_password: u32,
-        pb_salt: *const u8,
-        cb_salt: u32,
-        c_iterations: u64,
-        pb_derived_key: *mut u8,
-        cb_derived_key: u32,
-        dw_flags: u32,
-    ) -> NtStatus;
 }
 
 #[link(name = "crypt32")]

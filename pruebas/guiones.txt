@@ -30,9 +30,11 @@ rsm:matrix | crates/engine/tests/internal.rs | las_matrices_no_usan_nada_de_la_p
 rsm:net | crates/engine/tests/internal.rs | la_red_los_datos_y_wasm_no_usan_nada_de_la_pagina
 rsm:shadow | crates/engine/tests/internal.rs | lienzo_elementos_propios_y_sombras_no_usan_nada_de_la_pagina
 rsm:streams | crates/engine/tests/internal.rs | la_red_los_datos_y_wasm_no_usan_nada_de_la_pagina
+rsm:streams-boot | crates/engine/tests/streams_internal.rs | nothing_in_streams_goes_through_the_page
 rsm:svgdom | crates/engine/tests/internal.rs | los_valores_de_svg_no_usan_nada_de_la_pagina
 rsm:wasm | crates/engine/tests/internal.rs | la_red_los_datos_y_wasm_no_usan_nada_de_la_pagina
 rsm:webgl | crates/webapi/tests/webgl.rs | los_numeros_de_webgl_no_usan_nada_de_la_pagina
+rsm:window-members | crates/engine/tests/internal.rs | asignar_un_atributo_de_la_ventana_no_usa_nada_de_la_pagina
 rsm:window-own | crates/engine/tests/internal.rs | asignar_un_atributo_de_la_ventana_no_usa_nada_de_la_pagina
 rsm:atributos | - | solo corre al instalar
 rsm:colecciones | - | solo corre al instalar

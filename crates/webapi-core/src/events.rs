@@ -32,6 +32,9 @@ pub(crate) enum F {
     Ju,
 }
 
+/// Objetivo y antepasados de un despacho, con el envoltorio de los que ya lo tenian.
+type Route = Rc<Vec<(Tgt, Value)>>;
+
 #[derive(Clone, Default)]
 #[doc(hidden)] // interno de rsm-webapi
 pub struct EventData {
@@ -48,6 +51,8 @@ pub struct EventData {
     pub trusted: bool,
     pub phase: u8,
     pub time: f64,
+    /// La ruta del despacho en curso sobre un nodo, para `composedPath()`.
+    path: Option<Route>,
     pub nums: Vec<(&'static str, f64)>,
     pub strs: Vec<(&'static str, Option<Rc<str>>)>,
 }
@@ -76,6 +81,7 @@ impl EventData {
 pub(crate) const EVENT_CLASSES: &[(&str, &str, &[(&str, F)])] = &[
     ("CustomEvent", "Event", &[("detail", F::J)]),
     ("TrackEvent", "Event", &[("track", F::J)]),
+    ("PictureInPictureEvent", "Event", &[("pictureInPictureWindow", F::J)]),
     ("IDBVersionChangeEvent", "Event", &[("oldVersion", F::N), ("newVersion", F::J)]),
     ("UIEvent", "Event", &[("view", F::J), ("detail", F::N), ("which", F::N)]),
     (
@@ -115,7 +121,11 @@ pub(crate) const EVENT_CLASSES: &[(&str, &str, &[(&str, F)])] = &[
             ("isPrimary", F::B),
         ],
     ),
-    ("WheelEvent", "MouseEvent", &[("deltaX", F::N), ("deltaY", F::N), ("deltaZ", F::N), ("deltaMode", F::N)]),
+    (
+        "WheelEvent",
+        "MouseEvent",
+        &[("deltaX", F::N), ("deltaY", F::N), ("deltaZ", F::N), ("deltaMode", F::N), ("wheelDeltaX", F::N), ("wheelDeltaY", F::N), ("wheelDelta", F::N)],
+    ),
     ("FocusEvent", "UIEvent", &[("relatedTarget", F::J)]),
     (
         "KeyboardEvent",
@@ -172,6 +182,16 @@ pub(crate) const EVENT_CLASSES: &[(&str, &str, &[(&str, F)])] = &[
         ],
     ),
 ];
+
+/// `wheelDelta`: el eje vertical, o el horizontal si aquel no se movio.
+pub(crate) fn wheel_delta(x: f64, y: f64) -> f64 {
+    if y != 0.0 { y } else { x }
+}
+
+/// El tipo antiguo con el que se llama a quien no escucha el nuevo.
+fn legacy_type(ty: &str) -> Option<&'static str> {
+    (ty == "wheel").then_some("mousewheel")
+}
 
 fn members_of(class: &str) -> Vec<(&'static str, F)> {
     // Miembros propios y heredados.
@@ -249,6 +269,9 @@ fn event_ctor(class: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> H
                     if name == "promise" && class == "PromiseRejectionEvent" && !v.is_object() {
                         return Err(cx.type_error(rt, "Failed to read the 'promise' property: Required member is undefined."));
                     }
+                    if name == "pictureInPictureWindow" && !v.is_object() {
+                        return Err(cx.type_error(rt, "Failed to read the 'pictureInPictureWindow' property: Required member is undefined."));
+                    }
                     js.push((name, if v.is_undefined() && f == F::J { Value::NULL } else { v }));
                 }
             }
@@ -260,6 +283,15 @@ fn event_ctor(class: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> H
             if dict_get(cx, rt, dict, "height")?.is_undefined() {
                 data.set_num("height", 1.0);
             }
+        }
+        if class == "WheelEvent" {
+            // Como Chrome: sin valor propio, los antiguos de un evento construido son los nuevos.
+            for (old, new) in [("wheelDeltaX", "deltaX"), ("wheelDeltaY", "deltaY")] {
+                if data.num(old) == 0.0 {
+                    data.set_num(old, data.num(new));
+                }
+            }
+            data.set_num("wheelDelta", wheel_delta(data.num("wheelDeltaX"), data.num("wheelDeltaY")));
         }
         if class == "KeyboardEvent" || class == "MouseEvent" || class == "UIEvent" {
             // `which` es heredado; se deja en el valor del diccionario.
@@ -363,8 +395,19 @@ fn prevent_default(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 fn composed_path(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     this_event(cx, rt, call)?;
     let p = cx.slot_get(rt, call.this, "path")?;
-    let dispatching = event_data(cx, rt, call.this).and_then(|d| with_event(cx, d, |e| e.dispatching)).unwrap_or(false);
+    let (dispatching, nodes) = event_data(cx, rt, call.this).and_then(|d| with_event(cx, d, |e| (e.dispatching, e.path.clone()))).unwrap_or((false, None));
     if dispatching && p.is_object() {
+        // El despacho solo envuelve los nodos con oyentes: aqui se ensenan todos.
+        let p = match nodes {
+            Some(nodes) => {
+                let mut all = Vec::with_capacity(nodes.len());
+                for &(t, v) in nodes.iter() {
+                    all.push(if let Tgt::Node(n) = t { cx.wrap(rt, n)? } else { v });
+                }
+                array(rt, &all)?
+            }
+            None => p,
+        };
         if cx.doc().has_shadow_trees() {
             return crate::shadow::visible_path(cx, rt, call.this, p);
         }
@@ -508,6 +551,24 @@ fn default_passive(cx: &Cx, rt: &Runtime, key: u64, ty: &str) -> bool {
     n == d.root() || d.document_element() == Some(n) || crate::document::body_of(&d, d.root()) == Some(n)
 }
 
+/// `document.open()`: la ventana, el documento y sus nodos se quedan sin oyentes.
+#[doc(hidden)] // para rsm-webapi-frames
+pub fn erase_listeners(cx: &Cx) {
+    let d = cx.doc();
+    let mut s = cx.s.borrow_mut();
+    let mut keys = vec![0];
+    for n in std::iter::once(d.root()).chain(d.descendants(d.root())) {
+        if let Some(w) = s.wraps.get(n.index()).filter(|w| w.node == Some(n)) {
+            keys.push(w.data);
+        }
+    }
+    for k in keys {
+        for l in s.listeners.remove(&k).unwrap_or_default() {
+            l.removed.set(true);
+        }
+    }
+}
+
 /// Quita un oyente por id (de una senal abortada).
 pub(crate) fn remove_listener_id(cx: &Cx, key: u64, id: u64) {
     let mut s = cx.s.borrow_mut();
@@ -622,16 +683,29 @@ fn event_path(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ty: &st
             let main = anc.last().copied().unwrap_or(n) == d.root() || n == d.root();
             (anc, main)
         };
-        // Todos con su envoltorio: `composedPath()` los ensena, tengan oyentes o no, y un oyente puede
-        // anadirse a uno de mas arriba durante el despacho.
         for a in ancestors {
-            path.push((Tgt::Node(a), cx.wrap(rt, a)?));
+            let v = node_value_if_needed(cx, rt, a, ty)?;
+            path.push((Tgt::Node(a), v));
         }
         if reaches_main && ty != "load" {
             path.push((Tgt::Window, rt.global_object()));
         }
     }
     Ok(path)
+}
+
+/// Envoltorio si el nodo puede tener oyentes (o un atributo `on*` para el tipo).
+fn node_value_if_needed(cx: &Cx, rt: &mut Runtime, n: NodeId, ty: &str) -> Res<Value> {
+    if let Some(w) = cx.existing_wrapper(rt, n) {
+        return Ok(w);
+    }
+    let has_attr = {
+        let d = cx.doc();
+        d.element(n).is_some_and(|e| {
+            e.attributes.iter().any(|a| a.namespace.is_none() && a.name.as_str().strip_prefix("on").is_some_and(|x| x.eq_ignore_ascii_case(ty)))
+        })
+    };
+    if has_attr { cx.wrap(rt, n) } else { Ok(Value::UNDEFINED) }
 }
 
 thread_local! {
@@ -651,7 +725,7 @@ pub fn reported() -> u64 {
 pub fn anyone_listens(cx: &Cx, rt: &mut Runtime, path: &[Value], ty: &str) -> bool {
     for v in path {
         let Some(k) = listener_key(cx, rt, *v) else { return true };
-        if cx.s.borrow().listeners.get(&k).is_some_and(|l| l.iter().any(|x| *x.ty == *ty)) {
+        if cx.s.borrow().listeners.get(&k).is_some_and(|l| l.iter().any(|x| *x.ty == *ty || legacy_type(ty) == Some(&*x.ty))) {
             return true;
         }
     }
@@ -731,6 +805,7 @@ pub fn dispatch(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ev: V
     DEPTH.with(|x| x.set(depth));
     if r.is_err() {
         with_event(cx, d, |e| {
+            e.path = None;
             e.dispatching = false;
             e.phase = NONE;
         });
@@ -750,12 +825,23 @@ fn dispatch_inner(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ev:
         with_event(cx, d, |e| e.composed = true);
     }
     let composed = with_event(cx, d, |e| e.composed).unwrap_or(false);
-    let path = event_path(cx, rt, target, target_val, &ty, composed)?;
+    let path = Rc::new(event_path(cx, rt, target, target_val, &ty, composed)?);
     let vals: Vec<Value> = path.iter().map(|p| p.1).filter(|v| !v.is_undefined()).collect();
     let pv = array(rt, &vals)?;
-    with_event(cx, d, |e| e.dispatching = true);
+    let nodes = matches!(target, Tgt::Node(_)).then(|| path.clone());
+    with_event(cx, d, |e| {
+        e.dispatching = true;
+        e.path = nodes;
+    });
     cx.slot_set(rt, ev, "path", pv)?;
     let bubbles = with_event(cx, d, |e| e.bubbles).unwrap_or(false);
+    // Un antepasado sin envoltorio al empezar puede tenerlo ya (un oyente puede anadirle otro).
+    // Solo se busca si desde entonces se ha creado algun envoltorio.
+    let serial = cx.s.borrow().wrap_serial;
+    let current = |rt: &Runtime, (t, v): (Tgt, Value)| match t {
+        Tgt::Node(n) if v.is_undefined() && cx.s.borrow().wrap_serial != serial => (t, cx.existing_wrapper(rt, n).unwrap_or(v)),
+        _ => (t, v),
+    };
     // Objetivo que ve cada punto del camino (redirigido fuera de los arboles de sombra).
     let retarget = |rt: &mut Runtime, i: usize| -> Res<()> {
         if !shadow {
@@ -778,7 +864,7 @@ fn dispatch_inner(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ev:
         if with_event(cx, d, |e| e.stop).unwrap_or(true) {
             break;
         }
-        let (t, v) = path[i];
+        let (t, v) = current(rt, path[i]);
         if !v.is_undefined() {
             retarget(rt, i)?;
         }
@@ -790,10 +876,11 @@ fn dispatch_inner(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ev:
         invoke_listeners(cx, rt, t, v, ev, d, &ty, AT_TARGET)?;
     }
     if bubbles {
-        for (i, &(t, v)) in path.iter().enumerate().skip(1) {
+        for (i, &entry) in path.iter().enumerate().skip(1) {
             if with_event(cx, d, |e| e.stop).unwrap_or(true) {
                 break;
             }
+            let (t, v) = current(rt, entry);
             if !v.is_undefined() {
                 retarget(rt, i)?;
             }
@@ -812,6 +899,7 @@ fn dispatch_inner(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ev:
     }
     let canceled = with_event(cx, d, |e| {
         e.dispatching = false;
+        e.path = None;
         e.phase = NONE;
         e.stop = false;
         e.stop_immediate = false;
@@ -838,9 +926,18 @@ fn invoke_listeners(cx: &Cx, rt: &mut Runtime, t: Tgt, tv: Value, ev: Value, d: 
     ensure_attribute_handler(cx, rt, t, tv, key, ty)?;
     let list: Vec<Listener> = match cx.s.borrow().listeners.get(&key) {
         Some(v) => v.iter().filter(|l| *l.ty == *ty).cloned().collect(),
-        None => return Ok(()),
+        None => Vec::new(),
     };
     if list.is_empty() {
+        // Un objeto sin oyentes de `wheel` recibe el evento como `mousewheel`, si los tiene.
+        if let Some(old) = legacy_type(ty)
+            && with_event(cx, d, |e| e.trusted && *e.ty == *ty) == Some(true)
+        {
+            with_event(cx, d, |e| e.ty = old.into());
+            let r = invoke_listeners(cx, rt, t, tv, ev, d, old, phase);
+            with_event(cx, d, |e| e.ty = ty.into());
+            return r;
+        }
         return Ok(());
     }
     with_event(cx, d, |e| e.phase = phase);
@@ -982,6 +1079,7 @@ pub(crate) const GLOBAL_HANDLERS: &[&str] = &[
     "volumechange",
     "waiting",
     "wheel",
+    "mousewheel",
     "pointerdown",
     "pointermove",
     "pointerup",

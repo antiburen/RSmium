@@ -215,3 +215,27 @@ fn gradients_inherit_their_colour_and_template() {
     };
     assert!(ramp("sRGB").abs_diff(128) <= 2 && ramp("linearRGB").abs_diff(188) <= 2, "{} {}", ramp("sRGB"), ramp("linearRGB"));
 }
+
+#[test]
+fn preserve_aspect_ratio_reads_and_writes_its_attribute() {
+    let out = run(r#"(() => {
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        const par = svg.preserveAspectRatio, v = par.baseVal, out = [];
+        const show = () => out.push(v.align + ',' + v.meetOrSlice + ',' + svg.getAttribute('preserveAspectRatio'));
+        show();
+        svg.setAttribute('preserveAspectRatio', 'xMinYMax slice'); show();
+        svg.setAttribute('preserveAspectRatio', 'none'); show();
+        svg.setAttribute('preserveAspectRatio', 'junk'); show();
+        v.align = SVGPreserveAspectRatio.SVG_PRESERVEASPECTRATIO_XMINYMIN; show();
+        v.meetOrSlice = SVGPreserveAspectRatio.SVG_MEETORSLICE_SLICE; show();
+        for (const f of [() => v.align = 0, () => v.meetOrSlice = 3, () => par.animVal.align = 2]) {
+            try { f(); out.push('set'); } catch (e) { out.push(e.name); }
+        }
+        out.push(par === svg.preserveAspectRatio, v === par.baseVal, String(v));
+        return out.join('|');
+    })()"#);
+    assert_eq!(
+        out,
+        "6,1,null|8,2,xMinYMax slice|1,1,none|6,1,junk|2,1,xMinYMin meet|2,2,xMinYMin slice|NotSupportedError|NotSupportedError|NoModificationAllowedError|true|true|[object SVGPreserveAspectRatio]"
+    );
+}

@@ -125,8 +125,9 @@ impl Layout {
         let c = self.tree.b(host).inline.as_ref()?;
         let at = c.at_dom(b, pos.offset)?;
         let mut fallback: Option<(u32, Rect)> = None;
-        for i in self.geo().fragments(host) {
-            let Some(l) = &self.frag(i).lines else {
+        let g = self.geo_for(&[host]);
+        for i in g.fragments(host) {
+            let Some(l) = &self.frag_in(g, i).lines else {
                 continue;
             };
             for line in &l.lines {
@@ -141,7 +142,7 @@ impl Layout {
                         fallback = Some((i, r));
                         continue;
                     }
-                    return Some(self.to_viewport(i).bounds(r));
+                    return Some(self.to_viewport(g, i).bounds(r));
                 }
                 if line.text.contains(&at) && fallback.is_none() {
                     // Espacio que cuelga al final de la linea.
@@ -150,7 +151,7 @@ impl Layout {
                 }
             }
         }
-        fallback.map(|(i, r)| self.to_viewport(i).bounds(r))
+        fallback.map(|(i, r)| self.to_viewport(g, i).bounds(r))
     }
 
     /// Rectangulos de un intervalo de un nodo de texto, uno por linea y tramo.
@@ -169,11 +170,12 @@ impl Layout {
         let (Some(from), Some(to)) = (c.at_dom(b, range.start), c.at_dom(b, range.end)) else {
             return out;
         };
-        for i in self.geo().fragments(host) {
-            let Some(l) = &self.frag(i).lines else {
+        let g = self.geo_for(&[host]);
+        for i in g.fragments(host) {
+            let Some(l) = &self.frag_in(g, i).lines else {
                 continue;
             };
-            let m = self.to_viewport(i);
+            let m = self.to_viewport(g, i);
             for line in &l.lines {
                 for it in l.items_of(line).iter().filter(|k| k.bx == b) {
                     let ItemKind::Text { run, start, end } = it.kind else {
@@ -224,7 +226,7 @@ impl Layout {
         for i in top..g.subtree_end(top) {
             let f = self.frag(i);
             let Some(l) = &f.lines else { continue };
-            let Some(m) = self.to_viewport(i).inverse() else {
+            let Some(m) = self.to_viewport(g, i).inverse() else {
                 continue;
             };
             let (x, y) = m.apply(p.0, p.1);

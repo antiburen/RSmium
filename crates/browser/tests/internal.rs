@@ -59,6 +59,26 @@ function report() {
 function step(c) { log += c; if (log.length === want) later(report, 100); }
 
 const RUN = {
+  // El simbolo se guarda antes de poner los chivatos, que envuelven `Symbol`.
+  si: Symbol.iterator,
+  streams() {
+    want = 6;
+    const rs = new ReadableStream({ __proto__: null, start(c) { c.enqueue('a'); c.close(); } });
+    const two = rs.tee();
+    then(two[0].getReader().read(), () => step('r'));
+    then(two[1].pipeTo(new WritableStream({ __proto__: null, write() { step('w'); } })), () => step('p'));
+    const enc = new TextEncoderStream(), out = enc.readable.pipeThrough(new CompressionStream('gzip')).pipeThrough(new DecompressionStream('gzip')).pipeThrough(new TextDecoderStream());
+    then(out.getReader().read(), () => step('z'));
+    const w = enc.writable.getWriter(); w.write('b'); w.close();
+    const body = new Response(new ReadableStream({ __proto__: null, start(c) { c.enqueue(new TextEncoder().encode('h')); c.close(); } }));
+    then(Ap(text, body, []), () => step('t'));
+    const sent = new ReadableStream({ __proto__: null, start(c) { c.enqueue('s'); c.close(); } });
+    window.onmessage = e => { then(e.data.getReader().read(), () => step('m')); };
+    // Con un iterador propio: la conversion de la lista de transferencia llama al de la lista, como Chrome.
+    const list = [sent];
+    list[RUN.si] = () => { let done = false; return { __proto__: null, next() { const r = { __proto__: null, done, value: done ? undefined : sent }; done = true; return r; } }; };
+    postMessage(sent, '*', list);
+  },
   idb() {
     want = 9;
     const o = indexedDB.open('db', 2);
@@ -171,7 +191,7 @@ fn server(page: String) -> u16 {
 #[test]
 fn nothing_loaded_late_goes_through_the_page() {
     let port = server(format!("<!doctype html><meta charset=utf-8><title>cargando</title><body><script>{}</script><script>{PAGE}</script>", traps()));
-    let parts = ["idb", "cache", "coord", "audio"];
+    let parts = ["streams", "idb", "cache", "coord", "audio"];
     let script: String = parts
         .iter()
         .map(|p| {
@@ -206,6 +226,7 @@ fn nothing_loaded_late_goes_through_the_page() {
         let (path, seen) = line.split_once(" seen=").unwrap_or((line, "?"));
         let done = path.strip_prefix(&format!("fin {p} log=")).unwrap_or("");
         let want = match *p {
+            "streams" => 6,
             "idb" => 9,
             "cache" => 9,
             _ => 4,

@@ -232,7 +232,9 @@ fn event_source_no_usa_nada_de_la_pagina() {
     let got = trapped(
         "",
         "var E = EventSource, P = E.prototype, onm = Object.getOwnPropertyDescriptor(P, 'onmessage').set, one = Object.getOwnPropertyDescriptor(P, 'onopen').set, close = P.close, es, n = 0",
-        "es = new E('http://test/sse'); Ap(onm, es, [function () { n++; }]); Ap(one, es, [function () {}])",
+        // Los flujos, como si la pagina los hubiera usado y cambiado: nombrarlos carga su modulo.
+        "on = false; trap(ReadableStream.prototype, 'ReadableStream'); trap(ReadableStreamDefaultReader.prototype, 'ReadableStreamDefaultReader'); on = true;
+         es = new E('http://test/sse'); Ap(onm, es, [function () { n++; }]); Ap(one, es, [function () {}])",
         "n > 0",
     );
     // Resolver una promesa con un objeto consulta su `then`: eso lo manda el lenguaje.
@@ -298,7 +300,12 @@ fn los_nombres_de_una_capa_no_pasan_por_la_pagina() {
 
 #[test]
 fn asignar_un_atributo_de_la_ventana_no_usa_nada_de_la_pagina() {
-    let got = trapped("", "var set = gopd(window, 'self').set", "Ap(set, window, [7])", "self === 7");
+    let got = trapped(
+        "",
+        "var set = gopd(window, 'self').set, screen = gopd(window, 'screenX').set",
+        "Ap(set, window, [7]); Ap(screen, window, [8])",
+        "self === 7 && screenX === 8",
+    );
     assert_eq!(got, ("".into(), "true".into()));
 }
 

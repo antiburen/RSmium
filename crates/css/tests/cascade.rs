@@ -774,3 +774,51 @@ fn clamped_webkit_box_keeps_inline_children() {
     assert_eq!(d("c"), Display::Block);
     assert_eq!(d("d"), Display::Block);
 }
+
+#[test]
+fn cue_rules_reach_the_whole_cue_and_its_parts() {
+    let doc = dom("<html><body><video id=v></video></body></html>");
+    let video = doc.descendants(doc.root()).find(|&n| doc.element(n).is_some_and(|e| e.is_html("video"))).unwrap();
+    let mut engine = StyleEngine::new(Device::default());
+    let css = "video::cue { color: red; font-size: 200% } video::cue(b) { color: blue } \
+               ::cue(c.lime, v[voice=\"Ana\"]) { color: lime } ::cue(#uno) { font-style: italic }";
+    engine.add_sheet(sheet(css), Origin::Author);
+    engine.restyle(&doc, &NoState);
+    let base = engine.computed_style(&doc, &NoState, video, None).unwrap();
+    let lime = ["lime".to_string()];
+    let of = |tag: &str, classes: &[String], annotation: &str, id: &str, parent: &Rc<ComputedStyle>| {
+        engine.cue_style(&doc, &NoState, video, &CueTarget { tag, classes, annotation, id }, parent)
+    };
+    let color = |s: &ComputedStyle| s.resolve_color(&s.text.color).to_rgba8();
+    let root = of("", &[], "", "uno", &base);
+    assert_eq!(color(&root), [255, 0, 0, 255]);
+    assert_eq!(root.font.font_size.0, 2.0 * base.font.font_size.0);
+    assert_eq!(root.font.font_style, FontStyle::Italic);
+    // La hoja del agente de usuario pone el fondo.
+    assert_eq!(root.resolve_color(&root.background.background_color).to_rgba8(), [0, 0, 0, 204]);
+    assert_eq!(color(&of("b", &[], "", "", &root)), [0, 0, 255, 255]);
+    assert_eq!(color(&of("c", &lime, "", "", &root)), [0, 255, 0, 255]);
+    assert_eq!(color(&of("v", &[], "Ana", "", &root)), [0, 255, 0, 255]);
+    // `<b>`, `<i>` y `<u>` traen su letra de la hoja del agente de usuario.
+    let part = |tag: &str| of(tag, &[], "", "", &base);
+    assert_eq!(part("b").font.font_weight, FontWeight(700.0));
+    assert_eq!(part("i").font.font_style, FontStyle::Italic);
+    assert!(part("u").misc.text_decoration_line.underline);
+    assert!(!part("b").misc.text_decoration_line.underline);
+    // Lo que no casa hereda del padre, sin su fondo.
+    let other = of("v", &[], "Eva", "", &root);
+    assert_eq!(color(&other), [255, 0, 0, 255]);
+    assert_eq!(other.resolve_color(&other.background.background_color).to_rgba8()[3], 0);
+}
+
+#[test]
+fn cue_selectors_parse_and_serialize_as_in_chrome() {
+    for (text, out) in
+        [("::cue", "::cue"), ("video::cue(v)", "video::cue(v)"), ("::cue(*)", "::cue(*)"), ("::cue(.loud, b)", "::cue(.loud, b)"), ("*::before", "::before")]
+    {
+        assert_eq!(parse_selector_list(text).map(|l| l.to_css()).as_deref(), Some(out), "{text}");
+    }
+    for bad in [":cue", ":cue(v)", "::cue(v w)", "::cue()", "::cue(v)::before"] {
+        assert!(parse_selector_list(bad).is_none(), "{bad}");
+    }
+}

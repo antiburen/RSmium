@@ -110,6 +110,13 @@ fn escribir_en_un_campo_sin_alto_ni_ancho_no_falla() {
 
 /// Un tramo de derecha a izquierda sin un solo glifo no tiene palabras que cortar.
 #[test]
+fn un_guion_opcional_solo_de_derecha_a_izquierda_no_falla() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><div dir=rtl>&shy;</div>");
+    t.paint();
+}
+
+#[test]
 fn medir_texto_que_empieza_con_controles_de_direccion_no_falla() {
     let mut t = Test::scripted();
     t.load("<!DOCTYPE html><div id=w style='width:min-content'></div>");

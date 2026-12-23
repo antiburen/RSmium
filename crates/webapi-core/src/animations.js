@@ -7,7 +7,7 @@
   'use strict';
   const g = globalThis, H = g.RsmAnimHost;
   delete g.RsmAnimHost;
-  const hostSet = H.set, hostFrame = H.frameTime, apply = Reflect.apply, TE = TypeError, P = Promise, DE = g.DOMException;
+  const hostSet = H.set, hostFrame = H.frameTime, hostTask = H.task, apply = Reflect.apply, TE = TypeError, P = Promise, DE = g.DOMException;
   // Lo que se llama cuando ya ha corrido la pagina se toma antes de que corra: ni recibe las
   // funciones de aqui ni los estados de animaciones que no tiene (las de una sombra cerrada).
   const call = f => (o, ...a) => apply(f, o, a);
@@ -36,17 +36,19 @@
     if (text) { getText = call(text.get); setText = call(text.set); }
     getProp = call(css.getPropertyValue); setProp = call(css.setProperty);
   };
-  // Tiempo de la linea de tiempo del documento: el del fotograma de animacion en curso y, fuera
-  // de el, uno fijo hasta el siguiente punto de microtareas. Leido en directo, dos lecturas del
-  // mismo script podian caer en saltos distintos del reloj (0,1 ms) y las comparaciones exactas
-  // de los tiempos de inicio y actual salian unas veces si y otras no.
-  let held = null;
+  // Tiempo de la linea de tiempo del documento. Como en los navegadores, no cambia dentro de una
+  // tarea ni entre tareas seguidas: avanza con cada fotograma de animacion y, si no hay ninguno, en
+  // la primera tarea que llega cuando ya paso lo que dura uno. Las comparaciones exactas de tiempos
+  // (`timelineTime` de un evento contra `document.timeline.currentTime`) cuentan con ello.
+  const FRAME_MS = 1000 / 60;
+  let held = null, heldTask = 0;
   const now = () => {
-    const f = apply(hostFrame, H, []);
-    if (f !== null) return f;
-    if (held === null) {
-      held = perfNow(perf);
-      qM(() => { held = null; });
+    const f = apply(hostFrame, H, []), task = apply(hostTask, H, []);
+    if (f !== null) { held = f; heldTask = task; return f; }
+    if (held === null || task !== heldTask) {
+      const t = perfNow(perf);
+      if (held === null || t - held >= FRAME_MS) held = t;
+      heldTask = task;
     }
     return held;
   };

@@ -99,6 +99,48 @@ fn pbkdf2_rfc6070() {
     assert!(pbkdf2(HashAlg::Sha256, b"x", b"", 0, &mut out).is_err());
 }
 
+/// Varios bloques de salida y una contrasena mas larga que el bloque del resumen (HMAC la
+/// resume). Los valores son de otra implementacion (`hashlib` de Python).
+#[test]
+fn pbkdf2_long_password_and_output() {
+    for (alg, want) in [
+        (
+            HashAlg::Sha1,
+            "f5a44a9c3258342be0d1a1450208bf3880e5aa11348dd4a92b5ecba2cf5f9cec84f53828a681bbecc116607b56d3648afbcd3102b9242c101a55d86a22fc23460e76e8c0ae8062d9a76f8cf7096eba6a0fcb1158efe5eb28f386c632f80e3fd69c9bf31a",
+        ),
+        (
+            HashAlg::Sha256,
+            "f5481d74a2cd1a880a01c797fcba7c9daebc692dc0bfef80710bf93507719d09028c3b29794a1aca2a58edcf368b79ceed31af4aefa82b6967e0e5280cc445ffbcaa2d8c0c76b0660853965bcadd6a173affcb3531d46b94c67fe079773cf06973df316f",
+        ),
+        (
+            HashAlg::Sha384,
+            "5ca4ebe9c6a6a4fca8077b1cd30db360dc1a4d0a24a595f6f39b10638b454326ce62b79df96ceb4221562cf310dfc23b18c42ef7ca8c4cd87d2458acb27ed53f694f97d93a0fe652e463a421c4f1917892dbb122f35b1159b5a336f4ea4890810a8267da",
+        ),
+        (
+            HashAlg::Sha512,
+            "fd54ec8b745bc3b29743b7bc3766a90315c351e3d29c8e865e2693d61e4bcf728c0909dcf6b0af3d38f975c38254d1da6a142f0f652e487126c2ab9d90ec39ac6a2d8b0d9bde40fd97abe0ea417296252a95df8b982a0b15b1dc2a81ef6057dcfae15268",
+        ),
+    ] {
+        let mut out = [0u8; 100];
+        pbkdf2(alg, &[b'k'; 200], b"salt", 1000, &mut out).unwrap();
+        assert_eq!(out.to_vec(), hex(want), "{alg:?}");
+    }
+}
+
+/// Cortado, no deja nada de la clave a medias.
+#[test]
+fn pbkdf2_stops_when_asked() {
+    let asked = std::cell::Cell::new(0);
+    let third = || {
+        asked.set(asked.get() + 1);
+        asked.get() == 3
+    };
+    let mut out = [7u8; 64];
+    assert!(!pbkdf2_stoppable(HashAlg::Sha256, b"k", b"s", u64::MAX, &mut out, &third).unwrap());
+    assert_eq!((asked.get(), out), (3, [0; 64]));
+    assert!(pbkdf2_stoppable(HashAlg::Sha256, b"k", b"s", 0, &mut out, &third).is_err());
+}
+
 #[test]
 fn ecdsa_y_ecdh() {
     for c in [Curve::P256, Curve::P384, Curve::P521] {

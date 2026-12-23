@@ -53,7 +53,7 @@ macro_rules! properties {
             pub top_layer: u32,
             /// Propiedades de SVG que la cascada dio a este elemento (un bit por cada una desde
             /// `fill`): quien dibuja un `<use>` hereda las demas de el, no del padre del original.
-            pub svg_declared: u32,
+            pub svg_declared: u64,
         }
 
         #[repr(u16)]
@@ -291,7 +291,7 @@ properties! {
         border_bottom_left_radius "border-bottom-left-radius": Pair = Pair::ZERO;
         outline_width "outline-width": Length = Length(3.0), ps::border_width;
         outline_style "outline-style": OutlineStyle = OutlineStyle::None;
-        outline_color "outline-color": Color = Color::Current;
+        outline_color "outline-color": Color = Color::Current, ps::outline_color;
         outline_offset "outline-offset": Length = Length(0.0);
         border_image_source "border-image-source": Image = Image::None;
         border_image_slice "border-image-slice": ImageSides =
@@ -322,8 +322,8 @@ properties! {
     }
     group Mask mask false {
         mask_image "mask-image": List<Image> = one(Image::None);
-        mask_position_x "mask-position-x": List<LengthPercentage> = one(PCT0), lp::position_x;
-        mask_position_y "mask-position-y": List<LengthPercentage> = one(PCT0), lp::position_y;
+        mask_position_x "-webkit-mask-position-x": List<LengthPercentage> = one(PCT0), lp::position_x;
+        mask_position_y "-webkit-mask-position-y": List<LengthPercentage> = one(PCT0), lp::position_y;
         mask_size "mask-size": List<BgSize> = one(BgSize::AUTO);
         mask_repeat "mask-repeat": List<RepeatStyle> =
             one(RepeatStyle { x: Repeat::Repeat, y: Repeat::Repeat });
@@ -394,6 +394,9 @@ properties! {
         orphans "orphans": Integer = Integer(2), ps::positive_integer;
         widows "widows": Integer = Integer(2), ps::positive_integer;
         image_rendering "image-rendering": ImageRendering = ImageRendering::Auto;
+        webkit_font_smoothing "-webkit-font-smoothing": FontSmoothing = FontSmoothing::Auto;
+        text_size_adjust "text-size-adjust": TextSizeAdjust = TextSizeAdjust::Auto;
+        webkit_tap_highlight_color "-webkit-tap-highlight-color": Color = Color::TAP_HIGHLIGHT;
     }
     group Flex flex false {
         flex_direction "flex-direction": FlexDirection = FlexDirection::Row;
@@ -540,6 +543,9 @@ properties! {
         clip_rule "clip-rule": SvgFillRule = SvgFillRule::NonZero;
         text_anchor "text-anchor": TextAnchor = TextAnchor::Start;
         dominant_baseline "dominant-baseline": DominantBaseline = DominantBaseline::Auto;
+        marker_start "marker-start": MarkerRef = MarkerRef::None;
+        marker_mid "marker-mid": MarkerRef = MarkerRef::None;
+        marker_end "marker-end": MarkerRef = MarkerRef::None;
         paint_order "paint-order": PaintOrder = PaintOrder::NORMAL;
         webkit_text_stroke_color "-webkit-text-stroke-color": Color = Color::Current;
         webkit_text_stroke_width "-webkit-text-stroke-width": Length = Length(0.0), text_stroke_width;
@@ -558,6 +564,7 @@ properties! {
         svg_r "r": SvgLength = SvgLength::ZERO, SvgLength::non_negative;
         rx "rx": SvgRadius = SvgRadius::Auto;
         ry "ry": SvgRadius = SvgRadius::Auto;
+        mask_type "mask-type": MaskType = MaskType::Luminance;
         svg_x "x": SvgLength = SvgLength::ZERO;
         svg_y "y": SvgLength = SvgLength::ZERO;
         contain_intrinsic_width "contain-intrinsic-width": ContainIntrinsic = ContainIntrinsic::NONE;
@@ -670,6 +677,7 @@ families! {
     [border_top_left_radius border_top_right_radius border_bottom_right_radius
         border_bottom_left_radius]
     [grid_row_start grid_row_end grid_column_start grid_column_end]
+    [marker_start marker_mid marker_end]
 }
 
 impl PropertyValue {

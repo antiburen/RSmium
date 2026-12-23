@@ -80,6 +80,11 @@ the core barely names move up above it.
    hooks table). Installing the global (`global.rs`) goes to the core because blank frames use it;
    a worker's thread creates its `Window`, so it goes to the facade, and the core starts it through the
    `worker_main` hook.
+4. `rsm-webapi-frames` (about 950): what a page sees of other windows (`parent`, `top`, `contentWindow` and
+   `postMessage`, `window.open` and `opener`) and the creation of the initial blank document of frames. The registry of
+   the windows of one runtime stays in the core (`blank.rs`), because every platform method consults it.
+5. `rsm-webapi-fullscreen` (about 500): the Fullscreen API. The state of the document stays in the core, which style
+   matching reads.
 
 **Pending issues in their areas (they already existed; found during the phase 0 review, not part of the split):**
 - WebGL: the state of an extension object (`GlExt`) only stores its context, not which extension it is; the

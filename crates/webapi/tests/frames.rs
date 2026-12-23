@@ -604,3 +604,230 @@ fn nodo_de_un_marco_quitado_sigue_funcionando() {
         "#,
     );
 }
+
+#[test]
+fn los_realms_de_los_marcos_quitados_se_sueltan_tras_usarlos() {
+    // Las raices tienen dueno: las que la ventana del marco crea de si misma (oyentes, nodos
+    // separados, temporizadores, modulos, mensajes) no deben sostener su realm al quitarlo.
+    let (mut w, sh) = window();
+    w.runtime().take_released_realms();
+    js(
+        &mut w,
+        "for (let i = 0; i < 8; i++) {
+           const f = document.createElement('iframe'); document.body.appendChild(f);
+           const win = f.contentWindow, doc = f.contentDocument;
+           win.eval(`const d = document.createElement('div'); d.innerHTML = '<p><b>x</b></p>'; document.body.append(d);
+             d.addEventListener('x', () => d); d.dataset.a = 1; d.classList.add('c'); const p = d.firstChild; d.remove();
+             setTimeout(() => d, 1000); new MutationObserver(() => {}).observe(document.body, { childList: true });
+             document.body.append(document.createElement('span')); queueMicrotask(() => p); Promise.reject(new Error('marco'));
+             parent.postMessage('hola', '*'); window.addEventListener('message', () => d); window.postMessage(1, '*');`);
+           doc.body.addEventListener('y', () => win);
+           doc.body.appendChild(doc.createElement('em')).remove();
+           document.body.append(doc.createElement('i'));
+         }",
+    );
+    w.run_tasks(100);
+    w.collect_garbage();
+    w.run_tasks(100);
+    js(&mut w, "for (const f of [...document.querySelectorAll('iframe')]) f.remove(); document.body.textContent = ''");
+    w.run_tasks(100);
+    w.collect_garbage();
+    js(&mut w, "0");
+    w.collect_garbage();
+    assert_eq!(w.runtime().take_released_realms().len(), 8, "{:?}", errors(&sh));
+}
+
+#[test]
+fn document_write_reabre_el_documento_en_blanco() {
+    let (mut w, sh) = window();
+    w.fire_load();
+    check(
+        &mut w,
+        r#"
+        window.log = [];
+        const f = document.createElement('iframe'); document.body.appendChild(f);
+        window.f = f;
+        const d = f.contentDocument, cw = f.contentWindow;
+        cw.previa = 1;
+        d.body.appendChild(d.createElement('i')).id = 'previo';
+        f.addEventListener('load', () => log.push('load del elemento'));
+        d.write('<p id=a>uno</p><scr' + 'ipt>parent.log.push("en linea " + window.previa + " " + document.readyState + " " + !!document.getElementById("previo"));'
+            + 'addEventListener("load", () => parent.log.push("load del marco"));document.addEventListener("DOMContentLoaded", () => parent.log.push("dcl"))</scr' + 'ipt>');
+        // Todo de inmediato, en la misma ventana y el mismo documento, ya vaciado.
+        eq(log.join(), 'en linea 1 loading false');
+        eq(d.readyState, 'loading');
+        eq(d.getElementById('a').textContent, 'uno');
+        eq(d.getElementById('previo'), null);
+        eq(f.contentDocument, d);
+        eq(f.contentWindow, cw);
+        eq(d.URL, document.URL);
+        d.writeln('<p id=b>dos</p>');
+        eq(d.getElementById('b').textContent, 'dos');
+        d.close();
+        eq(d.readyState, 'loading');
+        "#,
+    );
+    w.run_tasks(100);
+    check(
+        &mut w,
+        r#"
+        eq(log.join(), 'en linea 1 loading false,dcl,load del marco,load del elemento');
+        const d = f.contentDocument;
+        eq(d.readyState, 'complete');
+        // Volver a escribir, ya cerrado, abre otra vez.
+        d.write('<p id=c>tres</p>');
+        eq(d.getElementById('a'), null);
+        eq(d.getElementById('c').textContent, 'tres');
+        d.open(); d.write('<body onload="parent.log.push(\'onload\')">x'); d.close();
+        log.length = 0;
+        "#,
+    );
+    w.run_tasks(100);
+    assert_eq!(js(&mut w, "log.join()"), "onload,load del elemento");
+    assert!(errors(&sh).is_empty(), "{:?}", errors(&sh));
+    // El documento de la pagina no se reabre.
+    js(&mut w, "document.open(); document.write('<p id=z>'); document.close()");
+    assert_eq!(js(&mut w, "String(!!document.getElementById('z'))+ !!window.f"), "falsetrue");
+}
+
+#[test]
+fn un_script_externo_escrito_en_un_marco_se_pide_por_la_pagina() {
+    let (mut w, sh) = window();
+    js(
+        &mut w,
+        "window.log = []; const f = document.createElement('iframe'); document.body.appendChild(f); window.f = f;
+         const d = f.contentDocument;
+         d.write('<scr' + 'ipt src=\"/ext.js\"></scr' + 'ipt><p id=b></p><scr' + 'ipt>parent.log.push(\"despues \" + window.ext)</scr' + 'ipt>');
+         d.close(); 1",
+    );
+    // Hasta que llega, lo escrito detras no se analiza.
+    assert_eq!(js(&mut w, "log.join() + '|' + !!f.contentDocument.getElementById('b')"), "|false");
+    answer(&mut w, &sh, "/ext.js", "window.ext = 'si'; parent.log.push('externo ' + (document.currentScript.src.endsWith('/ext.js')))");
+    w.run_tasks(100);
+    assert_eq!(
+        js(&mut w, "log.join() + '|' + !!f.contentDocument.getElementById('b') + '|' + f.contentDocument.readyState"),
+        "externo true,despues si|true|complete"
+    );
+    assert!(errors(&sh).is_empty(), "{:?}", errors(&sh));
+    // Si el marco se quita antes de que llegue, no corre nada; y la ventana retirada no pide mas.
+    js(
+        &mut w,
+        "log.length = 0; const g = document.createElement('iframe'); document.body.appendChild(g); window.gd = g.contentDocument;
+         gd.write('<scr' + 'ipt src=\"/tarde.js\"></scr' + 'ipt>'); g.remove(); 1",
+    );
+    answer(&mut w, &sh, "/tarde.js", "parent.log.push('tarde'); log.push('tarde')");
+    let antes = sh.fetches.borrow().len();
+    js(&mut w, "const s = gd.createElement('script'); s.src = '/nada.js'; gd.documentElement.appendChild(s); 1");
+    w.run_tasks(100);
+    assert_eq!(js(&mut w, "log.join()"), "");
+    assert_eq!(sh.fetches.borrow().len(), antes);
+}
+
+/// Contesta a la peticion de `path` con el script `code`.
+fn answer(w: &mut rsm_webapi::Window, sh: &Shared, path: &str, code: &str) {
+    let reqs: Vec<(RequestId, FetchRequest)> = sh.fetches.borrow().clone();
+    let (id, r) = reqs.iter().find(|r| r.1.url.ends_with(path)).cloned().expect("la peticion llega al Host de la pagina");
+    let head = ResponseHead {
+        url: r.url,
+        status: 200,
+        status_text: "OK".into(),
+        headers: vec![("content-type".into(), "text/javascript".into())],
+        response_type: "basic".into(),
+        redirected: false,
+    };
+    w.fetch_response(id, &head);
+    w.fetch_data(id, code.as_bytes());
+    w.fetch_finished(id, true);
+}
+
+/// El `n`-esimo `iframe` de la pagina.
+fn iframe(w: &rsm_webapi::Window, n: usize) -> rsm_dom::NodeId {
+    let d = w.document();
+    d.descendants(d.root()).filter(|x| d.element(*x).is_some_and(|e| e.is_html("iframe"))).nth(n).expect("iframe")
+}
+
+#[test]
+fn una_url_javascript_en_un_marco_corre_en_su_ventana_en_blanco() {
+    let (mut w, sh) = window();
+    js(
+        &mut w,
+        r#"window.log = [];
+        const add = (src, sandbox) => { const f = document.createElement('iframe'); if (sandbox !== undefined) f.setAttribute('sandbox', sandbox); f.src = src; f.onload = () => log.push('load de mas'); document.body.appendChild(f); return f; };
+        add("javascript:'<p id=j>js</p><scr'+'ipt>parent.log.push(\\'escrito \\' + location.href + \\' \\' + (parent === top))</scr'+'ipt>'");
+        add("javascript:parent.log.push('sin cadena');void 0");
+        add("javascript:parent.log.push('aislado')", '');
+        add("javascript:parent.log.push('sin scripts')", 'allow-same-origin');
+        add("JavaScript:parent.log.push(%22codificado%22)", 'allow-same-origin allow-scripts'); 1"#,
+    );
+    for n in 0..5 {
+        let node = iframe(&w, n);
+        w.javascript_frame(node, false);
+        // Otro cambio del elemento no lo repite.
+        w.javascript_frame(node, false);
+    }
+    // No es sincrono.
+    assert_eq!(js(&mut w, "log.join()"), "");
+    w.run_tasks(100);
+    assert_eq!(js(&mut w, "log.join()"), "escrito about:blank true,sin cadena,codificado");
+    check(
+        &mut w,
+        r#"
+        const [a, b] = document.querySelectorAll('iframe');
+        eq(a.contentDocument.getElementById('j').textContent, 'js');
+        eq(a.contentDocument.URL, 'about:blank');
+        eq(b.contentDocument.body.innerHTML, '');
+        "#,
+    );
+    // Quitado o con otra direccion antes de su turno, no corre.
+    js(
+        &mut w,
+        "log.length = 0; for (const f of document.querySelectorAll('iframe')) f.remove(); const f = document.createElement('iframe'); f.src = \"javascript:parent.log.push('quitado')\"; document.body.appendChild(f); 1",
+    );
+    let node = iframe(&w, 0);
+    w.javascript_frame(node, false);
+    js(&mut w, "document.querySelector('iframe').remove()");
+    w.run_tasks(100);
+    assert_eq!(js(&mut w, "log.join()"), "");
+    assert!(errors(&sh).is_empty(), "{:?}", errors(&sh));
+}
+
+#[test]
+fn una_url_javascript_sigue_la_csp_de_quien_crea_el_marco() {
+    let casos = [("script-src 'self' 'unsafe-inline'", "corre"), ("script-src 'self'", ""), ("script-src 'nonce-abc' 'unsafe-inline'", "")];
+    for (csp, want) in casos {
+        let (mut w, _) =
+            window_with("<!DOCTYPE html><body></body>", WindowOptions { url: "https://example.test/".into(), csp: vec![csp.into()], ..Default::default() });
+        js(
+            &mut w,
+            "window.log = []; const f = document.createElement('iframe'); f.src = \"javascript:parent.log.push('corre')\"; document.body.appendChild(f); 1",
+        );
+        let node = iframe(&w, 0);
+        w.javascript_frame(node, false);
+        w.run_tasks(100);
+        assert_eq!(js(&mut w, "log.join()"), want, "{csp}");
+    }
+}
+
+#[test]
+fn los_intrinsecos_de_un_marco_en_blanco_sirven_tras_quitarlo() {
+    // Hay paginas que toman de un `about:blank` sus constructores sin tocar y quitan el marco.
+    let (mut w, sh) = window();
+    js(
+        &mut w,
+        "const f = document.createElement('iframe'); document.body.appendChild(f);
+         window.limpio = { TE: f.contentWindow.TextEncoder, A: f.contentWindow.Array, fetch: f.contentWindow.fetch, J: f.contentWindow.JSON };
+         f.remove(); 1",
+    );
+    w.run_tasks(10);
+    w.collect_garbage();
+    check(
+        &mut w,
+        r#"
+        eq(new limpio.TE().encode('ab').join(), '97,98');
+        eq(limpio.A.of(1, 2).length, 2);
+        eq(limpio.J.stringify({ a: 1 }), '{"a":1}');
+        eq(typeof limpio.fetch, 'function');
+        "#,
+    );
+    assert!(errors(&sh).is_empty(), "{:?}", errors(&sh));
+}

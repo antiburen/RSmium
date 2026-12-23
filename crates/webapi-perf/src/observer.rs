@@ -178,9 +178,14 @@ fn list_filter(cx: &Cx, rt: &mut Runtime, c: &CallInfo, by_name: bool, by_type: 
     Ok(rt.array(&out)?)
 }
 
+/// El mensaje de Chrome al llamar a un constructor sin `new`.
+pub(crate) fn needs_new(class: &str) -> String {
+    format!("Failed to construct '{class}': Please use the 'new' operator, this DOM object constructor cannot be called as a function.")
+}
+
 fn observer_ctor(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> HostResult {
     if c.new_target.is_none() {
-        return Err(cx.type_error(rt, "Failed to construct 'PerformanceObserver': Please use the 'new' operator."));
+        return Err(cx.type_error(rt, &needs_new("PerformanceObserver")));
     }
     if c.args.is_empty() {
         return Err(cx.type_error(rt, "Failed to construct 'PerformanceObserver': 1 argument required, but only 0 present."));
@@ -327,11 +332,10 @@ pub fn for_worker(cx: &Cx, rt: &mut Runtime) -> Res<()> {
 
 /// Las dos clases del observador.
 pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
-    let po_id = Cls::new(cx, "PerformanceObserver")
-        .ctor(observer_ctor)
-        .method("disconnect", 0, disconnect)
-        .method("observe", 0, observe)
-        .method("takeRecords", 0, |cx, rt, c| {
+    let mut po = Cls::new(cx, "PerformanceObserver").ctor(observer_ctor).method("disconnect", 0, disconnect).method("observe", 0, observe).method(
+        "takeRecords",
+        0,
+        |cx, rt, c| {
             let buf = cx.slot_get(rt, c.this, "buffer")?;
             if !buf.is_object() {
                 return Err(cx.type_error(rt, "Illegal invocation"));
@@ -339,8 +343,10 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let b = rt.array(&[])?;
             cx.slot_set(rt, c.this, "buffer", b)?;
             Ok(buf)
-        })
-        .obj(rt, reg);
+        },
+    );
+    po.b = po.b.constructor_length(1);
+    let po_id = po.obj(rt, reg);
     let po = rt.class_constructor(po_id);
     supported_types(cx, rt, po, ENTRY_TYPES)?;
     Cls::new(cx, "PerformanceObserverEntryList")
