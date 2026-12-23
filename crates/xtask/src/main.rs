@@ -8,6 +8,7 @@
 mod alcance;
 mod api;
 mod archivos;
+mod asignaciones;
 mod capas;
 mod codificaciones;
 mod comprobar;

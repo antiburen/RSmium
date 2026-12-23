@@ -154,6 +154,7 @@ bind: fn list_from(cx: &Cx, rt: &mut Runtime, v: Value, max: usize) -> Res<Vec<V
 bind: fn need(cx: &Cx, rt: &mut Runtime, call: &CallInfo, n: usize, what: &str) -> Res<()>
 bind: fn num(n: f64) -> HostResult
 bind: fn opt_str(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Option<String>>
+bind: fn own_list(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Vec<Value>>
 bind: fn sv(rt: &mut Runtime, v: &str) -> HostResult
 bind: fn to_bool(rt: &Runtime, v: Value) -> bool
 bind: fn to_i32(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<i32>
@@ -448,6 +449,7 @@ events: fn fire(cx: &Cx, rt: &mut Runtime, target: Tgt, ty: &str, bubbles: bool,
 events: fn fire_at(cx: &Cx, rt: &mut Runtime, tv: Value, ty: &str, bubbles: bool, cancelable: bool) -> Res<bool>
 events: fn handler_props(mut c: Cls, types: &'static [&'static str]) -> Cls
 events: fn new_event(cx: &Cx, rt: &mut Runtime, class: &str, ty: &str, bubbles: bool, cancelable: bool) -> Res<(Value, u64)>
+events: fn own_object(cx: &Cx, rt: &mut Runtime, v: Value) -> bool
 events: fn report_exception(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<()>
 events: fn reported() -> u64
 events: fn target_of(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Tgt>

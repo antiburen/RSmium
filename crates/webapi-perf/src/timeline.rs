@@ -179,7 +179,7 @@ fn find_mark(cx: &Cx, rt: &mut Runtime, name: &str) -> Res<Option<f64>> {
 /// Todas las entradas (las de la linea de tiempo y las del bufer de recursos), por su `startTime`.
 pub(crate) fn all_entries(cx: &Cx, rt: &mut Runtime) -> HostResult {
     let list = perf_entries(cx, rt)?;
-    let mut all = list_from(cx, rt, list, 1 << 16)?;
+    let mut all = own_list(cx, rt, list)?;
     all.extend(crate::resource::entries(cx, rt)?);
     let mut keyed = Vec::with_capacity(all.len());
     for e in all {

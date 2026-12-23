@@ -2242,6 +2242,9 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
         let (cx, target) = (&*c2, call.arg(0));
         let kind = arg_str(cx, rt, call, 1)?;
         let ty = arg_str(cx, rt, call, 2)?;
+        if !events::own_object(cx, rt, target) {
+            return UNDEF;
+        }
         if kind == "message" {
             let (origin, last) = (arg_str(cx, rt, call, 4)?, arg_str(cx, rt, call, 5)?);
             crate::websocket::fire_message(cx, rt, target, &ty, call.arg(3), &origin, &last)?;

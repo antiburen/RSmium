@@ -121,7 +121,7 @@ fn deliver(cx: &Cx, rt: &mut Runtime) -> Res<()> {
         }
         let empty = rt.array(&[])?;
         cx.slot_set(rt, o, "buffer", empty)?;
-        let entries = list_from(cx, rt, buf, 1 << 16)?;
+        let entries = own_list(cx, rt, buf)?;
         let entries = sorted(cx, rt, entries)?;
         let entries = rt.array(&entries)?;
         let entries = entry_list(cx, rt, entries)?;
@@ -162,7 +162,7 @@ fn list_filter(cx: &Cx, rt: &mut Runtime, c: &CallInfo, by_name: bool, by_type: 
     } else {
         None
     };
-    let items = list_from(cx, rt, arr, 1 << 16)?;
+    let items = own_list(cx, rt, arr)?;
     let mut out = Vec::new();
     for e in items {
         let en = cx.slot_get(rt, e, "name")?;
@@ -204,7 +204,7 @@ fn past(cx: &Cx, rt: &mut Runtime, ty: &str) -> Res<Vec<Value>> {
     }
     let mut out = Vec::new();
     let all = crate::timeline::all_entries(cx, rt)?;
-    for e in list_from(cx, rt, all, 1 << 16)? {
+    for e in own_list(cx, rt, all)? {
         let et = cx.slot_get(rt, e, "entryType")?;
         if to_str(cx, rt, et)? == ty {
             out.push(e);

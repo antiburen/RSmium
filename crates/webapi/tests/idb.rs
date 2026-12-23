@@ -456,3 +456,14 @@ fn claves_con_un_shared_array_buffer_puesto_por_la_pagina() {
         }
     }
 }
+
+/// Los eventos de IndexedDB no van a la ventana aunque la pagina haga que `super()` la devuelva.
+#[test]
+fn request_events_never_reach_the_window() {
+    let (log, _) = run("for (const t of ['success', 'upgradeneeded']) self.addEventListener(t, e => log.push(e.type + ' ' + e.isTrusted));
+        const R = IDBRequest; Object.setPrototypeOf(R, function () { return self; });
+        indexedDB.open('x');
+        await indexedDB.databases(); await indexedDB.databases();
+        log.push('listo');");
+    assert_eq!(log, "listo");
+}

@@ -4,7 +4,7 @@
 // restablece sola tras `retry` milisegundos cuando el servidor la corta.
 (() => {
   'use strict';
-  const g = globalThis, P = Promise, apply = Reflect.apply;
+  const g = globalThis, P = Promise, apply = Reflect.apply, then = P.prototype.then;
   const ET = g.EventTarget, addListener = ET.prototype.addEventListener;
   const doFetch = g.fetch, URLc = g.URL, AC = g.AbortController, TD = g.TextDecoder, DE = g.DOMException;
   const setT = g.setTimeout, clearT = g.clearTimeout;
@@ -94,7 +94,7 @@
   const pump = async (es, s, ac, resp) => {
     const reader = resp.body.getReader();
     // Al cortar la conexion la promesa closed se rechaza: nadie la espera.
-    try { reader.closed.then(undefined, () => {}); } catch (e) { /* sin closed */ }
+    try { apply(then, reader.closed, [undefined, () => {}]); } catch (e) { /* sin closed */ }
     const dec = new TD('utf-8');
     for (;;) {
       let r;
@@ -113,13 +113,14 @@
     const ac = new AC();
     s.ac = ac;
     s.buf = ''; s.data = ''; s.type = ''; s.idBuf = s.lastId; s.skipLF = false;
-    const headers = { 'Accept': 'text/event-stream' };
+    const headers = { __proto__: null, 'Accept': 'text/event-stream' };
     if (s.lastId !== '') headers['Last-Event-ID'] = utf8Header(s.lastId);
     let p;
     try {
-      p = doFetch(s.url, { method: 'GET', headers, mode: 'cors', credentials: s.creds ? 'include' : 'same-origin', cache: 'no-store', redirect: 'follow', signal: ac.signal });
+      p = doFetch(s.url, { __proto__: null, method: 'GET', headers, mode: 'cors', credentials: s.creds ? 'include' : 'same-origin', cache: 'no-store', redirect: 'follow', signal: ac.signal });
     } catch (e) { fail(es, s); return; }
-    p.then(resp => {
+    // Con el `then` de fabrica: la pagina no recibe estas funciones.
+    apply(then, p, [resp => {
       if (s.ac !== ac || s.ready === CLOSED) return;
       if (resp.status !== 200 || essence(resp.headers.get('content-type')) !== 'text/event-stream' || !resp.body) {
         // Un fallo de red se reintenta; una respuesta que no es un flujo de eventos, no.
@@ -137,7 +138,7 @@
       // Negada por la CSP (`connect-src`): no se reintenta.
       if (e && e.message === '__RSM_CSP_FETCH_ERROR__') { fail(es, s); return; }
       reestablish(es, s);
-    });
+    }]);
   };
 
   class EventSource extends ET {
@@ -153,7 +154,7 @@
       const href = nativeResolve(String(url));
       let u;
       try { u = new URLc(href === null ? String(url) : href); } catch (e) { throw new DE("Failed to construct 'EventSource': Cannot parse URL '" + String(url) + "'.", 'SyntaxError'); }
-      const s = { url: u.href, origin: u.origin, creds, ready: CONNECTING, retry: DEFAULT_RETRY, lastId: '', idBuf: '', ac: null, timer: null, buf: '', data: '', type: '', skipLF: false, handlers: { open: null, message: null, error: null }, wired: {} };
+      const s = { url: u.href, origin: u.origin, creds, ready: CONNECTING, retry: DEFAULT_RETRY, lastId: '', idBuf: '', ac: null, timer: null, buf: '', data: '', type: '', skipLF: false, handlers: { __proto__: null, open: null, message: null, error: null }, wired: { __proto__: null } };
       ST.set(this, s);
       // Solo http(s), data y blob se piden; lo demas es un error de red, sin reintentos.
       if (u.protocol !== 'http:' && u.protocol !== 'https:' && u.protocol !== 'data:' && u.protocol !== 'blob:') {
