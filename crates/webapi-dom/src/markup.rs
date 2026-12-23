@@ -4,6 +4,7 @@ use rsm_dom::{Document, Element, Namespace, NodeData, NodeId};
 use rsm_html::{XmlExtra, XmlParser, parse_xml_into};
 use rsm_js::{Runtime, Value};
 use rsm_webapi_core::bind::*;
+use rsm_webapi_core::csp::{Trusted, trusted_text};
 use rsm_webapi_core::cx::{Cx, Res};
 use rsm_webapi_core::domcore;
 use rsm_webapi_core::element::HTML_NS;
@@ -220,7 +221,7 @@ pub(crate) fn parse_html(cx: &Cx, text: &str, url: String, shadows: bool) -> Nod
     doc
 }
 
-fn parse_from_string(cx: &Cx, rt: &mut Runtime, text: &str, ty: &str) -> Res<NodeId> {
+pub fn parse_from_string(cx: &Cx, rt: &mut Runtime, text: &str, ty: &str) -> Res<NodeId> {
     if text.len() > rsm_webapi_core::limits::MAX_MARKUP_BYTES {
         return Err(dom_err(cx, rt, "QuotaExceededError", "Markup too large."));
     }
@@ -263,7 +264,7 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
         })
         .method("parseFromString", 2, |cx, rt, call| {
             need(cx, rt, call, 2, "parseFromString")?;
-            let text = arg_str(cx, rt, call, 0)?;
+            let text = trusted_text(cx, rt, call.arg(0), Trusted::Html, "DOMParser parseFromString")?;
             let ty = arg_str(cx, rt, call, 1)?;
             let doc = parse_from_string(cx, rt, &text, &ty)?;
             cx.wrap(rt, doc)

@@ -1646,6 +1646,7 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     permissions_register: crate::permissions::register,
     credentials_register: rsm_webapi_credentials::register,
     trusted_register: crate::trusted::register,
+    trusted_value: crate::trusted::value,
     trusted_types: crate::trusted::trusted_types,
     compat_register: crate::compat::register,
     compat_install: crate::compat::install,

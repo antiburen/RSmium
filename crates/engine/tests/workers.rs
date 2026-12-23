@@ -221,3 +221,17 @@ fn eval_en_un_worker_sigue_su_csp() {
         wait_title(&mut t, out);
     }
 }
+
+/// Un worker aplica la `require-trusted-types-for` de la respuesta de su script.
+#[test]
+fn trusted_types_en_un_worker() {
+    const SRC: &str = "const p = trustedTypes.createPolicy('p', { createScript: s => s, createScriptURL: s => s }); const out = []; for (const f of [() => importScripts('x.js'), () => setTimeout('1', 0), () => eval('1'), () => importScripts(p.createScriptURL('x.js')), () => setTimeout(p.createScript('1'), 0), () => eval(p.createScript('1'))]) { try { f(); out.push('ran'); } catch (e) { out.push(e.name); } } postMessage(out.join());";
+    let mut t = Test::scripted();
+    t.resource("https://example.test/dir/w.js", "text/javascript", SRC);
+    t.resource("https://example.test/dir/x.js", "text/javascript", "");
+    t.host
+        .resource_headers
+        .insert("https://example.test/dir/w.js".into(), vec![("Content-Security-Policy".into(), "require-trusted-types-for 'script'".into())]);
+    t.load("<!DOCTYPE html><script>new Worker('w.js').onmessage = e => { document.title = e.data; };</script>");
+    wait_title(&mut t, "TypeError,TypeError,EvalError,ran,ran,ran");
+}

@@ -48,6 +48,8 @@ pub struct Areas {
     pub credentials_register: Register,
     /// Trusted Types: sus clases y el getter `trustedTypes` de la ventana.
     pub trusted_register: Register,
+    /// Lo que un sumidero hace con un valor (ver [`crate::csp::trusted_text`]).
+    pub trusted_value: fn(&Cx, &mut Runtime, Value, crate::csp::TrustedUse) -> Res<Option<String>>,
     pub trusted_types: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult,
     /// Lo que Chrome tiene y el nucleo no: `Notification`, `performance.memory` y lo que falta en
     /// `window.chrome` (las clases, y despues su instalacion en el realm; `true` en un worker).
@@ -246,6 +248,7 @@ static SIN_AREAS: Areas = Areas {
     permissions_register: |_, _, _| Ok(()),
     credentials_register: |_, _, _| Ok(()),
     trusted_register: |_, _, _| Ok(()),
+    trusted_value: |_, _, _, _| Ok(None),
     trusted_types: |_, _, _| Ok(Value::UNDEFINED),
     compat_register: |_, _, _| Ok(()),
     compat_install: |_, _, _| Ok(()),

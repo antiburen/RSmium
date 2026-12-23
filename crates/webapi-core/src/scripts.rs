@@ -3,7 +3,7 @@
 //! su carga esta en [`crate::modules`].
 
 use crate::bind::*;
-use crate::csp::{Kind, Policy};
+use crate::csp::{Kind, Policy, Trusted, trusted_peek, trusted_text};
 use crate::cx::{Cx, Res, UNDEF};
 use crate::events::{self, Tgt};
 use crate::exc::dom_err;
@@ -115,11 +115,6 @@ pub(crate) fn inline_handler_allowed(cx: &Cx, _rt: &mut Runtime, _el: Option<Nod
     Ok(csp_inline(cx, Kind::Attribute, "", code))
 }
 
-/// Hasta ahora no hay politicas que restrinjan atributos concretos.
-pub(crate) fn check_trusted_attr(_cx: &Cx, _rt: &mut Runtime, _el: NodeId, _name: &str) -> Res<()> {
-    Ok(())
-}
-
 /// Tipos MIME de JavaScript.
 pub(crate) fn is_js_mime(t: &str) -> bool {
     const JS: &[&str] = &[
@@ -204,6 +199,34 @@ pub fn prepare(cx: &Cx, rt: &mut Runtime, n: NodeId, parser: bool) -> Res<Script
         (src, crate::domcore::child_text(&d, n), d.is_connected(n))
     };
     let has_src = src.is_some();
+    // El texto que deja el analizador es de confianza.
+    if parser && !has_src {
+        keep_script_text(cx, n, &text);
+    }
+    // Trusted Types: uno que no llego por sus sumideros pasa por la politica `default`, antes de
+    // mirar si esta vacio y de que tipo es (la politica puede cambiar las dos cosas).
+    let (mut text, mut connected) = (text, connected);
+    if !has_src
+        && !parser
+        && connected
+        && crate::csp::requires_trusted(cx)
+        && cx.s.borrow().node_extra.get(&n).is_none_or(|x| !x.script.already_started && x.script_text.as_deref().unwrap_or("") != text.as_str())
+    {
+        let sink = if svg { "SVGScriptElement text" } else { "HTMLScriptElement text" };
+        let v = rt.string(&text)?;
+        match trusted_text(cx, rt, v, Trusted::Script, sink) {
+            Ok(trusted) => {
+                keep_script_text(cx, n, &trusted);
+                text = trusted;
+                connected = cx.doc().is_connected(n);
+            }
+            Err(e) if cx.is_term(e) => return Err(e),
+            Err(_) => {
+                cx.console(ConsoleLevel::Error, "This document requires 'TrustedScript' assignment: the script was not executed.");
+                return Ok(ScriptOutcome::Continue);
+            }
+        }
+    }
     if !has_src && text.is_empty() || !connected {
         // Un script vacio del parser deja de ser "del parser" (el estandar le quita su documento
         // del parser): si despues recibe texto por el DOM, se ejecuta, como en Chrome.
@@ -212,7 +235,13 @@ pub fn prepare(cx: &Cx, rt: &mut Runtime, n: NodeId, parser: bool) -> Res<Script
         }
         return Ok(ScriptOutcome::Continue);
     }
-    let Some(ty) = script_type(cx, n) else { return Ok(ScriptOutcome::Continue) };
+    let Some(ty) = script_type(cx, n) else {
+        // Uno del parser con un tipo que no se ejecuta tambien deja de ser suyo.
+        if parser && let Some(x) = cx.s.borrow_mut().node_extra.get_mut(&n) {
+            x.script.parser_inserted = false;
+        }
+        return Ok(ScriptOutcome::Continue);
+    };
     {
         let mut s = cx.s.borrow_mut();
         let x = s.node_extra.entry(n).or_default();
@@ -751,14 +780,8 @@ fn write(cx: &Cx, rt: &mut Runtime, call: &CallInfo, newline: bool) -> HostResul
     if doc != cx.doc().root() {
         return write_secondary(cx, rt, call, doc, newline);
     }
+    let text = written_text(cx, rt, call, newline)?;
     html_only(cx, rt, "write")?;
-    let mut text = String::new();
-    for i in 0..call.args.len() {
-        text.push_str(&arg_str(cx, rt, call, i)?);
-    }
-    if newline {
-        text.push('\n');
-    }
     if cx.page.borrow().scripts.write_depth > 32 {
         return UNDEF;
     }
@@ -848,14 +871,8 @@ fn secondary_html(cx: &Cx, rt: &mut Runtime, doc: NodeId, method: &str) -> Res<(
 /// (el primer `write` lo abre). Lo de una escritura anterior se sustituye por nodos nuevos, y
 /// sus scripts no se ejecutan.
 fn write_secondary(cx: &Cx, rt: &mut Runtime, call: &CallInfo, doc: NodeId, newline: bool) -> HostResult {
+    let text = written_text(cx, rt, call, newline)?;
     secondary_html(cx, rt, doc, "write")?;
-    let mut text = String::new();
-    for i in 0..call.args.len() {
-        text.push_str(&arg_str(cx, rt, call, i)?);
-    }
-    if newline {
-        text.push('\n');
-    }
     let source = {
         let mut s = cx.s.borrow_mut();
         let (all, parsed) = s.written.entry(doc).or_default();
@@ -955,16 +972,74 @@ pub(crate) fn script_mixin(c: Cls) -> Cls {
             sv(rt, &t)
         },
         |cx, rt, call| {
-            let n = crate::element::this_element(cx, rt, call)?;
-            let v = arg_str(cx, rt, call, 0)?;
-            crate::domcore::string_replace_all(cx, rt, n, &v)?;
+            let (n, text) = script_source(cx, rt, call, "HTMLScriptElement text", false)?;
+            crate::domcore::string_replace_all(cx, rt, n, &text)?;
             UNDEF
+        },
+    )
+    // `textContent` e `innerText` propios, como en Chrome: los heredados no dan confianza al texto.
+    .accessor("textContent", crate::node::text_content_get, |cx, rt, call| {
+        let (n, text) = script_source(cx, rt, call, "HTMLScriptElement textContent", true)?;
+        crate::domcore::string_replace_all(cx, rt, n, &text)?;
+        UNDEF
+    })
+    .accessor(
+        "innerText",
+        |cx, rt, call| {
+            let n = crate::element::this_element(cx, rt, call)?;
+            let t = crate::inner_text::inner_text(cx, n);
+            sv(rt, &t)
+        },
+        |cx, rt, call| {
+            let (n, text) = script_source(cx, rt, call, "HTMLScriptElement innerText", true)?;
+            crate::elements::set_inner_text(cx, rt, n, &text)
         },
     )
     .static_method("supports", 1, |cx, rt, call| {
         let t = arg_str(cx, rt, call, 0)?;
         boolean(matches!(t.as_str(), "classic" | "module" | "importmap"))
     })
+}
+
+/// Apunta el texto de confianza de un `<script>` (su [[ScriptText]]); solo hace falta si se exige.
+fn keep_script_text(cx: &Cx, n: NodeId, text: &str) {
+    if crate::csp::requires_trusted(cx) {
+        cx.s.borrow_mut().node_extra.entry(n).or_default().script_text = Some(text.into());
+    }
+}
+
+/// El codigo que se escribe en un `<script>` por uno de sus sumideros, ya de confianza.
+fn script_source(cx: &Cx, rt: &mut Runtime, call: &CallInfo, sink: &str, null_is_empty: bool) -> Res<(NodeId, String)> {
+    let n = crate::element::this_element(cx, rt, call)?;
+    let v = if null_is_empty && call.arg(0).is_null() { rt.string("")? } else { call.arg(0) };
+    let text = trusted_text(cx, rt, v, Trusted::Script, sink)?;
+    keep_script_text(cx, n, &text);
+    Ok((n, text))
+}
+
+/// Lo que se le pasa a `write` o `writeln`, junto: si algun argumento no es `TrustedHTML`, el
+/// conjunto pasa por Trusted Types.
+fn written_text(cx: &Cx, rt: &mut Runtime, call: &CallInfo, newline: bool) -> Res<String> {
+    let mut text = String::new();
+    let mut trusted = true;
+    for i in 0..call.args.len() {
+        match trusted_peek(cx, rt, call.arg(i), Trusted::Html)? {
+            Some(s) => text.push_str(&s),
+            None => {
+                trusted = false;
+                text.push_str(&arg_str(cx, rt, call, i)?);
+            }
+        }
+    }
+    if !trusted && crate::csp::requires_trusted(cx) {
+        let v = rt.string(&text)?;
+        let sink = if newline { "Document writeln" } else { "Document write" };
+        text = trusted_text(cx, rt, v, Trusted::Html, sink)?;
+    }
+    if newline {
+        text.push('\n');
+    }
+    Ok(text)
 }
 
 /// Marca un script como insertado por el parser (antes de que el parser lo cierre).

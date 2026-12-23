@@ -3,7 +3,9 @@
 //! (`Content-Security-Policy-Report-Only`) avisan y nunca bloquean. Las politicas y su
 //! comparacion estan en `rsm-webapi-host` (`csp.rs`).
 
-use crate::cx::Cx;
+use crate::cx::{Cx, Res};
+use rsm_dom::NodeId;
+use rsm_js::{Runtime, Value};
 use rsm_url::Url;
 pub use rsm_webapi_host::csp::{Disposition, Kind, Policy};
 
@@ -51,7 +53,8 @@ pub fn check_eval(cx: &Cx, code: impl FnOnce() -> String) -> Option<String> {
         return None;
     }
     let policies = cx.page.borrow().scripts.policies.clone();
-    let mut violated = policies.iter().filter_map(|p| Some((p, p.eval_violation()?))).peekable();
+    let trusted = policies.iter().any(|p| p.disposition() == Disposition::Enforce && p.requires_trusted_types());
+    let mut violated = policies.iter().filter_map(|p| Some((p, p.eval_violation(trusted)?))).peekable();
     violated.peek()?;
     let code = code();
     let mut refused = None;
@@ -62,6 +65,95 @@ pub fn check_eval(cx: &Cx, code: impl FnOnce() -> String) -> Option<String> {
         }
     }
     refused
+}
+
+/// El tipo de Trusted Types que pide un sumidero.
+#[doc(hidden)] // interno de rsm-webapi
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trusted {
+    Html,
+    Script,
+    ScriptUrl,
+}
+
+/// Lo que el nucleo pregunta al area de Trusted Types sobre un valor (`Areas::trusted_value`).
+#[doc(hidden)] // interno de rsm-webapi
+#[derive(Clone, Copy)]
+pub enum TrustedUse<'a> {
+    /// Entra en el sumidero con ese nombre (`Element innerHTML`).
+    Sink(Trusted, &'a str),
+    /// Se va a poner en el atributo `local` (espacio `ns`) del elemento: `None` si no es un sumidero.
+    Attribute(NodeId, Option<&'a str>, &'a str),
+    /// Solo su texto, si ya es un valor de confianza de ese tipo.
+    Peek(Trusted),
+}
+
+/// Si alguna politica, tambien de solo aviso, exige Trusted Types en los sumideros.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn requires_trusted(cx: &Cx) -> bool {
+    cx.page.borrow().scripts.policies.iter().any(Policy::requires_trusted_types)
+}
+
+/// El texto con que `v` entra en el sumidero `sink`: el de un valor de confianza, el que de la
+/// politica `default` o, sin exigencia, su cadena. `TypeError` si se exige y no lo es.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn trusted_text(cx: &Cx, rt: &mut Runtime, v: Value, kind: Trusted, sink: &str) -> Res<String> {
+    if (v.is_object() || requires_trusted(cx))
+        && let Some(s) = (crate::areas::areas().trusted_value)(cx, rt, v, TrustedUse::Sink(kind, sink))?
+    {
+        return Ok(s);
+    }
+    crate::bind::to_str(cx, rt, v)
+}
+
+/// Como [`trusted_text`] para un atributo; `None` si no hay nada que mirar y vale la conversion normal.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn trusted_attr(cx: &Cx, rt: &mut Runtime, n: NodeId, ns: Option<&str>, local: &str, v: Value) -> Res<Option<String>> {
+    if v.is_object() || requires_trusted(cx) {
+        return (crate::areas::areas().trusted_value)(cx, rt, v, TrustedUse::Attribute(n, ns, local));
+    }
+    Ok(None)
+}
+
+/// El texto de `v` si es un valor de confianza del tipo `kind`, sin preguntar a nadie.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn trusted_peek(cx: &Cx, rt: &mut Runtime, v: Value, kind: Trusted) -> Res<Option<String>> {
+    if v.is_object() { (crate::areas::areas().trusted_value)(cx, rt, v, TrustedUse::Peek(kind)) } else { Ok(None) }
+}
+
+/// Avisa de la cadena `input` en `sink` a cada politica que exige Trusted Types; `true` si alguna
+/// la bloquea.
+#[doc(hidden)] // para rsm-webapi
+pub fn report_sink(cx: &Cx, sink: &str, input: &str) -> bool {
+    // La muestra de `Function` no repite la cabecera que anade el motor, como Chrome.
+    let input = match sink {
+        "Function" => ["function anonymous", "async function anonymous", "function* anonymous", "async function* anonymous"]
+            .iter()
+            .find_map(|h| input.strip_prefix(h))
+            .unwrap_or(input),
+        _ => input,
+    };
+    let sample = format!("{sink}|{}", clip(input));
+    let policies = cx.page.borrow().scripts.policies.clone();
+    let mut blocked = false;
+    for p in policies.iter().filter(|p| p.requires_trusted_types()) {
+        let report_only = p.disposition() == Disposition::Report;
+        blocked |= !report_only;
+        let directive = "require-trusted-types-for".to_string();
+        report_with(cx, directive, "trusted-types-sink".to_string(), p.text().to_string(), sample.clone(), report_only);
+    }
+    blocked
+}
+
+/// Las primeras 40 unidades UTF-16 de una muestra, como Chrome, sin partir un par sustituto.
+fn clip(s: &str) -> String {
+    let mut units = 0;
+    s.chars()
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= 40
+        })
+        .collect()
 }
 
 /// Fuentes de la directiva `names` de las politicas que bloquean, para que el integrador
@@ -133,17 +225,7 @@ pub(crate) fn report(cx: &Cx, directive: &'static str, blocked: String, policy: 
 
 fn report_sample(cx: &Cx, directive: &'static str, blocked: String, sample: &str, policy: &Policy) {
     let report_only = policy.disposition() == Disposition::Report;
-    // La muestra se queda en sus primeras 40 unidades UTF-16, como en Chrome, sin partir un par
-    // sustituto.
-    let mut units = 0;
-    let sample = sample
-        .chars()
-        .take_while(|c| {
-            units += c.len_utf16();
-            units <= 40
-        })
-        .collect();
-    report_with(cx, directive.to_string(), blocked, policy.text().to_string(), sample, report_only);
+    report_with(cx, directive.to_string(), blocked, policy.text().to_string(), clip(sample), report_only);
 }
 
 /// Como [`report`], con los datos sueltos (lo que comprueba el motor con sus propias copias de
