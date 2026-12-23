@@ -11,7 +11,7 @@
 
 pub mod app;
 mod clipboard;
-mod cmdline;
+pub mod cmdline;
 pub mod commands;
 pub(crate) mod dates;
 pub(crate) mod dialogs;

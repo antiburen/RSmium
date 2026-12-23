@@ -1,6 +1,7 @@
 //! Aplicacion: ventanas, pestanas, navegacion, descargas, perfil y bucle de eventos.
 
 mod bfcache;
+pub use crate::cmdline::{ChildLaunch, Options, parse_args};
 pub use crate::commands as cmd;
 mod leave;
 mod legacy;
@@ -81,124 +82,6 @@ impl Download {
 pub struct ClosedTab {
     pub incognito: bool,
     pub url: String,
-}
-
-/// Opciones de linea de ordenes.
-#[derive(Default, Clone, Debug)]
-pub struct Options {
-    pub profile_dir: Option<PathBuf>,
-    pub custom_profile: bool,
-    pub test_script: Option<PathBuf>,
-    pub scale: Option<f32>,
-    pub incognito: bool,
-    pub urls: Vec<String>,
-    pub log_console: bool,
-    /// `--lang=en|es`: idioma de la interfaz en esta sesion, por encima del ajuste y de Windows.
-    pub lang: Option<rsm_strings::Lang>,
-    pub window_size: Option<(u32, u32)>,
-    /// Sin proceso de GPU en esta sesion, se diga lo que se diga en la configuracion.
-    pub no_gpu: bool,
-    /// Pruebas que ejecutan la aplicacion dentro de su propio binario: como relanzarlo para
-    /// cada clase de proceso aislado.
-    pub child_launch: Option<ChildLaunch>,
-    /// Pruebas: comportamiento del proceso de GPU (ver [`crate::gpu::ENV_TEST`]) y fabricante
-    /// que se anade a la lista de bloqueo.
-    pub gpu_test: Option<String>,
-    pub gpu_block_vendor: Option<u32>,
-    /// Pruebas: CPU que puede gastar el arranque del proceso de GPU (por omision, la de siempre).
-    pub gpu_start_cpu: Option<Duration>,
-    /// Pruebas: cuanto cuentan las caidas de la GPU para desactivarla (por omision, lo de siempre).
-    pub gpu_crash_window: Option<Duration>,
-    /// Pruebas: cuanto se espera a que la pagina confirme la entrada antes de comprobar si
-    /// responde (por omision, lo de siempre).
-    pub input_hang_timeout: Option<Duration>,
-    /// `--sin-webgl2`: desactiva WebGL 2 (`getContext('webgl2')` da null).
-    pub no_webgl2: bool,
-    /// Pruebas: variables de entorno de mas para los renderers.
-    pub renderer_env: Vec<(std::ffi::OsString, std::ffi::OsString)>,
-    /// Pruebas (con la caracteristica `pruebas`): los primeros lanzamientos de renderers que
-    /// fallan con un error que el aislamiento no reconoce como pasajero.
-    pub renderer_launch_failures: u32,
-    /// Pruebas: este arranque, aun con guion, le pasa lo pedido al navegador que ya tenga el
-    /// perfil.
-    pub handoff_in_test: bool,
-    /// Pruebas: lo que responde el usuario si el perfil esta ocupado (cerrar el navegador colgado,
-    /// reintentar). Con guion nunca se ensena el aviso: sin esto, no.
-    pub profile_answer: Option<bool>,
-    /// `--ua=chrome|propio|minimo` (oculta, para medir): agente de usuario de la red y de las
-    /// paginas. Sin ella, el de siempre.
-    pub user_agent: Option<crate::identity::UaVariant>,
-    /// `--window-chrome=si|no` (oculta, para medir): `window.chrome` vacio o ausente.
-    pub window_chrome: Option<bool>,
-    /// `--client-hints=rsmium|rsmium-chromium` (oculta, para medir): `Sec-CH-UA*` y
-    /// `navigator.userAgentData` con esas marcas. Sin ella, las que van con el agente de usuario
-    /// ([`crate::identity::default_client_hints`]).
-    pub client_hints: Option<crate::identity::ClientHints>,
-    /// `--registro-red=<archivo>`: registro de red de diagnostico, solo con `--prueba=`
-    /// (ver [`crate::testmode::net_log`]).
-    pub net_log: Option<PathBuf>,
-    /// `--client-hints=no` (oculta, para medir): sin Client Hints.
-    pub no_client_hints: bool,
-}
-
-impl Options {
-    /// Client Hints que se anuncian: las pedidas, ninguna con `--client-hints=no` o las del agente.
-    pub fn effective_client_hints(&self) -> Option<crate::identity::ClientHints> {
-        if self.no_client_hints { None } else { self.client_hints.or_else(|| crate::identity::default_client_hints(self.user_agent)) }
-    }
-}
-
-/// Argumentos con los que se relanza el binario para cada clase de proceso aislado.
-#[derive(Clone, Debug, Default)]
-pub struct ChildLaunch {
-    pub renderer: Vec<std::ffi::OsString>,
-    pub media: Vec<std::ffi::OsString>,
-    pub gpu: Vec<std::ffi::OsString>,
-}
-
-pub fn parse_args(args: &[String]) -> Options {
-    let mut o = Options::default();
-    for a in args {
-        if let Some(v) = a.strip_prefix("--perfil=") {
-            o.profile_dir = Some(PathBuf::from(v));
-            o.custom_profile = true;
-        } else if let Some(v) = a.strip_prefix("--prueba=") {
-            o.test_script = Some(PathBuf::from(v));
-        } else if let Some(v) = a.strip_prefix("--escala=") {
-            o.scale = v.parse::<f32>().ok().filter(|s| (0.5..=4.0).contains(s));
-        } else if let Some(v) = a.strip_prefix("--tamano=") {
-            o.window_size = v.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
-        } else if let Some(v) = a.strip_prefix("--lang=") {
-            o.lang = rsm_strings::Lang::parse(v);
-        } else if a == "--incognito" {
-            o.incognito = true;
-        } else if a == "--sin-gpu" {
-            o.no_gpu = true;
-        } else if a == "--sin-webgl2" {
-            o.no_webgl2 = true;
-        } else if let Some(v) = a.strip_prefix("--ua=") {
-            o.user_agent = crate::identity::UaVariant::parse(v);
-        } else if let Some(v) = a.strip_prefix("--client-hints=") {
-            o.client_hints = crate::identity::ClientHints::parse(v);
-            o.no_client_hints = v == "no";
-        } else if let Some(v) = a.strip_prefix("--window-chrome=") {
-            o.window_chrome = match v {
-                "si" => Some(true),
-                "no" => Some(false),
-                _ => None,
-            };
-        } else if let Some(v) = a.strip_prefix("--registro-red=") {
-            o.net_log = Some(PathBuf::from(v));
-        } else if a == "--consola" {
-            o.log_console = true;
-        } else if a == "--perfil-js" {
-            // Diagnostico: perfil por funcion de JS en los renderers (`__rsmPerfilJs()`).
-            o.renderer_env.push(("RSM_JS_PERFIL".into(), "1".into()));
-        } else if !a.starts_with("--") {
-            o.urls.push(a.clone());
-        }
-    }
-    o
 }
 
 /// Video por hardware que anuncia cada proceso de GPU (normal, incognito): si ya se sabe (arranco
