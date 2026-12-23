@@ -94,7 +94,8 @@ fn eventos_redirigidos() {
         document.body.addEventListener('ping', e => seen.push('body:' + e.target.id + ':' + e.composedPath().length));
         r.addEventListener('ping', e => seen.push('root:' + e.target.id));
         b.dispatchEvent(new Event('ping', { bubbles: true, composed: true }));
-        eq(seen.join(), 'root:b,body:host:4');
+        // Desde `body`: el anfitrion, `body`, `html`, el documento y la ventana, como Chrome.
+        eq(seen.join(), 'root:b,body:host:5');
         seen.length = 0;
         b.dispatchEvent(new Event('ping', { bubbles: true }));
         eq(seen.join(), 'root:b', 'sin composed no sale de la sombra');
@@ -231,6 +232,23 @@ fn hojas_construidas_y_adoptadas() {
         "#,
     );
     assert_eq!(js(&mut w, "String(done)"), "true");
+}
+
+#[test]
+fn composed_path_ensena_toda_la_ruta_aunque_nadie_escuche_en_ella() {
+    let (mut w, _) = window_with("<!DOCTYPE html><html><body><div><section><b id=x>x</b></section></div></body></html>", Default::default());
+    check(
+        &mut w,
+        r#"
+        const x = document.getElementById('x'), seen = [];
+        x.addEventListener('ping', e => seen.push(e.composedPath().map(n => n.nodeName || 'window').join(' ')));
+        x.dispatchEvent(new Event('ping'));
+        // Un oyente que se anade mas arriba durante el despacho se llama.
+        x.addEventListener('pong', () => x.parentNode.addEventListener('pong', () => seen.push('arriba')));
+        x.dispatchEvent(new Event('pong', { bubbles: true }));
+        eq(seen.join('|'), 'B SECTION DIV BODY HTML #document window|arriba');
+        "#,
+    );
 }
 
 #[test]

@@ -197,7 +197,10 @@ const O = Object, gopd = O.getOwnPropertyDescriptor, defProp = O.defineProperty,
 const toStr = O.prototype.toString, tag = v => apply(toStr, v, []);
 const MapC = Map, mapGet = Map.prototype.get, mapSet = Map.prototype.set, mapHas = Map.prototype.has, mapForEach = Map.prototype.forEach;
 const SetC = Set, setAdd = Set.prototype.add, setForEach = Set.prototype.forEach;
-const DateC = Date, dateValue = Date.prototype.valueOf, RegExpC = RegExp, reSource = gopd(RegExp.prototype, 'source').get, reFlags = gopd(RegExp.prototype, 'flags').get;
+const DateC = Date, dateValue = Date.prototype.valueOf, RegExpC = RegExp, reSource = gopd(RegExp.prototype, 'source').get;
+// Las banderas, de una en una: el `flags` de la pagina (y el normal, que lee las demas) se consulta.
+const reFlag = ['hasIndices', 'global', 'ignoreCase', 'multiline', 'dotAll', 'unicode', 'unicodeSets', 'sticky'].map(n => gopd(RegExp.prototype, n).get), LETTERS = 'dgimsuvy';
+const flagsOf = x => { let f = ''; for (let i = 0; i < 8; i++) if (apply(reFlag[i], x, [])) f += LETTERS[i]; return f; };
 const BooleanC = Boolean, NumberC = Number, StringC = String, BigIntC = BigInt, ErrorC = Error;
 const DomError = DOMException, boolValue = Boolean.prototype.valueOf, numValue = Number.prototype.valueOf, strValue = String.prototype.valueOf, bigValue = BigInt.prototype.valueOf;
 const TA = O.getPrototypeOf(Uint8Array), taBuf = gopd(TA.prototype, 'buffer').get, taOff = gopd(TA.prototype, 'byteOffset').get, taLength = gopd(TA.prototype, 'length').get, taTag = gopd(TA.prototype, Symbol.toStringTag).get;
@@ -265,7 +268,7 @@ function ser(v, transfer, streams) {
       case '[object String]': push(out, 10); push(out, apply(strValue, x, [])); return;
       case '[object BigInt]': push(out, 11); push(out, apply(bigValue, x, [])); return;
       case '[object Date]': push(out, 12); push(out, apply(dateValue, x, [])); return;
-      case '[object RegExp]': push(out, 13); push(out, apply(reSource, x, [])); push(out, apply(reFlags, x, [])); return;
+      case '[object RegExp]': push(out, 13); push(out, apply(reSource, x, [])); push(out, flagsOf(x)); return;
       case '[object ArrayBuffer]': {
         // Los redimensionables viajan con su `maxByteLength`.
         const r = apply(abResizable, x, []);

@@ -956,3 +956,19 @@ fn seleccionar_una_tabla_escrita_con_sangrado_la_pinta() {
     t.settle();
     assert_eq!(t.js("String(getSelection().rangeCount)"), "1");
 }
+
+#[test]
+fn donde_los_espacios_se_guardan_tal_cual_no_se_convierten() {
+    // Lo dicen las hojas de estilo (`<pre>`, `plaintext-only`, `white-space`), no el atributo.
+    for (inner, host) in [("<pre>a   b</pre>", "true"), ("<div style=white-space:pre-wrap>a   b</div>", "true"), ("<p>a   b</p>", "plaintext-only")] {
+        let mut t = page(&format!("<div id=h contenteditable={host}>{inner}</div>"));
+        t.js("h.focus(); getSelection().collapse(h.firstChild.firstChild, 3); document.execCommand('delete'); ''");
+        assert_eq!(t.js("h.firstChild.textContent"), "a  b", "{inner}");
+        t.js("document.execCommand('insertText', false, '  '); ''");
+        assert_eq!(t.js("h.firstChild.textContent"), "a    b", "{inner}");
+    }
+    // Y donde se juntan, al borrar siguen viendose.
+    let mut t = page("<div id=h contenteditable><p>a&nbsp; b</p></div>");
+    t.js("h.focus(); getSelection().collapse(h.firstChild.firstChild, 4); document.execCommand('delete'); ''");
+    assert_eq!(t.js("h.firstChild.textContent.replace(/\\u00a0/g, '_')"), "a__");
+}

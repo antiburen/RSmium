@@ -32,6 +32,9 @@ pub(crate) enum F {
     Ju,
 }
 
+/// Objetivo y antepasados de un despacho, con el envoltorio de los que ya lo tenian.
+type Route = Rc<Vec<(Tgt, Value)>>;
+
 #[derive(Clone, Default)]
 #[doc(hidden)] // interno de rsm-webapi
 pub struct EventData {
@@ -48,6 +51,8 @@ pub struct EventData {
     pub trusted: bool,
     pub phase: u8,
     pub time: f64,
+    /// La ruta del despacho en curso sobre un nodo, para `composedPath()`.
+    path: Option<Route>,
     pub nums: Vec<(&'static str, f64)>,
     pub strs: Vec<(&'static str, Option<Rc<str>>)>,
 }
@@ -497,8 +502,19 @@ fn prevent_default(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 fn composed_path(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     this_event(cx, rt, call)?;
     let p = cx.slot_get(rt, call.this, "path")?;
-    let dispatching = event_data(cx, rt, call.this).and_then(|d| with_event(cx, d, |e| e.dispatching)).unwrap_or(false);
+    let (dispatching, nodes) = event_data(cx, rt, call.this).and_then(|d| with_event(cx, d, |e| (e.dispatching, e.path.clone()))).unwrap_or((false, None));
     if dispatching && p.is_object() {
+        // El despacho solo envuelve los nodos con oyentes: aqui se ensenan todos.
+        let p = match nodes {
+            Some(nodes) => {
+                let mut all = Vec::with_capacity(nodes.len());
+                for &(t, v) in nodes.iter() {
+                    all.push(if let Tgt::Node(n) = t { cx.wrap(rt, n)? } else { v });
+                }
+                array(rt, &all)?
+            }
+            None => p,
+        };
         if cx.doc().has_shadow_trees() {
             return crate::shadow::visible_path(cx, rt, call.this, p);
         }
@@ -896,6 +912,7 @@ pub fn dispatch(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ev: V
     DEPTH.with(|x| x.set(depth));
     if r.is_err() {
         with_event(cx, d, |e| {
+            e.path = None;
             e.dispatching = false;
             e.phase = NONE;
         });
@@ -915,12 +932,23 @@ fn dispatch_inner(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ev:
         with_event(cx, d, |e| e.composed = true);
     }
     let composed = with_event(cx, d, |e| e.composed).unwrap_or(false);
-    let path = event_path(cx, rt, target, target_val, &ty, composed)?;
+    let path = Rc::new(event_path(cx, rt, target, target_val, &ty, composed)?);
     let vals: Vec<Value> = path.iter().map(|p| p.1).filter(|v| !v.is_undefined()).collect();
     let pv = array(rt, &vals)?;
-    with_event(cx, d, |e| e.dispatching = true);
+    let nodes = matches!(target, Tgt::Node(_)).then(|| path.clone());
+    with_event(cx, d, |e| {
+        e.dispatching = true;
+        e.path = nodes;
+    });
     cx.slot_set(rt, ev, "path", pv)?;
     let bubbles = with_event(cx, d, |e| e.bubbles).unwrap_or(false);
+    // Un antepasado sin envoltorio al empezar puede tenerlo ya (un oyente puede anadirle otro).
+    // Solo se busca si desde entonces se ha creado algun envoltorio.
+    let serial = cx.s.borrow().wrap_serial;
+    let current = |rt: &Runtime, (t, v): (Tgt, Value)| match t {
+        Tgt::Node(n) if v.is_undefined() && cx.s.borrow().wrap_serial != serial => (t, cx.existing_wrapper(rt, n).unwrap_or(v)),
+        _ => (t, v),
+    };
     // Objetivo que ve cada punto del camino (redirigido fuera de los arboles de sombra).
     let retarget = |rt: &mut Runtime, i: usize| -> Res<()> {
         if !shadow {
@@ -943,7 +971,7 @@ fn dispatch_inner(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ev:
         if with_event(cx, d, |e| e.stop).unwrap_or(true) {
             break;
         }
-        let (t, v) = path[i];
+        let (t, v) = current(rt, path[i]);
         if !v.is_undefined() {
             retarget(rt, i)?;
         }
@@ -955,10 +983,11 @@ fn dispatch_inner(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ev:
         invoke_listeners(cx, rt, t, v, ev, d, &ty, AT_TARGET)?;
     }
     if bubbles {
-        for (i, &(t, v)) in path.iter().enumerate().skip(1) {
+        for (i, &entry) in path.iter().enumerate().skip(1) {
             if with_event(cx, d, |e| e.stop).unwrap_or(true) {
                 break;
             }
+            let (t, v) = current(rt, entry);
             if !v.is_undefined() {
                 retarget(rt, i)?;
             }
@@ -977,6 +1006,7 @@ fn dispatch_inner(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ev:
     }
     let canceled = with_event(cx, d, |e| {
         e.dispatching = false;
+        e.path = None;
         e.phase = NONE;
         e.stop = false;
         e.stop_immediate = false;

@@ -41,7 +41,7 @@ pub fn register_observers(cx: &Rc<cx::Cx>, rt: &mut Runtime, reg: &mut bind::Reg
 pub fn install(cx: &Rc<cx::Cx>, rt: &mut Runtime) -> cx::Res<()> {
     rt.eval(
         "if (typeof EventCounts === 'function') Object.defineProperty(EventCounts.prototype, Symbol.iterator, { value: EventCounts.prototype.entries, writable: true, configurable: true })",
-        "rendimiento",
+        "rsm:rendimiento",
     )
     .map_err(|e| cx.jerr(e))?;
     Ok(())

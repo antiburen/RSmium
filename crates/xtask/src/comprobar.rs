@@ -6,7 +6,7 @@
 use crate::archivos::{self, Entrada};
 use crate::grafo::{self, Grafo};
 use crate::toml::{self, Valor};
-use crate::{api, asignaciones, capas, confinamiento, proceso, protocolo, rust};
+use crate::{api, asignaciones, capas, confinamiento, guiones, proceso, protocolo, rust};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Instant;
@@ -350,6 +350,12 @@ pub fn ejecutar(raiz: &Path, op: &Opciones) -> bool {
     let codigo: Vec<(String, String)> =
         lista.iter().filter(|e| asignaciones::se_revisa(&e.rel)).filter_map(|e| Some((e.rel.clone(), std::fs::read_to_string(&e.ruta).ok()?))).collect();
     problemas.extend(asignaciones::comprobar(&codigo, &std::fs::read_to_string(raiz.join(asignaciones::LISTA)).unwrap_or_default()));
+    let pruebas: Vec<(String, String)> = lista
+        .iter()
+        .filter(|e| e.rel.contains("/tests/") && e.rel.ends_with(".rs"))
+        .filter_map(|e| Some((e.rel.clone(), std::fs::read_to_string(&e.ruta).ok()?)))
+        .collect();
+    problemas.extend(guiones::comprobar(&codigo, &pruebas, &std::fs::read_to_string(raiz.join(guiones::LISTA)).unwrap_or_default()));
     match (std::fs::read_to_string(raiz.join(REGLAS)), std::fs::read_to_string(raiz.join(AVISOS))) {
         (Ok(reglas), Ok(avisos)) => problemas.extend(comprobar_avisos(&reglas, &avisos)),
         (Err(e), _) => problemas.push(error(REGLAS, 0, "avisos", e.to_string())),

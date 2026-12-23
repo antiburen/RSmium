@@ -706,7 +706,8 @@ fn finish_request(cx: &Cx, rt: &mut Runtime, req: RequestData, headers: HeadersD
     let sc = cx.c().get("AbortController");
     let ctor = rt.class_constructor(sc);
     let ac = rt.construct_object(ctor, &[]).map_err(|e| cx.jerr(e))?;
-    let own = get(cx, rt, ac, "signal")?;
+    // De su hueco: el lector del prototipo puede ser el de la pagina.
+    let own = cx.slot_get(rt, ac, "signal")?;
     if signal.is_object() {
         if crate::eventloop::signal_aborted(cx, rt, signal) {
             let r = cx.slot_get(rt, signal, "reason")?;
@@ -2259,6 +2260,9 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
             None => Ok(Value::NULL),
         }
     });
+    // Lee su cuerpo con un lector de dentro de los flujos (ver `hostReader`).
+    let c4 = cx.clone();
+    rt.register_function("__rsm_reader", 1, move |rt, call| crate::data::stream_hook(&c4, rt, "hostReader", &[call.arg(0)]));
     let src = include_str!("eventsource.js").replace("__RSM_CSP_FETCH_ERROR__", CSP_FETCH_ERROR);
     rt.eval(&src, "rsm:eventsource").map_err(|e| cx.jerr(e))?;
     Ok(())

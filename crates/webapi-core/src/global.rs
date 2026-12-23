@@ -99,7 +99,10 @@ const ArrayC = Array, from = Array.from, isArray = Array.isArray;
 const WeakRefC = WeakRef, deref = WeakRef.prototype.deref;
 const MapC = Map, mapGet = Map.prototype.get, mapSet = Map.prototype.set, mapHas = Map.prototype.has, mapForEach = Map.prototype.forEach;
 const SetC = Set, setAdd = Set.prototype.add, setForEach = Set.prototype.forEach;
-const DateC = Date, dateValue = Date.prototype.valueOf, RegExpC = RegExp, reTest = RegExp.prototype.test, reSource = gopd(RegExp.prototype, 'source').get, reFlags = gopd(RegExp.prototype, 'flags').get;
+const DateC = Date, dateValue = Date.prototype.valueOf, RegExpC = RegExp, reTest = RegExp.prototype.test, reSource = gopd(RegExp.prototype, 'source').get;
+// Las banderas, de una en una: `flags` consulta las demas en el prototipo, que es de la pagina.
+const reFlag = ['hasIndices', 'global', 'ignoreCase', 'multiline', 'dotAll', 'unicode', 'unicodeSets', 'sticky'].map(n => gopd(RegExp.prototype, n).get), LETTERS = 'dgimsuvy';
+const flagsOf = x => { let f = ''; for (let i = 0; i < 8; i++) if (apply(reFlag[i], x, [])) f += LETTERS[i]; return f; };
 const ErrorC = Error, FunctionC = Function, evalC = eval, StringC = String, NumberC = Number, BooleanC = Boolean, BigIntC = BigInt, SymbolC = Symbol;
 const ABC = ArrayBuffer, abSlice = ArrayBuffer.prototype.slice, abLen = gopd(ArrayBuffer.prototype, 'byteLength').get;
 const TA = O.getPrototypeOf(Uint8Array), taBuf = gopd(TA.prototype, 'buffer').get, taOff = gopd(TA.prototype, 'byteOffset').get, taLen = gopd(TA.prototype, 'byteLength').get, taLength = gopd(TA.prototype, 'length').get, taTag = gopd(TA.prototype, Symbol.toStringTag).get, taSet = TA.prototype.set;
@@ -144,7 +147,7 @@ function clone(v, transfer, storage) {
       case '[object String]': out = new StringC(apply(StringC.prototype.valueOf, x, [])); break;
       case '[object BigInt]': out = O(apply(BigIntC.prototype.valueOf, x, [])); break;
       case '[object Date]': out = new DateC(apply(dateValue, x, [])); break;
-      case '[object RegExp]': out = new RegExpC(apply(reSource, x, []), apply(reFlags, x, [])); break;
+      case '[object RegExp]': out = new RegExpC(apply(reSource, x, []), flagsOf(x)); break;
       case '[object ArrayBuffer]':
         if (apply(abResizable, x, [])) {
           out = new ABC(apply(abLen, x, []), { __proto__: null, maxByteLength: apply(abMax, x, []) });
@@ -422,6 +425,9 @@ pub fn install(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: Do
     if !worker {
         own_window_members(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
     }
+    if !worker {
+        crate::animation::bind_globals(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
+    }
     cx.realm.set(Some(rt.current_realm()));
     Ok(cx)
 }
@@ -441,7 +447,7 @@ const WINDOW_MEMBERS: &str = r#"(function (g, P) {
     delete P[k];
     if (gopd(g, k) !== undefined) continue;
     if (d.get && !d.set && replaceable.has(k)) {
-      d.set = { set(v) { dp(this, k, { value: v, writable: true, enumerable: true, configurable: true }); } }.set;
+      d.set = { set(v) { dp(this, k, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); } }.set;
       dp(d.set, 'name', { value: 'set ' + k });
     }
     dp(g, k, d);
@@ -470,11 +476,12 @@ fn own_window_members(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
 }
 
 const OWN_ATTRIBUTES: &str = r#"(function (g, P) {
+  const dp = Object.defineProperty;
   for (const k of ['self', 'frames', 'parent', 'length']) {
     const d = Object.getOwnPropertyDescriptor(P, k);
     if (!d || !d.get) continue;
     delete P[k];
-    const set = { set(v) { Object.defineProperty(this, k, { value: v, writable: true, enumerable: true, configurable: true }); } }.set;
+    const set = { set(v) { dp(this, k, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); } }.set;
     Object.defineProperty(set, 'name', { value: 'set ' + k });
     Object.defineProperty(g, k, { get: d.get, set, enumerable: true, configurable: true });
   }

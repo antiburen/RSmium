@@ -1314,9 +1314,8 @@ fn register_statements(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg, rule: rsm_j
                 values.push(rt.string(n)?);
             }
             let a = array(rt, &values)?;
-            let g = rt.global_object();
-            let object = get(cx, rt, g, "Object")?;
-            let freeze = get(cx, rt, object, "freeze")?;
+            // El de antes de la pagina: el de la ventana puede ser suyo y veria la lista.
+            let freeze = cx.misc(rt, "freeze");
             crate::bind::call(cx, rt, freeze, Value::UNDEFINED, &[a])?;
             cx.slot_set(rt, call.this, "nameList", a)?;
             Ok(a)
