@@ -265,6 +265,8 @@ pub(crate) const CLASS_INDEX_BITS: u32 = 22;
 /// Valores entregados al anfitrion sin ejecutar codigo a partir de los que, si el heap pide
 /// recolectar, se sueltan los de llamadas anteriores.
 const TMP_SOFT: usize = 1 << 14;
+/// Sitio que la pila de `with_pinned` conserva entre llamadas.
+const PINNED_KEPT: usize = 1024;
 /// Valores entregados sin ejecutar codigo a partir de los que se sueltan los anteriores siempre.
 const TMP_HARD: usize = 1 << 20;
 /// Reservas de la API de hasta este tamano (bytes estimados) que nunca dan error de memoria.
@@ -607,6 +609,27 @@ impl Runtime {
             self.tmp.truncate(mark);
         }
         out
+    }
+
+    /// Mantiene vivos `values` frente al recolector mientras corre `f`. Van a una pila del
+    /// runtime que vuelve a su altura al salir, devuelva `f` lo que devuelva; una llamada anidada
+    /// apila encima y no suelta lo de fuera. No reserva memoria en cada llamada, y el sitio de
+    /// un pico no se queda ocupado.
+    pub fn with_pinned<T>(&mut self, values: impl IntoIterator<Item = Value>, f: impl FnOnce(&mut Runtime) -> T) -> T {
+        let mark = self.pinned.len();
+        self.pinned.extend(values);
+        let out = f(self);
+        self.pinned.truncate(mark);
+        if self.pinned.capacity() > PINNED_KEPT && mark <= PINNED_KEPT / 2 {
+            self.pinned.shrink_to(PINNED_KEPT);
+        }
+        out
+    }
+
+    /// Valores sujetos ahora por `with_pinned` y sitio reservado para ellos.
+    #[doc(hidden)] // para las pruebas
+    pub fn pinned_usage(&self) -> (usize, usize) {
+        (self.pinned.len(), self.pinned.capacity())
     }
 
     /// Nada en marcha ni en preparacion: se puede soltar lo entregado al anfitrion.

@@ -13,12 +13,18 @@ use rsm_css::StateFlags;
 use rsm_dom::{Document, Namespace, NodeId};
 use rsm_html::encoding::Encoding;
 use rsm_js::{CallInfo, HostResult, Runtime, Value};
+use std::rc::Rc;
 
 fn html_is(d: &Document, n: NodeId, name: &str) -> bool {
     d.element(n).is_some_and(|e| e.is_html(name))
 }
 fn local(d: &Document, n: NodeId) -> String {
     d.element(n).filter(|e| e.namespace == Namespace::Html).map(|e| e.name.as_str().to_string()).unwrap_or_default()
+}
+
+/// Como [`local`] sin copiar el nombre: lo que cada `click` pregunta por cada antepasado.
+fn tag(d: &Document, n: NodeId) -> Option<Rc<str>> {
+    d.element(n).filter(|e| e.namespace == Namespace::Html).map(|e| e.name.as_str())
 }
 
 pub(crate) fn is_listed(d: &Document, n: NodeId) -> bool {
@@ -644,14 +650,15 @@ pub(crate) fn labels_of(_cx: &Cx, d: &Document, ctrl: NodeId) -> Vec<NodeId> {
 // ---- deshabilitado y validez ----
 
 pub(crate) fn is_disabled(d: &Document, n: NodeId) -> bool {
-    let name = local(d, n);
-    if matches!(name.as_str(), "button" | "input" | "select" | "textarea" | "fieldset" | "optgroup") && has_attr(d, n, "disabled") {
+    let tag = tag(d, n);
+    let name = tag.as_deref().unwrap_or_default();
+    if matches!(name, "button" | "input" | "select" | "textarea" | "fieldset" | "optgroup") && has_attr(d, n, "disabled") {
         return true;
     }
     if name == "option" {
         return option_disabled(d, n);
     }
-    if !matches!(name.as_str(), "button" | "input" | "select" | "textarea" | "fieldset") {
+    if !matches!(name, "button" | "input" | "select" | "textarea" | "fieldset") {
         return false;
     }
     // Un fieldset deshabilitado deshabilita lo que contiene, salvo su primera leyenda.
@@ -1320,7 +1327,7 @@ pub(crate) fn dispatch_click(cx: &Cx, rt: &mut Runtime, n: NodeId, w: Value, ev:
 }
 
 fn has_activation(d: &Document, n: NodeId) -> bool {
-    match local(d, n).as_str() {
+    match tag(d, n).as_deref().unwrap_or_default() {
         // Un enlace en una zona editable no se sigue: ahi se escribe.
         "a" | "area" => has_attr(d, n, "href") && !crate::elements::is_editable(d, n),
         "button" | "label" | "summary" => true,

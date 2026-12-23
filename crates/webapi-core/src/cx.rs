@@ -256,6 +256,8 @@ pub struct State {
     pub pins: FastMap<NodeId, u32>,
     /// Rutas de los despachos en curso: `composedPath()` ensena sus nodos aunque se hayan quitado.
     pub(crate) routes: Vec<crate::events::Route>,
+    /// Rutas ya recorridas, vacias, para no reservar en cada despacho.
+    pub(crate) spare_routes: Vec<crate::events::Route>,
     pub(crate) holds: crate::holds::Holds,
     pub objs: Slab,
     /// Contenido de `<template>` -> la plantilla.
@@ -358,6 +360,7 @@ impl Cx {
                 pending_free: Vec::new(),
                 pins: Default::default(),
                 routes: Vec::new(),
+                spare_routes: Vec::new(),
                 holds: Default::default(),
                 objs: Slab::new(),
                 template_of: Default::default(),

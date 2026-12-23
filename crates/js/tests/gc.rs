@@ -406,3 +406,42 @@ fn enlaces_y_conjuntos_del_anfitrion() {
     rt.collect_garbage();
     assert!(dead.borrow().contains(&1));
 }
+
+#[test]
+fn with_pinned_sujeta_lo_suyo_y_vuelve_a_su_altura() {
+    let mut rt = runtime();
+    let dead: Rc<RefCell<Vec<u64>>> = Rc::default();
+    let d = dead.clone();
+    let class = rt.register_class(ClassBuilder::new("Nodo").finalizer(move |x| d.borrow_mut().push(x)));
+    // Ejecutar algo suelta lo entregado; despues solo la pila sujeta los objetos.
+    let collect = |rt: &mut Runtime| {
+        rt.set_gc_stress(true);
+        ev_in(rt, "for (var i = 0; i < 20; i++) ({i});");
+        rt.set_gc_stress(false);
+        rt.collect_garbage();
+    };
+    let outer = rt.new_host_object(class, 1);
+    let got: Result<(), ()> = rt.with_pinned([outer, Value::UNDEFINED], |rt| {
+        collect(rt);
+        assert_eq!(rt.pinned_usage().0, 2);
+        // Dentro de otra llamada, que sale antes de tiempo y con un pico grande.
+        let inner = rt.new_host_object(class, 2);
+        let r: Result<(), ()> = rt.with_pinned(std::iter::repeat_n(inner, 100_000), |rt| {
+            collect(rt);
+            assert_eq!(rt.pinned_usage().0, 100_002);
+            assert!(dead.borrow().is_empty(), "recogidos: {:?}", dead.borrow());
+            Err(())
+        });
+        assert_eq!(r, Err(()));
+        // Solo ha soltado lo suyo, y el sitio del pico se devuelve.
+        assert_eq!(rt.pinned_usage().0, 2);
+        assert!(rt.pinned_usage().1 <= 2048, "sitio: {}", rt.pinned_usage().1);
+        collect(rt);
+        assert_eq!(*dead.borrow(), [2]);
+        Err(())
+    });
+    assert_eq!(got, Err(()));
+    assert_eq!(rt.pinned_usage().0, 0);
+    collect(&mut rt);
+    assert_eq!(*dead.borrow(), [2, 1]);
+}

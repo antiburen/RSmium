@@ -335,3 +335,201 @@ fn sin_nada_que_llamar_quedan_el_objetivo_y_las_banderas() {
         "#,
     );
 }
+
+#[test]
+fn la_ruta_reutilizada_aguanta_despachos_anidados_y_cambios_del_arbol() {
+    let (mut w, _) = window();
+    w.runtime().set_gc_stress(true);
+    check(
+        &mut w,
+        r#"
+        document.body.innerHTML = '<div id=a><p id=b><span id=c>x</span></p></div><div id=d><b id=e></b></div>';
+        const [a, c, d, e] = ['a', 'c', 'd', 'e'].map(i => document.getElementById(i));
+        globalThis.ids = ev => ev.composedPath().map(n => n.id || n.nodeName || 'win').join();
+        let visto = [];
+        // Un despacho dentro de otro: cada uno su ruta, y la de fuera sigue entera despues.
+        c.addEventListener('x', ev => { const antes = ids(ev); e.dispatchEvent(new Event('y', { bubbles: true })); eq(ids(ev), antes); visto.push('c'); });
+        d.addEventListener('y', ev => visto.push('d:' + ids(ev)));
+        a.addEventListener('x', ev => visto.push('a:' + ids(ev)));
+        const x = new Event('x', { bubbles: true });
+        for (let i = 0; i < 3; i++) {
+            visto = [];
+            c.dispatchEvent(x);
+            eq(visto.join(' '), 'd:e,d,BODY,HTML,#document,win c a:c,b,a,BODY,HTML,#document,win');
+            eq(x.composedPath().length, 0);
+        }
+        // Hasta el tope de profundidad, y despues todo sigue igual.
+        const r = document.createElement('i');
+        r.id = 'r';
+        document.body.appendChild(r);
+        let veces = 0, fallo = null;
+        const hondo = ev => {
+            veces++;
+            const antes = ids(ev);
+            try { r.dispatchEvent(new Event('z', { bubbles: true })); } catch (err) { fallo = err.name; }
+            eq(ids(ev), antes);
+        };
+        r.addEventListener('z', hondo);
+        for (let i = 0; i < 2; i++) {
+            veces = 0; fallo = null;
+            r.dispatchEvent(new Event('z', { bubbles: true }));
+            eq(veces, 32); eq(fallo, 'RangeError');
+        }
+        // Un oyente que quita y mueve nodos de la ruta, sin envoltorio los de en medio.
+        const h = document.createElement('div');
+        h.id = 'h';
+        h.innerHTML = '<p><span><em id=em></em></span></p>';
+        document.body.appendChild(h);
+        const em = h.querySelector('em');
+        visto = [];
+        em.addEventListener('m', ev => {
+            const antes = ids(ev);
+            h.remove();
+            h.textContent = '';
+            d.appendChild(em);
+            for (let i = 0; i < 100; i++) document.createElement('p');
+            c.dispatchEvent(x);
+            eq(ids(ev), antes);
+            visto.push(antes);
+        });
+        h.addEventListener('m', ev => visto.push('h:' + ids(ev)));
+        em.dispatchEvent(new Event('m', { bubbles: true }));
+        eq(visto.filter(s => s.includes('em') && !s.startsWith('d:')).join(' '), 'em,SPAN,P,h,BODY,HTML,#document,win h:em,SPAN,P,h,BODY,HTML,#document,win');
+        // El siguiente despacho ve el arbol nuevo.
+        visto = [];
+        em.removeEventListener('m', null);
+        d.addEventListener('n', ev => visto.push(ids(ev)));
+        em.dispatchEvent(new Event('n', { bubbles: true }));
+        eq(visto.join(), 'em,d,BODY,HTML,#document,win');
+        // Un oyente que retira el documento del marco a mitad.
+        const f = document.createElement('iframe');
+        document.body.appendChild(f);
+        const otro = f.contentDocument;
+        otro.body.innerHTML = '<div><p><span></span></p></div>';
+        const s = otro.querySelector('span');
+        visto = [];
+        otro.querySelector('div').addEventListener('k', ev => visto.push('div ' + ids(ev)));
+        s.addEventListener('k', ev => {
+            const antes = ids(ev);
+            f.remove();
+            for (let i = 0; i < 100; i++) document.createElement('p');
+            c.dispatchEvent(x);
+            eq(ids(ev), antes);
+            visto.push('span ' + antes);
+        });
+        s.dispatchEvent(new f.contentWindow.Event('k', { bubbles: true }));
+        eq(visto.filter(t => !t.startsWith('d:') && !t.startsWith('a:') && t !== 'c').join(' | '), 'span SPAN,P,DIV,BODY,HTML,#document,win | div SPAN,P,DIV,BODY,HTML,#document,win');
+        visto = [];
+        c.dispatchEvent(x);
+        eq(visto.join(' '), 'd:e,d,BODY,HTML,#document,win c a:c,b,a,BODY,HTML,#document,win');
+        "#,
+    );
+}
+
+#[test]
+fn la_pila_de_la_ruta_vuelve_a_su_altura_salga_como_salga() {
+    let (mut w, _) = window();
+    w.runtime().set_gc_stress(true);
+    check(
+        &mut w,
+        r#"
+        document.body.innerHTML = '<div id=a><p><span id=c></span></p></div>';
+        globalThis.c = document.getElementById('c');
+        globalThis.visto = [];
+        const a = document.getElementById('a');
+        // Uno lanza; otro despacha dentro, y lo de fuera sigue sujeto despues de salir el de dentro.
+        a.addEventListener('x', () => { visto.push('a'); });
+        c.addEventListener('x', () => { throw new Error('a proposito'); });
+        c.addEventListener('x', () => {
+            const n = document.createElement('p');
+            n.innerHTML = '<b></b>';
+            n.addEventListener('y', () => visto.push('dentro'));
+            n.firstChild.dispatchEvent(new Event('y', { bubbles: true }));
+            for (let i = 0; i < 200; i++) ({ i: [i] });
+        });
+        c.dispatchEvent(new Event('x', { bubbles: true }));
+        eq(visto.join(), 'dentro,a');
+        "#,
+    );
+    assert_eq!(w.runtime().pinned_usage().0, 0);
+    // El limite de tiempo corta un oyente a mitad de la ruta (en otra ventana, sin el recolector
+    // forzado: lo demas cabe de sobra en el limite).
+    let (mut w, sh) =
+        window_with("<!DOCTYPE html><body></body>", WindowOptions { task_time_limit: std::time::Duration::from_millis(500), ..Default::default() });
+    js(&mut w, "document.body.innerHTML = '<div><p><span></span></p></div>'; globalThis.c = document.querySelector('span'); globalThis.visto = []; 1");
+    js(&mut w, "document.querySelector('div').addEventListener('x', () => visto.push('a')); c.addEventListener('z', () => { for (;;) {} }); 1");
+    assert!(w.eval("c.dispatchEvent(new Event('z', { bubbles: true }))", "bucle.js").is_err());
+    assert!(errors(&sh).iter().any(|m| m.contains("time budget")));
+    assert_eq!(w.runtime().pinned_usage().0, 0);
+    check(&mut w, "visto = []; c.dispatchEvent(new Event('x', { bubbles: true })); eq(visto.join(), 'a');");
+}
+
+#[test]
+fn un_solo_oyente_que_cambia_la_lista_mientras_corre() {
+    let (mut w, _) = window();
+    w.runtime().set_gc_stress(true);
+    check(
+        &mut w,
+        r#"
+        document.body.innerHTML = '<div id=a><p id=b></p></div>';
+        const b = document.getElementById('b');
+        let visto = [];
+        const run = () => { visto = []; b.dispatchEvent(new Event('x', { bubbles: true })); return visto.join(); };
+        // Se quita a si mismo y anade otro del mismo tipo: en esta pasada no corre.
+        const otro = () => visto.push('otro');
+        const yo = () => { visto.push('yo'); b.removeEventListener('x', yo); b.addEventListener('x', otro); };
+        b.addEventListener('x', yo);
+        eq(run(), 'yo');
+        eq(run(), 'otro');
+        b.removeEventListener('x', otro);
+        // Anade otro sin quitarse.
+        const mas = () => visto.push('mas');
+        const uno = () => { visto.push('uno'); b.addEventListener('x', mas); };
+        b.addEventListener('x', uno);
+        eq(run(), 'uno');
+        eq(run(), 'uno,mas');
+        b.removeEventListener('x', uno); b.removeEventListener('x', mas);
+        // Uno de una sola vez que despacha otro igual dentro: no se repite.
+        b.addEventListener('x', () => { visto.push('once'); b.dispatchEvent(new Event('x')); }, { once: true });
+        eq(run(), 'once');
+        eq(run(), '');
+        // La senal abortada dentro: quita al que corre y a los que faltan en otro punto de la ruta.
+        const c = new AbortController();
+        b.addEventListener('x', () => { visto.push('senal'); c.abort(); }, { signal: c.signal });
+        document.getElementById('a').addEventListener('x', () => visto.push('arriba'), { signal: c.signal });
+        eq(run(), 'senal');
+        eq(run(), '');
+        // Y a uno del mismo punto que aun no ha corrido.
+        const d = new AbortController();
+        b.addEventListener('x', () => { visto.push('primero'); d.abort(); });
+        b.addEventListener('x', () => visto.push('segundo'), { signal: d.signal });
+        eq(run(), 'primero');
+        "#,
+    );
+}
+
+#[test]
+fn los_atributos_on_que_cambian_durante_el_despacho() {
+    let (mut w, _) = window();
+    w.runtime().set_gc_stress(true);
+    check(
+        &mut w,
+        r#"
+        document.body.innerHTML = '<div id=a><div id=b><span id=c></span></div></div>';
+        const [a, b, c] = ['a', 'b', 'c'].map(i => document.getElementById(i));
+        globalThis.visto = [];
+        const run = () => { visto = []; c.dispatchEvent(new Event('click', { bubbles: true })); return visto.join(); };
+        // Se pone en un antepasado que aun no ha tenido ninguno, y en el propio objetivo.
+        const pone = () => { a.setAttribute('onclick', 'visto.push("a1")'); b.setAttribute('onclick', 'visto.push("b1")'); };
+        a.addEventListener('click', () => { c.setAttribute('onclick', 'visto.push("c1")'); }, { capture: true, once: true });
+        c.addEventListener('click', pone, { once: true });
+        eq(run(), 'c1,b1,a1');
+        // Cambia el valor y se quita antes de llegar.
+        c.addEventListener('click', () => { a.setAttribute('onclick', 'visto.push("a2")'); b.removeAttribute('onclick'); }, { once: true });
+        eq(run(), 'c1,a2');
+        eq(run(), 'c1,a2');
+        c.removeAttribute('onclick'); a.removeAttribute('onclick');
+        eq(run(), '');
+        "#,
+    );
+}

@@ -355,6 +355,8 @@ pub struct Runtime {
     pub(crate) natives: Vec<NativeAt>,
     /// Raices temporales: valores en uso por codigo nativo.
     pub(crate) tmp: Vec<Value>,
+    /// Pila de valores que el anfitrion sujeta mientras dura una llamada (`with_pinned`).
+    pub(crate) pinned: Vec<Value>,
     /// Objetivos de `WeakRef` creados o leidos en el trabajo en curso (KeepDuringJob): raices
     /// hasta que acaba el trabajo.
     pub(crate) kept: Vec<Value>,
@@ -512,6 +514,7 @@ impl Runtime {
             callers: Vec::new(),
             natives: Vec::new(),
             tmp: Vec::new(),
+            pinned: Vec::new(),
             kept: Vec::new(),
             prof: None,
             code_for_eval: None,
@@ -909,6 +912,9 @@ impl Runtime {
         }
         for i in 0..self.tmp.len() {
             self.heap.mark(self.tmp[i]);
+        }
+        for i in 0..self.pinned.len() {
+            self.heap.mark(self.pinned[i]);
         }
         for i in 0..self.kept.len() {
             self.heap.mark(self.kept[i]);
