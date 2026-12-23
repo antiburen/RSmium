@@ -413,10 +413,14 @@ function abort(o, error, own, replaced) {
 
 const aborted = () => domError('Navigation was aborted', 'AbortError');
 
+// La que esta en curso: la anunciada o la pedida a otro documento (de un recorrido ya pedido no
+// se vuelve).
+const unfinished = () => (ongoing !== null ? ongoing : crossing !== null && crossing.kind !== TRAVERSE ? crossing : null);
+
 // `window.stop()` y el boton de parar: se abandona lo que haya en curso, tambien un recorrido
-// aplazado, como en Chrome. De un recorrido a otro documento ya pedido no se vuelve.
+// aplazado, como en Chrome.
 function stop() {
-  const o = ongoing !== null ? ongoing : crossing !== null && crossing.kind !== TRAVERSE ? crossing : null;
+  const o = unfinished();
   crossing = null;
   if (o !== null) abort(o, aborted(), true);
 }
@@ -473,8 +477,11 @@ function release(o) {
 function announce(p) {
   if (disabled()) return 0;
   sync();
+  // Otra navegacion abandona la anunciada, tambien la que va a otro documento. Esa sigue su curso
+  // si la nueva no sale de este: quien la cancela o no es el navegador.
+  const previous = unfinished();
   crossing = null;
-  if (ongoing !== null) abort(ongoing, aborted(), true, p.kind === TRAVERSE);
+  if (previous !== null) abort(previous, aborted(), true, p.kind === TRAVERSE);
   let api = p.api || null;
   if (p.kind === TRAVERSE && api === null && p.key !== '') {
     api = apply(W.mapGet, pending, [p.key]) || null;

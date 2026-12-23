@@ -253,6 +253,7 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
         ToRenderer::MediaButton { page: 1, button: MediaButton::SeekTo, position_ms: 5_000 },
         ToRenderer::FrameFullscreen { page: 1, doc: 2, frame: 3, on: false },
         ToRenderer::FrameLoaded { page: 1, doc: 2, frame: 3 },
+        ToRenderer::FrameKept { page: 1, doc: 2, frame: 3 },
         ToRenderer::FrameMessage {
             page: 1,
             doc: 2,
@@ -393,7 +394,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
         },
         ToBrowser::HistoryTraverse { page: 1, doc: 2, key: "k".into() },
         ToBrowser::HistoryTraverseCanceled { page: 1, doc: 2, key: "k".into() },
-        ToBrowser::HistoryStop { page: 1, doc: 2 },
+        ToBrowser::HistoryStop { page: 1, doc: 2, frame: 3 },
         ToBrowser::HistoryNavigationState { page: 1, doc: 2, state: Bytes(vec![3]) },
         ToBrowser::TextInputState { page: 1, editable: true, caret: Rect::new(1, 2, 1, 16) },
         ToBrowser::HistoryGo { page: 1, doc: 2, delta: -1 },

@@ -1061,6 +1061,9 @@ impl PageEngine for Engine {
     fn frame_loaded(&mut self, host: &mut dyn EngineHost, frame: u32) {
         self.page.frame_loaded(&mut Bridge(host), frame);
     }
+    fn frame_kept(&mut self, host: &mut dyn EngineHost, frame: u32) {
+        self.page.frame_kept(&mut Bridge(host), frame);
+    }
     fn frame_tree(&mut self, _host: &mut dyn EngineHost, tree: e::FrameTree) {
         self.page.frame_tree(tree);
     }

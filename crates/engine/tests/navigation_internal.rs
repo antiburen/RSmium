@@ -225,6 +225,32 @@ fn navigate_errors_say_where_they_happened() {
     );
 }
 
+/// Otra navegacion abandona la anunciada, tambien la que iba a otro documento y aun no llego.
+#[test]
+fn a_new_navigation_abandons_the_pending_one() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><meta charset=utf-8><body><script>
+        var log = [], signals = [];
+        navigation.addEventListener('navigate', e => signals.push(e.signal));
+        navigation.onnavigateerror = e => log.push(e.error.name);
+        const go = url => {
+            const r = navigation.navigate(url);
+            r.committed.catch(() => log.push('C'));
+            r.finished.catch(() => log.push('F'));
+        };
+        </script>",
+    );
+    for call in ["go('?a')", "go('?b')"] {
+        t.js(&format!("{call}; ''"));
+        t.settle();
+    }
+    assert_eq!(t.js("log.join() + ' ' + signals.map(s => s.aborted)"), "AbortError,C,F true,false");
+    t.js("log = []; history.pushState(null, '', '#x'); ''");
+    t.settle();
+    assert_eq!(t.js("log.join() + ' ' + signals[1].aborted"), "AbortError,C,F true");
+}
+
 /// `window.stop()` abandona la navegacion anunciada, interceptada o no, como Chrome: dentro de
 /// `navigate` la deja cancelada, y lo pedido a otro documento y aun sin salir no sale.
 #[test]
@@ -256,4 +282,88 @@ fn window_stop_abandons_the_navigation_in_progress() {
     t.settle();
     assert_eq!(t.js("log.join() + ' ' + signal.aborted"), "AbortError#a,AbortError#a,C#a,F#a true");
     assert!(t.host.navigations.is_empty(), "{:?}", t.host.navigations.iter().map(|n| &n.url).collect::<Vec<_>>());
+}
+
+/// `window.stop()` durante el analisis deja el documento como esta: completo, sin
+/// `DOMContentLoaded` ni `load`, y `document.write` y `open` sin efecto.
+#[test]
+fn window_stop_while_parsing_keeps_what_was_read() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><meta charset=utf-8><body><p id=kept></p><script>
+        var log = [];
+        document.addEventListener('readystatechange', () => log.push(document.readyState));
+        addEventListener('DOMContentLoaded', () => log.push('DCL'));
+        addEventListener('load', () => log.push('load'));
+        window.stop();
+        document.write('<p id=written>');
+        document.open();
+        </script><p id=after></p><script>log.push('later')</script>",
+    );
+    assert_eq!(t.js("log.join()"), "complete");
+    assert_eq!(t.js("[...document.querySelectorAll('p')].map(p => p.id).join()"), "kept");
+}
+
+/// `window.stop()` hace fallar lo que aun cargaba, cada cosa a su manera, y lo que se pida
+/// despues funciona.
+#[test]
+fn window_stop_fails_what_was_still_loading() {
+    let mut t = Test::scripted();
+    for name in ["slow.png", "slow.txt", "slow.json", "events"] {
+        t.host.stalled.push(format!("https://example.test/dir/{name}"));
+    }
+    t.resource("https://example.test/dir/after.txt", "text/plain", "ok");
+    t.load_pending(
+        "<!DOCTYPE html><meta charset=utf-8><body><script>
+        var log = [];
+        addEventListener('load', () => log.push('load'));
+        fetch('slow.json').catch(e => log.push('fetch ' + e.name));
+        const x = new XMLHttpRequest();
+        for (const n of ['abort', 'error', 'loadend']) x.addEventListener(n, () => log.push('xhr ' + n + ' ' + x.readyState));
+        x.open('GET', 'slow.txt');
+        x.send();
+        const es = new EventSource('events');
+        es.onerror = () => log.push('es ' + es.readyState);
+        </script><img src=slow.png onerror=\"log.push('img ' + document.readyState)\">",
+    );
+    assert_eq!(t.js("log.join()"), "");
+    t.js("window.stop(); ''");
+    t.settle();
+    assert_eq!(t.js("log.sort().join()"), "es 2,fetch TypeError,img complete,xhr abort 4,xhr loadend 4");
+    assert_eq!(t.host.cancelled.len(), 4, "{:?}", t.host.cancelled);
+    t.js("log = []; fetch('after.txt').then(r => r.text()).then(v => log.push(v)); ''");
+    t.settle();
+    assert_eq!(t.js("log.join()"), "ok");
+}
+
+/// Antes de terminar de cargar, `location` y los formularios sin gesto sustituyen la entrada; un
+/// enlace que pulsa un script no, ni nada despues de `load`.
+#[test]
+fn navigations_before_load_replace_the_entry() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><meta charset=utf-8><body><form action=form><input name=q value=1></form>
+        <a href=link></a><script>location.href = 'href'</script><script>document.links[0].click()</script>
+        <script>location.hash = 'h'</script><script>document.forms[0].submit()</script>",
+    );
+    t.js("location.assign('later'); ''");
+    t.settle();
+    let asked: Vec<_> = t.host.navigations.iter().map(|n| (n.url.rsplit('/').next().unwrap_or_default().to_string(), n.replace)).collect();
+    let expected = [("href", true), ("link", false), ("form?q=1", true), ("later", false)];
+    assert_eq!(asked, expected.map(|(u, r)| (u.to_string(), r)));
+    // El fragmento, en el documento: tambien sustituye.
+    assert_eq!(t.host.entry_log, ["=#h"]);
+}
+
+/// Como en Chrome, lo que un oyente de `beforeunload` intenta (navegar, recargar o recorrer el
+/// historial) no sale: se va a donde ya se iba.
+#[test]
+fn before_unload_listeners_cannot_navigate() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><script>addEventListener('beforeunload', () => { history.back(); location.reload(); location.href = 'otra'; })</script>");
+    t.js("location.href = 'destino'; ''");
+    t.settle();
+    let asked: Vec<_> = t.host.navigations.iter().map(|n| n.url.rsplit('/').next().unwrap_or_default()).collect();
+    assert_eq!(asked, ["destino"]);
+    assert_eq!((t.host.history.len(), t.host.reloads), (0, 0));
 }

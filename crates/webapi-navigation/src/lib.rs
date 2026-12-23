@@ -327,7 +327,7 @@ const NATIVES: &[(&str, Native)] = &[
         drop((keep, keep_from));
         out
     }),
-    ("loaded", |cx, _, _| Ok(Value::boolean(cx.page.borrow().ready_state == "complete"))),
+    ("loaded", |cx, _, _| Ok(Value::boolean(cx.page.borrow().completely_loaded))),
     ("url", |cx, rt, _| {
         let url = page::doc_url(cx);
         string(cx, rt, url.as_str())

@@ -38,6 +38,10 @@ pub fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
             None => Ok(Value::NULL),
         }
     });
+    // Cuantas peticiones se han abandonado con `window.stop()`: la conexion que cae asi no se
+    // restablece.
+    let c5 = cx.clone();
+    rt.register_function("__rsm_stops", 0, move |_, _| Ok(Value::number(f64::from(c5.page.borrow().net.stops))));
     // Lee su cuerpo con un lector de dentro de los flujos (ver `hostReader`).
     let c4 = cx.clone();
     rt.register_function("__rsm_reader", 1, move |rt, call| rsm_webapi_core::data::stream_hook(&c4, rt, "hostReader", &[call.arg(0)]));

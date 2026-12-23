@@ -326,6 +326,63 @@ impl Doc {
         self.view.slots.iter_mut().for_each(|s| s.loading = false);
     }
 
+    /// `window.stop()` o el boton de parar: lo que faltaba por cargar se abandona.
+    pub(crate) fn stop_loading(&mut self, host: &mut dyn Host) {
+        // El analisis lo dejo la ventana como estaba: no queda nada que leer del documento.
+        if !self.parsed && self.dom.scripted() && !self.dom.parsing() {
+            (self.parsed, self.finished, self.blocked, self.open_scripts) = (true, true, false, 0);
+            (self.raw, self.scanner) = (None, None);
+            self.doc_encoding();
+        }
+        self.stopped = true;
+        self.refresh = None;
+        self.abandon(host);
+        self.report(host);
+    }
+
+    /// Las peticiones del documento que aun no acabaron fallan, con sus eventos.
+    fn abandon(&mut self, host: &mut dyn Host) {
+        self.drop_preloads(host);
+        self.blank_queue.clear();
+        // Lo que esperaba turno no llega a salir, salvo lo que se pidio que saliera aun asi.
+        for (req, what, csp) in std::mem::take(&mut self.queue) {
+            if req.keepalive {
+                host.fetch_keepalive(req, csp.unwrap_or_default());
+            }
+            self.counts.0 += 1;
+            self.fetches.insert(RequestId::MAX - self.counts.0, what);
+        }
+        if self.fetches.is_empty() {
+            return;
+        }
+        // Queda completo antes de que nada acabe: al vaciarse la lista no hay `load`.
+        self.js(|w| w.stop_loads());
+        let mut ids: Vec<RequestId> = self.fetches.keys().copied().collect();
+        ids.sort_unstable();
+        for id in ids {
+            let script = match self.fetches.get(&id) {
+                Some(&Fetch::Script(sid, ..)) => Some(sid),
+                Some(_) => None,
+                None => continue,
+            };
+            // Lo pedido con `keepalive` llega a su destino aunque la pagina ya no lo espere.
+            if id < RequestId::MAX / 2 && !script.is_some_and(|sid| self.keepalive.remove(&sid)) {
+                host.cancel_fetch(id);
+            }
+            self.buffers.remove(&id);
+            match script {
+                Some(sid) => {
+                    self.fetches.remove(&id);
+                    self.counts.1 += 1;
+                    self.js(move |w| w.fetch_stopped(sid));
+                }
+                None => self.end(host, id, false),
+            }
+        }
+        self.blank_flying = 0;
+        self.resume(host);
+    }
+
     /// Pasa a la ventana los tiempos de una peticion suya (de los scripts), con su identificador.
     /// Clave de una peticion en la linea de tiempo de la ventana: la de la ventana para sus
     /// peticiones (scripts, `fetch()`...), la del motor para las suyas.
@@ -447,6 +504,9 @@ impl Doc {
             return;
         }
         let Some(what) = self.fetches.remove(&id) else { return };
+        if let Fetch::Script(sid, ..) = &what {
+            self.keepalive.remove(sid);
+        }
         self.counts.1 += 1;
         let network_blank = matches!(what, Fetch::Blank(..));
         if !matches!(what, Fetch::Script(..) | Fetch::Blank(..)) {

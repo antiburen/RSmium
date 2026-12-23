@@ -288,7 +288,11 @@ fn location_navigate(cx: &Cx, rt: &mut Runtime, url: Url, replace: bool) -> Res<
         let from = script_initiator(cx, rt);
         return javascript_navigate(cx, rt, &url, "", from);
     }
-    if let Some((mine, sender)) = foreign_caller(cx, rt) {
+    let other = foreign_caller(cx, rt);
+    // Antes de terminar de cargar este documento, sin un gesto de quien lo pide, se sustituye.
+    let pressed = crate::page::transient_activation(other.as_ref().map_or(cx, |o| &*o.1));
+    let replace = replace || !pressed && !cx.page.borrow().completely_loaded;
+    if let Some((mine, sender)) = other {
         let fragment = url.fragment().is_some() && url.without_fragment().as_str() == crate::page::doc_url(cx).without_fragment().as_str();
         if !fragment && matches!(url.scheme(), "http" | "https" | "about" | "data") {
             let gesture = crate::page::transient_activation(&sender);

@@ -65,6 +65,8 @@ pub struct ScriptState {
     pub compiling: usize,
     pub parsing: bool,
     pub dcl_fired: bool,
+    /// `window.stop()` corto el analisis: `document.write` y `document.open` quedan sin efecto.
+    pub aborted: bool,
     pub write_depth: u32,
     /// Lo que escribe un script externo o de modulo sin punto de insercion se ignora.
     pub ignore_writes: u32,
@@ -786,6 +788,22 @@ pub fn try_finish_defer(cx: &Cx, rt: &mut Runtime) -> Res<()> {
     Ok(())
 }
 
+/// `window.stop()` durante el analisis (HTML, "abort a parser"): lo que esperaba al analizador ya
+/// no corre y no habra `DOMContentLoaded`. Falso si no habia nada que cortar.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn abort_parser(cx: &Cx) -> bool {
+    let mut p = cx.page.borrow_mut();
+    let s = &mut p.scripts;
+    if !s.parsing || s.reopened {
+        return false;
+    }
+    (s.parsing, s.dcl_fired, s.aborted) = (false, true, true);
+    let dropped = (s.blocking.take(), std::mem::take(&mut s.defer));
+    drop(p);
+    drop(dropped);
+    true
+}
+
 // ---- document.write y compania ----
 
 fn write(cx: &Cx, rt: &mut Runtime, call: &CallInfo, newline: bool) -> HostResult {
@@ -795,7 +813,7 @@ fn write(cx: &Cx, rt: &mut Runtime, call: &CallInfo, newline: bool) -> HostResul
     }
     let text = written_text(cx, rt, call, newline)?;
     html_only(cx, rt, "write")?;
-    if cx.page.borrow().scripts.write_depth > 32 {
+    if cx.page.borrow().scripts.aborted || cx.page.borrow().scripts.write_depth > 32 {
         return UNDEF;
     }
     let put = |cx: &Cx| match &mut *cx.doc.borrow_mut() {
@@ -926,7 +944,9 @@ pub(crate) fn document_open(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostR
     // El de la ventana se abre de nuevo (salvo durante su analisis); uno secundario se vacia.
     if doc == cx.doc().root() {
         html_only(cx, rt, "open")?;
-        (crate::areas::areas().document_open)(cx, rt)?;
+        if !cx.page.borrow().scripts.aborted {
+            (crate::areas::areas().document_open)(cx, rt)?;
+        }
     } else {
         secondary_html(cx, rt, doc, "open")?;
         cx.s.borrow_mut().written.insert(doc, Default::default());

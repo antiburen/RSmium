@@ -708,6 +708,43 @@ impl Processes {
         self.notify_loaded(id);
     }
 
+    /// Lo pedido para el marco no cambia su documento: quien lo contiene deja de esperarlo, sin
+    /// `load` en el elemento.
+    fn keep_frame(&mut self, id: FrameId) {
+        let Some(f) = self.frames.get_mut(&id) else { return };
+        if let Some((_, c)) = f.nav.take() {
+            c.cancel();
+        }
+        if !std::mem::take(&mut f.pending_load) {
+            return;
+        }
+        let (parent, key) = (f.parent, f.key);
+        if let Some(doc) = self.pages.get(&parent).map(|p| p.doc) {
+            self.send_page(parent, ToRenderer::FrameKept { page: parent, doc, frame: key });
+        }
+    }
+
+    /// `stop()` o el boton de parar en `page`: lo que cargaban su marco (si es uno) y los que
+    /// contiene se abandona. Con `frame`, solo el de esa clave (`stop()` en su documento en blanco).
+    pub(crate) fn stop_frames(&mut self, page: PageId, frame: u32) {
+        let children = |s: &Self, p: PageId| s.pages.get(&p).map_or_else(Vec::new, |p| p.tree.children.clone());
+        let mut pending = if frame == 0 {
+            if let Some(own) = self.frame_of(page).map(|f| f.0) {
+                self.keep_frame(own);
+            }
+            children(self, page)
+        } else {
+            self.child_frame(page, frame).into_iter().collect()
+        };
+        while let Some(id) = pending.pop() {
+            self.keep_frame(id);
+            if let Some(p) = self.frames.get(&id).and_then(|f| f.page) {
+                pending.extend(children(self, p));
+                self.send_page(p, ToRenderer::Stop { page: p });
+            }
+        }
+    }
+
     /// Empieza a cargar `source` en el marco, por encargo del documento de `initiator`.
     /// Carga `source` en el marco `id`; si ya tiene documento, tras su `beforeunload` (ver
     /// `before_unload`).
@@ -1070,6 +1107,11 @@ impl Processes {
         let (parent, page) = (f.parent, f.page);
         match ev {
             FrameEv::Head(head) => {
+                // Sin nada que mostrar (204, 205 o una descarga), el marco se queda como estaba.
+                let attachment = head.headers.get("content-disposition").is_some_and(|d| d.trim_start().to_ascii_lowercase().starts_with("attachment"));
+                if matches!(head.status, 204 | 205) || attachment {
+                    return self.keep_frame(id);
+                }
                 let url = head.url.clone();
                 let ancestors = self.ancestor_origins(parent);
                 if let Err(why) = embed::embedding_allowed(&head.headers.iter().collect::<Vec<_>>(), &url, &ancestors) {
@@ -1109,8 +1151,7 @@ impl Processes {
                     || mime.starts_with("text/")
                     || mime.starts_with("image/")
                     || mime == "application/json";
-                let attachment = head.headers.get("content-disposition").is_some_and(|d| d.trim_start().to_ascii_lowercase().starts_with("attachment"));
-                if !shown || attachment {
+                if !shown {
                     return self.block_frame(id, url.as_str(), "no se puede mostrar en un marco");
                 }
                 let Some(pctx) = self.pages.get(&parent).and_then(|p| p.ctx.as_ref()) else { return };

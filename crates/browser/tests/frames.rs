@@ -94,6 +94,16 @@ impl Site {
                             let _ = s.write_all(b"esto no es HTTP\r\n\r\n");
                             return;
                         }
+                        "/sin-contenido" => {
+                            let _ = s.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+                            return;
+                        }
+                        // Una respuesta que no llega: la conexion queda abierta hasta que la
+                        // corta quien la pidio.
+                        "/nunca" => {
+                            while s.read(&mut b).is_ok_and(|n| n > 0) {}
+                            return;
+                        }
                         _ => {}
                     }
                     let found = routes.lock().unwrap().get(path.split('?').next().unwrap_or("/")).cloned();
@@ -609,6 +619,35 @@ fn embedding_policies_are_enforced_by_the_browser() {
     assert!(b.requests("/prohibido-por-a").is_empty());
     assert!(p.console(page2).join("\n").contains("frame-src"));
     assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Un 204, una descarga o `window.stop()` no cambian el documento de un marco ni su direccion: el
+/// elemento no recibe `load` y quien lo contiene deja de esperarlo.
+#[test]
+fn a_frame_keeps_its_document_when_nothing_arrives() {
+    let a = Site::start("127.0.0.1");
+    let script = "<script>let cargas = []; addEventListener('load', () => { document.title = 'listo ' + cargas.join() + ' ' + Array.from({ length: frames.length }, (_, i) => frames[i].location.href).join(' '); });</script>";
+    a.page("/dentro", "<!DOCTYPE html><p>dentro</p>");
+    a.page_with("/adjunto", "Content-Disposition: attachment\r\n", "<!DOCTYPE html><p>adjunto</p>");
+    a.page(
+        "/",
+        &format!("<!DOCTYPE html><title>espera</title>{script}<iframe src=/sin-contenido onload=\"cargas.push('vacio')\"></iframe><iframe src=/dentro onload=\"cargas.push('dentro')\"></iframe><iframe src=/adjunto onload=\"cargas.push('adjunto')\"></iframe>"),
+    );
+    a.page(
+        "/parada",
+        &format!("<!DOCTYPE html><title>espera</title>{script}<iframe src=/nunca onload=\"cargas.push('nunca')\"></iframe><script>addEventListener('DOMContentLoaded', () => window.stop())</script>"),
+    );
+    let net = net();
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    load(&mut p, &net, &a.url("/"));
+    wait_title(&mut p, &mut seen, "listo");
+    assert_eq!(seen.title(), format!("listo dentro about:blank {} about:blank", a.url("/dentro")));
+    let mut seen = Seen::default();
+    let page = load(&mut p, &net, &a.url("/parada"));
+    let ok = pump_progress(&mut p, &mut seen, page, Duration::from_secs(40), |_, s| s.title().starts_with("listo"));
+    assert!(ok, "titulos: {:?}; consola: {:#?}", seen.titles, p.console(page));
+    assert_eq!(seen.title(), "listo about:blank");
 }
 
 /// Un `<frame>` de un `<frameset>` va por los mismos caminos que un `<iframe>`: su proceso por

@@ -328,6 +328,26 @@ fn respond(shared: &Shared, url: &Url, req: &Incoming) -> (wptserve::Reply, Dura
             delay = millis("delay", 2000);
             Some(reply("", &[]))
         }
+        "/common/slow-redirect.py" => {
+            delay = Duration::from_secs(q.get("delay").and_then(|v| v.parse().ok()).unwrap_or(2));
+            let mut r = reply("", &[("Location", q.get("location").unwrap_or(""))]);
+            r.status = q.get("status").and_then(|v| v.parse().ok()).unwrap_or(302);
+            Some(r)
+        }
+        "/html/browsers/browsing-the-web/overlapping-navigations-and-traversals/resources/slow.py" => {
+            delay = Duration::from_secs(2);
+            Some(reply("", &html))
+        }
+        // La cabecera y el cuerpo salen juntos: las dos esperas se suman.
+        "/html/browsers/browsing-the-web/back-forward-cache/resources/slow.py" => {
+            delay = millis("delayBeforeHeader", 0) + millis("delayBeforeBody", 0);
+            let cors: &[(&str, &str)] = if q.get("cors").is_some() { &[("Access-Control-Allow-Origin", "*")] } else { &[] };
+            Some(reply("Body", cors))
+        }
+        "/navigation-api/navigation-methods/resources/slow-no-store.py" => {
+            delay = Duration::from_secs(1);
+            Some(reply("", &[("Cache-Control", "no-cache, no-store, must-revalidate")]))
+        }
         DISPATCHER => Some(dispatcher(&mut st.queues, url, req)),
         "/common/echo.py" => Some(reply(q.get("content").unwrap_or("").to_string(), &[("X-XSS-Protection", "0"), ("Content-Type", "text/html")])),
         _ => None,

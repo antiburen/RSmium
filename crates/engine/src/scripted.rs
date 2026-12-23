@@ -364,30 +364,38 @@ impl Doc {
     }
 
     /// `beforeunload` antes de que el navegador deje el documento (lo que hace el usuario con la
-    /// pestana): sus oyentes tienen [`UNLOAD_BUDGET`]. Verdadero si piden confirmar la salida. Lo
-    /// que intentan entonces (dialogos, ventanas, navegaciones), como en Chrome, no sale.
+    /// pestana): sus oyentes tienen [`UNLOAD_BUDGET`]. Verdadero si piden confirmar la salida.
     pub(crate) fn before_unload(&mut self, host: &mut dyn Host) -> bool {
+        let wants = self.fire_before_unload(Some(UNLOAD_BUDGET));
+        self.drain(host);
+        wants
+    }
+
+    /// Dispara `beforeunload`. Lo que sus oyentes intentan entonces (ventanas, navegaciones y
+    /// recorridos del historial), como en Chrome, no sale.
+    fn fire_before_unload(&mut self, budget: Option<Duration>) -> bool {
         let Some(q) = self.dom.script().map(|s| s.q.clone()) else { return false };
         let mark = {
             let q = q.borrow();
-            (q.navigations.len(), q.window_navs.len(), q.go.len(), q.reload, q.messages.len(), q.blank_navigations.len())
+            (q.navigations.len(), q.window_navs.len(), q.go.len(), q.reload, q.messages.len(), q.history_commands.len(), q.blank_navigations.len())
         };
-        let wants = self.js(|w| w.before_unload_within(UNLOAD_BUDGET)).unwrap_or(false);
-        {
-            let mut q = q.borrow_mut();
-            q.navigations.truncate(mark.0);
-            q.blank_navigations.truncate(mark.5);
-            q.window_navs.truncate(mark.1);
-            q.go.truncate(mark.2);
-            q.reload = mark.3;
-            let mut at = 0;
-            q.messages.retain(|m| {
-                at += 1;
-                at <= mark.4 || !matches!(m, script::Outgoing::Op(w::WindowOp::Open { .. }))
-            });
-        }
-        self.drain(host);
-        wants
+        let wants = self.js(move |w| match budget {
+            Some(b) => w.before_unload_within(b),
+            None => w.before_unload(),
+        });
+        let mut q = q.borrow_mut();
+        q.navigations.truncate(mark.0);
+        q.blank_navigations.truncate(mark.6);
+        q.window_navs.truncate(mark.1);
+        q.go.truncate(mark.2);
+        q.reload = mark.3;
+        let mut at = 0;
+        q.messages.retain(|m| {
+            at += 1;
+            at <= mark.4 || !matches!(m, script::Outgoing::Op(w::WindowOp::Open { .. }))
+        });
+        q.history_commands.truncate(mark.5);
+        wants.unwrap_or(false)
     }
 
     /// Tiene oyentes de `beforeunload`.
@@ -409,7 +417,8 @@ impl Doc {
         if let Some(q) = self.dom.script().map(|s| s.q.borrow_mut().take()) {
             self.console(host, q.console, q.console_dropped);
             let (mut n, mut bytes) = (0, 0);
-            for (_, r, _) in q.fetches.into_iter().filter(|(_, r, _)| r.keepalive) {
+            let fetches = q.stops.into_iter().flat_map(|s| s.fetches).chain(q.fetches);
+            for (_, r, _) in fetches.filter(|(_, r, _)| r.keepalive) {
                 let size = r.body.as_ref().map_or(0, |b| b.len());
                 if n == KEEPALIVE_REQUESTS {
                     break;
@@ -649,7 +658,11 @@ impl Doc {
         self.draining = false;
     }
 
-    fn serve(&mut self, host: &mut dyn Host, q: Queue) {
+    fn serve(&mut self, host: &mut dyn Host, mut q: Queue) {
+        for earlier in std::mem::take(&mut q.stops) {
+            self.serve(host, earlier);
+            self.stop_loading(host);
+        }
         // Antes que nada: la politica de un `<meta>` rige tambien lo que se pidio en este turno
         // (en Chrome las cargas salen despues de que el script acabe).
         if !q.csp.is_empty() {
@@ -975,7 +988,7 @@ impl Doc {
             None => host.navigate(req),
             Some(t) => {
                 if t == "_self" && disposition == Disposition::CurrentTab {
-                    self.js(|w| w.before_unload());
+                    self.fire_before_unload(None);
                 }
                 self.go(host, Some(t), req);
             }
@@ -1019,7 +1032,7 @@ impl Doc {
             let disposition = self.disposition(n.user_gesture, target == "_blank");
             if disposition == Disposition::CurrentTab {
                 // La pagina se entera de que se va, pero no puede impedirlo.
-                self.js(|w| w.before_unload());
+                self.fire_before_unload(None);
             }
             let body = n.body.filter(|b| b.len() <= MAX_FORM_BODY);
             if method == "POST" && self.view.env.forms_blocked {
@@ -1077,6 +1090,9 @@ impl Doc {
         let req = crate::host::FetchRequest { worker, paced, ..script::fetch_request(&r) };
         if !r.csp_src.is_empty() {
             self.script_csp.insert(sid, r.csp_src.clone());
+        }
+        if r.keepalive {
+            self.keepalive.insert(sid);
         }
         self.start(host, req, Fetch::Script(sid, blocks, integrity));
     }
@@ -1159,6 +1175,7 @@ impl Queue {
             && !self.reload
             && self.history.is_empty()
             && self.history_commands.is_empty()
+            && self.stops.is_empty()
             && self.go.is_empty()
             && self.messages.is_empty()
             && self.idb.is_empty()
