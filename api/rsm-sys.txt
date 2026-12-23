@@ -866,6 +866,7 @@ mod gpu::gl
 mod ipc
 mod media
 mod media::audio
+mod net
 mod process
 mod sandbox
 mod system
@@ -877,6 +878,9 @@ mod window
 mod window::auth
 mod window::clipboard
 mod window::dialog
+net: fn is_keepalive_failure(error: &io::Error) -> bool
+net: fn keepalive(stream: &TcpStream) -> io::Result<Option<(Duration, Duration)>>
+net: fn set_keepalive(stream: &TcpStream, idle: Duration, interval: Duration) -> io::Result<()>
 process: MemoryUsage.peak_working_set: u64
 process: MemoryUsage.private_bytes: u64
 process: MemoryUsage.working_set: u64
