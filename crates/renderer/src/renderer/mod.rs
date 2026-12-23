@@ -728,9 +728,16 @@ impl Process {
                 return true;
             }
             T::MediaFormats { formats } => {
+                let ready = |f: &[String]| f.iter().any(|s| s == rsm_media::mime::GPU_READY);
+                // El proceso de GPU acaba de arrancar: lo que quedo sin presentar sale ahora.
+                let arrived = ready(formats) && !ready(&self.formats);
                 self.formats = formats.clone();
                 for p in self.pages.values_mut() {
                     p.engine.set_media_formats(formats);
+                    if arrived {
+                        p.engine.gpu_ready(&mut p.ctx);
+                        Self::flush(&self.chan, &mut p.ctx);
+                    }
                 }
                 return true;
             }
@@ -1101,7 +1108,7 @@ fn start_document(
 /// Lo que hace el hilo lector con un mensaje del navegador.
 #[derive(Debug, PartialEq)]
 enum Incoming {
-    /// Lo contesta el mismo (un `Ping` mientras el motor espera los formatos).
+    /// Lo contesta el mismo (un `Ping` mientras el motor espera los formatos o a la GPU).
     Reply(ToBrowser),
     /// Solo para el compositor.
     Compositor(ToRenderer),
@@ -1115,7 +1122,7 @@ fn incoming(gate: &formats::Gate, m: ToRenderer) -> Incoming {
     if let ToRenderer::MediaFormats { formats } = &m {
         gate.deliver(formats);
     }
-    if let Some(pong) = formats::answers_ping_with(gate, &m) {
+    if let Some(pong) = formats::answers_ping_with(gate, &m).or_else(|| webgl::answers_ping(&m)) {
         return Incoming::Reply(pong);
     }
     match compositor::route(&m) {

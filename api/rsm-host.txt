@@ -122,6 +122,7 @@ MediaHub:: fn probe(&self)
 MediaHub:: fn processes(&self) -> Vec<(u32, u64, u64)>
 MediaHub:: fn reconcile(&self, composited: impl Fn(PageId, PlayerId) -> bool)
 MediaHub:: fn refresh_formats(&self)
+MediaHub:: fn remember_gpu(&self, caps: Option<GpuCaps>)
 MediaHub:: fn renderer_formats(&self, incognito: bool) -> Option<Formats>
 MediaHub:: fn seeking(&self) -> bool
 MediaHub:: fn set_extensions(&self, on: bool)
@@ -388,7 +389,7 @@ host: use crate::embed
 host: use crate::frames::storage_access
 host: use crate::graphics::gpu
 host: use crate::network::{broker, scripts}
-host: use crate::playback::{media, mixer}
+host: use crate::playback::{gpu_memory, media, mixer}
 host::fonts: FontShare.db: Arc<FontDb>
 host::fonts: FontShare.index: Arc<Vec<u8>>, pub files: u32,
 host::fonts: FontShare.source: Arc<DirSource>
@@ -492,8 +493,16 @@ network::scripts: fn set_webm_allowed(permissions: &mut Vec<(String, u32)>, on: 
 network::scripts: fn webm_allowed(permissions: &[(String, u32)]) -> bool
 network::scripts: fn zone_table(from: i64, to: i64, offset: &dyn Fn(i64) -> i32) -> Vec<(i64, i32)>
 network::scripts: struct ScriptPolicy
+playback::gpu_memory: Change::Forget
+playback::gpu_memory: Change::Keep
+playback::gpu_memory: Change::Save(GpuCaps)
+playback::gpu_memory: enum Change
+playback::gpu_memory: fn change(gpu: &GpuHost) -> Change
+playback::gpu_memory: fn load(dir: &Path) -> Option<GpuCaps>
+playback::gpu_memory: fn store(dir: &Path, change: &Change)
 playback::media: GpuCaps.decided: bool
 playback::media: GpuCaps.hevc: bool
+playback::media: GpuCaps.ready: bool
 playback::media: GpuCaps.vp9: Option<(u32, u32)>
 playback::media: GpuCaps.vp9_10: Option<(u32, u32)>
 playback::media: HubEvent::Audible { page: PageId, audible: bool }

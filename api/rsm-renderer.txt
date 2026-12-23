@@ -6,6 +6,7 @@ ClientHints:: fn ua_data(self, platform_version: &str) -> rsm_webapi::UaData
 FetchRequest:: fn get(url: &str, destination: Destination) -> FetchRequest
 FontReplies:: fn deliver(&self, file: u32, shared: Option<(u64, u64)>)
 GlLink:: fn backend(self: &Arc<Self>, page: PageId, doc: DocumentId) -> Box<dyn rsm_webapi::WebGlBackend>
+GlLink:: fn page_backend(self: &Arc<Self>, page: PageId, doc: DocumentId) -> Box<dyn rsm_webapi::WebGlBackend>
 GlLink:: fn probe_foreign_videos(&self, page: PageId, doc: DocumentId, until_found: bool, after: u32)
 GlLink:: fn supported(&self, page: PageId, doc: DocumentId) -> bool
 GlLink:: fn video_pixels(&self, page: PageId, doc: DocumentId, player: u32) -> Option<(u32, u32, Vec<u8>)>
@@ -185,6 +186,7 @@ renderer::engine: PageEngine: fn frame_message(&mut self, host: &mut dyn EngineH
 renderer::engine: PageEngine: fn frame_tree(&mut self, host: &mut dyn EngineHost, tree: rsm_engine::host::FrameTree)
 renderer::engine: PageEngine: fn freeze(&mut self, host: &mut dyn EngineHost) -> bool
 renderer::engine: PageEngine: fn fullscreen_reply(&mut self, host: &mut dyn EngineHost, id: u32, on: bool)
+renderer::engine: PageEngine: fn gpu_ready(&mut self, host: &mut dyn EngineHost)
 renderer::engine: PageEngine: fn idb_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8])
 renderer::engine: PageEngine: fn input(&mut self, host: &mut dyn EngineHost, event: &InputEvent)
 renderer::engine: PageEngine: fn load_document(&mut self, host: &mut dyn EngineHost, doc: DocumentId, response: &ResponseHead, secure_context: bool)
@@ -248,6 +250,7 @@ renderer::fonts: struct IpcFontSource
 renderer::page: fn create(init: EngineInit) -> Box<dyn PageEngine>
 renderer::webgl: const ENV_NO_WEBGL2: &str
 renderer::webgl: const ENV_PROBE: &str
+renderer::webgl: fn answers_ping(m: &rsm_protocol::ToRenderer) -> Option<ToBrowser>
 renderer::webgl: fn deliver(ctx: u32, data: Vec<u8>)
 renderer::webgl: fn disconnected()
 renderer::webgl: fn install(chan: Arc<Channel>)

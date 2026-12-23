@@ -716,7 +716,7 @@ pub(super) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
                 _ if g.lost => WAIT_FAILED,
                 Some(t) if g.x2.tasks > *t => ALREADY_SIGNALED,
                 Some(_) => {
-                    g.send();
+                    g.post();
                     TIMEOUT_EXPIRED
                 }
                 None => WAIT_FAILED,
