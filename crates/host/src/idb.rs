@@ -115,7 +115,7 @@ impl IdbHub {
         let b = self.of(incognito);
         b.set_output_limit(MAX_HOST_OUT);
         let cache = u.clone();
-        b.set_other_usage(Box::new(move |k: &OriginKey| cache.cache_of_site(&k.1)));
+        b.set_other_usage(Box::new(move |k: &OriginKey| cache.cache_of_site(&k.1) + cache.sw_of_site(&rsm_cache::site_of(&k.1))));
         u.replace_idb(b.usages());
     }
 
@@ -325,6 +325,15 @@ mod tests {
         let r = send(&mut hub, vec![n(PUT), n(2), n(11), n(1), n(2), Item::Bytes(vec![1; 100]), Item::Bool(true)]);
         assert!(!quota(&r), "{r:?}");
         assert!(cache.idb_of_site("https://a.example") >= 100);
+        // Los scripts de service workers del sitio tambien cuentan.
+        cache.set_cache(&("https://a.example".into(), "https://www.a.example".into()), 0);
+        cache.set_sw(&("https://a.example".into(), "https://www.a.example".into()), 9_000);
+        let r = send(&mut hub, vec![n(PUT), n(2), n(12), n(1), n(3), Item::Bytes(vec![1; 2000]), Item::Bool(true)]);
+        assert!(quota(&r), "{r:?}");
+        // Y a ellos les cuenta lo de las otras dos, en todo el sitio.
+        let mine = ("https://a.example".into(), "https://a.example".into());
+        let used = cache.idb_of_site("https://a.example") + 9_000;
+        assert!(cache.sw_fits(&mine, 500, used + 500) && !cache.sw_fits(&mine, 501, used + 500));
     }
 
     /// Al cerrar la ultima ventana de incognito se olvida todo su IndexedDB.

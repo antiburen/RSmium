@@ -6,11 +6,18 @@
 //!
 //! Son clientes los documentos HTTP(S) de contexto seguro, con un identificador al azar que
 //! nunca se repite; el controlador lo decide el registro al crearse el documento.
+//!
+//! Los registros del perfil normal se guardan en disco (`store`) y cada particion y origen se lee
+//! la primera vez que hace falta; los de incognito solo estan en memoria.
 
+mod store;
+
+use crate::cache::{INCOGNITO_QUOTA, SharedUsage};
 use crate::frames::storage_access::storage_partition;
 use crate::host::{DocContext, HostMsg, NetContext, PageEvent, PageOptions, PageState, Processes, SiteKey};
 use crate::network::broker;
 use rsm_idb::Client;
+use rsm_idb::disk::Cipher;
 use rsm_idb::tlv::{Item, Stream, frame};
 use rsm_net::cookies::SiteRule;
 use rsm_protocol::{
@@ -20,7 +27,8 @@ use rsm_protocol::{
 use rsm_sw::registry::{ClientInfo, ClientKind, FrameKind, Timeouts};
 use rsm_sw::{Action, Caller, Fetched, Key, Registry, Script, ScriptAnswer, VerId, op, rules};
 use rsm_url::{Origin, Site, Url};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -32,6 +40,8 @@ const MAX_FETCHING: usize = 16;
 const NET_GROUP: u64 = u64::MAX;
 /// El hilo de un service worker es siempre el primer worker de su pagina oculta.
 const THREAD: u32 = 1;
+/// Cada cuanto se escribe en disco lo que cambio (como IndexedDB).
+const FLUSH_EVERY: Duration = Duration::from_secs(1);
 
 const DENIED: &str = "The user denied permission to use Service Worker.";
 
@@ -49,6 +59,8 @@ struct Profile {
     net: NetContext,
     sites: HashMap<Key, SiteInfo>,
     streams: HashMap<Client, Stream>,
+    /// Claves ya leidas del disco.
+    loaded: HashSet<Key>,
 }
 
 struct Hidden {
@@ -84,6 +96,9 @@ pub(crate) struct ServiceWorkers {
     queued: VecDeque<(u64, rsm_net::Client, rsm_net::Request)>,
     fetching: usize,
     next_fetch: u64,
+    /// El disco del perfil normal; el de incognito no tiene.
+    store: Option<store::Store>,
+    last_flush: Option<Instant>,
 }
 
 impl ServiceWorkers {
@@ -96,12 +111,23 @@ impl ServiceWorkers {
         self.profiles[usize::from(incognito)].as_mut().map(|p| &mut p.reg)
     }
 
-    fn profile(&mut self, net: &NetContext, timeouts: Timeouts) -> &mut Profile {
-        self.profiles[usize::from(net.incognito)].get_or_insert_with(|| {
+    /// El perfil de `net`, con lo guardado de `key` ya leido.
+    fn profile(&mut self, net: &NetContext, timeouts: Timeouts, key: &Key, usage: SharedUsage) -> &mut Profile {
+        let p = self.profiles[usize::from(net.incognito)].get_or_insert_with(|| {
             let mut reg = Registry::new();
             reg.set_timeouts(timeouts);
-            Box::new(Profile { reg, net: net.clone(), sites: HashMap::new(), streams: HashMap::new() })
-        })
+            let quota = if net.incognito { INCOGNITO_QUOTA.per_site } else { rsm_idb::Quota::default().per_origin };
+            reg.set_room(Box::new(move |k, total| usage.sw_fits(k, total as u64, quota)));
+            Box::new(Profile { reg, net: net.clone(), sites: HashMap::new(), streams: HashMap::new(), loaded: HashSet::new() })
+        });
+        if !net.incognito
+            && let Some(store) = &mut self.store
+            && p.loaded.insert(key.clone())
+        {
+            let items = store.load(key);
+            p.reg.load(key, &items);
+        }
+        p
     }
 }
 
@@ -141,7 +167,8 @@ impl Processes {
         let (blocked, incognito, net) = (blocked(p, c), p.net.incognito, p.net.clone());
         let (csp, own) = (p.tree.csp.clone(), url.clone());
         let client = Client { host, page, doc, ctx };
-        let profile = self.sw.profile(&net, timeouts);
+        let usage = self.cache.usage(incognito);
+        let profile = self.sw.profile(&net, timeouts, &key, usage);
         let Ok(items) = profile.streams.entry(client).or_default().push(data) else {
             return self.violation(host, "service workers: corriente mal formada".into(), out);
         };
@@ -264,7 +291,8 @@ impl Processes {
         let info = ClientInfo { id, url: c.url.clone(), kind: ClientKind::Window, frame, secure };
         let client = Client { host: p.host, page, doc: p.doc, ctx: 0 };
         let (site, net) = (site_of(c), p.net.clone());
-        let profile = self.sw.profile(&net, timeouts);
+        let usage = self.cache.usage(net.incognito);
+        let profile = self.sw.profile(&net, timeouts, &key, usage);
         profile.sites.insert(key.clone(), site);
         profile.reg.client_added(client, &key, info);
         self.sw_run(net.incognito);
@@ -621,6 +649,44 @@ impl Processes {
             reg.tick(now);
             self.sw_run(incognito);
         }
+        // Lo que cambio va a disco como mucho cada segundo, como IndexedDB.
+        if self.sw.last_flush.is_none_or(|t| now.saturating_duration_since(t) >= FLUSH_EVERY) {
+            self.flush_service_workers();
+        }
+    }
+
+    /// El perfil normal guarda sus registros en `dir` (sellados si `encrypt`). La carpeta se crea
+    /// con el primero.
+    pub fn open_service_workers(&mut self, dir: &Path, encrypt: bool) {
+        let cipher: Option<Arc<dyn Cipher>> = if encrypt { Some(Arc::new(store::Dpapi)) } else { None };
+        let store = store::Store::open(dir, cipher);
+        let usage = self.cache.usage(false);
+        for (key, size, _) in store.listing() {
+            usage.set_sw(key, size);
+        }
+        self.sw.store = Some(store);
+    }
+
+    /// Guarda lo que cambio de los registros y apunta lo que ocupan.
+    pub fn flush_service_workers(&mut self) {
+        for incognito in [false, true] {
+            let Some(p) = self.sw.profiles[usize::from(incognito)].as_mut().filter(|p| p.reg.is_dirty()) else { continue };
+            let usage = self.cache.usage(incognito);
+            for (key, items) in p.reg.take_dirty() {
+                usage.set_sw(&key, items.iter().map(Item::size).sum::<usize>() as u64);
+                if let Some(store) = self.sw.store.as_mut().filter(|_| !incognito) {
+                    store.save(&key, &items);
+                }
+            }
+            self.sw.last_flush = Some(Instant::now());
+        }
+    }
+
+    /// El navegador termina: se escribe lo pendiente y se olvida todo menos donde esta el disco.
+    pub(crate) fn sw_shutdown(&mut self) {
+        self.flush_service_workers();
+        let store = self.sw.store.take();
+        self.sw = ServiceWorkers { store, ..Default::default() };
     }
 
     /// Se cierra el perfil de incognito: sus registros y sus hilos se olvidan.
@@ -632,17 +698,44 @@ impl Processes {
         }
     }
 
-    /// Olvida los registros de las particiones y origenes que cumplen `pred`, y para sus hilos: al
-    /// borrar los datos de un sitio, al bloquearlo y con «borrar al cerrar», como IndexedDB y la
-    /// Cache API.
+    /// Olvida los registros de las particiones y origenes que cumplen `pred`, en memoria y en
+    /// disco, y para sus hilos: al borrar los datos de un sitio, al bloquearlo y con «borrar al
+    /// cerrar», como IndexedDB y la Cache API.
     pub fn clear_service_workers(&mut self, incognito: bool, pred: impl Fn(&str, &str) -> bool) {
-        let Some(p) = self.sw.profiles[usize::from(incognito)].as_mut() else { return };
-        p.reg.clear(|key| pred(&key.0, &key.1));
-        p.sites.retain(|key, _| !pred(&key.0, &key.1));
-        self.sw_run(incognito);
+        self.sw_clear(incognito, |key| pred(&key.0, &key.1));
     }
 
-    /// Registros que hay en un perfil (diagnostico y pruebas).
+    /// «Borrar datos de navegacion» por periodo: las particiones y origenes escritos desde `since`
+    /// (segundos desde 1970). En incognito no hay fechas y se van todos.
+    pub fn clear_service_workers_since(&mut self, incognito: bool, since: i64) {
+        // Lo pendiente de escribir es de ahora.
+        self.flush_service_workers();
+        let older: HashSet<Key> = match &self.sw.store {
+            Some(s) if !incognito => s.listing().filter(|x| x.2 < since).map(|x| x.0.clone()).collect(),
+            _ => HashSet::new(),
+        };
+        self.sw_clear(incognito, |key| !older.contains(key));
+    }
+
+    fn sw_clear(&mut self, incognito: bool, pred: impl Fn(&Key) -> bool) {
+        // Tambien lo que esta en disco y aun no se ha leido.
+        if let Some(store) = self.sw.store.as_mut().filter(|_| !incognito) {
+            let gone: Vec<Key> = store.listing().map(|x| x.0).filter(|k| pred(k)).cloned().collect();
+            let usage = self.cache.usage(incognito);
+            for key in gone {
+                store.remove(&key);
+                usage.set_sw(&key, 0);
+            }
+        }
+        if let Some(p) = self.sw.profiles[usize::from(incognito)].as_mut() {
+            p.reg.clear(&pred);
+            p.sites.retain(|key, _| !pred(key));
+            self.sw_run(incognito);
+            self.flush_service_workers();
+        }
+    }
+
+    /// Registros que hay en un perfil, de lo leido (diagnostico y pruebas).
     #[doc(hidden)]
     pub fn service_worker_registrations(&self, incognito: bool) -> usize {
         self.sw.profiles[usize::from(incognito)].as_ref().map_or(0, |p| p.reg.len())

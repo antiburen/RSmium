@@ -514,6 +514,32 @@ fn se_guarda_y_se_recupera() {
 }
 
 #[test]
+fn sin_sitio_en_la_cuota_no_se_registra() {
+    let mut w = World::new();
+    w.r.set_room(Box::new(|_, total| total <= 1));
+    w.register(1, "https://a.example/app/sw.js", None);
+    assert!(w.take().iter().any(|m| op::code(m) == Some(op::R_ERROR) && error_name(m) == "QuotaExceededError"));
+    assert!(w.r.is_empty());
+}
+
+#[test]
+fn lo_que_quedo_en_espera_se_activa_al_cargarlo() {
+    let mut w = World::active();
+    let p = w.open(2, "https://a.example/app/a.html");
+    w.update("v2");
+    assert!(w.version(4).is_some() && w.r.controller_of(&p).is_some(), "espera: hay quien usa la anterior");
+    let saved = w.r.take_dirty();
+    let mut w = World::new();
+    w.r.load(&saved[0].0, &saved[0].1);
+    w.pump();
+    let p = w.open(2, "https://a.example/app/a.html");
+    assert!(w.version(4).is_none(), "ya no espera");
+    assert_eq!(w.r.controller_of(&p), w.version(5));
+    let saved = w.r.take_dirty();
+    assert!(format!("{:?}", saved[0].1).contains(&format!("{:?}", Item::Bytes(b"v2".to_vec()))));
+}
+
+#[test]
 fn skip_waiting_y_topes() {
     let mut w = World::new();
     w.register(1, "https://a.example/app/sw.js", None);

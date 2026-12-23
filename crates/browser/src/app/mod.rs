@@ -506,6 +506,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
     if let Some(d) = &profile.dir {
         procs.idb.open_profile(&d.join("IndexedDB"), true);
         procs.cache.open_profile(&d.join("Cache Storage"), true);
+        procs.open_service_workers(&d.join("Service Workers"), true);
     }
     procs.media.remember_gpu(profile.dir.as_deref().and_then(gpu_memory::load));
     let languages = crate::locale::navigator_languages(&requested_languages());
@@ -860,6 +861,7 @@ impl App {
         self.s.profile.save();
         self.s.procs.idb.flush();
         self.s.procs.cache.flush();
+        self.s.procs.flush_service_workers();
         self.s.autofill.save();
         if let Some(items) = self.s.normal.storage.take_dirty() {
             self.s.profile.save_storage(items);
@@ -2689,8 +2691,7 @@ impl App {
             self.clear_tab_data(incognito);
             self.s.procs.idb.clear(incognito, |_, _, modified| modified >= since);
             self.s.procs.cache.clear(incognito, move |_, _, modified| modified >= since);
-            // Sin fechas, como `localStorage`: se van todos.
-            self.s.procs.clear_service_workers(incognito, |_, _| true);
+            self.s.procs.clear_service_workers_since(incognito, since);
             self.s.procs.forget_retired(incognito);
             if !incognito {
                 self.s.procs.scripts.clear_visited();

@@ -91,8 +91,9 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Uso de cada particion por API, de un perfil: lo escriben IndexedDB (en el broker) y Cache
-/// Storage (en su hilo), y cada una cuenta el de la otra en la cuota del sitio.
+/// Uso de cada particion por API, de un perfil: lo escriben IndexedDB y los service workers (en
+/// el broker) y Cache Storage (en su hilo), y cada uno cuenta el de los otros en la cuota del
+/// sitio.
 #[derive(Clone, Default)]
 pub struct SharedUsage(Arc<Mutex<Usage>>);
 
@@ -101,6 +102,8 @@ struct Usage {
     /// Por particion: su sitio y sus bytes.
     idb: HashMap<OriginKey, (String, u64)>,
     cache: HashMap<OriginKey, (String, u64)>,
+    /// Scripts de service workers.
+    sw: HashMap<OriginKey, (String, u64)>,
 }
 
 fn site_sum(m: &HashMap<OriginKey, (String, u64)>, site: &str) -> u64 {
@@ -153,9 +156,19 @@ impl SharedUsage {
         *u = Usage::default();
     }
 
+    /// Uso de los scripts de service workers de una particion y origen (0 lo quita).
+    pub fn set_sw(&self, k: &OriginKey, bytes: u64) {
+        put_usage(&mut lock(&self.0).sw, k, bytes);
+    }
+
     /// IndexedDB de una particion (para `navigator.storage.estimate()`).
     pub fn idb_of(&self, k: &OriginKey) -> u64 {
         lock(&self.0).idb.get(k).map_or(0, |e| e.1)
+    }
+
+    /// Scripts de service workers de una particion y origen.
+    pub fn sw_of(&self, k: &OriginKey) -> u64 {
+        lock(&self.0).sw.get(k).map_or(0, |e| e.1)
     }
 
     /// IndexedDB del sitio (para Cache Storage).
@@ -166,6 +179,19 @@ impl SharedUsage {
     /// Cache Storage del sitio de un origen (para IndexedDB).
     pub fn cache_of_site(&self, origin: &str) -> u64 {
         site_sum(&lock(&self.0).cache, &site_of(origin))
+    }
+
+    /// Scripts de service workers del sitio (para las otras dos).
+    pub fn sw_of_site(&self, site: &str) -> u64 {
+        site_sum(&lock(&self.0).sw, site)
+    }
+
+    /// Si los scripts de `k` pueden ocupar `total` bytes sin que su sitio pase de `quota`.
+    pub fn sw_fits(&self, k: &OriginKey, total: u64, quota: u64) -> bool {
+        let (u, site) = (lock(&self.0), site_of(&k.1));
+        let mine = u.sw.get(k).map_or(0, |e| e.1);
+        let others = site_sum(&u.idb, &site) + site_sum(&u.cache, &site) + site_sum(&u.sw, &site) - mine;
+        others.saturating_add(total) <= quota
     }
 }
 
@@ -609,8 +635,8 @@ impl Worker {
     fn start(mut engine: Engine, usage: &SharedUsage, wake: Arc<Mutex<Option<Wake>>>) -> Worker {
         let alive = Arc::new(AtomicBool::new(true));
         let (u1, u2, u3, a) = (usage.clone(), usage.clone(), usage.clone(), alive.clone());
-        engine.set_other_usage(Box::new(move |site| u1.idb_of_site(site)));
-        engine.set_idb_usage(Box::new(move |k| u3.idb_of(k)));
+        engine.set_other_usage(Box::new(move |site| u1.idb_of_site(site) + u1.sw_of_site(site)));
+        engine.set_idb_usage(Box::new(move |k| u3.idb_of(k) + u3.sw_of(k)));
         engine.set_usage_sink(Box::new(move |k, b| u2.set_cache_if(&a, k, b)));
         let (tx, jobs) = channel();
         let (out, rx) = channel();

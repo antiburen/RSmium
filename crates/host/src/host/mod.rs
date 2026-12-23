@@ -1956,7 +1956,7 @@ impl Processes {
             self.shutdown_host(id);
         }
         self.pages.clear();
-        self.sw = Default::default();
+        self.sw_shutdown();
     }
 
     /// Espera mensajes sin bucle de ventanas (pruebas).

@@ -49,6 +49,10 @@ pub const MAX_EVENTS_IN_FLIGHT: usize = 16;
 /// Promesas sin resolver por cliente (trabajos y `ready`).
 pub const MAX_PENDING_PER_CLIENT: usize = 256;
 
+/// Si el integrador deja que los scripts de una particion y origen ocupen esos bytes en total (la
+/// cuota que comparten con IndexedDB y la Cache API).
+pub type Room = Box<dyn Fn(&Key, usize) -> bool + Send>;
+
 /// Plazos de Chrome (`blink/public/mojom/service_worker/service_worker.mojom` y
 /// `ServiceWorkerVersion`). Configurables para las pruebas.
 #[derive(Clone, Debug)]
@@ -281,6 +285,7 @@ pub struct Registry {
     next: u64,
     timeouts: Timeouts,
     wall: fn() -> f64,
+    room: Option<Room>,
 }
 
 impl Default for Registry {
@@ -305,6 +310,7 @@ impl Registry {
             next: 1,
             timeouts: Timeouts::default(),
             wall: system_now,
+            room: None,
         }
     }
 
@@ -758,7 +764,7 @@ impl Registry {
         if f.body.len() > MAX_SCRIPT_BYTES {
             return self.fail_update(qk, ("TypeError", "The script is too large.".into()));
         }
-        if self.script_bytes(&qk.0) + f.body.len() > MAX_KEY_SCRIPT_BYTES {
+        if !self.has_room(&qk.0, self.script_bytes(&qk.0) + f.body.len()) {
             return self.fail_update(qk, ("QuotaExceededError", "Too many service worker scripts for this origin.".into()));
         }
         if let Err(e) = rules::max_scope_allows(&scope, &script, f.allowed.as_deref()) {
@@ -1230,6 +1236,14 @@ impl Registry {
         self.vers.get(&v).and_then(|x| x.scripts.first()).map_or(&[], |s| &s.csp)
     }
 
+    pub fn set_room(&mut self, f: Room) {
+        self.room = Some(f);
+    }
+
+    fn has_room(&self, key: &Key, total: usize) -> bool {
+        total <= MAX_KEY_SCRIPT_BYTES && self.room.as_ref().is_none_or(|f| f(key, total))
+    }
+
     /// Bytes de scripts guardados de una particion y origen.
     pub fn script_bytes(&self, key: &Key) -> usize {
         self.vers.values().filter(|x| self.regs.get(&x.reg).is_some_and(|r| &r.key == key)).flat_map(|x| &x.scripts).map(|s| s.body.len()).sum()
@@ -1237,8 +1251,8 @@ impl Registry {
 
     /// Guarda un script importado durante la instalacion (ya comprobado: estado y tipo MIME).
     pub fn store_script(&mut self, v: VerId, s: Script) -> bool {
-        let used = self.vers.get(&v).and_then(|x| self.regs.get(&x.reg)).map_or(0, |r| self.script_bytes(&r.key));
-        if used + s.body.len() > MAX_KEY_SCRIPT_BYTES {
+        let Some(key) = self.vers.get(&v).and_then(|x| self.regs.get(&x.reg)).map(|r| &r.key) else { return false };
+        if !self.has_room(key, self.script_bytes(key) + s.body.len()) {
             return false;
         }
         let Some(x) = self.vers.get_mut(&v) else { return false };
@@ -1291,10 +1305,15 @@ impl Registry {
         out
     }
 
-    /// Carga lo guardado de una clave (al abrir el perfil). Lo que no cuadra se descarta.
+    /// Carga lo guardado de una clave, antes de que llegue ninguno de sus clientes. Lo que no
+    /// cuadra se descarta; lo que quedo en espera se activa, como al reabrir el navegador.
     pub fn load(&mut self, key: &Key, items: &[Item]) {
         for it in items {
             let _ = self.load_one(key, it);
+        }
+        let waiting: Vec<RegId> = self.regs.iter().filter(|(_, r)| &r.key == key && r.waiting.is_some()).map(|(&id, _)| id).collect();
+        for r in waiting {
+            self.try_activate(r);
         }
     }
 

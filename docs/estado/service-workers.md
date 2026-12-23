@@ -1,6 +1,6 @@
 # Service workers
 
-**Resumen:** conectados el registro, el ciclo de vida y los clientes (etapas 1 a 3), en memoria y detras de la opcion
+**Resumen:** conectados el registro, el ciclo de vida, los clientes y el disco (etapas 1 a 4), detras de la opcion
 `HostConfig::service_workers`, apagada por defecto: para las webs no existen (`'serviceWorker' in navigator` es
 `false`).
 
@@ -66,8 +66,23 @@ El tope de 32 registros por origen y particion es una decision nuestra, no de Ch
 3. Clientes (hecho): `controller` y `controllerchange`, `claim`, `clients.get`/`matchAll`, `postMessage` entre pagina y
    service worker en los dos sentidos (y de un service worker a otro), `ExtendableMessageEvent`, expulsion de la cache
    de atras/adelante, plazos y un service worker colgado.
-4. Disco cifrado por particion, cuota comun con IndexedDB, incognito y borrado de datos.
+4. Disco (hecho): un archivo cifrado por particion y origen, cuota comun, incognito y borrado de datos.
 5. Puertos transferidos en `postMessage`.
+
+## Disco
+
+- `Service Workers` en el perfil: un archivo por particion y origen (`rsm-host`, `service_workers/store.rs`), con sus
+  registros activos y en espera y sus scripts, sellados con DPAPI. La que se esta instalando no se guarda. La carpeta
+  se crea con el primer registro; incognito nunca escribe.
+- Al arrancar solo se lee de que es cada archivo; el resto, con el primer documento de su particion y origen. Lo que
+  quedo en espera se activa entonces.
+- Cada escritura es entera (temporal, a disco y renombrado): un corte deja el archivo anterior o el nuevo, y el
+  temporal a medias se borra al arrancar. Un archivo que no se puede leer se borra y la web vuelve a registrar.
+- Lo que cambia se escribe como mucho cada segundo y al salir: un corte puede perder ese ultimo segundo.
+- Cuota: los scripts cuentan con IndexedDB y Cache Storage en la del sitio (512 MiB; 256 MiB en incognito), en los
+  dos sentidos, y `navigator.storage.estimate()` los suma. Ademas, 256 MiB por particion y origen.
+- Borrar datos de un sitio, bloquearlo y «borrar al cerrar» quitan sus archivos, tambien los aun sin leer. «Borrar
+  datos de navegacion» quita los escritos en el periodo (un registro que se actualiza cuenta como escrito entonces).
 
 ## Lo que falta en los clientes
 

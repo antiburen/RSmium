@@ -17,8 +17,9 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[test]
 fn engine_child_entry() {
@@ -995,6 +996,120 @@ fn a_flooding_worker_does_not_grow_the_browser() {
     }
     assert_eq!(t.titles[&page], "recibidos 63");
     t.clean();
+}
+
+// ---- disco ----
+
+fn profile_dir(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("rsmium-sw-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    d
+}
+
+/// Un navegador con el perfil en `dir`.
+fn on_disk(dir: &Path) -> Tabs {
+    let mut t = Tabs::on();
+    t.p.open_service_workers(dir, true);
+    t
+}
+
+/// Archivos de registros que hay.
+fn saved(dir: &Path) -> usize {
+    std::fs::read_dir(dir).map(|r| r.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "sw")).count()).unwrap_or(0)
+}
+
+#[test]
+fn registrations_survive_a_restart_and_incognito_writes_no_file() {
+    let (port, served) = server();
+    let dir = profile_dir("reinicio");
+    let url = |path: &str| format!("http://127.0.0.1:{port}/sw/{path}");
+    let fetched = || served.lock().unwrap().log.iter().filter(|x| x.0 == "/sw/espera.js").count();
+    let mut t = on_disk(&dir);
+    assert_eq!(t.result(&net(true), &url("registra")), "registrado 1");
+    t.p.flush_service_workers();
+    assert!(!dir.exists(), "incognito no crea ni la carpeta");
+    // Una version activa y otra esperando.
+    assert_eq!(t.result(&net(false), &url("primera")), "controlada");
+    assert_eq!(t.result(&net(false), &url("esperando")), "esperando");
+    t.clean();
+    drop(t);
+    assert_eq!(saved(&dir), 1, "solo el de la sesion normal");
+    let before = fetched();
+    // Al volver, la que esperaba controla desde el primer documento, sin pedir nada a la red.
+    let mut t = on_disk(&dir);
+    assert_eq!(t.result(&net(false), &url("cual")), "2 false");
+    assert_eq!(fetched(), before);
+    assert_eq!(t.result(&net(true), &url("cuenta")), "hay 0");
+    t.clean();
+    drop(t);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn clearing_data_removes_the_files_of_that_data() {
+    let (port, _) = server();
+    let dir = profile_dir("borrado");
+    let (one, two) = (format!("http://127.0.0.1:{port}"), format!("http://localhost:{port}"));
+    let register = || {
+        let mut t = on_disk(&dir);
+        for origin in [&one, &two] {
+            assert_eq!(t.result(&net(false), &format!("{origin}/sw/registra")), "registrado 1");
+        }
+        t.clean();
+        drop(t);
+        assert_eq!(saved(&dir), 2);
+    };
+    let count = |t: &mut Tabs| t.result(&net(false), &format!("{two}/sw/cuenta"));
+    register();
+    // Por sitio, sin haber llegado a leer nada.
+    let mut t = on_disk(&dir);
+    t.p.clear_service_workers(false, |_, origin| origin.contains("127.0.0.1"));
+    assert_eq!(saved(&dir), 1);
+    // Por periodo: lo escrito antes de su principio se queda.
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+    t.p.clear_service_workers_since(false, now + 100);
+    assert_eq!(saved(&dir), 1);
+    assert_eq!(count(&mut t), "hay 1");
+    t.p.clear_service_workers_since(false, now - 100);
+    assert_eq!(saved(&dir), 0);
+    assert_eq!(count(&mut t), "hay 0");
+    drop(t);
+    // Al cerrar, tambien antes de la primera pagina (como al arrancar).
+    register();
+    let mut t = on_disk(&dir);
+    let n = net(false);
+    n.client.cookies().set_site_rule("127.0.0.1", Some(SiteRule::ClearOnExit));
+    t.p.clear_on_exit(&n);
+    assert_eq!(saved(&dir), 1);
+    assert_eq!(count(&mut t), "hay 1");
+    drop(t);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_damaged_file_does_not_get_in_the_way() {
+    let (port, _) = server();
+    let dir = profile_dir("danado");
+    let url = format!("http://127.0.0.1:{port}/sw/registra");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("roto.sw"), b"RSMSW\x01\x00\x00\x01basura").unwrap();
+    std::fs::write(dir.join("medio.tmp"), b"a medias").unwrap();
+    let mut t = on_disk(&dir);
+    assert_eq!(saved(&dir), 0);
+    assert!(!dir.join("medio.tmp").exists());
+    assert_eq!(t.result(&net(false), &url), "registrado 1");
+    t.clean();
+    drop(t);
+    // El suyo, cortado: se descarta y la web vuelve a registrar.
+    let file = std::fs::read_dir(&dir).unwrap().flatten().next().unwrap().path();
+    let whole = std::fs::read(&file).unwrap();
+    std::fs::write(&file, &whole[..whole.len() - 7]).unwrap();
+    let mut t = on_disk(&dir);
+    assert_eq!(t.result(&net(false), &url), "registrado 1");
+    t.clean();
+    drop(t);
+    assert_eq!(saved(&dir), 1);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // ---- renderer hostil ----
