@@ -11,6 +11,7 @@ use rsm_text::FontDb;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -275,9 +276,14 @@ impl Host for Fake {
     fn request_frame(&mut self) {
         self.frames += 1;
     }
-    fn digest(&mut self, _alg: HashAlg, data: &[u8]) -> Option<Vec<u8>> {
-        // Resumen de mentira: basta para comprobar que se compara.
-        Some(vec![data.len() as u8; 4])
+    fn digest(&mut self, alg: HashAlg, data: &[u8]) -> Option<Vec<u8>> {
+        use rsm_sys::crypto::HashAlg as H;
+        let alg = match alg {
+            HashAlg::Sha256 => H::Sha256,
+            HashAlg::Sha384 => H::Sha384,
+            HashAlg::Sha512 => H::Sha512,
+        };
+        test_digest(alg, data)
     }
     fn console(&mut self, level: ConsoleLevel, message: &str, source: &str, line: u32) {
         self.console.push((level, message.into()));
@@ -337,6 +343,25 @@ pub struct Services {
     pub passkeys: bool,
 }
 
+/// El arnes de WPT pide resumenes de verdad (hashes de CSP y `integrity`); a las demas pruebas les
+/// basta uno de mentira, con el que comprueban que se compara.
+pub static REAL_DIGEST: AtomicBool = AtomicBool::new(false);
+
+fn test_digest(alg: rsm_sys::crypto::HashAlg, data: &[u8]) -> Option<Vec<u8>> {
+    if REAL_DIGEST.load(Ordering::Relaxed) { rsm_sys::crypto::hash(alg, data).ok() } else { Some(vec![data.len() as u8; 4]) }
+}
+
+fn script_digest(alg: DigestAlg, data: &[u8]) -> Option<Vec<u8>> {
+    use rsm_sys::crypto::HashAlg as H;
+    let alg = match alg {
+        DigestAlg::Sha1 => H::Sha1,
+        DigestAlg::Sha256 => H::Sha256,
+        DigestAlg::Sha384 => H::Sha384,
+        DigestAlg::Sha512 => H::Sha512,
+    };
+    test_digest(alg, data)
+}
+
 /// Criptografia de mentira para los workers de las pruebas.
 pub struct TestCrypto;
 
@@ -355,8 +380,8 @@ impl rsm_engine::host::ThreadCrypto for TestCrypto {
     fn random_bytes(&self, out: &mut [u8]) {
         test_random(out, 17, 3);
     }
-    fn digest(&self, _alg: DigestAlg, data: &[u8]) -> Option<Vec<u8>> {
-        Some(vec![data.len() as u8; 4])
+    fn digest(&self, alg: DigestAlg, data: &[u8]) -> Option<Vec<u8>> {
+        script_digest(alg, data)
     }
 }
 
@@ -396,8 +421,8 @@ impl ScriptServices for Services {
     fn random_bytes(&mut self, out: &mut [u8]) {
         test_random(out, 31, 7);
     }
-    fn digest(&mut self, _alg: DigestAlg, data: &[u8]) -> Option<Vec<u8>> {
-        Some(vec![data.len() as u8; 4])
+    fn digest(&mut self, alg: DigestAlg, data: &[u8]) -> Option<Vec<u8>> {
+        script_digest(alg, data)
     }
     fn cookies(&mut self) -> String {
         self.cookies.join("; ")
