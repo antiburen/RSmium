@@ -94,7 +94,7 @@ fragment: Frag.border: Sides
 fragment: Frag.gutter: (f32, f32)
 fragment: Frag.h: f32
 fragment: Frag.kids: Box<[Link]>
-fragment: Frag.lines: Option<Box<Lines>>, pub(crate) extra: Option<Box<Extra>>, pub(crate) flags: u8,
+fragment: Frag.lines: Option<Box<Lines>>
 fragment: Frag.overflow: Rect
 fragment: Frag.padding: Sides
 fragment: Frag.w: f32

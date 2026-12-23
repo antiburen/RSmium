@@ -7,6 +7,8 @@ Attribute.namespace: Option<Atom>
 Attribute.prefix: Option<Atom>
 Attribute.value: Box<str>
 Attribute:: fn new(name: impl Into<Atom>, value: &str) -> Self
+Document.design_mode: bool
+Document.quirks_mode: QuirksMode
 Document:: fn adopted_sheets(&self, root: NodeId) -> &[std::rc::Rc<dyn std::any::Any>]
 Document:: fn adopted_version(&self) -> u64
 Document:: fn ancestors(&self, id: NodeId) -> Ancestors<'_>

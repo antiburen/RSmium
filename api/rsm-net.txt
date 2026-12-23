@@ -154,11 +154,15 @@ cache: CacheControl.no_store: bool
 cache: CacheControl.only_if_cached: bool
 cache: CacheControl.private: bool
 cache: CacheControl.public: bool
-cache: CachedResponse.body: Arc<Vec<u8>>, pub request_time: i64, pub response_time: i64, pub vary: Vec<(String, Option<String>)>, pub address_space: crate::request::AddressSpace,
+cache: CachedResponse.address_space: crate::request::AddressSpace
+cache: CachedResponse.body: Arc<Vec<u8>>
 cache: CachedResponse.headers: Headers
 cache: CachedResponse.reason: String
+cache: CachedResponse.request_time: i64
+cache: CachedResponse.response_time: i64
 cache: CachedResponse.status: u16
 cache: CachedResponse.url: String
+cache: CachedResponse.vary: Vec<(String, Option<String>)>
 cache: fn cache_key(partition: &str, url: &str, credentials: bool) -> String
 cache: fn invalidation_targets(resp: &Headers) -> Vec<String>
 cache: fn is_storable(status: u16, req_headers: &Headers, resp_headers: &Headers, had_authorization: bool) -> bool
@@ -265,11 +269,24 @@ error: CertErrorKind::Invalid(u32)
 error: CertErrorKind::NameMismatch
 error: CertErrorKind::Revoked
 error: CertErrorKind::UntrustedRoot
-error: NetError::Certificate { kind: CertErrorKind, cert: Option<Box<CertificateInfo>> }, Tls(u32), HttpsUpgradeFailed(Box<NetError>), Protocol(String), TooLarge(&'static str), Decode(String), TooManyRedirects, RedirectNotAllowed, Blocked(BlockReason), NotInCache, Io(std::io::ErrorKind), Cancelled, ConnectionClosed, Config(String),
+error: NetError::Blocked(BlockReason)
+error: NetError::Cancelled
+error: NetError::Certificate { kind: CertErrorKind, cert: Option<Box<CertificateInfo>> }
+error: NetError::Config(String)
 error: NetError::Connect(std::io::ErrorKind)
+error: NetError::ConnectionClosed
+error: NetError::Decode(String)
 error: NetError::Dns(String)
+error: NetError::HttpsUpgradeFailed(Box<NetError>)
 error: NetError::InvalidUrl
+error: NetError::Io(std::io::ErrorKind)
+error: NetError::NotInCache
+error: NetError::Protocol(String)
+error: NetError::RedirectNotAllowed
 error: NetError::Timeout(TimeoutPhase)
+error: NetError::Tls(u32)
+error: NetError::TooLarge(&'static str)
+error: NetError::TooManyRedirects
 error: NetError::UnsupportedScheme(String)
 error: TimeoutPhase::Body
 error: TimeoutPhase::Connect
@@ -537,9 +554,10 @@ timing: const HEADER_ESTIMATE: u64
 timing: const MARKS: usize
 timing: struct BodyTiming
 timing: struct Timing
-tls: TlsProbe.alpn: Option<Vec<u8>>, pub revocation_checked: bool,
+tls: TlsProbe.alpn: Option<Vec<u8>>
 tls: TlsProbe.cipher_suite: String
 tls: TlsProbe.own: bool
+tls: TlsProbe.revocation_checked: bool
 tls: TlsProbe.version: TlsVersion
 tls: fn test_tls_probe(host: &str, port: u16, own: bool, timeout: std::time::Duration) -> Result<TlsProbe, NetError>
 tls: fn test_tls_verifier(v: Option<Arc<dyn CertVerifier>>)

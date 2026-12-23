@@ -239,8 +239,9 @@ list: BorderStyle::None
 list: BorderStyle::Outset
 list: BorderStyle::Ridge
 list: BorderStyle::Solid
+list: DisplayList.background: Color
 list: DisplayList.fonts: Vec<Font>
-list: DisplayList.images: Vec<Arc<Image>>, pub background: Color,
+list: DisplayList.images: Vec<Arc<Image>>
 list: DisplayList.items: Vec<Item>
 list: Filter::Blur(f32)
 list: Filter::Brightness(f32)

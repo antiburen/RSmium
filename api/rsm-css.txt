@@ -118,7 +118,7 @@ stylesheet: CssRule::Property(Rc<PropertyRule>)
 stylesheet: CssRule::Scope(ScopeRule)
 stylesheet: CssRule::Style(StyleRule)
 stylesheet: CssRule::Supports { condition: Box<str>, enabled: bool, rules: Vec<CssRule> }
-stylesheet: CssRule::Unknown { name: Box<str>, prelude: Box<str>, block: Option<Box<str>> },
+stylesheet: CssRule::Unknown { name: Box<str>, prelude: Box<str>, block: Option<Box<str>> }
 stylesheet: FontDisplay::Auto
 stylesheet: FontDisplay::Block
 stylesheet: FontDisplay::Fallback
@@ -132,8 +132,13 @@ stylesheet: FontFaceRule.stretch: (f32, f32)
 stylesheet: FontFaceRule.style: FontStyle
 stylesheet: FontFaceRule.unicode_range: Vec<(u32, u32)>
 stylesheet: FontFaceRule.weight: (f32, f32)
-stylesheet: FontSource::Url { url: UrlRef, format: Option<Box<str>> }, Local(Rc<str>),
-stylesheet: ImportRule.layer: Option<Option<LayerName>>, pub supports: Option<bool>, pub supports_text: Option<Box<str>>, pub media: MediaList, pub sheet: Option<Rc<StyleSheet>>,
+stylesheet: FontSource::Local(Rc<str>)
+stylesheet: FontSource::Url { url: UrlRef, format: Option<Box<str>> }
+stylesheet: ImportRule.layer: Option<Option<LayerName>>
+stylesheet: ImportRule.media: MediaList
+stylesheet: ImportRule.sheet: Option<Rc<StyleSheet>>
+stylesheet: ImportRule.supports: Option<bool>
+stylesheet: ImportRule.supports_text: Option<Box<str>>
 stylesheet: ImportRule.url: UrlRef
 stylesheet: Keyframe.block: Rc<DeclarationBlock>
 stylesheet: Keyframe.offsets: Vec<f32>

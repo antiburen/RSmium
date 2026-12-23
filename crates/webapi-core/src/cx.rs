@@ -188,6 +188,8 @@ pub struct State {
     pub pending_free: Vec<NodeId>,
     /// Nodos que un `MutationRecord` aun no envuelto mantiene vivos (cuenta).
     pub pins: FastMap<NodeId, u32>,
+    /// Rutas de los despachos en curso: `composedPath()` ensena sus nodos aunque se hayan quitado.
+    pub(crate) routes: Vec<crate::events::Route>,
     pub objs: Slab,
     /// Contenido de `<template>` -> la plantilla.
     pub template_of: FastMap<NodeId, NodeId>,
@@ -273,6 +275,7 @@ impl Cx {
                 root_keeper: Default::default(),
                 pending_free: Vec::new(),
                 pins: Default::default(),
+                routes: Vec::new(),
                 objs: Slab::new(),
                 template_of: Default::default(),
                 listeners: Default::default(),
@@ -665,6 +668,16 @@ impl Cx {
         self.doc().any_in_subtree(top, |n| s.pins.contains_key(&n))
     }
 
+    /// Si la ruta de un despacho en curso pasa por el subarbol.
+    fn on_route(&self, top: NodeId) -> bool {
+        let s = self.s.borrow();
+        if s.routes.is_empty() {
+            return false;
+        }
+        let d = self.doc();
+        s.routes.iter().any(|route| route.iter().any(|&(t, _)| matches!(t, crate::events::Tgt::Node(n) if d.holds(top, n))))
+    }
+
     fn wrappers_in(&self, rt: &Runtime, top: NodeId) -> Vec<Value> {
         let s = self.s.borrow();
         let mut out = Vec::new();
@@ -844,6 +857,11 @@ impl Cx {
                 continue;
             }
             if self.pinned_in(root) {
+                continue;
+            }
+            // En la ruta de un despacho: se vuelve a mirar en la siguiente recogida.
+            if self.on_route(root) {
+                self.s.borrow_mut().pending_free.push(root);
                 continue;
             }
             // Si quedara algun envoltorio vivo (p. ej. un nodo que el parser

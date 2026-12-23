@@ -462,10 +462,11 @@ gpu::gl: DepthDesc.stencil: bool
 gpu::gl: DepthDesc.write_mask: u8
 gpu::gl: Draw.blend: &'a BlendState
 gpu::gl: Draw.blend_factor: [f32; 4]
+gpu::gl: Draw.call: Call
 gpu::gl: Draw.cbuffers: &'a [Option<&'a Buffer>]
 gpu::gl: Draw.depth: &'a DepthState
 gpu::gl: Draw.dsv: Option<&'a Dsv>
-gpu::gl: Draw.index: Option<IndexBinding<'a>>, pub topology: Topology, pub call: Call,
+gpu::gl: Draw.index: Option<IndexBinding<'a>>
 gpu::gl: Draw.layout: Option<&'a InputLayout>
 gpu::gl: Draw.ps: &'a PixelShader
 gpu::gl: Draw.ps_cbuffers: &'a [Option<&'a Buffer>]
@@ -475,6 +476,7 @@ gpu::gl: Draw.rtvs: &'a [Option<&'a Rtv>]
 gpu::gl: Draw.scissor: [i32; 4]
 gpu::gl: Draw.stencil_ref: u32
 gpu::gl: Draw.stream_out: Option<(&'a StreamOutShader, &'a [&'a Buffer])>
+gpu::gl: Draw.topology: Topology
 gpu::gl: Draw.vertex_buffers: &'a [Option<(&'a Buffer, u32, u32)>]
 gpu::gl: Draw.viewport: [f32; 6]
 gpu::gl: Draw.vs: &'a VertexShader
@@ -1007,10 +1009,19 @@ tls: CertificateInfo.not_before: i64
 tls: CertificateInfo.serial_hex: String
 tls: CertificateInfo.sha256: [u8; 32]
 tls: CertificateInfo.subject: String
-tls: ConnectionInfo.alpn: Option<Vec<u8>>, pub chain: Vec<CertificateInfo>, pub revocation_checked: bool,
+tls: ConnectionInfo.alpn: Option<Vec<u8>>
+tls: ConnectionInfo.chain: Vec<CertificateInfo>
 tls: ConnectionInfo.cipher_suite: String
+tls: ConnectionInfo.revocation_checked: bool
 tls: ConnectionInfo.version: TlsVersion
-tls: TlsError::Expired(Option<Box<CertificateInfo>>), NameMismatch(Option<Box<CertificateInfo>>), UntrustedRoot(Option<Box<CertificateInfo>>), Revoked(Option<Box<CertificateInfo>>), InvalidCertificate { code: u32, cert: Option<Box<CertificateInfo>> }, Handshake(u32), Io(io::Error), Protocol(&'static str),
+tls: TlsError::Expired(Option<Box<CertificateInfo>>)
+tls: TlsError::Handshake(u32)
+tls: TlsError::InvalidCertificate { code: u32, cert: Option<Box<CertificateInfo>> }
+tls: TlsError::Io(io::Error)
+tls: TlsError::NameMismatch(Option<Box<CertificateInfo>>)
+tls: TlsError::Protocol(&'static str)
+tls: TlsError::Revoked(Option<Box<CertificateInfo>>)
+tls: TlsError::UntrustedRoot(Option<Box<CertificateInfo>>)
 tls: TlsVersion::Other(u32)
 tls: TlsVersion::Tls12
 tls: TlsVersion::Tls13

@@ -33,7 +33,7 @@ pub(crate) enum F {
 }
 
 /// Objetivo y antepasados de un despacho, con el envoltorio de los que ya lo tenian.
-type Route = Rc<Vec<(Tgt, Value)>>;
+pub(crate) type Route = Rc<Vec<(Tgt, Value)>>;
 
 #[derive(Clone, Default)]
 #[doc(hidden)] // interno de rsm-webapi
@@ -920,6 +920,22 @@ pub fn dispatch(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ev: V
     r
 }
 
+/// Una ruta apuntada como en curso hasta que se suelte.
+struct Held<'a>(&'a Cx);
+
+impl<'a> Held<'a> {
+    fn new(cx: &'a Cx, route: Route) -> Self {
+        cx.s.borrow_mut().routes.push(route);
+        Held(cx)
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        self.0.s.borrow_mut().routes.pop();
+    }
+}
+
 fn dispatch_inner(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ev: Value, d: u64) -> Res<bool> {
     let ty = with_event(cx, d, |e| e.ty.clone()).unwrap_or_else(|| "".into());
     // El `load` de la ventana lleva el documento como objetivo.
@@ -936,6 +952,8 @@ fn dispatch_inner(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ev:
     let vals: Vec<Value> = path.iter().map(|p| p.1).filter(|v| !v.is_undefined()).collect();
     let pv = array(rt, &vals)?;
     let nodes = matches!(target, Tgt::Node(_)).then(|| path.clone());
+    // Mientras dure el despacho sus nodos no se liberan, tengan envoltorio o no.
+    let _held = nodes.clone().map(|route| Held::new(cx, route));
     with_event(cx, d, |e| {
         e.dispatching = true;
         e.path = nodes;

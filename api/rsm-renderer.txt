@@ -58,8 +58,10 @@ renderer: enum Wake
 renderer: fn channel_limits() -> Limits
 renderer: fn child_main(factory: EngineFactory) -> !
 renderer: use crate::provisional
+renderer::compositor: Msg::AfterFrame(PageId, ToBrowser)
 renderer::compositor: Msg::Browser(ToRenderer)
-renderer::compositor: Msg::Commit { page: PageId, doc: DocumentId, frame: Option<Arc<Frame>>, order: Option<ScrollOrder> }, WantTick(PageId), AfterFrame(PageId, ToBrowser),
+renderer::compositor: Msg::Commit { page: PageId, doc: DocumentId, frame: Option<Arc<Frame>>, order: Option<ScrollOrder> }
+renderer::compositor: Msg::WantTick(PageId)
 renderer::compositor: enum Msg
 renderer::compositor: fn route(m: &ToRenderer) -> Option<bool>
 renderer::compositor: fn spawn(chan: Arc<Channel>, main: wait::Sender<Wake>) -> std::io::Result<(Sender<Msg>, Positions)>
@@ -140,10 +142,19 @@ renderer::engine: Environment.languages: Vec<String>
 renderer::engine: Environment.pdf_viewer: bool
 renderer::engine: Environment.reduced_motion: bool
 renderer::engine: Environment.time_zone: Vec<(i64, i32)>
-renderer::engine: FetchRequest.body: Option<Vec<u8>>, pub destination: Destination, pub mode: RequestMode, pub credentials: Credentials, pub cache: CacheMode, pub redirect: RedirectMode, pub referrer_policy: ReferrerPolicy, pub csp_src: Vec<Vec<String>>, pub keepalive: bool, pub worker: u32,
+renderer::engine: FetchRequest.body: Option<Vec<u8>>
+renderer::engine: FetchRequest.cache: CacheMode
+renderer::engine: FetchRequest.credentials: Credentials
+renderer::engine: FetchRequest.csp_src: Vec<Vec<String>>
+renderer::engine: FetchRequest.destination: Destination
 renderer::engine: FetchRequest.headers: Vec<(String, String)>
+renderer::engine: FetchRequest.keepalive: bool
 renderer::engine: FetchRequest.method: String
+renderer::engine: FetchRequest.mode: RequestMode
+renderer::engine: FetchRequest.redirect: RedirectMode
+renderer::engine: FetchRequest.referrer_policy: ReferrerPolicy
 renderer::engine: FetchRequest.url: String
+renderer::engine: FetchRequest.worker: u32
 renderer::engine: FrameContext.base: String
 renderer::engine: FrameContext.cookies_blocked: bool
 renderer::engine: FrameContext.depth: u8
@@ -162,9 +173,16 @@ renderer::engine: FrameNavigation.replace: bool
 renderer::engine: FrameNavigation.sandbox: u32
 renderer::engine: FrameNavigation.srcdoc: Option<String>
 renderer::engine: FrameNavigation.url: String
-renderer::engine: NavigationRequest.body: Option<Vec<u8>>, pub content_type: Option<String>, pub disposition: Disposition, pub user_gesture: bool, pub replace: bool, pub form: bool, pub opener: bool, pub referrer_policy: ReferrerPolicy,
+renderer::engine: NavigationRequest.body: Option<Vec<u8>>
+renderer::engine: NavigationRequest.content_type: Option<String>
+renderer::engine: NavigationRequest.disposition: Disposition
+renderer::engine: NavigationRequest.form: bool
 renderer::engine: NavigationRequest.method: String
+renderer::engine: NavigationRequest.opener: bool
+renderer::engine: NavigationRequest.referrer_policy: ReferrerPolicy
+renderer::engine: NavigationRequest.replace: bool
 renderer::engine: NavigationRequest.url: String
+renderer::engine: NavigationRequest.user_gesture: bool
 renderer::engine: PageEngine: fn autofill(&mut self, host: &mut dyn EngineHost, field: u32, values: &[(rsm_protocol::autofill::FieldRole, String)])
 renderer::engine: PageEngine: fn before_unload(&mut self, host: &mut dyn EngineHost) -> bool
 renderer::engine: PageEngine: fn cache_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8])

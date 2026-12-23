@@ -139,11 +139,13 @@ selector: PseudoElement::Unknown
 selector: RelativeSelector.combinator: Combinator
 selector: RelativeSelector.selector: Selector
 selector: Selector.compounds: Box<[Compound]>
-selector: Selector.cue: Option<Rc<[Box<[Simple]>]>>, pub specificity: u32,
+selector: Selector.cue: Option<Rc<[Box<[Simple]>]>>
 selector: Selector.pseudo_element: Option<PseudoElement>
+selector: Selector.specificity: u32
 selector: SelectorParser.namespaces: &'a [(Box<str>, Option<Namespace>)]
 selector: SelectorParser.nested: bool
 selector: SelectorParser.parent: Option<&'a SelectorList>
+selector: SelectorParser.scoped: bool
 selector: Simple::Attr(Box<AttrSelector>)
 selector: Simple::Class(Box<str>)
 selector: Simple::DefaultNamespace(Namespace)

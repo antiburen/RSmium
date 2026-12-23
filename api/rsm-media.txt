@@ -315,8 +315,10 @@ hevc: Error::Unsupported(&'static str)
 hevc: Event::Configure { width: u32, height: u32, ten_bit: bool, surfaces: u8 }
 hevc: Event::Decode(Job)
 hevc: Event::Output { slot: u8, time: i64, duration: i64, crop: (u32, u32, u32, u32), color: VuiColor }
+hevc: Job.bitstream: Vec<u8>
 hevc: Job.pic_params: Vec<u8>
-hevc: Job.qmatrix: Option<Vec<u8>>, pub bitstream: Vec<u8>, pub slices: Vec<u8>,
+hevc: Job.qmatrix: Option<Vec<u8>>
+hevc: Job.slices: Vec<u8>
 hevc: Job.slot: u8
 hevc: VuiColor.full_range: bool
 hevc: VuiColor.matrix_coeffs: Option<u8>

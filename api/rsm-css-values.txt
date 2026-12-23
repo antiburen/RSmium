@@ -244,7 +244,9 @@ color: fn named_color(name: &str) -> Option<AbsColor>
 color: struct AbsColor
 color: struct ColorMix
 color: struct RelativeColor
-context: Ctx.element: Option<&'a ElementCx<'a>>, pub quirks: bool, pub base: Option<&'a Rc<str>>, pub(crate) resolve: Option<&'a ResolveUrl>, dependent: Cell<bool>, channels: Option<Channels>,
+context: Ctx.base: Option<&'a Rc<str>>
+context: Ctx.element: Option<&'a ElementCx<'a>>
+context: Ctx.quirks: bool
 context: ElementCx.container: (Option<f32>, Option<f32>)
 context: ElementCx.dark: bool
 context: ElementCx.device: &'a Device
@@ -265,7 +267,8 @@ context: struct ElementCx<'a>
 context: struct FontMetrics
 context: trait FontMetricsProvider
 context: type ResolveUrl = dyn Fn(&str, Option<&str>) -> Option<String>
-custom: Substitution.lookup: &'a dyn Fn(&str) -> Option<Rc<str>>, pub budget: &'a Cell<usize>,
+custom: Substitution.budget: &'a Cell<usize>
+custom: Substitution.lookup: &'a dyn Fn(&str) -> Option<Rc<str>>
 custom: VarRefs::All
 custom: VarRefs::None
 custom: VarRefs::Some(Rc<[u32]>)
@@ -284,14 +287,15 @@ declaration: DeclId::Longhand(LonghandId)
 declaration: Declaration.id: DeclId
 declaration: Declaration.important: bool
 declaration: Declaration.value: Value
-declaration: ParseOptions.base: Option<Rc<str>>,
+declaration: ParseOptions.base: Option<Rc<str>>
 declaration: ParseOptions.quirks: bool
 declaration: PropertyId::Custom(Rc<str>)
 declaration: PropertyId::Longhand(LonghandId)
 declaration: PropertyId::Shorthand(ShorthandId)
-declaration: RawValue.base: Option<Rc<str>>, pub quirks: bool,
+declaration: RawValue.base: Option<Rc<str>>
 declaration: RawValue.deps: Box<[Box<str>]>
 declaration: RawValue.has_vars: bool
+declaration: RawValue.quirks: bool
 declaration: RawValue.shorthand: Option<ShorthandId>
 declaration: RawValue.text: Rc<str>
 declaration: Value::Parsed(PropertyValue)
@@ -316,7 +320,7 @@ device: Device.default_font_size: f32
 device: Device.default_monospace_size: f32
 device: Device.dppx: f32
 device: Device.fine_pointer: bool
-device: Device.font_metrics: Option<Rc<dyn FontMetricsProvider>>, pub scrollbar_width: f32,
+device: Device.font_metrics: Option<Rc<dyn FontMetricsProvider>>
 device: Device.forced_colors: bool
 device: Device.height: f32
 device: Device.hover: bool
@@ -328,6 +332,7 @@ device: Device.prefers_reduced_transparency: bool
 device: Device.screen_height: f32
 device: Device.screen_width: f32
 device: Device.scripting: bool
+device: Device.scrollbar_width: f32
 device: Device.width: f32
 device: MediaType::Print
 device: MediaType::Screen
@@ -500,16 +505,22 @@ media: Cmp::Ge
 media: Cmp::Gt
 media: Cmp::Le
 media: Cmp::Lt
+media: Condition::And(Vec<Condition<F>>)
 media: Condition::Feature(F)
-media: Condition::Not(Box<Condition<F>>), And(Vec<Condition<F>>), Or(Vec<Condition<F>>), Unknown,
-media: ContainerCondition.name: Option<Box<str>>, pub condition: Condition<MediaFeature>, pub text: Box<str>,
+media: Condition::Not(Box<Condition<F>>)
+media: Condition::Or(Vec<Condition<F>>)
+media: Condition::Unknown
+media: ContainerCondition.condition: Condition<MediaFeature>
+media: ContainerCondition.name: Option<Box<str>>
+media: ContainerCondition.text: Box<str>
 media: FeatureValue::Ident(Box<str>)
 media: FeatureValue::Number(f32)
 media: MediaFeature.name: Box<str>
 media: MediaFeature.tests: Vec<(Cmp, FeatureValue)>
 media: MediaList.queries: Vec<MediaQuery>
 media: MediaList.text: Box<str>
-media: MediaQuery.media_type: Option<Box<str>>, pub condition: Option<Condition<MediaFeature>>,
+media: MediaQuery.condition: Option<Condition<MediaFeature>>
+media: MediaQuery.media_type: Option<Box<str>>
 media: MediaQuery.negated: bool
 media: enum Cmp
 media: enum Condition<F>
@@ -537,8 +548,9 @@ properties: enum Logical
 registered: RegisterError::Initial
 registered: RegisterError::Name
 registered: RegisterError::Syntax
+registered: Registration.computed_initial: Option<Rc<str>>
 registered: Registration.inherits: bool
-registered: Registration.initial: Option<Rc<str>>, pub computed_initial: Option<Rc<str>>, base: Option<Rc<str>>,
+registered: Registration.initial: Option<Rc<str>>
 registered: Registration.name: Rc<str>
 registered: Registration.syntax: Syntax
 registered: enum RegisterError
@@ -609,7 +621,10 @@ values::decoration: fn text_stroke_width(p: &mut Parser, cx: &Ctx) -> Option<Len
 values::decoration: struct EmphasisPosition
 values::effects: AnimationName::Name(Ident)
 values::effects: AnimationName::None
-values::effects: BasicShape::Inset { sides: [LengthPercentage; 4], radii: Option<Box<[Pair; 4]>> }, Circle { radius: ShapeRadius, at: Point }, Ellipse { x: ShapeRadius, y: ShapeRadius, at: Point }, Polygon { evenodd: bool, points: Vec<(LengthPercentage, LengthPercentage)> },
+values::effects: BasicShape::Circle { radius: ShapeRadius, at: Point }
+values::effects: BasicShape::Ellipse { x: ShapeRadius, y: ShapeRadius, at: Point }
+values::effects: BasicShape::Inset { sides: [LengthPercentage; 4], radii: Option<Box<[Pair; 4]>> }
+values::effects: BasicShape::Polygon { evenodd: bool, points: Vec<(LengthPercentage, LengthPercentage)> }
 values::effects: ClipPath::None
 values::effects: ClipPath::Shape(Rc<BasicShape>, BgBox)
 values::effects: ClipPath::Url(UrlRef)
@@ -668,8 +683,9 @@ values::effects: struct SingleTransform(pub Option<TransformOp>)
 values::effects: struct Time(pub f32)
 values::effects: struct Transform(pub Rc<[TransformOp]>)
 values::effects: type Matrix = [f32; 16]
+values::grid: AreaGrid.areas: Vec<NamedArea>
 values::grid: AreaGrid.columns: u32
-values::grid: AreaGrid.rows: Vec<Vec<Option<Ident>>>, pub areas: Vec<NamedArea>,
+values::grid: AreaGrid.rows: Vec<Vec<Option<Ident>>>
 values::grid: GridAutoFlow.column: bool
 values::grid: GridAutoFlow.dense: bool
 values::grid: GridLine::Auto
@@ -747,7 +763,7 @@ values::image: Repeat::Space
 values::image: Repeat::Stretch
 values::image: RepeatStyle.x: Repeat
 values::image: RepeatStyle.y: Repeat
-values::image: UrlRef.base: Option<Rc<str>>,
+values::image: UrlRef.base: Option<Rc<str>>
 values::image: UrlRef.url: Rc<str>
 values::image: enum BgSize
 values::image: enum Extent

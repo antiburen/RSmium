@@ -101,7 +101,7 @@ canvas_api: DrawOp::Image { image: &'a Bitmap, src: [f32; 4], dst: [f32; 4] }
 canvas_api: DrawOp::Stroke { path: &'a CanvasPath, style: &'a StrokeStyle, paint: &'a CanvasPaint }
 canvas_api: DrawOp::Text { text: &'a str, font: &'a FontSpec, x: f32, y: f32, max_width: Option<f32>, anchor: TextAnchor, baseline: TextBaseline, rtl: bool, paint: &'a CanvasPaint, stroke: Option<&'a StrokeStyle> }
 canvas_api: DrawState.alpha: f32
-canvas_api: DrawState.clip: Option<Arc<Vec<(CanvasPath, bool)>>>,
+canvas_api: DrawState.clip: Option<Arc<Vec<(CanvasPath, bool)>>>
 canvas_api: DrawState.filters: Vec<CanvasFilter>
 canvas_api: DrawState.op: CompositeOp
 canvas_api: DrawState.quality: u8
@@ -195,11 +195,12 @@ canvas_path: fn mul(a: &Matrix, b: &Matrix) -> Matrix
 canvas_path: fn parse_svg(d: &str, b: &mut Builder)
 canvas_path: fn transformed(p: &CanvasPath, t: &Matrix) -> CanvasPath
 canvas_path: struct Builder
+credentials: Assertion.attachment: Option<Attachment>
 credentials: Assertion.authenticator_data: Vec<u8>
 credentials: Assertion.client_data_json: Vec<u8>
 credentials: Assertion.credential_id: Vec<u8>
 credentials: Assertion.signature: Vec<u8>
-credentials: Assertion.user_handle: Option<Vec<u8>>, pub attachment: Option<Attachment>,
+credentials: Assertion.user_handle: Option<Vec<u8>>
 credentials: Attachment::Any
 credentials: Attachment::CrossPlatform
 credentials: Attachment::Platform
@@ -335,7 +336,7 @@ host: BoxSizes.content: Rect
 host: BoxSizes.content_box: (f64, f64)
 host: BoxSizes.device_pixel_content_box: (f64, f64)
 host: ClipboardData.html: Option<String>
-host: ClipboardData.png: Option<Vec<u8>>,
+host: ClipboardData.png: Option<Vec<u8>>
 host: ClipboardData.text: Option<String>
 host: ClipboardOutcome::Blocked
 host: ClipboardOutcome::Failed
@@ -373,9 +374,18 @@ host: DigestAlgorithm::Sha1
 host: DigestAlgorithm::Sha256
 host: DigestAlgorithm::Sha384
 host: DigestAlgorithm::Sha512
-host: FetchRequest.body: Option<Rc<[u8]>>, pub mode: String, pub credentials: String, pub cache: String, pub redirect: String, pub referrer_policy: String, pub integrity: String, pub keepalive: bool, pub destination: Destination, pub csp_src: Vec<Vec<String>>,
+host: FetchRequest.body: Option<Rc<[u8]>>
+host: FetchRequest.cache: String
+host: FetchRequest.credentials: String
+host: FetchRequest.csp_src: Vec<Vec<String>>
+host: FetchRequest.destination: Destination
 host: FetchRequest.headers: Vec<(String, String)>
+host: FetchRequest.integrity: String
+host: FetchRequest.keepalive: bool
 host: FetchRequest.method: String
+host: FetchRequest.mode: String
+host: FetchRequest.redirect: String
+host: FetchRequest.referrer_policy: String
 host: FetchRequest.url: String
 host: FontFaceEntry.display: String
 host: FontFaceEntry.family: String
@@ -603,9 +613,15 @@ host: NamedBase::Child(u32)
 host: NamedBase::Frame(u32)
 host: NamedBase::Parent
 host: NamedBase::Top
-host: NavigationRequest.body: Option<Vec<u8>>, pub content_type: Option<String>, pub target: String, pub user_gesture: bool, pub replace: bool, pub form: bool, pub source: Option<NodeId>,
+host: NavigationRequest.body: Option<Vec<u8>>
+host: NavigationRequest.content_type: Option<String>
+host: NavigationRequest.form: bool
 host: NavigationRequest.method: String
+host: NavigationRequest.replace: bool
+host: NavigationRequest.source: Option<NodeId>
+host: NavigationRequest.target: String
 host: NavigationRequest.url: String
+host: NavigationRequest.user_gesture: bool
 host: NavigationTiming.body: BodyTiming
 host: NavigationTiming.kind: u8
 host: NavigationTiming.redirects: u32

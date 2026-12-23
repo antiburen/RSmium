@@ -265,14 +265,18 @@ host: EditFlags.paste: bool
 host: EditFlags.redo: bool
 host: EditFlags.select_all: bool
 host: EditFlags.undo: bool
-host: FetchRequest.body: Option<Vec<u8>>, pub cache: CacheMode, pub redirect: RedirectMode, pub keepalive: bool, pub worker: u32,
+host: FetchRequest.body: Option<Vec<u8>>
+host: FetchRequest.cache: CacheMode
 host: FetchRequest.credentials: Credentials
 host: FetchRequest.destination: Destination
 host: FetchRequest.headers: Vec<(String, String)>
+host: FetchRequest.keepalive: bool
 host: FetchRequest.method: String
 host: FetchRequest.mode: RequestMode
+host: FetchRequest.redirect: RedirectMode
 host: FetchRequest.referrer_policy: Option<ReferrerPolicy>
 host: FetchRequest.url: String
+host: FetchRequest.worker: u32
 host: FrameOptions.base: String
 host: FrameOptions.depth: u8
 host: FrameOptions.forms_blocked: bool
@@ -409,9 +413,16 @@ host: MouseButton::Left
 host: MouseButton::Middle
 host: MouseButton::Other
 host: MouseButton::Right
-host: NavigationRequest.body: Option<Vec<u8>>, pub content_type: Option<String>, pub disposition: Disposition, pub user_gesture: bool, pub replace: bool, pub form: bool, pub opener: bool, pub referrer_policy: Option<ReferrerPolicy>,
+host: NavigationRequest.body: Option<Vec<u8>>
+host: NavigationRequest.content_type: Option<String>
+host: NavigationRequest.disposition: Disposition
+host: NavigationRequest.form: bool
 host: NavigationRequest.method: &'static str
+host: NavigationRequest.opener: bool
+host: NavigationRequest.referrer_policy: Option<ReferrerPolicy>
+host: NavigationRequest.replace: bool
 host: NavigationRequest.url: String
+host: NavigationRequest.user_gesture: bool
 host: PageOptions.composited: bool
 host: PageOptions.dark: bool
 host: PageOptions.fonts: Arc<FontDb>
@@ -458,7 +469,22 @@ host: ResponseHead.url: String
 host: ScriptDialog::Alert
 host: ScriptDialog::Confirm
 host: ScriptDialog::Prompt(&'a str)
-host: ScriptOptions.services: std::rc::Rc<std::cell::RefCell<dyn ScriptServices>>, pub referrer: String, pub languages: Vec<String>, pub cookies_allowed: bool, pub data_blocked: bool, pub heap_bytes: usize, pub task_time: std::time::Duration, pub budget_clock: Option<rsm_js::BudgetClock>, pub time_origin_ms: f64, pub navigation: rsm_webapi::NavigationTiming, pub cross_origin_isolated: bool, pub time_zone: Vec<TimeChange>, pub budget: PageBudget, pub canvas_noise: bool, pub pdf_viewer: bool, pub audio_thread: Option<fn()>,
+host: ScriptOptions.audio_thread: Option<fn()>
+host: ScriptOptions.budget: PageBudget
+host: ScriptOptions.budget_clock: Option<rsm_js::BudgetClock>
+host: ScriptOptions.canvas_noise: bool
+host: ScriptOptions.cookies_allowed: bool
+host: ScriptOptions.cross_origin_isolated: bool
+host: ScriptOptions.data_blocked: bool
+host: ScriptOptions.heap_bytes: usize
+host: ScriptOptions.languages: Vec<String>
+host: ScriptOptions.navigation: rsm_webapi::NavigationTiming
+host: ScriptOptions.pdf_viewer: bool
+host: ScriptOptions.referrer: String
+host: ScriptOptions.services: std::rc::Rc<std::cell::RefCell<dyn ScriptServices>>
+host: ScriptOptions.task_time: std::time::Duration
+host: ScriptOptions.time_origin_ms: f64
+host: ScriptOptions.time_zone: Vec<TimeChange>
 host: ScriptServices: fn clipboard_allowed(&mut self, write: bool) -> bool
 host: ScriptServices: fn cookies(&mut self) -> String
 host: ScriptServices: fn decided_media_formats(&mut self) -> Option<rsm_media::mime::Formats>
@@ -609,7 +635,8 @@ mod autofill
 mod compose
 mod host
 mod limits
-page: Commit.frame: Option<Arc<Frame>>, pub order: Option<ScrollOrder>,
+page: Commit.frame: Option<Arc<Frame>>
+page: Commit.order: Option<ScrollOrder>
 page: struct Commit
 page: struct Page
 use compose::{GlPlace, VideoLayer}

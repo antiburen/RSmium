@@ -276,3 +276,62 @@ fn un_nodo_no_cabe_dentro_de_su_propia_sombra_ni_de_su_plantilla() {
         "#,
     );
 }
+
+#[test]
+fn composed_path_conserva_los_nodos_que_un_oyente_quita_y_nadie_mas_sujeta() {
+    let (mut w, _) = window_with("<!DOCTYPE html><html><body><div><section><b id=x>x</b></section></div></body></html>", Default::default());
+    check(
+        &mut w,
+        r#"
+        const scratch = document.createElement('div'), keep = document.documentElement;
+        // Pide mas nodos de los que caben: antes de fallar libera los arboles que nadie alcanza.
+        const flood = () => throws(() => { scratch.innerHTML = '<!--' + '<'.repeat(1 << 21) + '-->'; }, 'QuotaExceededError');
+        const names = e => e.composedPath().map(n => n === null ? 'null' : n.nodeName || 'window').join(' ');
+        const run = (x, remove) => {
+          let seen = '';
+          const first = () => { remove(); flood(); };
+          const then = e => { seen = names(e); };
+          x.addEventListener('ping', first);
+          x.addEventListener('ping', then);
+          x.dispatchEvent(new Event('ping', { bubbles: true, composed: true }));
+          x.removeEventListener('ping', first);
+          x.removeEventListener('ping', then);
+          return seen;
+        };
+        // Dentro de una sombra: la cadena de dentro no la ha tocado nadie. El objetivo se queda en
+        // ella: la raiz se ensena desde donde esta ahora.
+        const host = document.body.appendChild(document.createElement('p'));
+        const root = host.attachShadow({ mode: 'open' });
+        root.innerHTML = '<div><section><i></i></section></div>';
+        const inner = root.querySelector('i');
+        eq(run(inner, () => { root.replaceChildren(inner); }), 'I SECTION DIV #document-fragment P BODY HTML #document window', 'sombra');
+        // En el documento.
+        const x = document.getElementById('x');
+        eq(run(x, () => { keep.appendChild(x); document.body.innerHTML = ''; }), 'B SECTION DIV BODY HTML #document window', 'documento');
+        "#,
+    );
+}
+
+#[test]
+fn composed_path_conserva_la_ruta_si_un_oyente_reabre_el_documento() {
+    let (mut w, _) = window_with("<!DOCTYPE html>", Default::default());
+    check(
+        &mut w,
+        r#"
+        // En un documento aparte: el de la ventana, ya analizado, no se vacia con `open()`. Recien
+        // analizado, ninguno de sus nodos tiene envoltorio salvo los que se pidan.
+        const scratch = document.createElement('div');
+        const doc = new DOMParser().parseFromString('<div><section><b>x</b></section></div>', 'text/html'), x = doc.querySelector('b');
+        let seen = '';
+        x.addEventListener('ping', e => {
+          x.remove();
+          doc.open();
+          throws(() => { scratch.innerHTML = '<!--' + '<'.repeat(1 << 21) + '-->'; }, 'QuotaExceededError');
+          seen = e.composedPath().map(n => n === null ? 'null' : n.nodeName).join(' ');
+        });
+        x.dispatchEvent(new Event('ping', { bubbles: true }));
+        eq(doc.documentElement, null);
+        eq(seen, 'B SECTION DIV BODY HTML #document');
+        "#,
+    );
+}
