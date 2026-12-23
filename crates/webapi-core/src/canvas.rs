@@ -19,7 +19,6 @@ use crate::obj::ObjData;
 use rsm_dom::NodeId;
 use rsm_js::{CallInfo, HostResult, Runtime, Value};
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -110,7 +109,7 @@ pub fn new_backend(cx: &Cx) -> Option<Box<dyn CanvasBackend>> {
 pub struct CanvasState {
     pub budget: RefCell<Option<Arc<AtomicUsize>>>,
     /// Lienzo de cada `<canvas>` con contexto.
-    pub elements: RefCell<HashMap<NodeId, Rc<RefCell<Surface>>>>,
+    pub elements: RefCell<rsm_dom::FastMap<NodeId, Rc<RefCell<Surface>>>>,
     /// `<canvas>` cuyo contenido dibuja un `OffscreenCanvas`.
     pub placeholders: RefCell<Vec<(NodeId, Arc<Placeholder>)>>,
     /// Superficies con dibujo nuevo que publicar al acabar la tarea.

@@ -68,6 +68,9 @@ fn depth(doc: &Document, n: NodeId) -> usize {
 }
 fn subtree_height(doc: &Document, n: NodeId, cap: usize) -> usize {
     // Altura del subarbol, acotada para no recorrer arboles enormes dos veces.
+    if doc.get(n).is_none_or(|x| x.first_child().is_none()) {
+        return 0;
+    }
     let mut best = 0usize;
     let mut stack = vec![(n, 0usize)];
     let mut visits = 0usize;
@@ -259,7 +262,14 @@ pub(crate) fn insert(cx: &Cx, rt: &mut Runtime, node: NodeId, parent: NodeId, ch
         }
     }
     let is_frag = is_fragment(&cx.doc(), node);
-    let nodes: Vec<NodeId> = if is_frag { cx.doc().children(node).collect() } else { vec![node] };
+    let (one, children): ([NodeId; 1], Vec<NodeId>);
+    let nodes: &[NodeId] = if is_frag {
+        children = cx.doc().children(node).collect();
+        &children
+    } else {
+        one = [node];
+        &one
+    };
     if nodes.is_empty() {
         return Ok(());
     }
@@ -267,8 +277,8 @@ pub(crate) fn insert(cx: &Cx, rt: &mut Runtime, node: NodeId, parent: NodeId, ch
     let frag_root = is_frag.then(|| cx.tree_root(node));
     if is_frag {
         // Los hijos salen del fragmento (registro de mutacion en el fragmento).
-        crate::mutation::queue_child_list(cx, rt, node, &[], &nodes, None, None)?;
-        for &n in &nodes {
+        crate::mutation::queue_child_list(cx, rt, node, &[], nodes, None, None)?;
+        for &n in nodes {
             // Como cualquier otro quitado, para los rangos y los iteradores; cada vez es el primero.
             crate::range::on_remove(cx, n, node, 0);
             (crate::areas::areas().traversal_on_remove)(cx, rt, n)?;
@@ -280,7 +290,7 @@ pub(crate) fn insert(cx: &Cx, rt: &mut Runtime, node: NodeId, parent: NodeId, ch
         None => cx.doc().get(parent).and_then(|x| x.last_child()),
     };
     crate::range::on_insert(cx, parent, child, nodes.len() as u32);
-    for &n in &nodes {
+    for &n in nodes {
         let old_root = frag_root.unwrap_or_else(|| cx.tree_root(n));
         if cx.doc_mut().insert_before(parent, n, child).is_err() {
             continue;
@@ -289,9 +299,9 @@ pub(crate) fn insert(cx: &Cx, rt: &mut Runtime, node: NodeId, parent: NodeId, ch
         cx.with_host(|h, d| h.node_inserted(d, n));
     }
     if !suppress {
-        crate::mutation::queue_child_list(cx, rt, parent, &nodes, &[], prev, child)?;
+        crate::mutation::queue_child_list(cx, rt, parent, nodes, &[], prev, child)?;
     }
-    crate::insertion::after_insert(cx, rt, parent, &nodes)?;
+    crate::insertion::after_insert(cx, rt, parent, nodes)?;
     crate::shadow::after_mutation(cx, rt);
     Ok(())
 }
@@ -610,7 +620,7 @@ pub(crate) fn clone_node_for(cx: &Cx, rt: &mut Runtime, node: NodeId, deep: bool
     Ok(copy)
 }
 
-fn clone_in(d: &mut Document, _extra: &std::collections::HashMap<NodeId, crate::obj::NodeExtra>, node: NodeId, deep: bool) -> (NodeId, Vec<(NodeId, NodeId)>) {
+fn clone_in(d: &mut Document, _extra: &rsm_dom::FastMap<NodeId, crate::obj::NodeExtra>, node: NodeId, deep: bool) -> (NodeId, Vec<(NodeId, NodeId)>) {
     let mut pairs = Vec::new();
     let data = match d.get(node) {
         Some(n) => n.data.clone(),

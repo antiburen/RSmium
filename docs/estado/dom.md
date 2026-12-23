@@ -2,9 +2,10 @@
 
 **Resumen:** Árbol en arena con ids generacionales, recorridos iterativos, árboles de sombra con slots y árbol aplanado, y pruebas.
 
-`getElementById` (del documento, de fragmentos y de raíces de sombra) y `element_by_id` usan un índice de elementos por `id`
-que se crea la primera vez que se pide y se pone al día con los cambios de atributos y de nodos, sin recorrer el documento.
-Hasta 1 048 576 entradas; con más, se busca recorriendo como antes.
+`getElementById` (del documento, de fragmentos y de raíces de sombra), `element_by_id` y el acceso por nombre de la ventana
+(`window.<id>`, y `name` en marcos, `embed`, `form`, `img` y `object`) usan un índice de elementos por `id` y `name` que se
+crea la primera vez que se pide y se pone al día con los cambios de atributos y de nodos, sin recorrer el documento. Hasta
+1 048 576 entradas; con más, se busca recorriendo.
 
 Vida de los nodos separados: los envoltorios de un árbol viven o mueren juntos (cada uno enlaza con el guardián del árbol,
 que tiene el conjunto de todos, y el recolector lo sigue). Dos casos en los que un nodo que la página aún puede pedir se

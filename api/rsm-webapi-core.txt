@@ -187,7 +187,7 @@ canvas: BitmapData.clean: bool
 canvas: BitmapData.image: Option<Bitmap>
 canvas: BitmapData.premul: Option<bool>
 canvas: BitmapData.straight: Option<Arc<Vec<u8>>>,
-canvas: CanvasState.budget: RefCell<Option<Arc<AtomicUsize>>>, pub elements: RefCell<HashMap<NodeId, Rc<RefCell<Surface>>>>, pub placeholders: RefCell<Vec<(NodeId, Arc<Placeholder>)>>, pub touched: RefCell<Vec<std::rc::Weak<RefCell<Surface>>>>, pub no_noise: std::cell::Cell<bool>,
+canvas: CanvasState.budget: RefCell<Option<Arc<AtomicUsize>>>, pub elements: RefCell<rsm_dom::FastMap<NodeId, Rc<RefCell<Surface>>>>, pub placeholders: RefCell<Vec<(NodeId, Arc<Placeholder>)>>, pub touched: RefCell<Vec<std::rc::Weak<RefCell<Surface>>>>, pub no_noise: std::cell::Cell<bool>,
 canvas: Offscreen.surface: Rc<RefCell<Surface>>, pub has_ctx: bool,
 canvas: Placeholder.frame: Mutex<Option<Bitmap>>, pub fresh: AtomicBool,
 canvas: Source::Image(Bitmap, bool)
@@ -286,7 +286,7 @@ cx: DocSlot::Parsing(Box<Parser>)
 cx: Finalized.keepers: Vec<u64>
 cx: Finalized.objs: Vec<u64>
 cx: Finalized.wraps: Vec<u64>
-cx: Helpers.misc: RefCell<HashMap<&'static str, Rooted>>,
+cx: Helpers.misc: RefCell<FastMap<&'static str, Rooted>>,
 cx: Helpers.nobj: Rooted
 cx: Helpers.slots: Rooted
 cx: Helpers.terminate: Value
@@ -298,14 +298,14 @@ cx: Listener.passive: bool
 cx: Listener.removed: Rc<Cell<bool>>, pub handler: bool,
 cx: Listener.ty: Rc<str>
 cx: Slab.items: Vec<Option<(u32, ObjData)>>, free: Vec<u32>, serial: u32,
-cx: State.keeper_root: HashMap<u64, NodeId>
+cx: State.keeper_root: FastMap<u64, NodeId>
 cx: State.keeper_serial: u32
-cx: State.listeners: HashMap<u64, Vec<Listener>>, pub listener_serial: u64, pub layer_entries: u32, pub node_extra: HashMap<NodeId, crate::obj::NodeExtra>, pub docs: HashMap<NodeId, crate::obj::DocInfo>, pub owner_doc: HashMap<NodeId, NodeId>,
+cx: State.listeners: FastMap<u64, Vec<Listener>>, pub listener_serial: u64, pub layer_entries: u32, pub node_extra: FastMap<NodeId, crate::obj::NodeExtra>, pub docs: FastMap<NodeId, crate::obj::DocInfo>, pub owner_doc: FastMap<NodeId, NodeId>,
 cx: State.objs: Slab
 cx: State.pending_free: Vec<NodeId>
-cx: State.pins: HashMap<NodeId, u32>
-cx: State.root_keeper: HashMap<NodeId, (Value, u64)>
-cx: State.template_of: HashMap<NodeId, NodeId>
+cx: State.pins: FastMap<NodeId, u32>
+cx: State.root_keeper: FastMap<NodeId, (Value, u64)>
+cx: State.template_of: FastMap<NodeId, NodeId>
 cx: State.wrap_serial: u32
 cx: State.wraps: Vec<Wrap>
 cx: Wrap.data: u64
@@ -454,7 +454,7 @@ events: fn unhandled_rejection(cx: &Cx, rt: &mut Runtime, promise: Value) -> Res
 events: fn with_event<R>(cx: &Cx, d: u64, f: impl FnOnce(&mut EventData) -> R) -> Option<R>
 events: struct EventData
 exc: fn dom_err(cx: &Cx, rt: &mut Runtime, name: &str, msg: &str) -> Value
-extras: Extras.selectors: RefCell<HashMap<Box<str>, Option<Rc<rsm_css::SelectorList>>>>, named: RefCell<Named>, pub interactive: Cell<f64>, pub complete: Cell<f64>, pub observer_task: Cell<bool>,
+extras: Extras.selectors: RefCell<HashMap<Box<str>, Option<Rc<rsm_css::SelectorList>>>>, pub interactive: Cell<f64>, pub complete: Cell<f64>, pub observer_task: Cell<bool>,
 extras: fn on_interactive(cx: &Cx)
 extras: fn on_load(cx: &Cx, rt: &mut Runtime) -> Res<()>
 extras: fn on_resize(cx: &Cx, rt: &mut Runtime) -> Res<()>
