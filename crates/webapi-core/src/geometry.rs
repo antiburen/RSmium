@@ -272,27 +272,16 @@ pub(crate) fn elements_from_point(cx: &Cx, rt: &mut Runtime, call: &CallInfo) ->
     need(cx, rt, call, 2, "elementsFromPoint")?;
     let x = to_num(cx, rt, call.arg(0))?;
     let y = to_num(cx, rt, call.arg(1))?;
-    let r = cx.with_host(|h, d| h.element_from_point(d, x, y));
-    let mut items = Vec::new();
-    if let Some(n) = r {
-        let chain: Vec<NodeId> = {
-            let d = cx.doc();
-            let mut v: Vec<NodeId> = Vec::new();
-            let mut cur = Some(n);
-            while let Some(c) = cur {
-                if d.element(c).is_some() {
-                    let t = if d.has_shadow_trees() { crate::shadow::retarget(&d, c, cx.node_of(rt, call.this).unwrap_or_else(|| d.root())) } else { c };
-                    if !v.contains(&t) {
-                        v.push(t);
-                    }
-                }
-                cur = if d.has_shadow_trees() { d.flat_parent(c).or_else(|| d.shadow_including_parent(c)) } else { d.get(c).and_then(|x| x.parent()) };
-            }
-            v
-        };
-        for a in chain {
-            items.push(cx.wrap(rt, a)?);
+    let mut seen = Vec::new();
+    for n in cx.with_host(|h, d| h.elements_from_point(d, x, y)) {
+        let n = retarget_to_this(cx, rt, call, n);
+        if !seen.contains(&n) {
+            seen.push(n);
         }
+    }
+    let mut items = Vec::with_capacity(seen.len());
+    for n in seen {
+        items.push(cx.wrap(rt, n)?);
     }
     array(rt, &items)
 }

@@ -1335,6 +1335,18 @@ impl View {
         self.layout.hit_test(x, y).map(|h| svg::hit::refine(self, doc, h))
     }
 
+    /// Los elementos bajo un punto, el de encima primero; en un `<svg>` en linea, delante la
+    /// forma que hay encima.
+    pub(crate) fn elements_at(&self, doc: &Document, x: f32, y: f32) -> Vec<NodeId> {
+        let mut all = self.layout.elements_at(x, y);
+        if let Some(h) = self.hit_test(doc, x, y)
+            && !all.contains(&h.element)
+        {
+            all.insert(0, h.element);
+        }
+        all
+    }
+
     /// El punto del texto bajo una posicion del viewport (`caretPositionFromPoint`) y la caja del
     /// cursor en el. En un campo de texto, el campo y la posicion en su valor.
     pub(crate) fn caret_from_point(&self, doc: &Document, x: f32, y: f32) -> Option<(NodeId, u32, Option<rsm_layout::Rect>)> {

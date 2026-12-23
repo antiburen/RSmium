@@ -943,6 +943,11 @@ pub trait Host {
         let _ = (doc, x, y);
         None
     }
+    /// Los elementos con una caja bajo un punto del viewport, el de encima primero.
+    fn elements_from_point(&mut self, doc: &Document, x: f64, y: f64) -> Vec<NodeId> {
+        let _ = (doc, x, y);
+        Vec::new()
+    }
     /// `Selection.modify`: el foco nuevo al mover una unidad el de la seleccion `[ancla, foco]`.
     fn modify_selection(&mut self, doc: &Document, selection: [(NodeId, u32); 2], extend: bool, forward: bool, unit: Granularity) -> Option<(NodeId, u32)> {
         let _ = (doc, selection, extend, forward, unit);

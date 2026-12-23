@@ -314,6 +314,8 @@ pub struct Cx {
     pub me: RefCell<std::rc::Weak<Cx>>,
     /// Realm de la ventana en su runtime: solo los objetos de este realm son suyos.
     pub realm: Cell<Option<rsm_js::RealmId>>,
+    /// `window.event`: el evento cuyo oyente de esta ventana esta en marcha.
+    pub(crate) current_event: Cell<rsm_js::Value>,
     /// Documentos iniciales `about:blank` de sus marcos y, si esta ventana es uno, quien la contiene.
     pub blank: crate::blank::Blank,
     /// El agente del que forma parte este documento y su pagina (ver `agent`).
@@ -377,6 +379,7 @@ impl Cx {
             cv: Default::default(),
             me: RefCell::new(std::rc::Weak::new()),
             realm: Cell::new(None),
+            current_event: Cell::new(rsm_js::Value::UNDEFINED),
             blank: Default::default(),
             agent: Default::default(),
             dead: Cell::new(false),

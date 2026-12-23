@@ -514,3 +514,26 @@ fn ctrl_wheel_reaches_the_page_before_it_zooms() {
     assert_eq!(t.js("log.join(';')"), "true,false,false;true,true,false;true,false,true;true,false,false");
     assert_eq!(t.js("scrollY"), "0");
 }
+
+/// El documento tambien recibe el entrar y el salir del raton de la ventana, como en Chrome 159.
+#[test]
+fn el_documento_recibe_el_entrar_y_salir_de_la_ventana() {
+    let mut t = Test::scripted();
+    t.load(
+        r#"<!DOCTYPE html><style>body{margin:0}p{margin:0;height:40px}</style><body><p id=o>x</p><script>
+var L = [];
+for (const [n, w] of [[document, 'D'], [document.documentElement, 'html'], [document.body, 'body'], [o, 'o']])
+  for (const t of ['mouseenter', 'mouseleave', 'pointerenter', 'pointerleave'])
+    n.addEventListener(t, e => L.push(e.type.replace('mouse', 'm-').replace('pointer', 'p-') + '@' + w + (e.target === n ? '' : ' ajeno')));
+var toma = () => L.splice(0).join(' ');
+</script>"#,
+    );
+    t.move_to(100, 20);
+    assert_eq!(t.js("toma()"), "p-enter@D p-enter@html p-enter@body p-enter@o m-enter@D m-enter@html m-enter@body m-enter@o");
+    t.input(InputEvent::MouseLeave);
+    assert_eq!(t.js("toma()"), "p-leave@o p-leave@body p-leave@html p-leave@D m-leave@o m-leave@body m-leave@html m-leave@D");
+    t.move_to(100, 300);
+    assert_eq!(t.js("toma()"), "p-enter@D p-enter@html m-enter@D m-enter@html");
+    t.input(InputEvent::MouseLeave);
+    assert_eq!(t.js("toma()"), "p-leave@html p-leave@D m-leave@html m-leave@D");
+}

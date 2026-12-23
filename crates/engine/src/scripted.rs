@@ -298,11 +298,12 @@ impl Doc {
         let old = self.input.over;
         if old != new {
             self.input.over = new;
-            // Por el arbol aplanado: desde dentro de una sombra se sigue por el anfitrion.
+            // Por el arbol aplanado (desde dentro de una sombra se sigue por el anfitrion) y hasta el
+            // documento, que tambien recibe el entrar y el salir de la ventana.
             let chain = |d: &Doc, n: Option<NodeId>| -> Vec<NodeId> {
                 let doc = d.dom.doc();
                 let up = |&x: &NodeId| doc.flat_parent(x).or_else(|| doc.shadow_including_parent(x));
-                std::iter::successors(n, up).filter(|n| doc.element(*n).is_some()).take(64).collect()
+                std::iter::successors(n, up).filter(|&n| n == doc.root() || doc.element(n).is_some()).take(64).collect()
             };
             let (was, now) = (chain(self, old), chain(self, new));
             // Como en Chrome, primero todos los de puntero y despues los del raton.

@@ -15,8 +15,9 @@ Archivos que no informan al arnés y no por un fallo nuestro:
 Eventos a través de sombras, como el DOM y Chrome: lo que ve cada punto del camino (objetivo, `relatedTarget`, fase
 `AT_TARGET` en los anfitriones aunque no burbujee) se fija al despachar, `composedPath()` solo oculta las sombras
 cerradas y el camino se corta donde objetivo y `relatedTarget` se ven igual; entrar y salir con el ratón sigue el árbol
-aplanado. Falta `window.event`, y el `pointerenter`/`mouseenter` del documento al entrar el ratón en la ventana.
-`elementsFromPoint` da los antepasados del nodo de encima, estén o no bajo el punto.
+aplanado y llega al documento al entrar y salir de la ventana. `window.event` es el evento del oyente en marcha de cada
+ventana (dentro de una sombra no cambia). `elementsFromPoint` sigue el orden de pintado; en un `<svg>` en línea solo
+da la forma de encima.
 
 Custom elements y Shadow DOM, medidos con web-platform-tests (`custom-elements`, `shadow-dom` y `dom`), antes y después
 de incorporarlos: `custom-elements` del 0,4 % al 70,2 % (3 169 de 4 514 subpruebas), `shadow-dom` del 2,7 % al 34 % (366 de 1 078) y `dom`

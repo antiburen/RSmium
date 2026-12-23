@@ -1055,6 +1055,7 @@ fn register_window(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
         .getter("frameElement", |cx, rt, _| crate::blank::frame_element(cx, rt))
         .getter("length", |cx, _, _| num(f64::from(crate::frames::frame_count(cx))))
         .getter("closed", |cx, _, _| boolean((crate::areas::areas().window_closing)(cx)))
+        .getter("event", |cx, _, _| Ok(cx.current_event.get()))
         .accessor(
             "name",
             |cx, rt, _| {
