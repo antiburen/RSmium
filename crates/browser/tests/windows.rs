@@ -198,6 +198,32 @@ go.onclick = () => {{
         "/dentro" => format!(
             "<!doctype html><script>{DIO} dio('aislado', window.open('/nada?aislado')).then(() => parent.postMessage('hecho', '*'));</script>"
         ),
+        // Un marco aislado sin `allow-top-navigation` no cierra la ventana por la de verdad de su
+        // padre (comparten agente); uno sin aislar, si.
+        "/cierra" => format!(
+            r#"<!doctype html><title>listo</title>{BIG}<button id=go>abrir</button><script>{DIO}
+let w;
+onmessage = e => {{
+  if (e.data === 'intentado') w.postMessage('sigues', '*');
+  else {{
+    dio('viva', w.closed);
+    w.postMessage('cierra', '*');
+    const t = setInterval(() => {{ if (w.closed) {{ clearInterval(t); dio('cerrada').then(() => document.title = 'fin'); }} }}, 50);
+  }}
+}};
+go.onclick = () => w = window.open('/cerrable');
+</script>"#
+        ),
+        "/cerrable" => r#"<!doctype html><iframe sandbox="allow-scripts allow-same-origin" src="/cierra_aislado"></iframe><script>
+onmessage = e => {
+  if (e.data === 'hecho') opener.postMessage('intentado', '*');
+  else if (e.data === 'sigues') opener.postMessage('sigo', '*');
+  else if (e.data === 'cierra') document.body.appendChild(document.createElement('iframe')).src = '/cierra_libre';
+};
+</script>"#
+            .into(),
+        "/cierra_aislado" => "<!doctype html><script>parent.close(); top.close(); parent.postMessage('hecho', '*');</script>".into(),
+        "/cierra_libre" => "<!doctype html><script>top.close();</script>".into(),
         // Con una pregunta nuestra a la vista no sale otra ventana ni pestana que la tape.
         "/pregunta" => format!(
             r#"<!doctype html><title>listo</title>{BIG}<button id=go>abrir</button><script>{DIO}
@@ -436,6 +462,18 @@ fn closed_by_hand_and_refused_to_a_sandboxed_frame() {
     assert!(s.requests("/nada?aislado").is_empty(), "{log}");
     assert!(log.contains("allow-popups"), "{log}");
     assert_eq!(log.lines().filter(|l| l.starts_with("pestana ")).count(), 1, "{log}");
+}
+
+/// `top.close()` desde un marco del mismo agente lo decide el `sandbox` del marco.
+#[test]
+fn a_sandboxed_frame_does_not_close_the_window_of_its_agent() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let s = sites();
+    let script = [open(s.port, "/cierra", "listo"), "clic 200 300\nesperar_titulo fin 120\nsalir\n".into()].concat();
+    let log = run("cierra", &script);
+    assert_eq!(s.answers(), ["viva/false", "cerrada"], "{log}");
 }
 
 /// Con una pregunta de permiso a la vista, lo que pide una ventana emergente se abre en una

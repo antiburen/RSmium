@@ -2929,6 +2929,64 @@ onmessage = e => {
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
 
+// Los dialogos de la ventana de otro documento del agente: quien llama espera con el runtime
+// prestado, y nada mas corre hasta la respuesta.
+#[test]
+fn dialogs_of_another_window_of_the_agent_wait_and_answer() {
+    let a = Site::start("127.0.0.1");
+    a.page(
+        "/",
+        r##"<!DOCTYPE html><title>espera</title><body><iframe src='/hijo'></iframe><script>
+var log = [];
+onload = () => {
+  const f = frames[0];
+  setTimeout(() => log.push('reloj del padre'), 0);
+  f.setTimeout(() => log.push('reloj del hijo'), 0);
+  f.alert('uno');
+  log.push('tras alert');
+  log.push('confirm ' + f.confirm('dos'));
+  log.push('prompt ' + f.pregunta());
+  f.document.body.textContent = 'sigue';
+  f.postMessage('desde-el-hijo', '*');
+};
+onmessage = () => document.title = 'fin ' + log.slice(0, 3).join(';') + ';' + log.slice(3).sort().join(';') + ';' + frames[0].document.body.textContent;
+</script>"##,
+    );
+    a.page(
+        "/hijo",
+        r##"<!DOCTYPE html><body><script>
+function pregunta() { return parent.prompt('tres'); }
+onmessage = () => { parent.log.push('confirm del hijo ' + parent.confirm('cuatro')); parent.postMessage('ya', '*'); };
+</script>"##,
+    );
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    let page = load(&mut p, &net(), &a.url("/"));
+    let mut asked = Vec::new();
+    let pending = |s: &Seen, n: usize| {
+        s.events
+            .iter()
+            .filter_map(|e| match e {
+                PageEvent::Dialog { dialog, message, embedded, .. } => Some((*dialog, message.clone(), *embedded)),
+                _ => None,
+            })
+            .nth(n)
+    };
+    while !seen.title().starts_with("fin ") {
+        let n = asked.len();
+        let ok = pump_progress(&mut p, &mut seen, page, Duration::from_secs(40), |_, s| s.title().starts_with("fin ") || pending(s, n).is_some());
+        assert!(ok, "{:?}; pedidos {asked:?}; consola: {:#?}", seen.titles, p.console(page));
+        if let Some((dialog, message, embedded)) = pending(&seen, n) {
+            p.dialog_reply(page, dialog, true, Some("hola".to_string()));
+            asked.push((message, embedded));
+        }
+    }
+    let asked: Vec<(&str, bool)> = asked.iter().map(|(m, e)| (m.as_str(), *e)).collect();
+    assert_eq!(asked, [("uno", false), ("dos", false), ("tres", false), ("cuatro", false)]);
+    assert_eq!(seen.title(), "fin tras alert;confirm true;prompt hola;confirm del hijo true;reloj del hijo;reloj del padre;sigue", "{:#?}", p.console(page));
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
 // ---- documentos retirados: lo que se conserva de ellos no saca nada ----
 
 /// El documento del marco que se va a retirar. `actua(marca)` intenta todo lo que puede salir de

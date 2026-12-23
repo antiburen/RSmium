@@ -491,6 +491,22 @@ impl Processes {
                 }
             }
             WindowOp::Close { target } => {
+                // Otro documento del agente cierra la pestana (nombra a su documento superior):
+                // es como si lo hiciera ese, y solo si el `sandbox` de quien llama le deja
+                // navegarla.
+                let (page, target) = match target {
+                    Some(r @ WindowRef::Member { .. }) => {
+                        let flags = self.frame_sandbox(page);
+                        let may = sandbox::allows(flags, sandbox::TOP_NAVIGATION)
+                            || flags & sandbox::TOP_NAVIGATION_BY_USER != 0 && self.recent_input(page).is_some();
+                        let top = self.top_of(page);
+                        if !may || self.resolve(page, &r) != Some(top) {
+                            return;
+                        }
+                        (top, None)
+                    }
+                    other => (page, other),
+                };
                 let id = match &target {
                     None if self.top_of(page) == page => self.window_of(page),
                     None => None,

@@ -143,7 +143,8 @@ pub struct Areas {
     pub window_opener: fn(&Cx, &mut Runtime) -> HostResult,
     pub set_window_opener: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult,
     pub window_closing: fn(&Cx) -> bool,
-    pub window_close: fn(&Cx),
+    /// Con la pagina de la ventana y quien la cierra, si es otro documento del agente.
+    pub window_close: fn(&Cx, Option<(u32, Rc<Cx>)>),
     pub window_open: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult,
     /// Pantalla completa: los metodos de `Element`, `HTMLVideoElement` y `Document`, lo que sale
     /// del documento, los eventos pendientes y `ShadowRoot.fullscreenElement`.
@@ -254,7 +255,7 @@ static SIN_AREAS: Areas = Areas {
     window_opener: |_, _| Ok(Value::NULL),
     set_window_opener: |_, _, _| Ok(Value::UNDEFINED),
     window_closing: |_| false,
-    window_close: |_| {},
+    window_close: |_, _| {},
     window_open: |_, _, _| Ok(Value::NULL),
     fullscreen_element: |c| c,
     fullscreen_video: |c| c,

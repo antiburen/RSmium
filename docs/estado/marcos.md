@@ -99,9 +99,12 @@ No soportado o pendiente:
   del documento nuevo. Un marco que aún carga un `src` de otro origen no muestra el `about:blank`.
 - Cada documento tiene su copia de `localStorage` y de las cookies, leída al cargar: lo que escribe uno no lo ve otro ya
   cargado (tampoco otra pestaña), aunque sea del mismo origen y lo haga llamando a sus funciones.
-- Llamando a lo de otro documento del mismo origen: los errores de una tarea se notifican en la ventana que la corre, y
-  `open(url, '_self')` o `location.reload()` sobre su ventana cuentan como suyos. `javascript:` y `document.write` no actúan en
-  un documento del mismo origen que ya cargó. Navegar un marco `loading=lazy` que aún no empezó a cargar no hace nada.
+- Llamando a lo de otro documento del mismo origen: los errores de una tarea se notifican en la ventana que la corre.
+  `open` (también con `_self`, `_parent`, `_top` o un nombre) y `location.reload()` de su ventana usan el `sandbox` de ese
+  documento, no el de quien llama, como en Chrome 159; `location`, `form.submit()` de sus formularios y sus diálogos, también
+  como en Chrome. `window.close()` sí mira el `sandbox` de quien llama (`closed` no cambia hasta que se cierra), pero
+  `parent.emergente.close()` desde un marco aislado no. `javascript:` y `document.write` no actúan en un documento del mismo
+  origen que ya cargó. Navegar un marco `loading=lazy` que aún no empezó a cargar no hace nada.
 - El documento inicial en blanco no se pinta, ni siquiera lo que se escribe en él (lo que se ve es un `about:blank` vacío
   aparte), no tiene layout (la geometría da ceros), de la red solo descarga los scripts escritos en él, no crea workers y `requestAnimationFrame` no avanza en él. Un nodo de una ventana pasa al documento de
   otra al insertarlo (`appendChild`, `append`, `adoptNode`...), conservando su objeto y los de su `style`, `classList`,
@@ -129,7 +132,8 @@ No soportado o pendiente:
   referrer del documento.
 - `OffscreenCanvas` transferido a otra ventana.
 - Los límites de workers y lienzos son comunes a la página y a sus marcos del mismo proceso; los marcos de otro sitio tienen los suyos.
-- Historial: navegar un marco no añade entradas. `<object>` y `<embed>` con documentos.
+- Historial: navegar un marco no añade entradas, y `history.back()` desde un marco recorre las de la pestaña (si no hay
+  otra, no pasa nada). `<object>` y `<embed>` con documentos.
 - `<frameset>`: los bordes se pintan lisos y no en relieve; si los píxeles fijos no caben, se salen en vez de encogerse.
 - El marco se compone recto y opaco: no se aplican transformaciones, opacidad ni esquinas redondeadas de su elemento. Lo que la
   página pinta encima de un marco se respeta por rectángulos.

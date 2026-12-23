@@ -1130,8 +1130,8 @@ fn register_window(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
         .method("getComputedStyle", 1, |cx, rt, c| (crate::areas::areas().computed_style)(cx, rt, c))
         .method("focus", 0, |_, _, _| UNDEF)
         .method("blur", 0, |_, _, _| UNDEF)
-        .method("close", 0, |cx, _, _| {
-            (crate::areas::areas().window_close)(cx);
+        .method("close", 0, |cx, rt, _| {
+            (crate::areas::areas().window_close)(cx, foreign_caller(cx, rt));
             UNDEF
         })
         .method("stop", 0, |_, _, _| UNDEF)

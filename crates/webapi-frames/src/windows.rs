@@ -11,6 +11,7 @@ use rsm_webapi_core::bind::*;
 use rsm_webapi_core::cx::{Cx, UNDEF};
 use rsm_webapi_core::exc::dom_err;
 use rsm_webapi_host::host::{ConsoleLevel, PopupFeatures, WindowOp, WindowRef, WindowState};
+use std::rc::Rc;
 
 /// Ventanas abiertas por un documento que se recuerdan por nombre, y cerradas que se anotan.
 const REMEMBERED: usize = 128;
@@ -102,13 +103,20 @@ pub fn closing(cx: &Cx) -> bool {
     cx.dead.get() || with(cx, |s| s.windows.closing)
 }
 
-/// `window.close()`: solo la ventana superior que abrio un script.
+/// `window.close()`: solo la ventana superior que abrio un script. Si lo pide otro documento
+/// del agente (`foreign`: la pagina de esta ventana y quien llama), el navegador mira ademas si
+/// este puede cerrarla (su `sandbox`), y `closed` no cambia hasta que la cierre.
 #[doc(hidden)] // para rsm-webapi
-pub fn close(cx: &Cx) {
+pub fn close(cx: &Cx, foreign: Option<(u32, Rc<Cx>)>) {
     let allowed = cx.page.borrow().frame.depth == 0 && with(cx, |s| s.windows.script_opened && !s.windows.closing);
     if allowed {
-        with(cx, |s| s.windows.closing = true);
-        cx.host().window_op(WindowOp::Close(None));
+        match foreign {
+            Some((page, sender)) => sender.host().window_op(WindowOp::Close(Some(WindowRef::Member(page)))),
+            None => {
+                with(cx, |s| s.windows.closing = true);
+                cx.host().window_op(WindowOp::Close(None));
+            }
+        }
     } else if !closing(cx) {
         cx.console(ConsoleLevel::Warn, "Scripts may close only the windows that were opened by them.");
     }

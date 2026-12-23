@@ -476,9 +476,14 @@ impl Window {
     pub fn deferred_ran(&self) -> Vec<String> {
         rsm_webapi_core::deferred::ran(&self.cx)
     }
-    /// El `Runtime` de la pagina.
+    /// El `Runtime` de la pagina. Solo para quien sabe que lo tiene (no esta en un agente).
     pub fn runtime(&mut self) -> &mut Runtime {
         &mut self.rt
+    }
+    /// El `Runtime`, si la ventana lo tiene ahora: en un agente solo mientras se le presta, y
+    /// nunca despues de retirarla.
+    pub fn lent_runtime(&mut self) -> Option<&mut Runtime> {
+        self.rt.0.as_deref_mut()
     }
     /// Estado de interaccion de un elemento para el estilo (foco, formularios,
     /// dialogos modales), ya combinado con [`Host::interaction_state`].

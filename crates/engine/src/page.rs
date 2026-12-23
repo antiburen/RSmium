@@ -1287,7 +1287,7 @@ impl Page {
         // tras una recoleccion completa.
         if source == "%heap" {
             return self.doc.as_mut()?.js(|w| {
-                let rt = w.runtime();
+                let Some(rt) = w.lent_runtime() else { return Err("sin ejecutar".to_string()) };
                 rt.collect_garbage();
                 Ok(rt.heap_stats().to_string())
             });

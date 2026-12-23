@@ -1173,7 +1173,7 @@ impl Processes {
     }
 
     /// Resuelve una referencia a otra ventana desde `page`. Solo dentro de su mismo arbol.
-    fn resolve(&self, page: PageId, w: &WindowRef) -> Option<PageId> {
+    pub(crate) fn resolve(&self, page: PageId, w: &WindowRef) -> Option<PageId> {
         let own = self.frame_of(page);
         match w {
             // Solo un documento de la misma pestana que comparte agente con quien lo nombra.
