@@ -342,6 +342,9 @@ No soportado o pendiente:
 - Los giros de vídeo (`rotate` del MP4) se ignoran.
 - Qué cargar se decide tras la tarea del script (estado estable): hasta entonces `networkState` es `NETWORK_NO_SOURCE` y
   `currentSrc` está vacío, y `loadstart` llega después.
+- Un `<audio>` o `<video>` que ningún script recuerda no se recoge mientras tiene algo en marcha (suena o espera datos
+  para sonar, salta, elige o carga su recurso, o está en la ventana flotante), como en Chrome; con solo un
+  `MediaSource` abierto y sin reproducir, sí. Fuera de esto, en el documento en blanco de un marco no se sujeta nada.
 - Contrapresión de `MediaSource`, **pendiente**: el renderer frena lo que va al reproductor a 3000 mensajes de golpe y
   1000 por segundo, por proceso (el navegador admite de un renderer 2000 por segundo y 4096 sin leer). Un `appendBuffer`
   cuesta unos 3 mensajes por pista, traiga los fragmentos que traiga. Medido con 4 vídeos, trozos de un fragmento de 100 ms

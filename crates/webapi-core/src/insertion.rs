@@ -202,6 +202,8 @@ pub(crate) fn attribute_steps(cx: &Cx, rt: &mut Runtime, el: NodeId, local: &str
         // Aunque no este en el documento: `new Audio(src)` se reproduce igual.
         ("audio" | "video", "src") if present => {
             (crate::areas::areas().media_unload)(cx, rt, el);
+            // Antes de que nada pueda recogerlo: el recurso se elige al acabar el script.
+            crate::areas::hold_media(cx, rt, el)?;
             cx.with_host(|h, d| {
                 h.media_action(d, el, crate::host::MediaAction::Source);
             });

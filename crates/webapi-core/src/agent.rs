@@ -165,6 +165,9 @@ pub fn retire(cx: &Cx, rt: &mut Runtime) {
 
 /// Saca el documento `cx` de los vivos.
 fn forget(cx: &Cx) -> Option<RealmId> {
+    // Lo sujeto por tener actividad: sin documento ya no la hay, y sus raices retendrian el realm.
+    let held = std::mem::take(&mut cx.page.borrow_mut().media.held);
+    drop(held);
     let (reg, _) = of(cx)?;
     let at = reg.live.borrow().iter().position(|m| std::ptr::eq(Rc::as_ptr(&m.cx), cx))?;
     let m = reg.live.borrow_mut().remove(at);

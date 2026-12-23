@@ -909,6 +909,7 @@ impl Doc {
             return false;
         }
         if notices.is_empty() && pip.is_empty() {
+            self.media_hold();
             return tracks;
         }
         for (n, x) in notices {
@@ -921,7 +922,22 @@ impl Doc {
                 self.js(move |w| w.picture_in_picture_notice(n, x));
             }
         }
+        self.media_hold();
         true
+    }
+
+    /// Dice a la pagina que elementos no puede recoger todavia; los demas los suelta.
+    fn media_hold(&mut self) {
+        let doc = self.dom.doc();
+        let busy: Vec<NodeId> = {
+            let g = self.view.shared.media.borrow();
+            if g.map.is_empty() {
+                return;
+            }
+            let busy = |m: &Media| m.pip.is_some() || m.el.has_pending_activity(m.mse);
+            g.map.iter().filter(|(n, m)| is_media(doc, **n) && busy(m)).map(|(n, _)| *n).collect()
+        };
+        self.js(move |w| w.hold_media(&busy));
     }
 
     /// Pausa todo lo que suena o se reproduce.

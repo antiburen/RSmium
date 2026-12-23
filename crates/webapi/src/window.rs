@@ -1439,6 +1439,23 @@ impl Window {
         });
     }
 
+    /// Los elementos de medios con algo en marcha segun el motor (sonando, cargando, en la
+    /// ventana flotante): se sujetan; los demas se sueltan.
+    pub fn hold_media(&mut self, busy: &[NodeId]) {
+        let cx = self.cx.clone();
+        let Some(rt) = self.rt.0.as_deref_mut() else { return };
+        {
+            let mut p = cx.page.borrow_mut();
+            // Con avisos en cola, a sus oyentes les falta correr: aun no se suelta nada.
+            if p.media.undelivered == 0 {
+                p.media.held.retain(|n, _| busy.contains(n));
+            }
+        }
+        for &n in busy {
+            let _ = rsm_webapi_core::areas::hold_media(&cx, rt, n);
+        }
+    }
+
     /// Tareas que hay que pasar para entregar los eventos de elementos de medios que ya estan en
     /// cola (0 si no hay).
     pub fn media_undelivered(&self) -> usize {

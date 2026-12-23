@@ -438,3 +438,109 @@ fn cue_timestamps_drive_past_and_future() {
     at(&mut t, "0.8", (true, false));
     at(&mut t, "0.3", (false, true));
 }
+
+/// Un `<video>` suelto con algo en marcha no se recoge aunque ningun script lo recuerde, como en
+/// Chrome: cargando y sonando, con sus oyentes. Cuando ya no le queda nada (acabo, fallo, en
+/// pausa o sin recurso) se recoge.
+#[test]
+fn detached_media_is_kept_only_while_it_has_something_going_on() {
+    // Lo que se le hace, lo que ha de llegar a verse y si despues se recoge.
+    let cases = [
+        ("sonando", "v.muted = true; v.src = 'v.mp4'; v.play();", "playing", true),
+        ("cargando", "v.src = 'v.mp4';", "loadeddata", true),
+        ("sin respuesta", "v.src = 'mudo.mp4';", "loadstart", false),
+        ("sin respuesta, con play", "v.muted = true; v.src = 'mudo.mp4'; v.play(); v.pause(); v.play();", "play", false),
+        ("fallido", "v.src = 'no.mp4';", "error", true),
+        ("sin recurso", "v.src = 'mudo.mp4'; v.removeAttribute('src'); v.load();", "emptied", true),
+        ("sin preload", "v.preload = 'none'; v.src = 'v.mp4';", "suspend", true),
+        ("con MediaSource", "const m = new MediaSource(); m.onsourceopen = () => log.push('sourceopen'); v.src = URL.createObjectURL(m);", "sourceopen", true),
+    ];
+    for (name, setup, expected, collected) in cases {
+        let mut t = Test::scripted();
+        t.resource(&format!("{PAGE}v.mp4"), "video/mp4", clip());
+        t.host.stalled.push(format!("{PAGE}mudo.mp4"));
+        t.load(&format!(
+            "<!DOCTYPE html><body><script>var log = [], weak;
+            setTimeout(() => {{
+                const v = document.createElement('video');
+                weak = new WeakRef(v);
+                for (const n of ['loadstart', 'loadeddata', 'play', 'playing', 'pause', 'ended', 'error', 'emptied', 'suspend'])
+                    v.addEventListener(n, () => log.push(n));
+                {setup}
+            }}, 1);</script>"
+        ));
+        for _ in 0..40 {
+            t.serve();
+            t.pump_media();
+            t.tick(50);
+            t.paint();
+            t.page.collect_garbage();
+        }
+        assert!(t.js("log.join()").split(',').any(|e| e == expected), "{name}: {}", t.js("log.join()"));
+        // Lo que suena se deja acabar.
+        if name == "sonando" {
+            assert_eq!(t.js("weak.deref() !== undefined"), "true", "{name}: {}", t.js("log.join()"));
+            for _ in 0..80 {
+                t.pump_media();
+                t.tick(200);
+                t.page.collect_garbage();
+            }
+            assert!(t.js("log.join()").ends_with("pause,ended"), "{}", t.js("log.join()"));
+        }
+        for _ in 0..4 {
+            t.pump_media();
+            t.tick(50);
+            t.page.collect_garbage();
+        }
+        assert_eq!(t.js("weak.deref() === undefined"), collected.to_string(), "{name}: {}", t.js("log.join()"));
+    }
+}
+
+/// El recurso se elige al acabar el script: hasta entonces, por mucha basura que haga la misma
+/// tarea (y con ella recolecciones), el elemento suelto sigue ahi.
+#[test]
+fn media_dropped_in_a_busy_task_still_loads() {
+    let mut t = page(
+        "<script>var log = [];
+        function make() {
+            const v = document.createElement('video');
+            v.onloadeddata = () => log.push('video');
+            v.src = 'v.mp4';
+            const a = new Audio();
+            a.onloadeddata = () => log.push('audio');
+            a.src = 'v.mp4?audio';
+        }
+        setTimeout(() => { make(); for (let i = 0; i < 500000; i++) ({ i, b: [i] }); }, 1);</script>",
+    );
+    t.resource(&format!("{PAGE}v.mp4?audio"), "video/mp4", clip());
+    run(&mut t, "cargan los dos", |t| t.host.media_calls.iter().filter(|c| matches!(c, common::player::Call::Open { .. })).count() == 2);
+    for _ in 0..10 {
+        t.serve();
+        t.pump_media();
+        t.tick(50);
+    }
+    assert_eq!(t.js("log.sort().join()"), "audio,video");
+}
+
+/// Irse del documento cierra tambien lo que solo sujetaba el navegador.
+#[test]
+fn leaving_the_document_closes_the_media_only_the_browser_held() {
+    let mut t =
+        page("<script>setTimeout(() => { const v = document.createElement('video'); v.muted = true; v.loop = true; v.src = 'v.mp4'; v.play(); }, 1)</script>");
+    let count = |t: &Test, open: bool| {
+        t.host
+            .media_calls
+            .iter()
+            .filter(|c| if open { matches!(c, common::player::Call::Open { .. }) } else { matches!(c, common::player::Call::Close { .. }) })
+            .count()
+    };
+    run(&mut t, "abre", |t| count(t, true) == 1);
+    for _ in 0..80 {
+        t.pump_media();
+        t.tick(200);
+        t.page.collect_garbage();
+    }
+    assert_eq!(count(&t, false), 0);
+    t.page.unload_document(&mut t.host);
+    assert_eq!(count(&t, false), 1);
+}

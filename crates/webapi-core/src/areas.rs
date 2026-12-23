@@ -371,13 +371,27 @@ static SIN_AREAS: Areas = Areas {
 
 // ---- estado de las areas que guarda el nucleo ----
 
-/// Promesas de `play()` sin resolver y elementos en reproduccion (los usa `media`).
+/// Sujeta el envoltorio de un elemento de medios, y con el su nodo, su arbol si esta suelto y sus
+/// oyentes. Se suelta cuando el motor dice que ya no tiene nada en marcha.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn hold_media(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<()> {
+    // El documento en blanco de un marco no lo repasa el motor: sujetarlo seria para siempre.
+    if !crate::blank::is_blank_frame(cx) && !cx.page.borrow().media.held.contains_key(&n) {
+        let w = cx.wrap(rt, n)?;
+        let root = rt.root(w);
+        cx.page.borrow_mut().media.held.insert(n, root);
+    }
+    Ok(())
+}
+
+/// Promesas de `play()` sin resolver y elementos con algo en marcha (los usa `media`).
 #[derive(Default)]
 pub struct Pending {
     pub promises: HashMap<u32, Rooted>,
     pub next: u32,
-    /// Elementos en reproduccion: no se recogen aunque ningun script los recuerde.
-    pub playing: HashMap<NodeId, Rooted>,
+    /// Elementos con algo en marcha (sonando, cargando, en la ventana flotante...): no se recogen
+    /// aunque ningun script los recuerde (ver [`hold_media`]).
+    pub held: HashMap<NodeId, Rooted>,
     /// Eventos de elementos en cola, aun sin entregar a los scripts.
     pub undelivered: u32,
     /// Entradas de subtitulos metidas en alguna pista (para su orden).

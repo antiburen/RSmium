@@ -472,6 +472,14 @@ impl Element {
         m.preload_none && !m.autoplay && !self.explicit && self.paused && !url.starts_with("blob:")
     }
 
+    /// Si tiene algo en marcha que la pagina puede llegar a notar (sonar o esperar datos para
+    /// ello, un salto, elegir o cargar su recurso): mientras, el elemento no se recoge aunque
+    /// ningun script lo recuerde. Como en Chrome, un `MediaSource` (`mse`) no carga por si solo.
+    pub fn has_pending_activity(&self, mse: bool) -> bool {
+        let playing = !self.paused && !self.ended && self.error.is_none() && !matches!(self.network, Network::Empty | Network::NoSource);
+        playing || self.seeking || self.awaits_stable() || (self.network == Network::Loading && !mse)
+    }
+
     /// Fin de la tarea del script: lo que la seleccion de recurso hace tras "esperar un estado
     /// estable". Con `preload="none"`, la red queda en espera y se avisa con `suspend`; si
     /// entretanto el script cambio `preload`, se empieza a cargar.

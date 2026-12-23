@@ -34,8 +34,11 @@ fn this_media(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<NodeId> {
     if ok { Ok(n) } else { Err(cx.type_error(rt, "Illegal invocation")) }
 }
 
-fn act(cx: &Cx, n: NodeId, a: MediaAction) -> bool {
-    cx.with_host(|h, d| h.media_action(d, n, a))
+/// Pasa la orden al anfitrion y sujeta el elemento hasta que este diga que no tiene nada en
+/// marcha: el script que la dio puede soltarlo en la misma tarea.
+fn act(cx: &Cx, rt: &mut Runtime, n: NodeId, a: MediaAction) -> Res<bool> {
+    rsm_webapi_core::areas::hold_media(cx, rt, n)?;
+    Ok(cx.with_host(|h, d| h.media_action(d, n, a)))
 }
 
 /// Numero finito, como exige `double` en IDL.
@@ -65,7 +68,7 @@ fn set_rate(default: bool) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResul
     move |cx, rt, call| {
         let n = this_media(cx, rt, call)?;
         let v = finite(cx, rt, call.arg(0), if default { "defaultPlaybackRate" } else { "playbackRate" })?;
-        if !act(cx, n, if default { MediaAction::DefaultRate(v) } else { MediaAction::Rate(v) }) {
+        if !act(cx, rt, n, if default { MediaAction::DefaultRate(v) } else { MediaAction::Rate(v) })? {
             return Err(dom_err(cx, rt, "NotSupportedError", "The provided playback rate is not in the supported playback range."));
         }
         UNDEF
@@ -80,7 +83,7 @@ pub fn element(c: Cls) -> Cls {
     c.method("load", 0, |cx, rt, call| {
         let n = this_media(cx, rt, call)?;
         crate::mse::unload(cx, rt, n);
-        act(cx, n, MediaAction::Load);
+        act(cx, rt, n, MediaAction::Load)?;
         UNDEF
     })
     .method("play", 0, |cx, rt, call| {
@@ -98,12 +101,12 @@ pub fn element(c: Cls) -> Cls {
             (id, old)
         };
         drop(old);
-        act(cx, n, MediaAction::Play { promise: id });
+        act(cx, rt, n, MediaAction::Play { promise: id })?;
         Ok(p)
     })
     .method("pause", 0, |cx, rt, call| {
         let n = this_media(cx, rt, call)?;
-        act(cx, n, MediaAction::Pause);
+        act(cx, rt, n, MediaAction::Pause)?;
         UNDEF
     })
     .method("canPlayType", 1, |cx, rt, call| {
@@ -116,7 +119,7 @@ pub fn element(c: Cls) -> Cls {
     .accessor("currentTime", n(|s| s.current_time), |cx, rt, call| {
         let n = this_media(cx, rt, call)?;
         let t = finite(cx, rt, call.arg(0), "currentTime")?;
-        act(cx, n, MediaAction::Seek(t));
+        act(cx, rt, n, MediaAction::Seek(t))?;
         UNDEF
     })
     .accessor("volume", n(|s| s.volume), |cx, rt, call| {
@@ -125,19 +128,19 @@ pub fn element(c: Cls) -> Cls {
         if !(0.0..=1.0).contains(&v) {
             return Err(dom_err(cx, rt, "IndexSizeError", "The volume provided is outside the range [0, 1]."));
         }
-        act(cx, n, MediaAction::Volume(v));
+        act(cx, rt, n, MediaAction::Volume(v))?;
         UNDEF
     })
     .accessor("muted", b(|s| s.muted), |cx, rt, call| {
         let n = this_media(cx, rt, call)?;
         let v = to_bool(rt, call.arg(0));
-        act(cx, n, MediaAction::Muted(v));
+        act(cx, rt, n, MediaAction::Muted(v))?;
         UNDEF
     })
     .accessor("preservesPitch", b(|s| !s.varies_pitch), |cx, rt, call| {
         let n = this_media(cx, rt, call)?;
         let v = to_bool(rt, call.arg(0));
-        act(cx, n, MediaAction::PreservesPitch(v));
+        act(cx, rt, n, MediaAction::PreservesPitch(v))?;
         UNDEF
     })
     .accessor("playbackRate", n(|s| s.rate), set_rate(false))
@@ -173,7 +176,7 @@ pub fn element(c: Cls) -> Cls {
             }
             cx.slot_set(rt, call.this, "srcObject", if object.is_some() { v } else { Value::UNDEFINED })?;
             crate::mse::unload(cx, rt, n);
-            act(cx, n, MediaAction::Object(object));
+            act(cx, rt, n, MediaAction::Object(object))?;
             UNDEF
         },
     )
@@ -436,18 +439,6 @@ pub fn audio_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 pub fn notice(cx: &Cx, rt: &mut Runtime, node: NodeId, what: MediaNotice) -> Res<()> {
     match what {
         MediaNotice::Fire(name) => {
-            match name {
-                "play" => {
-                    let w = cx.wrap(rt, node)?;
-                    let r = rt.root(w);
-                    cx.page.borrow_mut().media.playing.insert(node, r);
-                }
-                "pause" | "emptied" | "error" => {
-                    let old = cx.page.borrow_mut().media.playing.remove(&node);
-                    drop(old);
-                }
-                _ => {}
-            }
             let w = cx.wrap(rt, node)?;
             let target = rt.root(w);
             let before = cx.page.borrow().ev.tasks.len();
