@@ -28,7 +28,7 @@ use crate::cx::{Cx, Listener, Res, slot};
 use crate::exc::dom_err;
 use crate::obj::{NodeListData, ObjData};
 use rsm_dom::{Namespace, NodeId};
-use rsm_js::{RealmId, Runtime, Value};
+use rsm_js::{RealmId, Rooted, Runtime, Value};
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -131,78 +131,141 @@ pub(crate) fn commit(cx: &Cx, rt: &mut Runtime, plan: Plan) -> Res<NodeId> {
         crate::blank::in_realm(rt, realm, |rt| crate::domcore::remove(&owner, rt, src, false))?;
     }
     let wrappers: Vec<(NodeId, NodeId, Value)> = pairs.iter().filter_map(|&(from, to)| owner.existing_wrapper(rt, from).map(|w| (from, to, w))).collect();
-    let mut heard = Vec::new();
-    for &(_, _, w) in &wrappers {
-        heard.extend(unlisten(&owner, rt, w)?);
-    }
-    let mut mates = Vec::new();
+    // Primero todo lo que puede fallar: los almacenes nuevos, ya llenos, sin tocar la ventana de
+    // origen. Si algo falla, el nodo queda fuera de su padre pero entero, con sus oyentes. Crear
+    // un almacen corre codigo, y ahi puede pasar el recolector: lo que solo guarda Rust va
+    // sujeto en `roots`.
+    let mut roots = Vec::new();
+    let mut moving = Vec::with_capacity(wrappers.len());
     for &(_, to, w) in &wrappers {
-        for m in companions(&owner, rt, w)? {
-            mates.push(detach(&owner, rt, m, to, w)?);
-        }
+        roots.push(rt.root(w));
+        moving.push(pack(&owner, cx, rt, &mut roots, to, w)?);
     }
     for &(from, _, w) in &wrappers {
         owner.forget_wrapper(rt, from, w)?;
     }
-    for &(_, to, w) in &wrappers {
-        if !cx.rehome_wrapper(rt, to, w)? {
-            return Err(unsupported(cx, rt));
-        }
+    // Y ya sin nada que corra codigo: si algo fallara, el resto pasa igual.
+    let mut failed = false;
+    for m in moving {
+        failed |= !unpack_into(&owner, cx, rt, m)?;
     }
-    for m in mates {
-        attach(cx, rt, m)?;
-    }
-    for h in heard {
-        listen(cx, rt, h)?;
+    if failed {
+        return Err(unsupported(cx, rt));
     }
     owner.s.borrow_mut().pending_free.push(src);
     Ok(pairs[0].1)
 }
 
-/// Oyentes de un nodo que se traslada, con sus funciones (que guarda su envoltorio).
-struct Heard {
+/// Lo que se lleva el envoltorio de un nodo, ya en objetos de la ventana de destino.
+struct Moving {
+    to: NodeId,
     wrapper: Value,
-    list: Vec<(Listener, Value)>,
-    /// Los valores de los manejadores `on*`.
-    handlers: Value,
+    /// Su almacen privado nuevo.
+    store: Value,
+    listeners: Vec<Listener>,
+    mates: Vec<Mate>,
 }
 
-fn unlisten(owner: &Cx, rt: &mut Runtime, wrapper: Value) -> Res<Option<Heard>> {
-    let Some((_, data)) = rt.host_data(wrapper) else { return Ok(None) };
-    let list = owner.s.borrow_mut().listeners.remove(&data).unwrap_or_default();
-    if list.is_empty() {
-        return Ok(None);
-    }
-    let store = owner.slot_get(rt, wrapper, slot::LISTENERS)?;
-    let mut out = Vec::with_capacity(list.len());
-    for l in list {
-        let f = if l.handler { Value::UNDEFINED } else { get(owner, rt, store, &l.id.to_string())? };
-        out.push((l, f));
-    }
-    let handlers = owner.slot_get(rt, wrapper, slot::HANDLERS)?;
-    Ok(Some(Heard { wrapper, list: out, handlers }))
+/// Objeto que va con su elemento (ver [`moved`]).
+struct Mate {
+    value: Value,
+    /// Su dato en la ventana de origen.
+    data: u64,
+    state: (ObjData, &'static str),
+    /// Su almacen privado nuevo.
+    store: Value,
 }
 
-/// Los registra en esta ventana, con identificadores suyos.
-fn listen(cx: &Cx, rt: &mut Runtime, heard: Heard) -> Res<()> {
-    let Some((_, data)) = rt.host_data(heard.wrapper) else { return Ok(()) };
-    if heard.handlers.is_object() {
-        cx.slot_set(rt, heard.wrapper, slot::HANDLERS, heard.handlers)?;
+/// Un almacen de la ventana de destino, sujeto.
+fn fresh(cx: &Cx, rt: &mut Runtime, roots: &mut Vec<Rooted>) -> Res<Value> {
+    let v = cx.nobj(rt)?;
+    roots.push(rt.root(v));
+    Ok(v)
+}
+
+fn copy(cx: &Cx, rt: &mut Runtime, from: Value, to: Value) -> Res<()> {
+    for key in rt.own_property_names(from).map_err(|e| cx.jerr(e))? {
+        let v = get(cx, rt, from, &key)?;
+        define(cx, rt, to, &key, v)?;
     }
-    let store = cx.slot_obj(rt, heard.wrapper, slot::LISTENERS)?;
-    for (mut l, f) in heard.list {
+    Ok(())
+}
+
+/// Copia a objetos nuevos lo que el envoltorio `w` se lleva: los oyentes y sus funciones, los
+/// manejadores `on*` y los objetos que van con el.
+fn pack(owner: &Cx, cx: &Cx, rt: &mut Runtime, roots: &mut Vec<Rooted>, to: NodeId, w: Value) -> Res<Moving> {
+    let store = fresh(cx, rt, roots)?;
+    let data = rt.host_data(w).map(|d| d.1);
+    let mut listeners = data.and_then(|d| owner.s.borrow().listeners.get(&d).cloned()).unwrap_or_default();
+    if !listeners.is_empty() {
+        let new = fresh(cx, rt, roots)?;
+        define(cx, rt, store, slot::LISTENERS, new)?;
+        let old = owner.slot_get(rt, w, slot::LISTENERS)?;
         // El id de un manejador solo lo distingue: no guarda funcion por el.
-        if !l.handler {
+        for l in listeners.iter_mut().filter(|l| !l.handler) {
+            let f = get(owner, rt, old, &l.id.to_string())?;
             l.id = {
                 let mut s = cx.s.borrow_mut();
                 s.listener_serial += 1;
                 s.listener_serial
             };
-            define(cx, rt, store, &l.id.to_string(), f)?;
+            define(cx, rt, new, &l.id.to_string(), f)?;
         }
-        cx.s.borrow_mut().listeners.entry(data).or_default().push(l);
+        if owner.slot_get(rt, w, slot::HANDLERS)?.is_object() {
+            let new = fresh(cx, rt, roots)?;
+            define(cx, rt, store, slot::HANDLERS, new)?;
+            let old = owner.slot_get(rt, w, slot::HANDLERS)?;
+            copy(cx, rt, old, new)?;
+        }
     }
-    Ok(())
+    let mut mates = Vec::new();
+    for c in companions(owner, rt, w)? {
+        let Some(state) = owner.s.borrow().objs.get(c.data).and_then(|o| moved(o, to)) else { continue };
+        roots.push(rt.root(c.value));
+        let new = fresh(cx, rt, roots)?;
+        let old = owner.slots(rt, c.value)?;
+        if old.is_object() {
+            copy(cx, rt, old, new)?;
+        }
+        define(cx, rt, store, &c.key, c.value)?;
+        mates.push(Mate { value: c.value, data: c.data, state, store: new });
+    }
+    Ok(Moving { to, wrapper: w, store, listeners, mates })
+}
+
+/// Hace de esta ventana el envoltorio y lo que lleva. `false` si algo no pudo pasar.
+fn unpack_into(owner: &Cx, cx: &Cx, rt: &mut Runtime, m: Moving) -> Res<bool> {
+    let Some(realm) = cx.realm.get() else { return Ok(false) };
+    if !cx.rehome_wrapper(rt, m.to, m.wrapper)? {
+        return Ok(false);
+    }
+    let key = cx.hp().slots.get(rt);
+    if !rt.set_host_slot(m.wrapper, key, m.store) {
+        let store = cx.slots(rt, m.wrapper)?;
+        copy(cx, rt, m.store, store)?;
+    }
+    if let Some((_, data)) = rt.host_data(m.wrapper)
+        && !m.listeners.is_empty()
+    {
+        cx.s.borrow_mut().listeners.insert(data, m.listeners);
+    }
+    let mut all = true;
+    for mate in m.mates {
+        let old = owner.slots(rt, mate.value)?;
+        if old.is_object() {
+            rt.drop_private_holding(mate.value, old);
+        }
+        owner.s.borrow_mut().objs.remove(mate.data);
+        let class = cx.c().get(mate.state.1);
+        let data = cx.s.borrow_mut().objs.insert(mate.state.0);
+        if rt.rehome_host_object(mate.value, class, data, realm) {
+            rt.set_host_slot(mate.value, key, mate.store);
+        } else {
+            cx.s.borrow_mut().objs.remove(data);
+            all = false;
+        }
+    }
+    Ok(all)
 }
 
 /// El mismo objeto sobre `n` y su interfaz, si es de los que van con su elemento.
@@ -239,46 +302,6 @@ fn companions(owner: &Cx, rt: &mut Runtime, wrapper: Value) -> Res<Vec<Companion
         }
     }
     Ok(out)
-}
-
-/// Un [`Companion`] ya fuera de su ventana.
-struct Detached {
-    mate: Companion,
-    state: (ObjData, &'static str),
-    wrapper: Value,
-    slots: Vec<(String, Value)>,
-}
-
-/// Saca el objeto de la ventana de origen, con lo que llevaba en sus ranuras.
-fn detach(owner: &Cx, rt: &mut Runtime, mate: Companion, to: NodeId, wrapper: Value) -> Res<Option<Detached>> {
-    let Some(state) = owner.s.borrow().objs.get(mate.data).and_then(|o| moved(o, to)) else { return Ok(None) };
-    let store = owner.slots(rt, mate.value)?;
-    let mut slots = Vec::new();
-    if store.is_object() {
-        for key in rt.own_property_names(store).map_err(|e| owner.jerr(e))? {
-            slots.push((key.clone(), rt.get_property(store, &key).map_err(|e| owner.jerr(e))?));
-            rt.delete_property(store, &key).map_err(|e| owner.jerr(e))?;
-        }
-        rt.drop_private_holding(mate.value, store);
-    }
-    owner.s.borrow_mut().objs.remove(mate.data);
-    Ok(Some(Detached { mate, state, wrapper, slots }))
-}
-
-/// Lo hace de esta ventana y lo deja en la ranura de su elemento.
-fn attach(cx: &Cx, rt: &mut Runtime, d: Option<Detached>) -> Res<()> {
-    let (Some(d), Some(realm)) = (d, cx.realm.get()) else { return Ok(()) };
-    let class = cx.c().get(d.state.1);
-    let data = cx.s.borrow_mut().objs.insert(d.state.0);
-    if !rt.rehome_host_object(d.mate.value, class, data, realm) {
-        cx.s.borrow_mut().objs.remove(data);
-        return Err(unsupported(cx, rt));
-    }
-    cx.stamp(rt, d.mate.value)?;
-    for (key, value) in d.slots {
-        cx.slot_set(rt, d.mate.value, &key, value)?;
-    }
-    cx.slot_set(rt, d.wrapper, &d.mate.key, d.mate.value)
 }
 
 /// Nada del subarbol tiene estado que no se sepa trasladar.
