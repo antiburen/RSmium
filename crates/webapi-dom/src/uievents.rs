@@ -4,9 +4,9 @@
 
 use rsm_dom::NodeId;
 use rsm_js::{CallInfo, HostResult, Runtime, Value};
-use rsm_webapi_core::bind::{Cls, Reg, dict_bool, dict_get, list_from, num, to_i32, to_num};
+use rsm_webapi_core::bind::{Cls, Reg, dict_bool, dict_get, list_from, need, num, sv, to_i32, to_num, to_str};
 use rsm_webapi_core::cx::{Cx, Res};
-use rsm_webapi_core::events::{EventData, event_ctor, event_data, with_event};
+use rsm_webapi_core::events::{EventData, event_ctor, event_data, init_event, with_event};
 use rsm_webapi_core::obj::ObjData;
 use std::rc::Rc;
 
@@ -186,8 +186,45 @@ fn new_touch_event(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     Ok(event)
 }
 
-/// `TouchEvent`, `Touch`, `TouchList` e `InputDeviceCapabilities`.
+/// `initTextEvent(type, bubbles, cancelable, view, data)`. Durante su despacho no hace nada.
+fn init_text_event(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    if !is_a(cx, rt, call.this, "TextEvent") {
+        return Err(cx.type_error(rt, "Illegal invocation"));
+    }
+    need(cx, rt, call, 1, "initTextEvent")?;
+    let view = call.arg(3);
+    if !view.is_nullish() && view != rt.global_object() && !(rsm_webapi_core::areas::areas().is_window_proxy)(cx, rt, view) {
+        return Err(cx.type_error(rt, "Failed to execute 'initTextEvent' on 'TextEvent': parameter 4 is not of type 'Window'."));
+    }
+    // Sin `data`, su valor por defecto en la IDL es la cadena "undefined".
+    let data = to_str(cx, rt, call.arg(4))?;
+    init_event(cx, rt, call)?;
+    let d = this_event(cx, rt, call)?;
+    if with_event(cx, d, |e| e.dispatching).unwrap_or(true) {
+        return Ok(Value::UNDEFINED);
+    }
+    cx.slot_set(rt, call.this, "view", if view.is_undefined() { Value::NULL } else { view })?;
+    with_event(cx, d, |e| {
+        e.set_num("detail", 0.0);
+        e.set_str("data", Some(data.into()));
+    });
+    Ok(Value::UNDEFINED)
+}
+
+/// `TextEvent`, `TouchEvent`, `Touch`, `TouchList` e `InputDeviceCapabilities`.
 pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
+    // Sin constructor: solo la da `createEvent`.
+    Cls::new(cx, "TextEvent")
+        .parent(reg.get("UIEvent"))
+        .getter("data", |cx, rt, call| {
+            if !is_a(cx, rt, call.this, "TextEvent") {
+                return Err(cx.type_error(rt, "Illegal invocation"));
+            }
+            let data = read(cx, rt, call, |e| e.str("data"))?;
+            sv(rt, data.as_deref().unwrap_or(""))
+        })
+        .method("initTextEvent", 1, init_text_event)
+        .obj(rt, reg);
     let mut touch = Cls::new(cx, "Touch").ctor(new_touch);
     for name in ["identifier", "target"].into_iter().chain(TOUCH_NUMBERS) {
         touch = slot_getter(touch, "Touch", name);

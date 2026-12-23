@@ -947,7 +947,9 @@ impl Processes {
         }
         self.note_data_blocked(page, &context);
         self.send_page(page, context);
-        self.send_page(page, ToRenderer::FrameContext { page, doc, tab: top, depth, origin, base, name, cookies_blocked: third_party, look });
+        // Los origenes de sus antepasados, del mas cercano a la pestana: solo los pone el navegador.
+        let ancestors = self.ancestor_origins(parent).iter().map(Origin::serialize).collect();
+        self.send_page(page, ToRenderer::FrameContext { page, doc, tab: top, depth, ancestors, origin, base, name, cookies_blocked: third_party, look });
         self.window_frame_document(page, doc, flags);
         let sent = self.send_page(page, ToRenderer::LoadDocument { page, doc, response, secure_context: secure });
         self.sync_frame_trees(top);

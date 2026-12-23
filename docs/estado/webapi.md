@@ -85,6 +85,17 @@ opcional, que vendrá más adelante, podrá recortarlo; por defecto se comporta 
   CSS, ya en el primer script de una pestaña nueva (antes valían los del viewport hasta el primer pintado). Revelan
   dónde está la ventana y, con `screen`, algo de la disposición de los monitores, igual que en Chrome.
 
+Lo antiguo que Chrome 159 conserva (`compat/legacy.rs`), con sus formas: `webkitURL` y `WebKitMutationObserver` (las
+mismas interfaces), `styleMedia`, `window.external` (sus dos métodos tampoco hacen nada en Chrome), `offscreenBuffering`,
+`TextEvent` con `initTextEvent` (solo lo crea `createEvent`: al teclear no se despacha `textInput`) y
+`location.ancestorOrigins`, con los orígenes que cuenta el navegador (`null` los opacos, sin que `referrerpolicy` los
+oculte). `DOMStringList` es una sola, la de la plataforma, también para IndexedDB. Diferencias: `ancestorOrigins` está en
+`Location.prototype`, como los demás miembros de `location`, y escribir en un índice de la lista no lanza en modo estricto.
+
+No están, a propósito (no hay funciones vacías): `webkitMediaStream`, `navigator.getUserMedia` y `webkitGetUserMedia`
+(no hay cámara ni micrófono), `webkitRequestFileSystem`, `navigator.webkitTemporaryStorage`; `defaultStatus` tampoco
+existe en Chrome.
+
 Custom elements: definición, mejora (también de los elementos del parser), reacciones con su pila de colas y la cola de
 respaldo, elementos personalizados integrados (`is`), `:defined`, `disabledFeatures` y `ElementInternals` con
 `shadowRoot` y `states`. El reflejo de ARIA (`role` y `aria*`, también las referencias a elementos) está en

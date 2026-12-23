@@ -319,6 +319,28 @@ fn works_in_workers() {
     assert_eq!(log, "worker mundo\nwindow mundo", "errores: {errs:?}");
 }
 
+/// Los nombres de almacenes e indices van en la `DOMStringList` de la plataforma, la misma de
+/// `location.ancestorOrigins`: nativa, en ventanas y en workers.
+#[test]
+fn name_lists_are_the_native_dom_string_list() {
+    let (log, errs) = run(r#"
+        const src = `
+          const tell = n => [n instanceof DOMStringList, String(DOMStringList.prototype.item).includes('[native code]'), [...n].join('+'), n.contains('b'), n.item(1), n.length].join();
+          function open(name, done) {
+            const r = indexedDB.open(name);
+            r.onupgradeneeded = () => { r.result.createObjectStore('b'); r.result.createObjectStore('a'); };
+            r.onsuccess = () => { done(tell(r.result.objectStoreNames)); r.result.close(); };
+          }
+        `;
+        eval(src);
+        log.push(await new Promise(res => open('n1', res)));
+        const w = new Worker(URL.createObjectURL(new Blob([src + "open('n2', t => postMessage(t))"])));
+        log.push(await new Promise(res => { w.onmessage = e => res(e.data); }));
+        w.terminate();
+    "#);
+    assert_eq!(log, "true,true,a+b,true,b,2\ntrue,true,a+b,true,b,2", "errores: {errs:?}");
+}
+
 /// Rendimiento: `cargo test --release -p rsm-webapi --test idb -- --ignored --nocapture`.
 #[test]
 #[ignore]

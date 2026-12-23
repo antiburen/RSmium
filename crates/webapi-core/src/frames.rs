@@ -14,6 +14,8 @@ use rsm_js::{Runtime, Value};
 pub struct FrameState {
     /// 0 en la ventana de nivel superior.
     pub depth: u8,
+    /// Origenes serializados de quienes contienen al documento (`location.ancestorOrigins`).
+    pub ancestor_origins: Vec<String>,
     /// Origen que fijo el navegador, si no es el de la URL (`about:srcdoc`, aislados).
     pub origin: Option<rsm_url::Origin>,
     /// URL base de un documento `about:`: la de quien lo contiene.

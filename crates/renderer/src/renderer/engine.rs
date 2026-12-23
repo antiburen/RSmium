@@ -332,6 +332,8 @@ pub struct FrameContext {
     /// Agrupa los documentos de una pestana que comparten proceso.
     pub tab: PageId,
     pub depth: u8,
+    /// Origenes de quienes lo contienen, del mas cercano a la pestana (`null` los opacos).
+    pub ancestors: Vec<String>,
     pub origin: String,
     pub base: String,
     pub name: String,

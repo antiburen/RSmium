@@ -782,6 +782,43 @@ fn sandbox_and_srcdoc_origins() {
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
 
+/// `location.ancestorOrigins` lo dice el navegador, como en Chrome 159: del mas cercano a la
+/// pestana, sin ocultar nada por `referrerpolicy` y con `null` para los documentos opacos.
+#[test]
+fn ancestor_origins_are_told_by_the_browser() {
+    let (a, b, c) = (Site::start("127.0.0.1"), Site::start("127.0.0.2"), Site::start("127.0.0.3"));
+    let say = |name: &str| format!("<script>top.postMessage('{name}=' + JSON.stringify([...location.ancestorOrigins]), '*')</script>");
+    c.page("/nieto", &say("nieto"));
+    c.page("/bajo", &say("bajo"));
+    b.page("/hijo", &format!("<!DOCTYPE html>{}<iframe src='{}'></iframe>", say("hijo"), c.url("/nieto")));
+    b.page("/aislado", &format!("<!DOCTYPE html>{}<iframe src='{}'></iframe>", say("aislado"), c.url("/bajo")));
+    a.page_with(
+        "/",
+        "Referrer-Policy: no-referrer\r\n",
+        &format!(
+            "<!DOCTYPE html><title>espera</title><script>
+            const dichos = [];
+            addEventListener('message', e => {{ dichos.push(e.data); if (dichos.length == 6) document.title = 'ya|' + dichos.sort().join('|'); }});
+            </script>{}
+            <iframe referrerpolicy=no-referrer src='{}'></iframe>
+            <iframe sandbox=allow-scripts src='{}'></iframe>
+            <iframe srcdoc=\"<script>parent.postMessage('srcdoc=' + JSON.stringify([...location.ancestorOrigins]), '*')</script>\"></iframe>",
+            say("arriba"),
+            b.url("/hijo"),
+            b.url("/aislado")
+        ),
+    );
+    let net = net();
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    let page = load(&mut p, &net, &a.url("/"));
+    wait_title(&mut p, &mut seen, "ya|");
+    let (top, child) = (&a.base, &b.base);
+    let want = format!("ya|aislado=[\"{top}\"]|arriba=[]|bajo=[\"null\",\"{top}\"]|hijo=[\"{top}\"]|nieto=[\"{child}\",\"{top}\"]|srcdoc=[\"{top}\"]");
+    assert_eq!(seen.title(), want);
+    assert!(p.has_page(page) && p.violations.is_empty(), "{:?}", p.violations);
+}
+
 /// Entrega el documento de `url` a una pagina nueva como la pestana `tab` del navegador.
 fn load_in_tab(p: &mut Processes, net: &NetContext, url: &str, tab: u64) -> u32 {
     let (head, body, _) = net.client.fetch(Request::navigate(Url::parse(url).unwrap())).collect().unwrap();

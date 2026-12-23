@@ -232,20 +232,7 @@
   }
   const illegal = t => { if (t !== KEY) throw new TE('Illegal constructor'); };
 
-  class DOMStringList {
-    constructor(t) { illegal(t); }
-    get length() { return own(this, 'list').items.length; }
-    item(i) { const l = own(this, 'list').items; need(1, arguments.length, 'item'); const n = enforce(i, 4294967295, 'index'); return n < l.length ? l[n] : null; }
-    contains(s) { const l = own(this, 'list').items; return apply(indexOfF, l, [StringC(s)]) >= 0; }
-    *[iterSym]() { const l = own(this, 'list').items; for (let i = 0; i < l.length; i++) yield l[i]; }
-  }
-  function stringList(items) {
-    const o = new DOMStringList(KEY);
-    bind(o, { kind: 'list', items });
-    for (let i = 0; i < items.length; i++) dp(o, i, { value: items[i], enumerable: true, configurable: true, writable: false });
-    return o;
-  }
-  const hadList = (() => { const d = gopd(g, 'DOMStringList'); return !!d && typeof W['Object.setPrototypeOf'](d, null).value === 'function'; })();
+  const stringList = items => N.stringList(items);
 
   class IDBRequest extends ET {
     constructor(t) { illegal(t); super(); }
@@ -1073,7 +1060,6 @@
 
   const factory = new IDBFactory(KEY);
   bind(factory, { kind: 'factory' });
-  if (!hadList) finish(DOMStringList, 'DOMStringList');
   finish(IDBRequest, 'IDBRequest');
   finish(IDBOpenDBRequest, 'IDBOpenDBRequest');
   finish(IDBTransaction, 'IDBTransaction');

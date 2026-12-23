@@ -306,6 +306,7 @@ bind: trait Hf: Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult + 'static
 blank: Child.cx: Rc<Cx>
 blank: Child.realm: RealmId
 blank: fn adopt(cx: &Cx, n: NodeId, ch: Child)
+blank: fn as_owner(cx: &Rc<Cx>, rt: &mut Runtime, this: Value, f: impl FnOnce(&Cx, &mut Runtime) -> HostResult) -> HostResult
 blank: fn children(cx: &Cx) -> Vec<Child>
 blank: fn close(cx: &Cx, rt: &mut Runtime, n: NodeId)
 blank: fn descendants(cx: &Cx) -> Vec<Child>
@@ -697,6 +698,7 @@ events: fn event_data(cx: &Cx, rt: &Runtime, v: Value) -> Option<u64>
 events: fn fire(cx: &Cx, rt: &mut Runtime, target: Tgt, ty: &str, bubbles: bool, cancelable: bool, trusted: bool) -> Res<bool>
 events: fn fire_at(cx: &Cx, rt: &mut Runtime, tv: Value, ty: &str, bubbles: bool, cancelable: bool) -> Res<bool>
 events: fn handler_props(mut c: Cls, types: &'static [&'static str]) -> Cls
+events: fn init_event(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult
 events: fn known_handler(suffix: &str) -> bool
 events: fn new_event(cx: &Cx, rt: &mut Runtime, class: &str, ty: &str, bubbles: bool, cancelable: bool) -> Res<(Value, u64)>
 events: fn own_object(cx: &Cx, rt: &mut Runtime, v: Value) -> bool
@@ -728,6 +730,7 @@ forms: fn restore_state(cx: &Cx, rt: &mut Runtime, n: NodeId, value: Option<&str
 forms: fn set_selection_from_user(cx: &Cx, rt: &mut Runtime, n: NodeId, start: u32, end: u32, backward: bool) -> Res<()>
 forms: fn set_value_from_user(cx: &Cx, rt: &mut Runtime, n: NodeId, v: &str) -> Res<()>
 forms: struct ControlState
+frames: FrameState.ancestor_origins: Vec<String>
 frames: FrameState.base: Option<rsm_url::Url>
 frames: FrameState.depth: u8
 frames: FrameState.forward: Option<u32>
@@ -749,6 +752,7 @@ geometry: fn dom_rect(cx: &Cx, rt: &mut Runtime, r: Rect) -> HostResult
 global: Install::Blank(Value)
 global: Install::First
 global: Install::Member(Value)
+global: WindowOptions.ancestor_origins: Vec<String>
 global: WindowOptions.base_url: Option<String>
 global: WindowOptions.budget: crate::PageBudget
 global: WindowOptions.budget_clock: Option<rsm_js::BudgetClock>

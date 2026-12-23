@@ -1180,9 +1180,9 @@ impl Process {
                 h.dirty = true;
                 p.next_tick = Some(Instant::now());
             }
-            T::FrameContext { doc, tab, depth, origin, base, name, cookies_blocked, look, .. } => {
+            T::FrameContext { doc, tab, depth, ancestors, origin, base, name, cookies_blocked, look, .. } => {
                 p.claim.frame = Some((doc, origin.clone()));
-                e.frame_context(h, engine::FrameContext { doc, tab, depth, origin, base, name, cookies_blocked, look })
+                e.frame_context(h, engine::FrameContext { doc, tab, depth, ancestors, origin, base, name, cookies_blocked, look })
             }
             T::Fullscreen { doc, request, on, .. } if doc == h.doc => e.fullscreen_reply(h, request, on),
             T::PointerLock { doc, request, result, .. } if doc == h.doc => e.pointer_lock_reply(h, request, result as u8),
@@ -1597,6 +1597,7 @@ mod tests {
                     doc,
                     tab: 1,
                     depth: 1,
+                    ancestors: Vec::new(),
                     origin,
                     base: String::new(),
                     name: String::new(),
@@ -1935,6 +1936,7 @@ mod tests {
                 doc,
                 tab,
                 depth: 1,
+                ancestors: Vec::new(),
                 origin: origin.into(),
                 base: String::new(),
                 name: String::new(),

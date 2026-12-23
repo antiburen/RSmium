@@ -230,6 +230,9 @@ pub struct FrameRequest {
 pub struct FrameOptions {
     /// Profundidad en el arbol de marcos; 1 si la contiene la pagina de nivel superior.
     pub depth: u8,
+    /// Origenes serializados de quienes lo contienen, del mas cercano a la pestana. Los fija el
+    /// anfitrion.
+    pub ancestor_origins: Vec<String>,
     /// Origen serializado del documento (`null` si es opaco). Lo fija el anfitrion.
     pub origin: String,
     /// URL base de un documento `about:`; vacia en los demas.

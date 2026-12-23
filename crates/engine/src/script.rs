@@ -283,6 +283,7 @@ impl Script {
             navigation: o.navigation.clone(),
             cross_origin_isolated: o.cross_origin_isolated,
             frame_depth: frame.map_or(0, |f| f.depth.max(1)),
+            ancestor_origins: frame.map(|f| f.ancestor_origins.clone()).unwrap_or_default(),
             frame_name: frame.map(|f| f.name.clone()).unwrap_or_default(),
             origin: if opaque { Some("null".to_string()) } else { frame.map(|f| f.origin.clone()) },
             sandboxed_origin: opaque,

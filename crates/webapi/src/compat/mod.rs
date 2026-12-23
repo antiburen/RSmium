@@ -1,10 +1,12 @@
-//! Lo que Chrome expone en una pagina y el nucleo no: `performance.memory`, `Notification` y lo
-//! que le falta a `window.chrome` (`loadTimes`, `csi`, `app`). Todo nativo (`[native code]`) y
-//! con los valores de Chrome en un equipo de sobremesa. Solo en ventanas: en un worker las clases
-//! se quitan con el resto de lo que no existe alli. Lo que cada cosa revela del usuario esta en
+//! Lo que Chrome expone en una pagina y el nucleo no: `performance.memory`, `Notification`, lo
+//! que le falta a `window.chrome` (`loadTimes`, `csi`, `app`) y lo antiguo (`legacy`). Todo
+//! nativo (`[native code]`) y con los valores de Chrome en un equipo de sobremesa. Solo en
+//! ventanas (salvo `DOMStringList`): en un worker las clases se quitan con el resto de lo que no
+//! existe alli. Lo que cada cosa revela del usuario esta en
 //! `docs/estado/webapi.md`.
 
 mod chrome;
+mod legacy;
 mod memory;
 mod notification;
 
@@ -19,6 +21,7 @@ use std::rc::Rc;
 pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
     memory::register(cx, rt, reg)?;
     notification::register(cx, rt, reg)?;
+    legacy::register(cx, rt, reg)?;
     Ok(())
 }
 
@@ -41,6 +44,7 @@ fn install_window(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     let keep = rt.root(def);
     memory::install(cx, rt, def)?;
     chrome::install(cx, rt)?;
+    legacy::install(cx, rt, def)?;
     crate::plugins::install(cx, rt)?;
     crate::clipboard::install(cx, rt)?;
     crate::editing::install(cx, rt)?;

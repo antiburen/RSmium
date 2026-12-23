@@ -296,6 +296,7 @@ host: FetchRequest.redirect: RedirectMode
 host: FetchRequest.referrer_policy: Option<ReferrerPolicy>
 host: FetchRequest.url: String
 host: FetchRequest.worker: u32
+host: FrameOptions.ancestor_origins: Vec<String>
 host: FrameOptions.base: String
 host: FrameOptions.depth: u8
 host: FrameOptions.margin: (Option<u32>, Option<u32>)
