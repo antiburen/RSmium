@@ -6,6 +6,7 @@
 //! No soportado: filtros SVG por URL, mascaras por
 //! luminancia, `background-blend-mode` y lineas `dashed`/`dotted` ajustadas a las esquinas.
 
+pub(crate) mod blankframe;
 mod border_image;
 mod boxes;
 mod gradient;
@@ -757,7 +758,11 @@ impl<'a> Painter<'a> {
             _ if e.is_html("img") => controls::paint_broken(self, i.rect, st, e.attr("alt")),
             _ if e.is_html("progress") || e.is_html("meter") => controls::paint_meter(self, n, i.rect, st),
             // El contenido de un marco lo pinta su propio documento: aqui solo va el hueco.
-            _ if crate::frames::is_frame(e) => self.rec.frame_slot(crate::frames::key(n), &self.snap(i.rect)),
+            // Salvo el de un documento en blanco, que se copia debajo (lo que va tras el hueco lo tapa).
+            _ if crate::frames::is_frame(e) => {
+                blankframe::paint(self, n, i, st);
+                self.rec.frame_slot(crate::frames::key(n), &self.snap(i.rect));
+            }
             _ => {}
         }
     }

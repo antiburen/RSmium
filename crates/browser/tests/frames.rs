@@ -3779,3 +3779,37 @@ fn isolated_frames_and_their_page_do_not_share_blob_urls() {
     );
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
+
+/// Lo que la pagina escribe en un marco en blanco se ve en la pestana, y desaparece cuando el
+/// marco pasa a mostrar un documento de verdad, por su `src` o por un formulario que lo apunta.
+#[test]
+fn a_written_blank_frame_shows_in_the_tab_until_it_navigates() {
+    let a = Site::start("127.0.0.1");
+    // Sin fondo propio: por el se veria lo que quedara pintado debajo.
+    a.page("/vacia", "<!DOCTYPE html><title>v</title><body>");
+    a.page(
+        "/",
+        "<!DOCTYPE html><title>espera</title><style>body { margin: 0; background: rgb(0, 0, 255) } \
+         iframe { display: block; border: 0; width: 200px; height: 100px }</style>\
+         <iframe name=uno></iframe><iframe name=dos></iframe><form action=/vacia target=dos></form><script>
+         for (const f of document.querySelectorAll('iframe')) {
+           const d = f.contentDocument; d.open();
+           d.write('<body style=\"margin:0\"><div style=\"width:50px;height:50px;background:red\"></div>'); d.close();
+         }
+         </script>",
+    );
+    let net = net();
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    let page = load(&mut p, &net, &a.url("/"));
+    wait_pixel(&mut p, &mut seen, page, 10, 10, RED);
+    wait_pixel(&mut p, &mut seen, page, 10, 110, RED);
+    assert_eq!(pixel(&p, page, 100, 60), BLUE);
+    p.test_eval(page, "document.querySelector('iframe').src = '/vacia'");
+    wait_pixel(&mut p, &mut seen, page, 10, 10, BLUE);
+    assert_eq!(pixel(&p, page, 10, 110), RED);
+    p.test_eval(page, "document.forms[0].submit()");
+    wait_pixel(&mut p, &mut seen, page, 10, 110, BLUE);
+    assert_eq!(a.requests("/vacia?").len() + a.requests("/vacia").len(), 2);
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}

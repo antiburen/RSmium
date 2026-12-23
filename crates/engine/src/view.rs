@@ -439,6 +439,7 @@ pub(crate) struct View {
     /// Vistas de los documentos en blanco de los marcos, por su elemento y con la marca de cada
     /// documento (ver `script/frameview.rs`).
     pub(crate) frames: HashMap<NodeId, (u32, Box<View>)>,
+    pub(crate) blank: crate::paint::blankframe::Blank,
 }
 
 fn device(env: &Env, shaper: &Rc<TextShaper>) -> Device {
@@ -552,6 +553,7 @@ impl View {
             wheel_blockers: Vec::new(),
             goal: None,
             frames: HashMap::new(),
+            blank: Default::default(),
             env,
         };
         v.size_layout();
@@ -758,6 +760,7 @@ impl View {
         }
         self.shared.forms.borrow_mut().prune(doc);
         self.frames.retain(|n, _| doc.is_connected(*n));
+        self.blank.elsewhere.retain(|n| doc.is_connected(*n));
     }
 
     pub fn attribute_changed(&mut self, doc: &Document, n: NodeId, name: &str, old: Option<&str>) {
@@ -1264,7 +1267,7 @@ impl View {
 
     /// Queda algo por recalcular.
     pub fn pending(&self) -> bool {
-        self.dirty || self.relayout || self.style_pending || self.animate || self.canvas.stale || self.canvas.order.is_some()
+        self.dirty || self.relayout || self.style_pending || self.animate || self.canvas.stale || self.canvas.order.is_some() || self.blank.dirty
     }
 
     // --- Recursos ---
@@ -1662,7 +1665,7 @@ impl View {
     /// Hay que seguir pidiendo fotogramas.
     pub fn animating(&mut self) -> bool {
         self.animate |= self.anims.running();
-        self.animate || !self.glides.is_empty()
+        self.animate || !self.glides.is_empty() || self.blank.animating
     }
 
     /// Vistas de documentos en blanco que cuelgan de esta, a cualquier profundidad.

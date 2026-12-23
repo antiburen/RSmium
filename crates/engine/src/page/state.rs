@@ -155,6 +155,7 @@ impl Doc {
             self.start_lazy_frames(host);
         }
         self.report_rendered_frames(host);
+        self.prepare_blank_frames();
         self.start_wanted(host);
         self.update_text_input(host);
         self.update_autofill_focus(host);

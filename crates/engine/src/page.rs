@@ -1385,6 +1385,16 @@ impl Page {
         if source == "%frameviews" {
             return Some(Ok(self.doc.as_ref()?.view.frame_views().to_string()));
         }
+        // `%framepoint x y`: el marco con documento en blanco en ese punto y el punto en el.
+        if let Some(at) = source.strip_prefix("%framepoint ") {
+            let d = self.doc.as_ref()?;
+            let (x, y) = at.split_once(' ')?;
+            let (x, y): (f32, f32) = (x.parse().ok()?, y.parse().ok()?);
+            let inside = |n: &NodeId| crate::paint::blankframe::frame_point(&d.view, *n, x, y).map(|p| (*n, p));
+            let found = d.view.hit_test(d.dom.doc(), x, y).map(|h| h.element).as_ref().and_then(inside);
+            let show = |(n, p): (NodeId, (f32, f32))| format!("{} {} {}", d.dom.doc().attr(n, "id").unwrap_or(""), p.0, p.1);
+            return Some(Ok(found.map_or_else(|| "-".to_string(), show)));
+        }
         if source == "%heap" {
             return self.doc.as_mut()?.js(|w| {
                 let Some(rt) = w.lent_runtime() else { return Err("sin ejecutar".to_string()) };
