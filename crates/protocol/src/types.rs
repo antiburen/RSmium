@@ -184,6 +184,8 @@ wire_struct! {
         pub kind: String,
         pub nth: u32,
         pub values: Vec<String>,
+        /// Por su nombre es un codigo de tarjeta o un IBAN.
+        pub card_code: bool,
     }
 }
 

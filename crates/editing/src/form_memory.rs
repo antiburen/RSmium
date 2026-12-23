@@ -35,6 +35,8 @@ pub struct SavedControl {
     pub nth: u32,
     /// Texto, `on`/`off`, o por cada opcion elegida su valor y su posicion.
     pub values: Vec<String>,
+    /// Su `name` o su `id` dicen que es un codigo de tarjeta o un IBAN: a disco no va.
+    pub card_code: bool,
 }
 
 impl SavedControl {
@@ -149,6 +151,23 @@ fn excluded(doc: &Document, forms: &Forms, n: NodeId, kind: Kind) -> bool {
         || doc.attr(n, "readonly").is_some() && matches!(kind, Kind::Text | Kind::Area)
 }
 
+/// Si alguna palabra del nombre (`cardCvc`, `cc_cvv2`, `IBAN`) es la de un codigo de tarjeta o
+/// de una cuenta.
+fn names_card_code(name: &str) -> bool {
+    let mut words = String::new();
+    let mut lower = false;
+    for c in name.chars() {
+        if !c.is_ascii_alphabetic() || lower && c.is_ascii_uppercase() {
+            words.push(' ');
+        }
+        if c.is_ascii_alphabetic() {
+            words.push(c.to_ascii_lowercase());
+        }
+        lower = c.is_ascii_lowercase();
+    }
+    words.split_whitespace().any(|w| w == "csc" || w == "iban" || w.contains("cvc") || w.contains("cvv"))
+}
+
 /// Las opciones marcadas tal como vienen en la pagina.
 fn default_selection(doc: &Document, n: NodeId, list: &[forms::Choice]) -> Vec<usize> {
     let marked: Vec<usize> = (0..list.len()).filter(|&i| !list[i].header && doc.attr(list[i].node, "selected").is_some()).collect();
@@ -194,7 +213,8 @@ pub fn save(doc: &Document, forms: &Forms, base: &Url) -> Vec<SavedControl> {
             continue;
         }
         let Some(values) = state(doc, forms, s.node, s.kind) else { continue };
-        let saved = SavedControl { form: s.form, name: s.name, kind: s.ty, nth: s.nth, values };
+        let card_code = ["name", "id"].iter().any(|a| doc.attr(s.node, a).is_some_and(names_card_code));
+        let saved = SavedControl { form: s.form, name: s.name, kind: s.ty, nth: s.nth, values, card_code };
         if saved.values.iter().any(|v| v.len() > MAX_VALUE) || total + saved.size() > MAX_TOTAL {
             continue;
         }
@@ -220,11 +240,12 @@ pub fn matches(doc: &Document, forms: &Forms, base: &Url, saved: Vec<SavedContro
             Kind::Check | Kind::Radio => Restore::Checked(c.values.first().is_some_and(|v| v == "on")),
             Kind::Select => {
                 let list = forms::choices(doc, s.node);
+                // Cada opcion va como su valor y, detras, su posicion.
                 let at = |value: &str, index: &str| {
                     let fits = |i: usize| list.get(i).is_some_and(|c| !c.header && forms::option_value(doc, c.node) == value);
                     index.parse().ok().filter(|&i| fits(i)).or_else(|| (0..list.len()).find(|&i| fits(i)))
                 };
-                Restore::Selected(c.values.as_chunks::<2>().0.iter().filter_map(|[i, value]| at(i, value)).collect())
+                Restore::Selected(c.values.as_chunks::<2>().0.iter().filter_map(|[value, index]| at(value, index)).collect())
             }
             _ => Restore::Value(c.values.into_iter().next().unwrap_or_default()),
         };

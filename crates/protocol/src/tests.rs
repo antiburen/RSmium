@@ -19,7 +19,7 @@ fn history_view() -> HistoryView {
 }
 
 fn control() -> SavedControl {
-    SavedControl { form: "No owner".into(), name: "q".into(), kind: "text".into(), nth: 1, values: vec!["hola".into()] }
+    SavedControl { form: "No owner".into(), name: "q".into(), kind: "text".into(), nth: 1, values: vec!["hola".into()], card_code: true }
 }
 
 fn mods() -> Modifiers {

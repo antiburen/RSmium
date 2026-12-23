@@ -7,6 +7,7 @@
 use crate::app::App;
 use crate::app::tab::{Entry, Tab, Transition};
 use crate::app::window::BrowserWindow;
+use crate::form_privacy;
 use crate::profile::{self, Profile, SessionArea, SessionBack, SessionEntry, SessionForm, SessionScroll, SessionTab};
 use crate::storage::LocalStorage;
 use rsm_protocol::{Bytes, limits};
@@ -169,6 +170,7 @@ fn entry_from(e: &SessionEntry, url: Url) -> Entry {
         skip: e.skip,
         visited: e.visited,
         form: None,
+        no_store: false,
     };
     Entry { url, title: e.title.clone(), favicon: None, post: false, doc: None, state }
 }
@@ -222,13 +224,17 @@ fn forms_of(stamps: &[BackStamp], tabs: &[&Tab], forgotten: impl Fn(&str) -> boo
             let (Some(at), Some(url)) = (tab.index, tab.url()) else { continue };
             let sides = [at.checked_sub(around), (around > 0).then(|| at + around)];
             for e in sides.into_iter().flatten().filter_map(|i| tab.entries.get(i)) {
-                let Some(form) = e.state.form.as_deref().filter(|f| f.url == e.url.as_str()) else { continue };
+                let Some(form) = e.state.form.as_deref().filter(|f| f.url == e.url.as_str() && !e.state.no_store) else { continue };
+                let form = form_privacy::for_disk(form);
+                if form.controls.is_empty() {
+                    continue;
+                }
                 let size = form.size();
                 if size > room || e.url.host_str().is_some_and(&forgotten) {
                     continue;
                 }
                 room -= size;
-                out.push(SessionForm { window: stamp.window, tab: stamp.tab, tab_url: url.as_str().into(), key: e.state.key.clone(), form: form.clone() });
+                out.push(SessionForm { window: stamp.window, tab: stamp.tab, tab_url: url.as_str().into(), key: e.state.key.clone(), form });
             }
         }
     }

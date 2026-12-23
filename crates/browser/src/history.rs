@@ -40,6 +40,8 @@ pub struct EntryState {
     pub visited: i64,
     /// Lo escrito sin enviar en sus formularios, para devolverlo al volver a ella.
     pub form: Option<Arc<FormState>>,
+    /// Su documento llego con `Cache-Control: no-store`: lo escrito en el no va a disco.
+    pub no_store: bool,
 }
 
 /// Las entradas de una pestana. Lo que se guarda de ellas en disco solo se rehace cuando sus
@@ -209,6 +211,7 @@ impl Tab {
         state.origin = current.and_then(|e| e.state.origin.clone());
         // Sigue donde estaba, con lo que hubiera escrito.
         state.form = current.and_then(|e| e.state.form.clone());
+        state.no_store = current.is_some_and(|e| e.state.no_store);
         state.scroll = current.map_or((0.0, 0.0), |e| e.state.scroll);
         match current {
             // Al sustituir, la clave es la de la entrada; una nueva no repite la de otra.
@@ -494,7 +497,8 @@ mod tests {
         let mut t = tab(&[one, two]);
         t.page = Some(1);
         let form = |url: &str| {
-            let control = rsm_protocol::SavedControl { form: "No owner".into(), name: "q".into(), kind: "text".into(), nth: 0, values: vec!["x".into()] };
+            let (name, kind, values) = ("q".into(), "text".into(), vec!["x".into()]);
+            let control = rsm_protocol::SavedControl { form: "No owner".into(), name, kind, nth: 0, values, card_code: false };
             FormState { url: url.into(), controls: vec![control] }
         };
         // De otra pagina o de otra direccion no es de la entrada.

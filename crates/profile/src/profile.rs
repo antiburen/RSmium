@@ -463,7 +463,7 @@ const F_SESSION_SCROLL: &str = "sesion-desplazamiento.bin";
 const SESSION_SCROLL_FORMAT: u16 = 1;
 /// Lo escrito a medias en los formularios de las pestanas de la sesion.
 const F_SESSION_FORMS: &str = "sesion-formularios.bin";
-const SESSION_FORMS_FORMAT: u16 = 1;
+const SESSION_FORMS_FORMAT: u16 = 2;
 /// Si existe, no se guarda (ver [`Profile::keep_form_text`]).
 const F_NO_FORM_TEXT: &str = "sin-formularios";
 pub const F_STORAGE: &str = "almacenamiento.bin";

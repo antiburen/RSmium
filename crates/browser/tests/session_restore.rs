@@ -66,7 +66,8 @@ fn server() -> (u16, Asked) {
         <input type=password name=clave><input type=password name=vista><input name=apagado autocomplete=off>\
         <input name=tarjeta autocomplete=cc-number><input name=codigo autocomplete=one-time-code>\
         <input autocomplete=new-password name=nueva><input type=hidden name=oculto></form>\
-        <form autocomplete=off><input name=en_apagado></form><input name=suelto><script>\
+        <form autocomplete=off><input name=en_apagado></form><input name=suelto><form><input name=numero><input name=cad></form>\
+        <input name=cardCvc><script>\
         function q(n) { return document.querySelector('[name=' + n + ']') } q('vista').type = 'text'; addEventListener('unload', function () {}); \
         setInterval(function () { document.title = ['f', q('nombre').value, q('nota').value, +q('casilla').checked, \
         document.querySelector('[name=r]:checked').value, q('lista').value, q('suelto').value, q('clave').value + q('vista').value].join('_') }, 20)</script>";
@@ -95,7 +96,13 @@ fn server() -> (u16, Asked) {
                     }
                     let asks = |path: &str| buf.starts_with(format!("GET {path} ").as_bytes());
                     // Una cookie de sesion.
-                    let set = if asks("/galleta/poner") { "Set-Cookie: sesion=abc; Path=/\r\n" } else { "" };
+                    let set = if asks("/galleta/poner") {
+                        "Set-Cookie: sesion=abc; Path=/\r\n"
+                    } else if asks("/formulario/privado") {
+                        "Cache-Control: no-store\r\n"
+                    } else {
+                        ""
+                    };
                     let body = if asks("/galleta/ver") {
                         COOKIE
                     } else if asks("/almacen/poner") {
@@ -106,7 +113,7 @@ fn server() -> (u16, Asked) {
                         FIXED
                     } else if asks("/almacen/ver") {
                         STORED
-                    } else if asks("/formulario") {
+                    } else if asks("/formulario") || asks("/formulario/privado") {
                         FORM
                     } else if asks("/alta") || asks("/alta/dos") {
                         TALL
@@ -722,7 +729,8 @@ fn typed_form_text_comes_back_without_secrets() {
     let file = perfil.join("sesion-formularios.bin");
     let fill = "js q('nota').value = 'hola'; q('casilla').checked = true; document.querySelectorAll('[name=r]')[1].checked = true; \
         q('lista').value = '2'; for (var n of ['clave', 'vista', 'apagado', 'tarjeta', 'codigo', 'nueva', 'oculto', 'en_apagado']) \
-        q(n).value = 'SECRETO'; q('suelto').value = 'ultimo'\n";
+        q(n).value = 'SECRETO'; q('numero').value = '4111-1111 1111 1111'; q('cad').value = 'CADUCA'; q('cardCvc').value = 'SECRETO'; \
+        q('suelto').value = 'ultimo'\n";
     let filled = "esperar_titulo f_Ana_hola_1_b_2_ultimo_SECRETOSECRETO 180\n";
     // Tras volver, lo que no se guarda esta vacio.
     let back = "esperar_titulo f_Ana_hola_1_b_2_ultimo_ 180\n";
@@ -736,6 +744,8 @@ fn typed_form_text_comes_back_without_secrets() {
     assert!(["Ana", "hola", "ultimo", "\"on\""].iter().all(|v| kept.contains(v)) && !kept.contains("SECRETO"), "{kept}");
     let bytes = std::fs::read(&file).unwrap();
     assert!(!bytes.windows(6).any(|w| w == b"ultimo"), "en claro");
+    // Ni el numero de tarjeta que la pagina no marca ni lo que va con el.
+    assert!(!kept.contains("4111") && !kept.contains("CADUCA"), "{kept}");
     // Restaurada, y luego yendo a otra pagina y volviendo.
     let second = [back, &b.go("otra"), "tecla alt+left\n", back, "salir\n"];
     b.run(&second.concat());
@@ -748,6 +758,29 @@ fn typed_form_text_comes_back_without_secrets() {
     b.run(again);
     assert!(file.exists());
     b.run("esperar_titulo f_Eva__0_a_1__ 180\norden no_guardar_formularios\nsalir\n");
+    assert!(!file.exists());
+    b.run("esperar_titulo f___0_a_1__ 180\nsalir\n");
+    assert!(!file.exists());
+    b.remove();
+}
+
+/// Lo escrito en una pagina con `Cache-Control: no-store` se recuerda para atras y adelante, pero
+/// no llega al disco.
+#[test]
+fn typed_form_text_of_a_no_store_page_stays_in_memory() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let b = Browser::new("privado");
+    let file = b.dir.join("perfil").join("sesion-formularios.bin");
+    let first = [
+        "orden inicio_continuar\n".to_string(),
+        format!("navegar http://127.0.0.1:{}/formulario/privado\nesperar_carga\nesperar_titulo f___0_a_1__ 180\n", b.port),
+        "clic 50 100\nteclear Ana\nesperar_formulario Ana 180\n".into(),
+        b.go("otra"),
+        "tecla alt+left\nesperar_titulo f_Ana__0_a_1__ 180\nsalir\n".into(),
+    ];
+    b.run(&first.concat());
     assert!(!file.exists());
     b.run("esperar_titulo f___0_a_1__ 180\nsalir\n");
     assert!(!file.exists());

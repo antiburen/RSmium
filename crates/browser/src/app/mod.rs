@@ -1708,9 +1708,10 @@ impl App {
         if tb.nav.as_ref().is_some_and(|n| n.from_page) && tr == Transition::Link && !replace {
             tb.page_adds_entry();
         }
+        let no_store = head.headers.get_list("cache-control").iter().any(|d| d.trim().eq_ignore_ascii_case("no-store"));
+        entry.state.no_store = no_store;
         tb.commit_entry(entry, tr, replace);
-        tb.cacheable =
-            matches!(url.scheme(), "http" | "https") && !head.headers.get_list("cache-control").iter().any(|d| d.trim().eq_ignore_ascii_case("no-store"));
+        tb.cacheable = matches!(url.scheme(), "http" | "https") && !no_store;
         tb.view = View::Web;
         tb.address_space = head.address_space;
         tb.security = match url.scheme() {

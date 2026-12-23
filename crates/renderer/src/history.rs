@@ -57,7 +57,8 @@ impl Forms {
     /// Documento nuevo: si vuelve a una entrada del historial, con lo que se dejo escrito.
     pub(crate) fn load(&mut self, page: &mut Page, form: rsm_protocol::FormState) {
         *self = Forms { sent: form.clone(), ..Forms::default() };
-        let control = |c: rsm_protocol::SavedControl| SavedControl { form: c.form, name: c.name, kind: c.kind, nth: c.nth, values: c.values };
+        let control =
+            |c: rsm_protocol::SavedControl| SavedControl { form: c.form, name: c.name, kind: c.kind, nth: c.nth, values: c.values, card_code: c.card_code };
         page.restore_forms(form.url, form.controls.into_iter().map(control).collect());
     }
 
@@ -72,7 +73,14 @@ impl Forms {
         if self.due.is_some_and(|at| leaving || at <= Instant::now()) {
             self.due = None;
             if let Some((url, controls)) = page.save_forms() {
-                let control = |c: SavedControl| rsm_protocol::SavedControl { form: c.form, name: c.name, kind: c.kind, nth: c.nth, values: c.values };
+                let control = |c: SavedControl| rsm_protocol::SavedControl {
+                    form: c.form,
+                    name: c.name,
+                    kind: c.kind,
+                    nth: c.nth,
+                    values: c.values,
+                    card_code: c.card_code,
+                };
                 let state = rsm_protocol::FormState { url, controls: controls.into_iter().map(control).collect() };
                 // Sin nada escrito antes ni ahora, no hay que contarlo.
                 if state != self.sent && !(state.controls.is_empty() && self.sent.controls.is_empty()) {

@@ -152,7 +152,9 @@ No soportado o pendiente:
   en total, y solo si está encendido «Guardar también el texto a medio escribir en formularios» (por omisión sí).
   Nunca contraseñas (ni un campo que lo haya sido), ocultos, archivos, `autocomplete=off`, `cc-*`, `one-time-code`,
   `current-password`, `new-password`, desactivados o de solo lectura; y a disco nunca llega lo de incógnito ni lo de
-  sitios que se borran al salir.
+  sitios que se borran al salir. Tampoco van a disco los valores que parecen números de tarjeta (13 a 19 dígitos que
+  cumplen Luhn; con ellos se queda fuera su formulario entero), los campos cuyo `name` o `id` dicen `cvc`, `cvv`, `csc`
+  o `iban`, ni lo escrito en páginas con `Cache-Control: no-store`.
   Faltan los formularios de marcos, los del árbol en sombra y los elementos propios; `contenteditable` no, como en
   Chrome. El
   desplazamiento vuelve también al recargar y al recorrer el historial, salvo con `history.scrollRestoration = "manual"`.
