@@ -570,9 +570,11 @@ dependencies = [
 name = "rsm-webapi-navigation"
 version = "0.1.0"
 dependencies = [
+ "rsm-dom",
  "rsm-js",
  "rsm-url",
  "rsm-webapi-core",
+ "rsm-webapi-host",
 ]
 
 [[package]]

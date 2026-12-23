@@ -1,11 +1,12 @@
 # rsm-webapi-navigation
 
-Navigation API para scripts: `navigation`, `NavigationHistoryEntry`, el evento `navigate` con `intercept()`,
+El historial del documento para scripts (`history`, las navegaciones a fragmentos y los envios en la propia
+ventana, los estados serializados) y la Navigation API: `navigation`, `NavigationHistoryEntry`, el evento `navigate` con `intercept()`,
 `currententrychange`, `navigatesuccess`, `navigateerror`, `dispose`, `traverseTo`, `back`, `forward`, `navigate`,
-`reload`, `updateCurrentEntry`, `transition` y `activation`. El historial (entradas, estados, `history.length`) lo
-lleva `rsm-webapi-core` (`history.rs`) y lo confirma el navegador; este crate pone las interfaces y lo que pasa
-entre el anuncio de una navegacion y su final, por los enganches de `areas.rs` (`navigation_install`,
-`navigation_announce`, `navigation_changed`), que la fachada `rsm-webapi` registra.
+`reload`, `updateCurrentEntry`, `transition` y `activation`. La copia de
+las entradas vive en la pagina del nucleo y la confirma el navegador. El nucleo llega aqui por los enganches de
+`areas.rs` (`navigation_install`, `navigation_register`, `navigation_to`, `navigation_form`, `navigation_reload`),
+que la fachada `rsm-webapi` registra.
 
 `navigation.js` no se evalua al crear la ventana: `navigation` y los 7 nombres globales son accesores que lo cargan
 al primer uso. Mientras no se carga nadie escucha `navigate`, y las navegaciones no hacen nada de mas.
@@ -16,10 +17,10 @@ recorridos a otro documento pedidos desde la interfaz no anuncian `navigate`, un
 cede (no dentro de `event.scroll()`).
 
 ## Dependencias permitidas
-`rsm-js`, `rsm-url`, `rsm-webapi-core`.
+`rsm-dom`, `rsm-js`, `rsm-url`, `rsm-webapi-host`, `rsm-webapi-core`.
 
 ## Interfaz publica
-`install`, `announce` y `changed`, para rsm-webapi.
+`install` y los modulos `document` e `history`, para rsm-webapi.
 
 ## Invariantes de seguridad
 - Un documento solo recibe las entradas contiguas de su origen, que elige el navegador: ni URL de otro origen ni

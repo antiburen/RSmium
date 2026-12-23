@@ -1,4 +1,57 @@
 # Interfaz publica de rsm-webapi-navigation (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
-fn announce(cx: &cx::Cx, rt: &mut Runtime, a: &Announce) -> cx::Res<Outcome>
-fn changed(cx: &cx::Cx, rt: &mut Runtime, kind: NavKind) -> cx::Res<()>
+Announce:: fn new(kind: NavKind, url: &str) -> Announce<'_>
+NavKind:: fn name(self) -> &'static str
+document: fn form_navigation(cx: &Cx, rt: &mut Runtime, url: Url, form: NodeId, pairs: Option<&[(String, String)]>) -> Res<bool>
+document: fn fragment(cx: &Cx, rt: &mut Runtime, url: Url, replace: bool, user: bool, source: Option<NodeId>) -> Res<()>
+document: fn navigate_own(cx: &Cx, rt: &mut Runtime, url: &Url, replace: bool, source: Option<NodeId>) -> Res<bool>
+document: fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()>
+document: fn reload(cx: &Cx, rt: &mut Runtime) -> Res<()>
+document: fn user_navigation(cx: &Cx, rt: &mut Runtime, url: Url, source: NodeId, post: Option<Option<NodeId>>) -> Res<bool>
 fn install(cx: &Rc<cx::Cx>, rt: &mut Runtime) -> cx::Res<()>
+history: Announce.can_intercept: bool
+history: Announce.cancelable: bool
+history: Announce.destination: Option<HistoryEntry>
+history: Announce.form: Option<&'a [(String, String)]>
+history: Announce.hash_change: bool
+history: Announce.kind: NavKind
+history: Announce.same_document: bool
+history: Announce.source: Option<NodeId>
+history: Announce.state: &'a [u8]
+history: Announce.url: &'a str
+history: Announce.user_initiated: bool
+history: Commit.history_state: Vec<u8>
+history: Commit.history_value: Value
+history: Commit.kind: NavKind
+history: Commit.scroll: bool
+history: Commit.state: Vec<u8>
+history: Commit.url: Url
+history: NavKind::Push
+history: NavKind::Reload
+history: NavKind::Replace
+history: NavKind::Traverse
+history: Outcome::Cancel
+history: Outcome::Intercept
+history: Outcome::Proceed
+history: enum NavKind
+history: enum Outcome
+history: fn announce(cx: &Cx, rt: &mut Runtime, a: &Announce) -> Res<Outcome>
+history: fn commit(cx: &Cx, rt: &mut Runtime, c: Commit) -> Res<()>
+history: fn deserialize(cx: &Cx, rt: &mut Runtime, bytes: &[u8], empty: Value) -> Res<Value>
+history: fn ensure(cx: &Cx)
+history: fn fresh_id(cx: &Cx) -> String
+history: fn hash_changed(cx: &Cx, old: &Url, new: &Url)
+history: fn popstate(cx: &Cx, rt: &mut Runtime, state: Value) -> Res<()>
+history: fn rewritable(cur: &Url, to: &Url) -> bool
+history: fn serialize(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Vec<u8>>
+history: fn state_value(cx: &Cx, rt: &mut Runtime) -> Res<Value>
+history: fn traverse(cx: &Cx, rt: &mut Runtime, delta: i32) -> Res<()>
+history: fn traverse_announce(cx: &Cx, rt: &mut Runtime, url: &str, index: u32, list: Option<&HistoryList>, user: bool, cancelable: bool) -> Res<Outcome>
+history: fn traversed(cx: &Cx, rt: &mut Runtime, url: &str, index: u32, list: Option<HistoryList>) -> Res<()>
+history: fn update_state(cx: &Cx, state: Vec<u8>)
+history: struct Announce<'a>
+history: struct Commit
+history: use rsm_webapi_host::history::{HistoryEntry, HistoryList}
+impl Announce<'_>
+impl NavKind
+mod document
+mod history

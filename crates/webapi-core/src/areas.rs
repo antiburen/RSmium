@@ -100,10 +100,15 @@ pub struct Areas {
     pub streams_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
     /// `navigation` y sus interfaces (Navigation API), que se cargan al primer uso.
     pub navigation_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
-    /// El evento `navigate` de una navegacion que va a ocurrir, y lo que decide.
-    pub navigation_announce: fn(&Cx, &mut Runtime, &crate::history::Announce) -> Res<crate::history::Outcome>,
-    /// La entrada actual cambio: `currententrychange`, `dispose` y lo interceptado.
-    pub navigation_changed: fn(&Cx, &mut Runtime, crate::history::NavKind) -> Res<()>,
+    /// `history`, en su punto del registro.
+    pub navigation_register: Register,
+    /// Navegacion de la pagina en su propia ventana (URL, reemplaza, el enlace): falso si ya esta
+    /// hecha (fragmento, interceptada) o cancelada y no hay nada que pedir al navegador.
+    pub navigation_to: fn(&Cx, &mut Runtime, &rsm_url::Url, bool, Option<rsm_dom::NodeId>) -> Res<bool>,
+    /// Igual para el envio de un formulario (con sus pares si es `POST`).
+    pub navigation_form: fn(&Cx, &mut Runtime, rsm_url::Url, rsm_dom::NodeId, Option<&[(String, String)]>) -> Res<bool>,
+    /// `location.reload()` e `history.go(0)`.
+    pub navigation_reload: fn(&Cx, &mut Runtime) -> Res<()>,
     /// Empieza una peticion que tendra su entrada de Resource Timing (URL y `initiatorType`).
     pub perf_request: fn(&Cx, &mut Runtime, crate::host::RequestId, &str, &'static str) -> Res<()>,
     /// `securitypolicyviolation`: directiva, lo negado, la politica, la muestra y si es de solo aviso.
@@ -239,8 +244,13 @@ static SIN_AREAS: Areas = Areas {
     perf_install: |_, _| Ok(()),
     streams_install: |_, _| Ok(()),
     navigation_install: |_, _| Ok(()),
-    navigation_announce: |_, _, _| Ok(crate::history::Outcome::Proceed),
-    navigation_changed: |_, _, _| Ok(()),
+    navigation_register: |_, _, _| Ok(()),
+    navigation_to: |_, _, _, _, _| Ok(true),
+    navigation_form: |_, _, _, _, _| Ok(true),
+    navigation_reload: |cx, _| {
+        cx.host().reload();
+        Ok(())
+    },
     perf_request: |_, _, _, _, _| Ok(()),
     csp_violation: |_, _, _, _, _, _, _| Ok(()),
     fonts_install: |_, _| Ok(()),

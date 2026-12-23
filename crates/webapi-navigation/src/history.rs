@@ -1,15 +1,14 @@
 //! El historial del documento: la copia de sus entradas (`rsm_webapi_host::history`), los
 //! estados serializados y el aviso al navegador. `history`, `location`, los enlaces, los
-//! formularios y la Navigation API cambian de entrada solo por aqui; el evento `navigate` y lo
-//! que le sigue los pone el area de la Navigation API, por enganches.
+//! formularios y la Navigation API cambian de entrada solo por aqui.
 
-use crate::cx::{Cx, Res};
-use crate::events::{self, Tgt};
-use crate::exc::dom_err;
-use crate::host::{HistoryCommand, HistoryUpdate};
 use rsm_dom::NodeId;
 use rsm_js::{Runtime, Value};
 use rsm_url::Url;
+use rsm_webapi_core::cx::{Cx, Res};
+use rsm_webapi_core::events::{self, Tgt};
+use rsm_webapi_core::exc::dom_err;
+use rsm_webapi_core::{HistoryCommand, HistoryUpdate, eventloop, message, page, window_api, worker};
 use rsm_webapi_host::history::MAX_STATE_BYTES;
 pub use rsm_webapi_host::history::{HistoryEntry, HistoryList};
 
@@ -101,7 +100,7 @@ pub fn ensure(cx: &Cx) {
     let list = cx.host().history_list();
     // Sin entradas del integrador (marcos, origenes opacos, motor suelto), la del documento.
     let own = list.entries.is_empty().then(|| {
-        let url = crate::page::doc_url(cx).as_str().to_string();
+        let url = page::doc_url(cx).as_str().to_string();
         HistoryEntry { key: fresh_id(cx), id: fresh_id(cx), url, same_document: true, state: Vec::new() }
     });
     let mut p = cx.page.borrow_mut();
@@ -116,14 +115,14 @@ pub fn ensure(cx: &Cx) {
 pub fn fresh_id(cx: &Cx) -> String {
     let mut b = [0u8; 16];
     cx.host().random_bytes(&mut b);
-    crate::window_api::uuid(b)
+    window_api::uuid(b)
 }
 
 /// Serializa un estado para guardarlo en el historial.
 pub fn serialize(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Vec<u8>> {
-    let clone = crate::eventloop::structured_clone_for_storage(cx, rt, v)?;
-    let items = crate::worker::serialize(cx, rt, clone, Value::UNDEFINED)?;
-    match crate::message::encode(&items, MAX_STATE_BYTES) {
+    let clone = eventloop::structured_clone_for_storage(cx, rt, v)?;
+    let items = worker::serialize(cx, rt, clone, Value::UNDEFINED)?;
+    match message::encode(&items, MAX_STATE_BYTES) {
         Ok((bytes, ports)) if ports.is_empty() && bytes.len() <= MAX_STATE_BYTES => Ok(bytes),
         _ => Err(dom_err(cx, rt, "DataCloneError", "The state object is too large or cannot be stored.")),
     }
@@ -134,8 +133,8 @@ pub fn deserialize(cx: &Cx, rt: &mut Runtime, bytes: &[u8], empty: Value) -> Res
     if bytes.is_empty() {
         return Ok(empty);
     }
-    match crate::message::decode(bytes, &[]) {
-        Some(items) => Ok(crate::worker::deserialize_ports(cx, rt, items)?.0),
+    match message::decode(bytes, &[]) {
+        Some(items) => Ok(worker::deserialize_ports(cx, rt, items)?.0),
         None => Ok(empty),
     }
 }
@@ -157,7 +156,7 @@ pub fn state_value(cx: &Cx, rt: &mut Runtime) -> Res<Value> {
 /// Anuncia una navegacion (`navigate`); sin Navigation API en uso no hay a quien.
 pub fn announce(cx: &Cx, rt: &mut Runtime, a: &Announce) -> Res<Outcome> {
     ensure(cx);
-    (crate::areas::areas().navigation_announce)(cx, rt, a)
+    crate::announce(cx, rt, a)
 }
 
 /// Un cambio de entrada dentro del documento.
@@ -201,13 +200,13 @@ pub fn commit(cx: &Cx, rt: &mut Runtime, c: Commit) -> Res<()> {
     let g = rt.global_object();
     cx.slot_set(rt, g, "historyState", c.history_value)?;
     cx.host().history_update(HistoryUpdate { url, replace, scroll: c.scroll, key, id, state: c.state, history_state: c.history_state });
-    (crate::areas::areas().navigation_changed)(cx, rt, c.kind)
+    crate::changed(cx, rt, c.kind)
 }
 
 /// `navigation.updateCurrentEntry`: solo cambia el estado de la entrada actual.
 pub fn update_state(cx: &Cx, state: Vec<u8>) {
     ensure(cx);
-    let url = crate::page::doc_url(cx).as_str().to_string();
+    let url = page::doc_url(cx).as_str().to_string();
     let update = {
         let mut p = cx.page.borrow_mut();
         p.history.set_state(state.clone());
@@ -259,7 +258,7 @@ pub fn traverse_announce(cx: &Cx, rt: &mut Runtime, url: &str, index: u32, list:
         }
     };
     let Some(entry) = entry else { return Ok(Outcome::Proceed) };
-    let cur = crate::page::doc_url(cx);
+    let cur = page::doc_url(cx);
     let hash_change = Url::parse(url).is_ok_and(|u| u.without_fragment() == cur.without_fragment() && u.fragment() != cur.fragment());
     let mut a = Announce::new(NavKind::Traverse, url);
     a.same_document = true;
@@ -280,7 +279,7 @@ pub fn traverse_announce(cx: &Cx, rt: &mut Runtime, url: &str, index: u32, list:
 /// `popstate` y `hashchange`.
 pub fn traversed(cx: &Cx, rt: &mut Runtime, url: &str, index: u32, list: Option<HistoryList>) -> Res<()> {
     ensure(cx);
-    let old = crate::page::doc_url(cx);
+    let old = page::doc_url(cx);
     let Ok(new) = Url::parse(url) else { return Ok(()) };
     {
         let mut p = cx.page.borrow_mut();
@@ -294,7 +293,7 @@ pub fn traversed(cx: &Cx, rt: &mut Runtime, url: &str, index: u32, list: Option<
     let state = deserialize(cx, rt, &bytes, Value::NULL)?;
     let g = rt.global_object();
     cx.slot_set(rt, g, "historyState", state)?;
-    (crate::areas::areas().navigation_changed)(cx, rt, NavKind::Traverse)?;
+    crate::changed(cx, rt, NavKind::Traverse)?;
     popstate(cx, rt, state)?;
     hash_changed(cx, &old, &new);
     Ok(())
@@ -318,7 +317,7 @@ pub fn hash_changed(cx: &Cx, old: &Url, new: &Url) {
         return;
     }
     let r = (old.as_str().to_string(), new.as_str().to_string());
-    crate::eventloop::queue_task(
+    eventloop::queue_task(
         cx,
         Box::new(move |cx, rt| {
             let (ev, d) = events::new_event(cx, rt, "HashChangeEvent", "hashchange", false, false)?;

@@ -1021,6 +1021,12 @@ pub(crate) enum Entry {
     EmptyFile,
 }
 
+/// Los pares de un envio como texto (el `formData` del evento `navigate`).
+#[doc(hidden)] // interno de rsm-webapi
+pub fn entry_texts(cx: &Cx, form: NodeId, submitter: Option<NodeId>) -> Vec<(String, String)> {
+    entry_list(cx, form, submitter, "UTF-8").iter().map(|(k, v)| (k.clone(), entry_str(v).to_string())).collect()
+}
+
 /// "constructing the entry list".
 /// Lista de entradas de un formulario; `charset` es el valor de un `_charset_` oculto.
 pub(crate) fn entry_list(cx: &Cx, form: NodeId, submitter: Option<NodeId>, charset: &str) -> Vec<(String, Entry)> {
@@ -1073,7 +1079,7 @@ pub(crate) fn entry_list(cx: &Cx, form: NodeId, submitter: Option<NodeId>, chars
     out
 }
 
-pub(crate) fn entry_str(e: &Entry) -> &str {
+fn entry_str(e: &Entry) -> &str {
     match e {
         Entry::Str(s) => s,
         Entry::EmptyFile => "",
@@ -1208,7 +1214,7 @@ fn submit_form(cx: &Cx, rt: &mut Runtime, form: NodeId, submitter: Option<NodeId
     cx.host().form_submitted(form);
     if (req.target.is_empty() || req.target.eq_ignore_ascii_case("_self"))
         && let Ok(u) = rsm_url::Url::parse(&req.url)
-        && !crate::window_api::other_document(cx, rt, u, Some(form), (req.method == "POST").then_some(&pairs[..]), false)?
+        && !(crate::areas::areas().navigation_form)(cx, rt, u, form, (req.method == "POST").then_some(&pairs[..]))?
     {
         return Ok(());
     }

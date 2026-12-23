@@ -1,7 +1,6 @@
-//! Navigation API (`navigation`, `navigate`, `currententrychange`, `intercept()`) sobre el
-//! historial que lleva el nucleo. La logica esta en `navigation.js`, que se evalua al primer uso;
-//! aqui, lo que solo puede hacer el anfitrion y los enganches con los que el nucleo anuncia sus
-//! navegaciones.
+//! El historial del documento (`history`, fragmentos, `navigate`) y la Navigation API
+//! (`navigation`, `intercept()`) sobre el. La logica de la API esta en `navigation.js`, que se
+//! evalua al primer uso; aqui, lo que solo puede hacer el anfitrion.
 //!
 //! Interno de rsm-webapi.
 #![forbid(unsafe_code)]
@@ -9,9 +8,15 @@
 
 use rsm_js::{CallInfo, HostResult, Runtime, Value};
 use rsm_webapi_core::events::{self, Tgt};
-use rsm_webapi_core::history::{self, Announce, Commit, NavKind, Outcome};
 use rsm_webapi_core::{HistoryCommand, HistoryScroll, NavigationRequest, bind, cx, page};
 use std::rc::Rc;
+
+#[doc(hidden)]
+pub mod document;
+#[doc(hidden)]
+pub mod history;
+
+use history::{Announce, Commit, NavKind, Outcome};
 
 /// Interfaces globales del area.
 const CLASSES: &[&str] = &[
@@ -94,7 +99,7 @@ pub fn install(cx: &Rc<cx::Cx>, rt: &mut Runtime) -> cx::Res<()> {
     drop(keep);
     let c = cx.clone();
     let loader = rt.new_function("", 0, move |rt, _| load(&c, rt));
-    let boot = rt.eval(BOOT, "rsm:navigation-boot").map_err(|e| cx.jerr(e))?;
+    let boot = rt.eval_internal(BOOT, "rsm:navigation-boot").map_err(|e| cx.jerr(e))?;
     let names = CLASSES.iter().map(|n| rt.string(n)).collect::<Result<Vec<_>, _>>().map_err(|e| cx.jerr(e))?;
     let names = rt.array(&names).map_err(|e| cx.jerr(e))?;
     bind::call(cx, rt, boot, Value::UNDEFINED, &[loader, names])?;
@@ -109,7 +114,7 @@ fn load(cx: &Rc<cx::Cx>, rt: &mut Runtime) -> cx::Res<Value> {
     }
     history::ensure(cx);
     let native = natives(cx, rt)?;
-    let factory = rt.eval(include_str!("navigation.js"), "rsm:navigation").map_err(|e| cx.jerr(e))?;
+    let factory = rt.eval_internal(include_str!("navigation.js"), "rsm:navigation").map_err(|e| cx.jerr(e))?;
     let intrinsics = cx.misc(rt, "navigationIntrinsics");
     let module = bind::call(cx, rt, factory, Value::UNDEFINED, &[native, intrinsics])?;
     cx.set_misc(rt, "navigationModule", module);
@@ -138,8 +143,8 @@ fn kind_number(kind: NavKind) -> Value {
     })
 }
 
-/// `navigate` de una navegacion del nucleo o del motor.
-pub fn announce(cx: &cx::Cx, rt: &mut Runtime, a: &Announce) -> cx::Res<Outcome> {
+/// `navigate` de una navegacion del documento o del motor.
+fn announce(cx: &cx::Cx, rt: &mut Runtime, a: &Announce) -> cx::Res<Outcome> {
     let Some((module, f)) = hook(cx, rt, "announce")? else { return Ok(Outcome::Proceed) };
     let url = rt.string(a.url).map_err(|e| cx.jerr(e))?;
     let keep_url = rt.root(url);
@@ -191,7 +196,7 @@ pub fn announce(cx: &cx::Cx, rt: &mut Runtime, a: &Announce) -> cx::Res<Outcome>
 }
 
 /// La entrada actual cambio: `currententrychange`, `dispose` y lo interceptado.
-pub fn changed(cx: &cx::Cx, rt: &mut Runtime, kind: NavKind) -> cx::Res<()> {
+fn changed(cx: &cx::Cx, rt: &mut Runtime, kind: NavKind) -> cx::Res<()> {
     if let Some((module, f)) = hook(cx, rt, "changed")? {
         bind::call(cx, rt, f, module, &[kind_number(kind)])?;
     }
@@ -223,7 +228,7 @@ fn put(cx: &cx::Cx, rt: &mut Runtime, array: Value, index: usize, value: Value) 
 }
 
 /// Una entrada como la recibe el modulo: clave, identificador, URL, mismo documento y estado.
-fn entry_array(cx: &cx::Cx, rt: &mut Runtime, e: &rsm_webapi_core::history::HistoryEntry) -> cx::Res<Value> {
+fn entry_array(cx: &cx::Cx, rt: &mut Runtime, e: &history::HistoryEntry) -> cx::Res<Value> {
     let out = rt.array(&[]).map_err(|e| cx.jerr(e))?;
     let keep = rt.root(out);
     for (i, s) in [&e.key, &e.id, &e.url].into_iter().enumerate() {

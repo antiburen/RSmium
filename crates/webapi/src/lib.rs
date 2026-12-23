@@ -53,8 +53,8 @@
 // Modulos de los crates de debajo con sus rutas de siempre (`crate::cx`...): la fachada
 // reexporta su interfaz publica tal como era antes de la division.
 use rsm_webapi_core::{
-    areas, bind, blank, canvas, csp, custom, cx, data, document, eventloop, events, extras, focus, forms, frames, global, history, input, message, modules,
-    net, obj, observers, pointerlock, range, scripts, state, websocket, window_api, worker,
+    areas, bind, blank, canvas, csp, custom, cx, data, document, eventloop, events, extras, focus, forms, frames, global, input, message, modules, net, obj,
+    observers, pointerlock, range, scripts, state, websocket, window_api, worker,
 };
 use rsm_webapi_crypto::subtle;
 use rsm_webapi_host::{canvas_api, canvas_path, gl_backend, host};
@@ -92,7 +92,6 @@ pub use forms::ControlState;
 pub use frames::frame_key;
 pub use gl_backend::{CanvasLayer, GlPixelFormat, GlPixels, RemoteGl, WebGlBackend};
 pub use global::WindowOptions;
-pub use history::Outcome as NavigateOutcome;
 pub use host::*;
 pub use idb::{extract as idb_extract, extractor as idb_extractor, injector as idb_injector};
 pub use input::{Modifiers, MouseData, TrustedEvent};
@@ -108,6 +107,7 @@ pub use rsm_webapi_host::csp::{Disposition as CspDisposition, enforced_lists as 
 pub use rsm_webapi_media::media::VideoFrame;
 pub use rsm_webapi_media::session::SessionInfo;
 pub use rsm_webapi_media::texttracks::{CueState, ShownCue, TrackChoice};
+pub use rsm_webapi_navigation::history::Outcome as NavigateOutcome;
 pub use scripts::ScriptOutcome;
 pub use uadata::{UaData, set_ua_data};
 #[doc(hidden)] // solo para pruebas

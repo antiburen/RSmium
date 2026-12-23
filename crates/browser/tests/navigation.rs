@@ -277,6 +277,29 @@ fn state_survives_a_reload_of_the_entry_and_traversals_from_the_page_work() {
     assert_eq!(got[4], "fin_/p?s&nostore,/p?s&nostore#x,/p?u&nostore @0 n4");
 }
 
+/// La primera carga de una pestana ya tiene su `activation`; ir a un fragmento dispara
+/// `popstate`; y atras y adelante desde la interfaz se pueden interceptar.
+#[test]
+fn first_load_hash_changes_and_intercepted_traversals() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let (a, _) = sites();
+    let mut s = Script::default();
+    s.go(&format!("{a}/p?1"), "listo_/p?1");
+    s.js("const v = navigation.activation; document.title = 'act_' + (v && v.navigationType) + '_' + (v && v.from) + '_' + (v && v.entry === navigation.currentEntry)", "act_")
+        .line("titulo res.txt");
+    s.js("location.hash = 'h'", "pop_/p?1#h").line("titulo res.txt");
+    s.js(
+        "window.seen = []; navigation.onnavigate = e => e.intercept({handler() { seen.push('manejo_' + e.navigationType); }}); onpopstate = () => seen.push('pop'); onhashchange = () => { document.title = 'vino' + navigation.currentEntry.index + '_' + seen.sort().join('_') + '_' + here(); seen = []; }; document.title = 'puesto'",
+        "puesto",
+    );
+    s.line("orden volver").wait("vino0_").line("titulo res.txt");
+    s.line("orden avanzar").wait("vino1_").line("titulo res.txt");
+    s.line("salir");
+    assert_eq!(run("primera", &s.0), ["act_push_null_true", "pop_/p?1#h", "vino0_manejo_traverse_pop_/p?1", "vino1_manejo_traverse_pop_/p?1#h"]);
+}
+
 /// Un marco aislado (origen opaco) no ve entradas; uno del mismo origen ve solo la suya. En
 /// incognito funciona igual.
 #[test]

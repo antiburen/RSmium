@@ -161,7 +161,6 @@ use forms::ControlState
 use frames::frame_key
 use gl_backend::{CanvasLayer, GlPixelFormat, GlPixels, RemoteGl, WebGlBackend}
 use global::WindowOptions
-use history::Outcome as NavigateOutcome
 use host::*
 use idb::{extract as idb_extract, extractor as idb_extractor, injector as idb_injector}
 use input::{Modifiers, MouseData, TrustedEvent}
@@ -177,6 +176,7 @@ use rsm_webapi_host::netinfo
 use rsm_webapi_media::media::VideoFrame
 use rsm_webapi_media::session::SessionInfo
 use rsm_webapi_media::texttracks::{CueState, ShownCue, TrackChoice}
+use rsm_webapi_navigation::history::Outcome as NavigateOutcome
 use scripts::ScriptOutcome
 use uadata::{UaData, set_ua_data}
 use wasm::{keep_natives_for_tests as wasm_keep_natives_for_tests, natives_for_tests as wasm_natives_for_tests}

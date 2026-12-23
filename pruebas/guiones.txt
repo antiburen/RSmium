@@ -28,6 +28,8 @@ rsm:idb | crates/browser/tests/internal.rs | nothing_loaded_late_goes_through_th
 rsm:idb-boot | crates/browser/tests/internal.rs | nothing_loaded_late_goes_through_the_page
 rsm:matrix | crates/engine/tests/internal.rs | las_matrices_no_usan_nada_de_la_pagina
 rsm:net | crates/engine/tests/internal.rs | la_red_los_datos_y_wasm_no_usan_nada_de_la_pagina
+rsm:navigation | crates/engine/tests/navigation_internal.rs | nothing_in_navigation_goes_through_the_page
+rsm:navigation-boot | crates/engine/tests/navigation_internal.rs | nothing_in_navigation_goes_through_the_page
 rsm:shadow | crates/engine/tests/internal.rs | lienzo_elementos_propios_y_sombras_no_usan_nada_de_la_pagina
 rsm:streams | crates/engine/tests/internal.rs | la_red_los_datos_y_wasm_no_usan_nada_de_la_pagina
 rsm:streams-boot | crates/engine/tests/streams_internal.rs | nothing_in_streams_goes_through_the_page

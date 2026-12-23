@@ -5,13 +5,13 @@ use crate::cx::{Cx, DocSlot};
 use crate::editing::UserEdit;
 use crate::forms::ControlState;
 use crate::global::WindowOptions;
-use crate::history::{self, HistoryList, Outcome};
 use crate::host::{ClipboardData, ClipboardOutcome, Host};
 use rsm_dom::{Document, NodeId};
 use rsm_html::Parser;
 use rsm_js::{Runtime, Value};
 use rsm_url::Url;
 use rsm_webapi_core::global::Install;
+use rsm_webapi_navigation::history::{self, HistoryList, Outcome};
 use std::cell::{Ref, RefCell, RefMut};
 use std::rc::Rc;
 use std::time::Duration;
@@ -1113,14 +1113,14 @@ impl Window {
     pub fn fragment_navigated(&mut self, url: &str, link: NodeId) {
         let Ok(u) = Url::parse(url) else { return };
         self.run(move |cx, rt| {
-            let _ = crate::window_api::fragment(cx, rt, u, false, true, Some(link));
+            let _ = rsm_webapi_navigation::document::fragment(cx, rt, u, false, true, Some(link));
         });
     }
     /// El usuario sigue un enlace o envia un formulario a otro documento en esta ventana.
     /// Falso: la pagina lo cancelo o lo intercepto y no hay nada que cargar.
     pub fn navigating(&mut self, url: &str, source: NodeId, post: Option<Option<NodeId>>) -> bool {
         let Ok(u) = Url::parse(url) else { return true };
-        self.run(move |cx, rt| crate::window_api::user_navigation(cx, rt, u, source, post)).and_then(Result::ok).unwrap_or(true)
+        self.run(move |cx, rt| rsm_webapi_navigation::document::user_navigation(cx, rt, u, source, post)).and_then(Result::ok).unwrap_or(true)
     }
     /// Cambio el viewport o las preferencias: reevalua `matchMedia`.
     pub fn media_changed(&mut self) {
@@ -1593,8 +1593,10 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     perf_install: rsm_webapi_perf::install,
     streams_install: rsm_webapi_streams::install,
     navigation_install: rsm_webapi_navigation::install,
-    navigation_announce: rsm_webapi_navigation::announce,
-    navigation_changed: rsm_webapi_navigation::changed,
+    navigation_register: rsm_webapi_navigation::document::register,
+    navigation_to: rsm_webapi_navigation::document::navigate_own,
+    navigation_form: rsm_webapi_navigation::document::form_navigation,
+    navigation_reload: rsm_webapi_navigation::document::reload,
     perf_request: rsm_webapi_perf::resource::request,
     csp_violation: crate::violation::fire,
     fonts_install: rsm_webapi_fonts::install,

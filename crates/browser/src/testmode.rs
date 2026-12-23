@@ -1067,6 +1067,7 @@ impl Runner {
                         "marcador" => Some(Cmd::ToggleBookmark),
                         "barra_marcadores" => Some(Cmd::ToggleBookmarksBar),
                         "volver" => Some(Cmd::Back),
+                        "avanzar" => Some(Cmd::Forward),
                         "salir_navegador" => Some(Cmd::Exit),
                         "nueva_ventana" => Some(Cmd::NewWindow),
                         "fijar" => Some(Cmd::PinTab(app.windows[w].active)),

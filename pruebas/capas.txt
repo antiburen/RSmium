@@ -72,7 +72,7 @@ crate rsm-webapi-crypto 5 rsm-crypto rsm-js rsm-webapi-core
 crate rsm-webapi-cssom 5 rsm-css rsm-dom rsm-js rsm-webapi-host rsm-webapi-core
 crate rsm-webapi-wasm 5  rsm-wasm rsm-js rsm-webapi-core
 crate rsm-webapi-perf 5 rsm-js rsm-webapi-host rsm-webapi-core
-crate rsm-webapi-navigation 5 rsm-js rsm-url rsm-webapi-core
+crate rsm-webapi-navigation 5 rsm-dom rsm-js rsm-url rsm-webapi-host rsm-webapi-core
 crate rsm-webapi-streams 5 rsm-codec rsm-js rsm-webapi-core
 crate rsm-webapi-coord 5 rsm-js rsm-webapi-host rsm-webapi-core
 crate rsm-webapi-credentials 5 rsm-codec rsm-js rsm-webapi-host rsm-webapi-core
