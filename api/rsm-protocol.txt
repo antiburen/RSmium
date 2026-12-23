@@ -428,6 +428,7 @@ msg: ToBrowser::Gl = 300 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes 
 msg: ToBrowser::Hello = 1 { version: u16 }
 msg: ToBrowser::HistoryGo = 24 { page: PageId, doc: DocumentId, delta: i32 }
 msg: ToBrowser::HistoryNavigationState = 77 { page: PageId, doc: DocumentId, state: Bytes }
+msg: ToBrowser::HistoryStop = 81 { page: PageId, doc: DocumentId }
 msg: ToBrowser::HistoryTraverse = 80 { page: PageId, doc: DocumentId, key: String }
 msg: ToBrowser::HistoryTraverseCanceled = 76 { page: PageId, doc: DocumentId, key: String }
 msg: ToBrowser::HoverLink = 7 { page: PageId, doc: DocumentId, url: Option<String> }
