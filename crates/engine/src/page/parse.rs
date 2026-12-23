@@ -71,7 +71,7 @@ impl Doc {
                 csp.clone(),
                 (now, clock),
                 frame.as_ref(),
-                (env.waker.clone(), env.fonts.clone(), agent, (env.opaque_origin, env.sandbox_navigation)),
+                (env.waker.clone(), env.fonts.clone(), agent, (env.opaque_origin, env.sandbox_navigation, env.forms_blocked)),
             )
             .ok()
         });

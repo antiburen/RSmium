@@ -301,7 +301,8 @@ fn a_page_that_is_a_frame() {
     t.js("document.getElementById('fo').submit()");
     t.tick(10);
     assert!(t.host.navigations.is_empty() && t.host.frame_navigations.is_empty());
-    assert!(t.host.warnings.iter().any(|w| w.contains("allow-forms")), "{:?}", t.host.warnings);
+    // Se niega antes del evento `submit`, como Chrome: el aviso sale en la consola de la pagina.
+    assert!(t.host.console.iter().any(|c| c.1.contains("allow-forms")), "{:?}", t.host.console);
     // `target=_top` se pide al anfitrion, que decide si el marco puede.
     t.js("document.getElementById('arriba').click()");
     t.tick(10);

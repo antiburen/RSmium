@@ -8,6 +8,7 @@ use crate::element::this_element;
 use crate::elements::{parse_float, parse_int};
 use crate::events::{self, Tgt};
 use crate::exc::dom_err;
+use crate::host::ConsoleLevel;
 use crate::obj::ObjData;
 use rsm_css::StateFlags;
 use rsm_dom::{Document, Namespace, NodeId};
@@ -1114,6 +1115,11 @@ fn submit_form(cx: &Cx, rt: &mut Runtime, form: NodeId, submitter: Option<NodeId
             return Ok(());
         }
     }
+    // Como Chrome: sin `allow-forms` no pasa nada, ni validacion, ni `submit`, ni `javascript:`.
+    if sandboxed(cx) {
+        cx.console(ConsoleLevel::Warn, "form submission blocked: the frame is sandboxed without 'allow-forms'");
+        return Ok(());
+    }
     if !from_method {
         let novalidate = {
             let d = cx.doc();
@@ -1227,6 +1233,14 @@ fn submit_form(cx: &Cx, rt: &mut Runtime, form: NodeId, submitter: Option<NodeId
     }
     cx.host().navigate(req);
     Ok(())
+}
+
+/// Si el `sandbox` deja a este documento sin formularios: el suyo o el de un marco en blanco que
+/// lo contiene.
+fn sandboxed(cx: &Cx) -> bool {
+    let Some((p, n)) = crate::blank::up(cx) else { return cx.page.borrow().sandboxed_forms };
+    let attr = p.doc().element(n).and_then(|e| e.attr("sandbox")).map(str::to_string);
+    attr.is_some_and(|s| !s.split_ascii_whitespace().any(|t| t.eq_ignore_ascii_case("allow-forms"))) || sandboxed(&p)
 }
 
 fn reset_form(cx: &Cx, rt: &mut Runtime, form: NodeId) -> Res<()> {

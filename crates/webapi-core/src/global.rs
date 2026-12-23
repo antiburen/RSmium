@@ -56,6 +56,8 @@ pub struct WindowOptions {
     /// Con el documento aislado por `sandbox`, si puede navegar la ventana de arriba: siempre y
     /// solo con un gesto del usuario. `None`, sin aislar.
     pub sandbox_navigation: Option<(bool, bool)>,
+    /// El `sandbox` del documento no le deja enviar formularios (falta `allow-forms`).
+    pub sandboxed_forms: bool,
     /// URL base de un documento `about:` (la del documento que lo contiene).
     pub base_url: Option<String>,
     /// Presupuesto de workers y lienzos, compartido con los demas documentos de la pagina.
@@ -84,6 +86,7 @@ impl Default for WindowOptions {
             cross_origin_isolated: false,
             sandboxed_origin: false,
             sandbox_navigation: None,
+            sandboxed_forms: false,
             frame_depth: 0,
             frame_name: String::new(),
             origin: None,
@@ -339,6 +342,7 @@ fn install_held(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: D
     page.cross_origin_isolated = o.cross_origin_isolated;
     page.sandboxed_origin = o.sandboxed_origin;
     page.sandbox_navigation = o.sandbox_navigation;
+    page.sandboxed_forms = o.sandboxed_forms;
     page.cookies_allowed = o.cookies_allowed;
     page.data_blocked = o.data_blocked;
     page.frame.depth = o.frame_depth;
