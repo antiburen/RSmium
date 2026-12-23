@@ -477,6 +477,26 @@ pub fn blur(buf: &mut [u8], w: usize, h: usize, ch: usize, sigma: f32) {
     grow(&small, (sw, sh), buf, (w, h), ch, k);
 }
 
+/// Como [`blur`] sobre cuatro canales, con una desviacion en cada eje (sin reducir la
+/// resolucion).
+pub(crate) fn blur_xy(buf: &mut [u8], w: usize, h: usize, sigma_x: f32, sigma_y: f32) {
+    if w == 0 || h == 0 || buf.len() < w * h * 4 {
+        return;
+    }
+    let radii = |s: f32| boxes(if s > 0.0 { s.min(256.0) } else { 0.0 }).into_iter().filter(|r| *r > 0);
+    let buf = &mut buf[..w * h * 4];
+    let mut tmp = vec![0u8; w * h * 4];
+    let mut acc = Vec::new();
+    for r in radii(sigma_x) {
+        box_rows(buf, &mut tmp, w, h, 4, r);
+        buf.copy_from_slice(&tmp);
+    }
+    for r in radii(sigma_y) {
+        box_cols(buf, &mut tmp, w, h, 4, r, &mut acc);
+        buf.copy_from_slice(&tmp);
+    }
+}
+
 /// Matriz de color 4x5 sobre RGBA sin premultiplicar.
 fn color_matrix(f: &Filter) -> Option<[f32; 20]> {
     let id = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];

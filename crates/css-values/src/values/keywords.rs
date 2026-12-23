@@ -123,6 +123,7 @@ keywords! {
     FontSmoothing { Auto = "auto", None = "none", Antialiased = "antialiased",
         SubpixelAntialiased = "subpixel-antialiased" }
     MaskType { Luminance = "luminance", Alpha = "alpha" }
+    ColorInterpolation { Auto = "auto", Srgb = "srgb", LinearRgb = "linearrgb" }
     UserSelect { Auto = "auto", None = "none", Text = "text", All = "all" }
     Resize { None = "none", Both = "both", Horizontal = "horizontal", Vertical = "vertical",
         Block = "block", Inline = "inline" }

@@ -1,7 +1,7 @@
 # rsm-svg
 
-SVG to drawing commands: shapes, paths, groups, `use`, gradients, patterns, markers, masks, clips, `<image>`
-and text, for `<svg>` in a document and for SVG files loaded as images; the geometry that the SVG DOM asks
+SVG to drawing commands: shapes, paths, groups, `use`, gradients, patterns, markers, masks, clips, filters,
+`<image>` and text, for `<svg>` in a document and for SVG files loaded as images; the geometry that the SVG DOM asks
 for and hit testing inside an `<svg>`. Split out of `rsm-engine` (`src/svg/`, docs/CRATE-SPLIT.md), moving code only.
 
 ## Allowed dependencies
@@ -9,7 +9,8 @@ for and hit testing inside an `<svg>`. Split out of `rsm-engine` (`src/svg/`, do
 reach, not even indirectly, JavaScript, the web API or the network (`prohibido rsm-svg` in `pruebas/capas.txt`).
 
 ## Public interface
-`render`, `load` (a standalone file), `natural_size`, `hit_test`, the geometry functions (`geometry`,
+`render`, `load` (a standalone file), `html_filter` and `stages` (the layers of a `filter` list, also for HTML
+boxes), `natural_size`, `hit_test`, the geometry functions (`geometry`,
 `text_chars`, `ctm`, `viewport_of`), `Resources` (what an inline `<svg>` takes from its page: base URL,
 images and the files cited by `<use>`; the engine implements it on its view), `sprites`, `limits`
 (re-exported by `rsm_engine::limits`) and `pixels` (decoding and rasterizing to bitmaps, which the engine's
@@ -25,5 +26,5 @@ page images also use).
 WPT `svg` folder.
 
 ## Key files
-`src/lib.rs` (rendering), `src/geometry.rs`, `src/hit.rs`, `src/text.rs`, `src/server.rs` (gradients and
+`src/lib.rs` (rendering), `src/filter.rs`, `src/geometry.rs`, `src/hit.rs`, `src/text.rs`, `src/server.rs` (gradients and
 patterns), `src/resources.rs`.

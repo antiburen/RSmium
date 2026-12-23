@@ -4,12 +4,13 @@
 //! Las propiedades de SVG (`fill`, `stroke`, `cx`...) son propiedades CSS de `rsm-css`; los
 //! atributos de presentacion entran en la cascada con especificidad cero.
 //!
-//! No soportado: filtros, `<foreignObject>`, `textPath` y animaciones.
+//! No soportado: `<foreignObject>`, `textPath` y animaciones; de `filter`, lo que dice el modulo `filter`.
 //!
 //! No conoce el motor: lo que un `<svg>` en linea toma de su pagina lo da [`Resources`].
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
 
+mod filter;
 mod geometry;
 mod hit;
 mod image;
@@ -25,6 +26,7 @@ pub mod sprites;
 mod text;
 mod util;
 
+pub use filter::{Reference, Stage, html_filter, stages};
 pub use geometry::{Geometry, ctm, geometry, text_chars, viewport_of};
 pub use hit::hit_test;
 pub use image::Pictures;
@@ -43,6 +45,7 @@ use rsm_gfx::{BlendMode, Builder, Color, DisplayList, FillRule, LineCap, LineJoi
 use rsm_text::{FamilyName, TextShaper, TextStyle};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// Anidamiento maximo, contando las referencias de `use`.
 const MAX_DEPTH: usize = 48;
@@ -251,12 +254,9 @@ pub fn render(
     pics: &mut Pictures,
 ) -> DisplayList {
     let (styles, hidden) = (styles.map(|s| s.0), styles.map(|s| s.1));
-    // Las referencias pueden salir del propio SVG: los iconos se definen a menudo en otro.
-    // Una hoja tambien puede citar un marcador o una mascara.
-    let refers = doc.descendants(node).any(|n| {
-        doc.element(n).is_some_and(|e| matches!(&*e.name.as_str(), "use" | "marker" | "mask") || e.attributes.iter().any(|a| a.value.contains("url(")))
-    });
-    let ids = if refers { Ids::around(doc, node) } else { Ids::None };
+    // Las referencias pueden salir del propio SVG: los iconos, filtros y demas se definen a
+    // menudo en otro.
+    let ids = Ids::around(doc, node);
     let color = styles.and_then(|s| s.style(node)).map_or(Color::BLACK, |s| util::color(s.resolve_color(&s.text.color)));
     let pics_in = std::mem::take(pics);
     let mut r = Renderer { doc, styles, hidden, shaper, out: Builder::new(), items: 0, ids, view: (w, h), shared, file: None, pics: pics_in };
@@ -363,9 +363,10 @@ fn is_svg(doc: &Document, n: NodeId) -> bool {
     doc.element(n).is_some_and(|e| e.namespace == Namespace::Svg)
 }
 
-/// Un `<use>`, `<marker>` o `<mask>` de SVG: lo que dibujan no tiene caja y necesita estilo.
+/// Un `<use>`, `<marker>`, `<mask>` o `<filter>` de SVG: lo que dibujan o dicen no tiene caja y
+/// necesita estilo.
 pub fn needs_hidden_styles(doc: &Document, n: NodeId) -> bool {
-    doc.element(n).is_some_and(|e| e.namespace == Namespace::Svg && matches!(&*e.name.as_str(), "use" | "marker" | "mask"))
+    doc.element(n).is_some_and(|e| e.namespace == Namespace::Svg && matches!(&*e.name.as_str(), "use" | "marker" | "mask" | "filter"))
 }
 
 /// Analiza y convierte un archivo SVG.
@@ -451,6 +452,13 @@ fn percent_decoded(s: &str) -> Option<String> {
 }
 
 impl<'a> Renderer<'a> {
+    /// Uno que no pinta, para leer elementos del documento desde fuera de un `<svg>`.
+    fn detached(doc: &'a Document, styles: Option<(&'a StyleEngine, &'a Hidden)>, shaper: &'a TextShaper, view: (f32, f32)) -> Self {
+        let (styles, hidden) = (styles.map(|s| s.0), styles.map(|s| s.1));
+        let pics = Pictures::default();
+        Renderer { doc, styles, hidden, shaper, out: Builder::new(), items: 0, ids: Ids::Doc(doc), view, shared: None, file: None, pics }
+    }
+
     fn computed(&self, n: NodeId) -> Option<Rc<ComputedStyle>> {
         self.styles?.style(n).or_else(|| self.hidden?.get(&n).cloned())
     }
@@ -709,6 +717,11 @@ impl<'a> Renderer<'a> {
             return;
         }
         let st = self.state(n, up);
+        let Some(filters) = self.filter_stages(n, computed.as_deref(), &st, depth) else { return };
+        // Sin geometria no se pinta nada, tampoco lo que un filtro pondria en su lugar.
+        if !filters.is_empty() && self.without_geometry(n, &st) {
+            return;
+        }
         let t = self.transform(n, computed.as_deref(), &st);
         let moved = !t.is_identity();
         let zoom = self.pics.enter(&t);
@@ -727,6 +740,14 @@ impl<'a> Renderer<'a> {
         let alpha = own.or(computed.as_ref().map(|s| s.effects.opacity.0)).unwrap_or(1.0);
         if alpha < 1.0 {
             self.out.push_layer(alpha, BlendMode::Normal, Vec::new());
+        }
+        let layers = filters.len();
+        // La capa de fuera es la del ultimo filtro que se aplica.
+        for stage in filters.into_iter().rev() {
+            match stage {
+                Stage::Graph(g) => self.out.push_filter(Arc::new(g)),
+                Stage::Functions(f) => self.out.push_layer(1.0, BlendMode::Normal, f),
+            };
         }
         match &*name {
             "g" | "a" | "switch" => self.children(n, &st, depth),
@@ -749,6 +770,9 @@ impl<'a> Renderer<'a> {
                 }
             }
         }
+        for _ in 0..layers {
+            self.out.pop_layer();
+        }
         if alpha < 1.0 {
             self.out.pop_layer();
         }
@@ -763,6 +787,15 @@ impl<'a> Renderer<'a> {
             self.out.pop_transform();
         }
         self.pics.zoom = zoom;
+    }
+
+    /// Una forma o una imagen de medida nula, que no se pinta.
+    fn without_geometry(&self, n: NodeId, st: &State) -> bool {
+        match self.doc.element(n).map(|e| e.name.as_str().to_string()).as_deref() {
+            Some("path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon") => self.shape(n, st).is_none_or(|p| p.verbs.is_empty()),
+            Some("image") => self.own_box(n, st).is_none_or(|b| !(b.w > 0.0 && b.h > 0.0)),
+            _ => false,
+        }
     }
 
     /// Transformacion propia: la de las hojas (con su origen) o, si no hay, el atributo.

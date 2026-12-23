@@ -325,6 +325,8 @@ pub enum Item {
         filters: Vec<Filter>,
     },
     PopLayer,
+    /// Una capa a la que se aplica un grafo de filtro de SVG; se cierra con `PopLayer`.
+    PushFilter(Arc<crate::filter::Graph>),
     /// `backdrop-filter`: lo ya pintado bajo esa zona se sustituye por su version filtrada.
     Backdrop {
         rect: Rect,
@@ -556,6 +558,9 @@ impl Builder {
     }
     pub fn push_layer(&mut self, opacity: f32, blend: BlendMode, filters: Vec<Filter>) -> &mut Self {
         self.open(2, Item::PushLayer { opacity, blend, filters })
+    }
+    pub fn push_filter(&mut self, graph: Arc<crate::filter::Graph>) -> &mut Self {
+        self.open(2, Item::PushFilter(graph))
     }
     pub fn push_opacity(&mut self, opacity: f32) -> &mut Self {
         self.push_layer(opacity, BlendMode::Normal, Vec::new())

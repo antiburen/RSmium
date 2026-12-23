@@ -23,6 +23,7 @@ Builder:: fn push(&mut self, item: Item) -> &mut Self
 Builder:: fn push_clip_path(&mut self, p: Path, rule: FillRule) -> &mut Self
 Builder:: fn push_clip_rect(&mut self, r: Rect) -> &mut Self
 Builder:: fn push_clip_rounded_rect(&mut self, r: Rect, radii: Radii) -> &mut Self
+Builder:: fn push_filter(&mut self, graph: Arc<crate::filter::Graph>) -> &mut Self
 Builder:: fn push_layer(&mut self, opacity: f32, blend: BlendMode, filters: Vec<Filter>) -> &mut Self
 Builder:: fn push_opacity(&mut self, opacity: f32) -> &mut Self
 Builder:: fn push_transform(&mut self, t: Transform) -> &mut Self
@@ -48,6 +49,8 @@ Gradient:: fn conic(center: Point, start_angle: f32, stops: Vec<(f32, Color)>) -
 Gradient:: fn linear(start: Point, end: Point, stops: Vec<(f32, Color)>) -> Gradient
 Gradient:: fn radial(c: Point, rx: f32, ry: f32, stops: Vec<(f32, Color)>) -> Gradient
 Gradient:: fn repeating(mut self) -> Gradient
+Graph:: fn mapped(&self, t: &Transform) -> Graph
+Graph:: fn reach(&self) -> i32
 IRect:: const fn new(x: i32, y: i32, w: i32, h: i32) -> IRect
 IRect:: fn bottom(&self) -> i32
 IRect:: fn contains(&self, o: &IRect) -> bool
@@ -87,6 +90,8 @@ Path:: fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) -> &mut Self
 Path:: fn rect(r: Rect) -> Path
 Path:: fn rounded_rect(r: Rect, radii: Radii) -> Path
 Point:: const fn new(x: f32, y: f32) -> Point
+Porter:: const ALL: [Porter; 6] = [Porter::Over, Porter::In, Porter::Out, Porter::Atop, Porter::Xor, Porter::Lighter]
+Primitive:: fn inputs(&self) -> Vec<Input>
 Radii:: fn adjusted(&self, d: [f32; 4]) -> Radii
 Radii:: fn is_zero(&self) -> bool
 Radii:: fn normalized(&self, r: &Rect) -> Radii
@@ -149,6 +154,7 @@ codec: const MAX_STOPS: usize
 codec: enum DecodeError
 codec: fn decode(data: &[u8], fonts: &dyn Fn(u64) -> Option<Font>) -> Result<DisplayList, DecodeError>
 codec: fn encode(list: &DisplayList) -> Vec<u8>
+codec: fn graph_digest(g: &Graph) -> u64
 colrpaint: ColorBitmap.data: Vec<u8>
 colrpaint: ColorBitmap.height: u32
 colrpaint: ColorBitmap.left: i32
@@ -158,6 +164,40 @@ colrpaint: fn render_color_glyph(font: &Font, gid: u16, size: f32, fg: Color) ->
 colrpaint: struct ColorBitmap
 colrpaint: struct ColorGlyphCache
 const MAX_IMAGE_DIM: u32
+filter: Graph.region: Rect
+filter: Graph.steps: Vec<Step>
+filter: Input::Source
+filter: Input::SourceAlpha
+filter: Input::Step(u16)
+filter: Porter::Atop
+filter: Porter::In
+filter: Porter::Lighter
+filter: Porter::Out
+filter: Porter::Over
+filter: Porter::Xor
+filter: Primitive::Arithmetic { top: Input, bottom: Input, k: [f32; 4] }
+filter: Primitive::Blend { top: Input, bottom: Input, mode: BlendMode }
+filter: Primitive::Blur { input: Input, x: f32, y: f32 }
+filter: Primitive::Composite { top: Input, bottom: Input, operator: Porter }
+filter: Primitive::DropShadow { input: Input, offset: Point, x: f32, y: f32, color: Color }
+filter: Primitive::Flood(Color)
+filter: Primitive::Matrix { input: Input, m: Box<[f32; 20]> }
+filter: Primitive::Merge(Vec<Input>)
+filter: Primitive::Morphology { input: Input, dilate: bool, x: f32, y: f32 }
+filter: Primitive::Offset { input: Input, dx: f32, dy: f32 }
+filter: Primitive::Transfer { input: Input, tables: Box<[[u8; 256]; 4]> }
+filter: Step.area: Rect
+filter: Step.linear: bool
+filter: Step.primitive: Primitive
+filter: const MAX_LIVE: usize
+filter: const MAX_REACH: i32
+filter: const MAX_STEPS: usize
+filter: const MAX_SURFACE: usize
+filter: enum Input
+filter: enum Porter
+filter: enum Primitive
+filter: struct Graph
+filter: struct Step
 geom: Color.a: u8
 geom: Color.b: u8
 geom: Color.g: u8
@@ -193,6 +233,7 @@ impl Default for Transform
 impl DisplayList
 impl From<Color> for Paint
 impl Gradient
+impl Graph
 impl IRect
 impl Image
 impl Item
@@ -201,6 +242,8 @@ impl PImage
 impl PPaint
 impl Path
 impl Point
+impl Porter
+impl Primitive
 impl Radii
 impl Rect
 impl Renderer
@@ -282,6 +325,7 @@ list: Item::PopTransform
 list: Item::PushClipPath(Arc<Path>, FillRule)
 list: Item::PushClipRect(Rect)
 list: Item::PushClipRoundedRect(Rect, Radii)
+list: Item::PushFilter(Arc<crate::filter::Graph>)
 list: Item::PushLayer { opacity: f32, blend: BlendMode, filters: Vec<Filter> }
 list: Item::PushTransform(Transform)
 list: Item::Rect { rect: Rect, paint: Paint }
@@ -311,6 +355,7 @@ list: struct ImageId(pub u32)
 mod blend
 mod codec
 mod colrpaint
+mod filter
 mod geom
 mod list
 mod paint
