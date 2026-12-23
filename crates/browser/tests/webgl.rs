@@ -253,6 +253,8 @@ fn run_env(tag: &str, script: &str, gpu_test: Option<&str>, no_gpu: bool, render
     let opts = Options {
         profile_dir: Some(dir.join("perfil")),
         custom_profile: true,
+        // Las pruebas esperan los titulos en espanol, tambien con Windows en otro idioma.
+        lang: rsm_strings::Lang::parse("es"),
         test_script: Some(dir.join("guion.txt")),
         window_size: Some((900, 600)),
         child_launch: Some(ChildLaunch { renderer: args("engine_child_entry"), media: args("media_child_entry"), gpu: args("gpu_child_entry") }),
