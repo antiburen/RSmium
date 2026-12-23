@@ -3,7 +3,7 @@
 use crate::limits::*;
 use crate::selector::*;
 use crate::util::{FastMap, name_hash};
-use rsm_dom::{Atom, Document, Element, Namespace, NodeId, class_bit};
+use rsm_dom::{Atom, Attribute, Document, Element, Namespace, NodeId, XLINK_NAMESPACE, class_bit};
 use std::cell::{Cell, RefCell};
 
 /// Estado dinamico de un elemento, que solo conoce quien gestiona la interaccion.
@@ -107,9 +107,9 @@ impl Names {
         NAMES.with(|n| *n)
     }
 
-    /// Valor de un atributo sin prefijo.
+    /// Valor de un atributo sin espacio de nombres (como [`Element::attr`]).
     pub fn attr(e: &Element, name: Atom) -> Option<&str> {
-        e.attributes.iter().find(|a| a.name == name && a.prefix.is_none()).map(|a| &*a.value)
+        e.attributes.iter().find(|a| a.name == name && a.namespace.is_none()).map(|a| &*a.value)
     }
 
     pub fn id_of(self, e: &Element) -> Option<&str> {
@@ -126,7 +126,9 @@ impl Names {
             Namespace::Svg => e.name == self.a,
             Namespace::MathMl | Namespace::Other => false,
         };
-        tag && e.attributes.iter().any(|a| a.name == self.href)
+        // Un `<a>` de SVG tambien enlaza con `xlink:href`.
+        let xlink = |a: &Attribute| e.namespace == Namespace::Svg && a.namespace.is_some_and(|n| n == *XLINK_NAMESPACE);
+        tag && e.attributes.iter().any(|a| a.name == self.href && (a.namespace.is_none() || xlink(a)))
     }
 }
 
@@ -510,7 +512,7 @@ impl<'a> MatchContext<'a> {
 
     fn attribute(&self, a: &AttrSelector, e: &Element, html: bool) -> bool {
         let name = if html { a.name_lower } else { a.name };
-        let Some(attr) = e.attributes.iter().find(|x| x.prefix.is_none() && x.name == name) else {
+        let Some(attr) = e.attributes.iter().find(|x| x.namespace.is_none() && x.name == name) else {
             return false;
         };
         let (v, want) = (&*attr.value, &*a.value);

@@ -1357,3 +1357,56 @@ fn estilo_en_linea_sin_cambios() {
         "#,
     );
 }
+
+/// `id`, `class` y los selectores miran los atributos sin espacio de nombres: los de otro que se
+/// llamen igual, aun sin prefijo, son otros. `getAttribute` sigue yendo por el nombre cualificado.
+#[test]
+fn atributos_con_espacio_de_nombres_y_sin_prefijo() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const pon = f => { const e = document.createElement('div'); f(e); document.body.append(e); return e; };
+        const nada = e => {
+            eq(document.querySelector('.q'), null); eq(document.querySelectorAll('.q').length, 0);
+            eq(document.getElementsByClassName('q').length, 0); eq(e.matches('.q'), false); eq(e.classList.length, 0);
+            eq(e.matches('[class]'), false); eq(e.matches('[class=q]'), false);
+            eq(e.id, ''); eq(document.getElementById('q'), null); eq(document.querySelector('#q'), null);
+            eq(e.matches('#q'), false); eq(e.matches('[id]'), false);
+        };
+        const todo = e => {
+            eq(document.querySelector('.q'), e); eq(document.querySelectorAll('.q').length, 1);
+            eq(document.getElementsByClassName('q')[0], e); eq(e.matches('.q.q'), true); eq(e.classList.contains('q'), true);
+            eq(e.matches('[class=q]'), true); eq(e.className, 'q');
+            eq(e.id, 'q'); eq(document.getElementById('q'), e); eq(document.querySelector('#q'), e); eq(e.matches('[id=q]'), true);
+        };
+        let e = pon(e => { e.setAttributeNS('urn:x', 'class', 'q'); e.setAttributeNS('urn:x', 'id', 'q'); });
+        nada(e); eq(e.className, ''); eq(e.getAttribute('class'), 'q'); e.remove();
+        e = pon(e => {
+            e.setAttributeNS('urn:x', 'class', 'otra'); e.setAttributeNS(null, 'class', 'q');
+            e.setAttributeNS('urn:x', 'id', 'otro'); e.setAttributeNS(null, 'id', 'q');
+        });
+        todo(e); eq(e.getAttribute('class'), 'otra'); e.remove();
+        // `setAttribute` cambia el primero con ese nombre cualificado, que aqui es el ajeno.
+        e = pon(e => { e.setAttributeNS('urn:x', 'class', 'a'); e.setAttribute('class', 'q'); });
+        nada(e); eq(e.getAttribute('class'), 'q'); e.remove();
+        e = pon(e => { e.setAttributeNS('urn:x', 'class', 'a'); e.className = 'q'; e.setAttributeNS('urn:x', 'id', 'b'); e.id = 'q'; });
+        todo(e); eq(e.getAttribute('class'), 'a'); eq(e.getAttribute('id'), 'b'); e.remove();
+        e = pon(e => { e.setAttributeNS('urn:x', 'class', 'a'); e.classList.add('q'); e.id = 'q'; });
+        todo(e); e.remove();
+
+        const a = document.createElement('a');
+        a.setAttributeNS('http://www.w3.org/1999/xlink', 'href', 'x');
+        eq(a.matches('[href]'), false); eq(a.matches(':link'), false); eq(a.matches(':any-link'), false);
+        const g = document.createElementNS('http://www.w3.org/2000/svg', 'a');
+        g.setAttributeNS('http://www.w3.org/1999/xlink', 'xlink:href', 'x'); eq(g.matches(':link'), true); eq(g.matches('[href]'), false);
+
+        const d = pon(d => {
+            for (const [n, v] of [['name', 'n'], ['title', 't'], ['style', 'left: 3px'], ['dir', 'rtl'], ['lang', 'fr'], ['hidden', '']]) d.setAttributeNS('urn:x', n, v);
+        });
+        eq(d.matches('[name]'), false); eq(d.matches('[title]'), false); eq(d.title, ''); eq(document.getElementsByName('n').length, 0);
+        eq(d.style.length, 0);
+        eq(d.matches(':dir(rtl)'), false); eq(d.matches(':lang(fr)'), false); eq(d.getAttribute('title'), 't');
+        "#,
+    );
+}

@@ -107,9 +107,10 @@ impl Element {
         matches!(self.namespace, Namespace::Html | Namespace::Svg) && self.name == *"script"
     }
 
-    /// Valor de un atributo sin prefijo.
+    /// Valor de un atributo sin espacio de nombres, el que miran `id`, `class` y los selectores: el
+    /// que otro espacio de nombres llame igual, aun sin prefijo, es otro atributo.
     pub fn attr(&self, name: &str) -> Option<&str> {
-        self.attributes.iter().find(|a| a.prefix.is_none() && a.name == *name).map(|a| &*a.value)
+        self.attributes.iter().find(|a| a.namespace.is_none() && a.name == *name).map(|a| &*a.value)
     }
 
     pub fn id(&self) -> Option<&str> {
@@ -391,7 +392,7 @@ impl Document {
 
     pub fn set_attr(&mut self, id: NodeId, name: &str, value: &str) {
         let Some(e) = self.element_attr_mut(id, name) else { return };
-        match e.attributes.iter_mut().find(|a| a.prefix.is_none() && a.name == *name) {
+        match e.attributes.iter_mut().find(|a| a.namespace.is_none() && a.name == *name) {
             Some(a) => a.value = value.into(),
             None => e.attributes.push(Attribute::new(name, value)),
         }
@@ -399,7 +400,7 @@ impl Document {
 
     pub fn remove_attr(&mut self, id: NodeId, name: &str) {
         if let Some(e) = self.element_attr_mut(id, name) {
-            e.attributes.retain(|a| a.prefix.is_some() || a.name != *name);
+            e.attributes.retain(|a| a.namespace.is_some() || a.name != *name);
         }
     }
 
