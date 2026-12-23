@@ -126,6 +126,10 @@ esperaban para un puerto cuando se entrega el primero (salen seguidos, como en C
 Diferencias con Chrome: un temporizador que ya venció cede siempre ante lo que se encoló antes de verlo (Chrome además
 puede dejar pasar mensajes mandados después) y no hay prioridades entre fuentes (Chrome adelanta la entrada).
 
+Memoria dentro de una tarea: según el recolector los da por muertos, se sueltan los datos nativos de los objetos que no
+tienen nada que cerrar (eventos, URL, cabeceras, rectángulos, `Blob`...), al crear el siguiente. Los de peticiones,
+respuestas, puertos, sockets, observadores, rangos y lienzos esperan a que la tarea acabe.
+
 Precisión de los temporizadores: si a uno de una página a la vista le faltan menos de 100 ms, la espera del renderer (y
 la de los workers de ese documento) es de alta resolución (`rsm_sys::wait`), y `setTimeout(f, 4)` encadenado corre
 cada 4-5 ms, como en Chrome. Sin temporizadores o en segundo plano se espera como siempre (saltos de unos 15,6 ms).

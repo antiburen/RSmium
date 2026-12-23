@@ -103,10 +103,20 @@ pub struct Slab {
     pub items: Vec<Option<(u32, ObjData)>>,
     free: Vec<u32>,
     serial: u32,
+    /// Solo en depuracion: eventos soltados a mitad de tarea. Buscar uno es haber guardado su id
+    /// sin enraizar el objeto.
+    #[cfg(debug_assertions)]
+    early_events: std::collections::HashSet<u64>,
 }
 impl Slab {
     fn new() -> Slab {
-        Slab { items: Vec::new(), free: Vec::new(), serial: 0 }
+        Slab {
+            items: Vec::new(),
+            free: Vec::new(),
+            serial: 0,
+            #[cfg(debug_assertions)]
+            early_events: Default::default(),
+        }
     }
     pub fn insert(&mut self, d: ObjData) -> u64 {
         self.serial = self.serial.wrapping_add(1) & 0x00FF_FFFF;
@@ -121,9 +131,14 @@ impl Slab {
                 (self.items.len() - 1) as u32
             }
         };
-        pack(TAG_OBJ, s, i)
+        let data = pack(TAG_OBJ, s, i);
+        #[cfg(debug_assertions)]
+        self.early_events.remove(&data);
+        data
     }
     pub fn get(&self, data: u64) -> Option<&ObjData> {
+        #[cfg(debug_assertions)]
+        debug_assert!(!self.early_events.contains(&data), "evento sin enraizar: su dato ya se solto");
         let (t, s, i) = unpack(data);
         match self.items.get(i as usize) {
             Some(Some((ss, d))) if t == TAG_OBJ && *ss == s => Some(d),
@@ -131,6 +146,8 @@ impl Slab {
         }
     }
     pub fn get_mut(&mut self, data: u64) -> Option<&mut ObjData> {
+        #[cfg(debug_assertions)]
+        debug_assert!(!self.early_events.contains(&data), "evento sin enraizar: su dato ya se solto");
         let (t, s, i) = unpack(data);
         match self.items.get_mut(i as usize) {
             Some(Some((ss, d))) if t == TAG_OBJ && *ss == s => Some(d),
@@ -153,6 +170,53 @@ impl Slab {
     }
 }
 
+/// Si el dato de un objeto muerto es solo dato, sin nada que hacer al soltarlo: puede irse en
+/// mitad de una tarea. Lo demas lo suelta [`Cx::collect`] entre tareas. Sin `_`: cada variante
+/// nueva obliga a decidir.
+fn pure_data(d: &ObjData) -> bool {
+    use ObjData as O;
+    match d {
+        O::DomException { .. }
+        | O::NodeList(_)
+        | O::Collection(_)
+        | O::TokenList { .. }
+        | O::Dataset(_)
+        | O::Attributes(_)
+        | O::Attr(_)
+        | O::Event(_)
+        | O::Blob(_)
+        | O::Url(_)
+        | O::Origin(_)
+        | O::Params(_)
+        | O::FormData(_)
+        | O::Headers(_)
+        | O::TextCodec(_)
+        | O::Storage(_)
+        | O::Validity(_)
+        | O::Rects(_)
+        | O::Path2D(_)
+        | O::Gradient(_)
+        | O::ImageData(..) => true,
+        O::Selection
+        | O::Range(_)
+        | O::MutationObserver(_)
+        | O::MutationRecord(_)
+        | O::Plain
+        | O::Abort(_)
+        | O::Port(_)
+        | O::Observer(_)
+        | O::Request(_)
+        | O::Response(_)
+        | O::Xhr(_)
+        | O::Ws(_)
+        | O::Reader(_)
+        | O::Mql(_)
+        | O::Bitmap(_)
+        | O::Offscreen(_)
+        | O::Area(_) => false,
+    }
+}
+
 /// Avisos de los finalizadores, que se atienden fuera del GC.
 #[derive(Default)]
 #[doc(hidden)] // interno de rsm-webapi
@@ -160,6 +224,8 @@ pub struct Finalized {
     pub wraps: Vec<u64>,
     pub keepers: Vec<u64>,
     pub objs: Vec<u64>,
+    /// De `objs`, los que ya se miraron y esperan a [`Cx::collect`].
+    pub late: Vec<u64>,
 }
 
 /// Oyente de eventos registrado (la funcion vive en JS).
@@ -420,14 +486,38 @@ impl Cx {
 
     // ---- objetos del anfitrion con estado Rust ----
     pub fn new_obj(&self, rt: &mut Runtime, class: ClassId, d: ObjData) -> Res<Value> {
-        let data = self.s.borrow_mut().objs.insert(d);
+        let data = self.insert_obj(d);
         let v = rt.new_host_object(class, data);
         self.stamp(rt, v)?;
         Ok(v)
     }
+    /// Guarda el dato de un objeto nuevo. Antes suelta los datos puros de los que el recolector ya
+    /// dio por muertos: una tarea larga que crea millones de eventos no los acumula hasta acabar.
+    pub(crate) fn insert_obj(&self, d: ObjData) -> u64 {
+        let mut s = self.s.borrow_mut();
+        if let Ok(mut fin) = self.fin.try_borrow_mut()
+            && !fin.objs.is_empty()
+        {
+            let Finalized { objs, late, .. } = &mut *fin;
+            for dead in objs.drain(..) {
+                match s.objs.get(dead) {
+                    Some(o) if pure_data(o) => {
+                        #[cfg(debug_assertions)]
+                        if matches!(o, ObjData::Event(_)) {
+                            s.objs.early_events.insert(dead);
+                        }
+                        s.objs.remove(dead);
+                        s.listeners.remove(&dead);
+                    }
+                    _ => late.push(dead),
+                }
+            }
+        }
+        s.objs.insert(d)
+    }
     /// Como [`Cx::new_obj`] respetando `new.target` (subclases del script).
     pub fn new_obj_for(&self, rt: &mut Runtime, call: &rsm_js::CallInfo, class: ClassId, d: ObjData) -> Res<Value> {
-        let data = self.s.borrow_mut().objs.insert(d);
+        let data = self.insert_obj(d);
         let v = rt.new_host_object_for(call, class, data)?;
         self.stamp(rt, v)?;
         Ok(v)
@@ -782,7 +872,8 @@ impl Cx {
     /// Atiende los avisos de los finalizadores y libera los arboles que ya
     /// nadie alcanza. Solo se llama fuera de cualquier operacion del DOM.
     pub fn collect(&self, rt: &mut Runtime) {
-        let fin = std::mem::take(&mut *self.fin.borrow_mut());
+        let mut fin = std::mem::take(&mut *self.fin.borrow_mut());
+        fin.objs.append(&mut fin.late);
         let mut unpinned = Vec::new();
         if !fin.objs.is_empty() {
             crate::worker::finalized(self, &fin.objs);

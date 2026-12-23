@@ -1516,6 +1516,10 @@ impl Window {
     pub fn host_object_count(&self) -> usize {
         self.cx.s.borrow().objs.len()
     }
+    /// Huecos de la tabla de esos objetos: su maximo hasta ahora, porque no encoge.
+    pub fn host_object_slots(&self) -> usize {
+        self.cx.s.borrow().objs.items.len()
+    }
     /// Hilos de workers de esta pagina que aun no han terminado.
     pub fn worker_threads(&self) -> usize {
         crate::worker::live_threads(&self.cx)

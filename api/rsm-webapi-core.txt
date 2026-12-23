@@ -463,6 +463,7 @@ cx: Cx.wk: crate::worker::Workers
 cx: DocSlot::Owned(Box<Document>)
 cx: DocSlot::Parsing(Box<Parser>)
 cx: Finalized.keepers: Vec<u64>
+cx: Finalized.late: Vec<u64>
 cx: Finalized.objs: Vec<u64>
 cx: Finalized.wraps: Vec<u64>
 cx: Helpers.misc: RefCell<FastMap<&'static str, Rooted>>

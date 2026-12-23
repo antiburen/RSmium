@@ -49,6 +49,7 @@ Window:: fn has_mutation_observers(&self) -> bool
 Window:: fn has_new_observations(&self) -> bool
 Window:: fn history_traversed(&mut self, url: &str, index: u32)
 Window:: fn host_object_count(&self) -> usize
+Window:: fn host_object_slots(&self) -> usize
 Window:: fn idb_message(&mut self, ctx: u32, data: &[u8])
 Window:: fn image_idle(&mut self, node: NodeId)
 Window:: fn is_detached(&self) -> bool
