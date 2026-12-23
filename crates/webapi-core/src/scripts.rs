@@ -93,11 +93,6 @@ impl ScriptState {
     }
 }
 
-/// `eval` y temporizadores con cadena.
-pub(crate) fn eval_allowed(cx: &Cx) -> bool {
-    crate::csp::check(cx, "script-src", "eval", |p| p.allows_eval())
-}
-
 /// Compilar WebAssembly (`'wasm-unsafe-eval'` o `'unsafe-eval'` en `script-src`). Si no se permite, lo
 /// avisa en la consola.
 #[doc(hidden)] // interno de rsm-webapi

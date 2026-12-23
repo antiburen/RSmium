@@ -196,3 +196,28 @@ fn network_workers_have_their_own_csp() {
     );
     wait_title(&mut t, "negado");
 }
+
+/// En un worker, `eval` y `Function` miran su politica: la de la respuesta de su script o, si es de
+/// `blob:`, la del documento.
+#[test]
+fn eval_en_un_worker_sigue_su_csp() {
+    const SRC: &str = "const out = []; for (const f of [() => eval('1'), () => Function('return 1')(), () => new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]))]) { try { f(); out.push('ran'); } catch (e) { out.push(e.name); } } postMessage(out.join());";
+    for (document, own, blob, out) in [
+        ("script-src 'unsafe-inline'; worker-src blob:", None, true, "EvalError,EvalError,CompileError"),
+        ("script-src 'unsafe-inline' 'unsafe-eval'; worker-src blob:", None, true, "ran,ran,ran"),
+        ("script-src 'self' 'unsafe-inline'", Some("script-src 'none'"), false, "EvalError,EvalError,CompileError"),
+        ("script-src 'self' 'unsafe-inline'", None, false, "ran,ran,ran"),
+    ] {
+        let mut t = Test::scripted();
+        t.headers = vec![("Content-Security-Policy".into(), document.into())];
+        t.resource("https://example.test/dir/w.js", "text/javascript", SRC);
+        if let Some(policy) = own {
+            t.host.resource_headers.insert("https://example.test/dir/w.js".into(), vec![("Content-Security-Policy".into(), policy.into())]);
+        }
+        let url = if blob { "URL.createObjectURL(new Blob([source.textContent]))" } else { "'w.js'" };
+        t.load(&format!(
+            "<!DOCTYPE html><script type=text/plain id=source>{SRC}</script><script>new Worker({url}).onmessage = e => {{ document.title = e.data; }};</script>"
+        ));
+        wait_title(&mut t, out);
+    }
+}

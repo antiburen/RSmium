@@ -67,6 +67,7 @@ pub use rsm_webapi_core::limits;
 mod clipboard;
 mod compat;
 mod editing;
+mod eval_csp;
 mod idl;
 mod originals;
 mod permissions;

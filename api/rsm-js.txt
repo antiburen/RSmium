@@ -134,6 +134,7 @@ Runtime:: fn set_async_waker(&mut self, wake: Arc<dyn Fn() + Send + Sync>)
 Runtime:: fn set_budget_clock(&mut self, clock: BudgetClock)
 Runtime:: fn set_can_block(&mut self, can: bool)
 Runtime:: fn set_code_for_eval(&mut self, f: crate::runtime::CodeForEval)
+Runtime:: fn set_compile_guard(&mut self, f: crate::runtime::CompileGuard)
 Runtime:: fn set_default_locale(&mut self, tag: &str)
 Runtime:: fn set_dynamic_import_hook(&mut self, f: impl Fn(&mut Runtime, DynamicImport) + 'static)
 Runtime:: fn set_emulates_undefined(&mut self, v: Value)
@@ -171,6 +172,7 @@ Runtime:: fn to_boolean(&self, v: Value) -> bool
 Runtime:: fn to_js_error(&mut self, e: Value) -> JsError
 Runtime:: fn type_of(&self, v: Value) -> ValueType
 Runtime:: fn typed_array_type(&self, v: Value) -> Option<&'static str>
+Runtime:: fn unguarded_compilers(&mut self) -> Result<(Value, Value), JsError>
 Runtime:: fn value_to_number(&mut self, v: Value) -> Result<f64, JsError>
 Runtime:: fn value_to_string(&mut self, v: Value) -> Result<String, JsError>
 Runtime:: fn value_to_utf16(&mut self, v: Value) -> Result<Vec<u16>, JsError>
@@ -294,9 +296,10 @@ runtime: const MAX_REALMS: usize
 runtime: struct Limits
 runtime: struct Runtime
 runtime: type CodeForEval = Rc<dyn Fn(&mut Runtime, Value) -> Option<Value>>
+runtime: type CompileGuard = Rc<dyn Fn(&mut Runtime, Value) -> Option<String>>
 use api::{ BudgetClock, CallInfo, ClassBuilder, ClassId, ErrorKind, ErrorType, HeapStats, HostArgs, HostResult, InterruptHandle, JsError, RealmId, Rooted, ValueType, WasmLoan, WasmLoans }
 use eval::{LazyWork, Prepared, compile_threads, set_compile_thread_init, spawn_background_compile, spawn_compile}
 use internal::internal_compiles
 use modules::{DynamicImport, ModuleId, ModuleRequest}
-use runtime::{CodeForEval, Limits, MAX_REALMS, Runtime}
+use runtime::{CodeForEval, CompileGuard, Limits, MAX_REALMS, Runtime}
 use value::Value

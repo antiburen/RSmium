@@ -402,6 +402,7 @@ collections: enum CollKind
 collections: struct CollData
 csp: fn check(cx: &Cx, directive: &'static str, blocked: &str, ok: impl FnMut(&Policy) -> bool) -> bool
 csp: fn check_connect(cx: &Cx, url: &Url) -> bool
+csp: fn check_eval(cx: &Cx, code: impl FnOnce() -> String) -> Option<String>
 csp: fn check_media(cx: &Cx, url: &str) -> bool
 csp: fn check_sample(cx: &Cx, directive: &'static str, blocked: &str, sample: &str, ok: impl FnMut(&Policy) -> bool) -> bool
 csp: fn media_lists(cx: &Cx) -> Vec<Vec<String>>

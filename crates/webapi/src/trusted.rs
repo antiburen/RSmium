@@ -280,6 +280,8 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             type_or_null(rt, property_type(&tag, &prop, el_ns.as_deref()))
         })
         .obj(rt, reg);
+    // Cada ventana y cada worker pasa por aqui al registrar sus clases, con su realm activo.
+    crate::eval_csp::install(cx, rt);
     // Un enganche por runtime, puesto por la primera ventana: ver [`code_for_eval`].
     if rt.code_for_eval_hook().is_none() {
         rt.set_code_for_eval(code_for_eval(cx));

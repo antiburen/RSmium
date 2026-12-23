@@ -30,6 +30,7 @@ Policy:: fn allows_worker(&self, url: &Url, doc: &Url) -> bool
 Policy:: fn connect_list(&self) -> Option<&[String]>
 Policy:: fn disposition(&self) -> Disposition
 Policy:: fn effective(&self, names: &[&str]) -> Option<&[String]>
+Policy:: fn eval_violation(&self) -> Option<(String, bool)>
 Policy:: fn parse(header: &str) -> Policy
 Policy:: fn parse_list(header: &str) -> Vec<Policy>
 Policy:: fn parse_report_only(header: &str) -> Policy

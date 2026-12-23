@@ -6,6 +6,15 @@ use crate::numconv;
 fn global_eval(rt: &mut Runtime, a: Args) -> Res<Value> {
     let x = rt.arg(&a, 0);
     let Some(src) = rt.code_for_eval(x) else { return Ok(x) };
+    rt.check_compile(Value::str(src))?;
+    let f = rt.compile_eval(src, None, Box::default())?;
+    rt.call(Value::obj(f), Value::UNDEFINED, &[])
+}
+
+/// El `eval` de [`Runtime::unguarded_compilers`]: el anfitrion ya decidio que ese texto se compila.
+pub(super) fn unguarded_eval(rt: &mut Runtime, a: Args) -> Res<Value> {
+    let x = rt.arg(&a, 0);
+    let Some(src) = rt.code_for_eval(x) else { return Ok(x) };
     let f = rt.compile_eval(src, None, Box::default())?;
     rt.call(Value::obj(f), Value::UNDEFINED, &[])
 }

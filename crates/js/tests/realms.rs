@@ -465,3 +465,34 @@ fn the_heap_limit_can_grow_and_shrink() {
     let again = ev_in(&mut rt, "var b = []; for (let i = 0; i < 200; i++) b.push(new Array(10000).fill(i)); b.length");
     assert!(again.starts_with("RangeError"), "{again}");
 }
+
+/// El guardian de compilacion es de cada realm y manda en el de la funcion llamada; lo que compila
+/// el anfitrion y sus compiladores sin guardian no pasan por el.
+#[test]
+fn the_compile_guard_belongs_to_the_realm_of_the_function_called() {
+    let (mut rt, _, other) = two();
+    let prev = rt.enter_realm(other).unwrap();
+    rt.set_compile_guard(std::rc::Rc::new(|rt, code| Some(format!("no: {}", rt.value_to_string(code).unwrap()))));
+    rt.enter_realm(prev).unwrap();
+    let tried = "const t = f => { try { return f() } catch (e) { return e.constructor.name + ' ' + e.message } };";
+    assert_eq!(ev_in(&mut rt, &format!("{tried} [t(() => eval('1')), t(() => Function('return 2')())].join()")), "1,2");
+    assert_eq!(
+        ev_in(&mut rt, "[t(() => otro.eval('1 + 1')), t(() => otro.Function('a', 'return a')), t(() => otro.eval(7))].join('|')"),
+        "EvalError no: 1 + 1|EvalError no: (function anonymous(a\n) {\nreturn a\n})|7"
+    );
+    assert_eq!(in_realm(&mut rt, other, &format!("{tried} [t(() => eval('1')), t(() => uno.eval('3'))].join()")), "EvalError no: 1,3");
+    let prev = rt.enter_realm(other).unwrap();
+    let (function, eval) = rt.unguarded_compilers().unwrap();
+    let body = rt.string("return eval.length + Function.length").unwrap();
+    let made = rt.call_function(function, Value::UNDEFINED, &[body]).unwrap();
+    let got = rt.call_function(made, Value::UNDEFINED, &[]).unwrap();
+    assert_eq!(rt.value_to_string(got).unwrap(), "2");
+    let text = rt.string("typeof uno").unwrap();
+    let got = rt.call_function(eval, Value::UNDEFINED, &[text]).unwrap();
+    assert_eq!(rt.value_to_string(got).unwrap(), "object");
+    // El codigo que corren sigue sometido al guardian.
+    let nested = rt.string("try { eval('1') } catch (e) { e.constructor.name }").unwrap();
+    let got = rt.call_function(eval, Value::UNDEFINED, &[nested]).unwrap();
+    assert_eq!(rt.value_to_string(got).unwrap(), "EvalError");
+    rt.enter_realm(prev).unwrap();
+}

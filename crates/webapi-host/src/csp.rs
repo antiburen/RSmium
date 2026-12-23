@@ -1,6 +1,6 @@
 //! Content Security Policy basica: `script-src` (`script-src-elem`, `script-src-attr`,
 //! `default-src`), `'self'`, `'none'`, esquemas, hosts con comodin, `'unsafe-inline'`,
-//! `'unsafe-hashes'`, `'unsafe-eval'` (solo para temporizadores con cadena), `'strict-dynamic'`,
+//! `'unsafe-hashes'`, `'unsafe-eval'` (`eval`, `Function` y temporizadores con cadena), `'strict-dynamic'`,
 //! nonces y hashes, `worker-src` (con `child-src` de respaldo) y `connect-src` (con
 //! `default-src`). Solo sirve para negar: el navegador aplica el resto. Los avisos y lo que toca
 //! la ventana estan en `rsm-webapi-core` (`csp.rs`).
@@ -136,6 +136,17 @@ impl Policy {
             Some(l) => Self::has(l, "'unsafe-eval'"),
             None => true,
         }
+    }
+
+    /// Si niega compilar una cadena: la directiva que lo hace (nombre y fuentes) y si pide una
+    /// muestra del codigo en el aviso (`'report-sample'`).
+    pub fn eval_violation(&self) -> Option<(String, bool)> {
+        if self.allows_eval() {
+            return None;
+        }
+        let (name, list) = ["script-src", "default-src"].iter().find_map(|d| self.directives.iter().find(|(n, _)| n == d))?;
+        let text = std::iter::once(name).chain(list).map(String::as_str).collect::<Vec<_>>().join(" ");
+        Some((text, Self::has(list, "'report-sample'")))
     }
 
     /// Compilar WebAssembly: `'wasm-unsafe-eval'` o `'unsafe-eval'`.
