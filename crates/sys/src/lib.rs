@@ -4,6 +4,7 @@ pub mod crypto;
 pub mod gpu;
 pub mod ipc;
 pub mod media;
+pub mod net;
 pub mod process;
 pub mod sandbox;
 pub mod system;

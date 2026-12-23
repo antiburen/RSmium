@@ -442,6 +442,10 @@ pub trait PageEngine {
     fn set_media_formats(&mut self, formats: &[String]) {}
     /// El proceso de GPU ya no esta arrancando: los lienzos WebGL pendientes se presentan.
     fn gpu_ready(&mut self, host: &mut dyn EngineHost) {}
+    /// Tras cualquier llamada que no sea `tick` ni `commit`: que salga lo que los scripts
+    /// dejaron pedido y se miren sus temporizadores. La hace quien llama, una sola vez para
+    /// todas, para que ninguna deje la pagina dormida.
+    fn settle(&mut self, host: &mut dyn EngineHost) {}
     /// Temporizadores y animaciones. Devuelve cuando quiere el siguiente `tick`.
     fn tick(&mut self, host: &mut dyn EngineHost, now: Instant) -> Option<Instant> {
         None

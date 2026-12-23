@@ -17,8 +17,10 @@ pub const MAX_SCOPED_SHEETS: usize = 4096;
 pub const MAX_SHEET: usize = 16 << 20;
 /// Profundidad de `@import`.
 pub const MAX_IMPORT_DEPTH: usize = 8;
-/// Subrecursos en curso a la vez; los demas esperan su turno.
-pub const MAX_FETCHES: usize = 64;
+/// Subrecursos en curso a la vez; los demas esperan su turno sin enviarse. Por debajo de lo que el
+/// navegador admite por pagina (256), con margen para lo que aun no ha dado por acabado; la red
+/// reparte ademas sus hilos entre pestanas.
+pub const MAX_FETCHES: usize = 192;
 /// Peticiones adelantadas por el analisis especulativo, y bytes que pueden guardar entre todas.
 /// Hay paginas con mas de cien scripts seguidos: los que no se adelanten se piden despues de uno
 /// en uno. La red los pone en cola (6 conexiones por host, o las corrientes que admita HTTP/2).

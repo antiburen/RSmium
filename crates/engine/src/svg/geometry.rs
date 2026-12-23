@@ -112,7 +112,7 @@ pub(crate) fn geometry(
         Some("image") => r.own_box(node, &st),
         // Lo que muestra, que es lo que el apunta.
         Some("use") => {
-            r.ids = super::Ids::Doc(doc);
+            r.ids = super::Ids::around(doc, node);
             r.object_box(node, &st, 0)
         }
         _ => {

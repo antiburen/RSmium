@@ -771,6 +771,9 @@ impl w::Host for Bridge {
     fn element_from_point(&mut self, doc: &Document, x: f64, y: f64) -> Option<NodeId> {
         self.fresh(doc, None, |v| v.hit_test(doc, x as f32, y as f32).map(|h| h.element))
     }
+    fn elements_from_point(&mut self, doc: &Document, x: f64, y: f64) -> Vec<NodeId> {
+        self.fresh(doc, Vec::new(), |v| v.elements_at(doc, x as f32, y as f32))
+    }
     fn modify_selection(&mut self, doc: &Document, selection: [(NodeId, u32); 2], extend: bool, forward: bool, unit: w::Granularity) -> Option<(NodeId, u32)> {
         self.fresh(doc, None, |v| v.modify_selection(doc, selection[0], selection[1], extend, forward, unit))
     }

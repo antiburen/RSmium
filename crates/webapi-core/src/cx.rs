@@ -256,6 +256,7 @@ pub struct State {
     pub pins: FastMap<NodeId, u32>,
     /// Rutas de los despachos en curso: `composedPath()` ensena sus nodos aunque se hayan quitado.
     pub(crate) routes: Vec<crate::events::Route>,
+    pub(crate) holds: crate::holds::Holds,
     pub objs: Slab,
     /// Contenido de `<template>` -> la plantilla.
     pub template_of: FastMap<NodeId, NodeId>,
@@ -269,6 +270,8 @@ pub struct State {
     pub docs: FastMap<NodeId, crate::obj::DocInfo>,
     /// Documentos secundarios abiertos con `write`/`open`: lo escrito y los bytes ya analizados.
     pub written: FastMap<NodeId, (String, usize)>,
+    /// Guiones internos cuyo cuerpo ha corrido (ver `deferred.rs`).
+    pub ran: Vec<String>,
     /// Documento propietario de raices separadas que no son del principal.
     pub owner_doc: FastMap<NodeId, NodeId>,
 }
@@ -311,6 +314,8 @@ pub struct Cx {
     pub me: RefCell<std::rc::Weak<Cx>>,
     /// Realm de la ventana en su runtime: solo los objetos de este realm son suyos.
     pub realm: Cell<Option<rsm_js::RealmId>>,
+    /// `window.event`: el evento cuyo oyente de esta ventana esta en marcha.
+    pub(crate) current_event: Cell<rsm_js::Value>,
     /// Documentos iniciales `about:blank` de sus marcos y, si esta ventana es uno, quien la contiene.
     pub blank: crate::blank::Blank,
     /// El agente del que forma parte este documento y su pagina (ver `agent`).
@@ -348,6 +353,7 @@ impl Cx {
                 pending_free: Vec::new(),
                 pins: Default::default(),
                 routes: Vec::new(),
+                holds: Default::default(),
                 objs: Slab::new(),
                 template_of: Default::default(),
                 listeners: Default::default(),
@@ -356,6 +362,7 @@ impl Cx {
                 node_extra: Default::default(),
                 docs: Default::default(),
                 written: Default::default(),
+                ran: Vec::new(),
                 owner_doc: Default::default(),
             }),
             fin: Rc::default(),
@@ -372,6 +379,7 @@ impl Cx {
             cv: Default::default(),
             me: RefCell::new(std::rc::Weak::new()),
             realm: Cell::new(None),
+            current_event: Cell::new(rsm_js::Value::UNDEFINED),
             blank: Default::default(),
             agent: Default::default(),
             dead: Cell::new(false),
@@ -800,6 +808,10 @@ impl Cx {
         if new_root == old_root {
             return Ok(());
         }
+        // Un arbol que se va entero sigue sujeto a traves del guardian en el que se funde.
+        if old_root != node {
+            self.hold_moved(rt, node)?;
+        }
         let main = self.doc().root();
         // Un arbol separado que entra entero en otro.
         if old_root == node && old_root != main {
@@ -911,6 +923,10 @@ impl Cx {
                                 }
                             }
                         }
+                    }
+                    Some(crate::obj::ObjData::NodeList(crate::obj::NodeListData::Static(items))) => s.holds.forget_list(d, &items),
+                    Some(crate::obj::ObjData::Range(_)) => {
+                        s.holds.ranges.remove(&d);
                     }
                     _ => {}
                 }

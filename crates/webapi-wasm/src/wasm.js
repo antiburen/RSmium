@@ -2,14 +2,17 @@
 // pagina: captura los intrinsecos que usa para que la pagina no pueda cambiar su comportamiento. Las
 // nativas devuelven los errores como cadenas con prefijo (C, L, R, G, T) y propagan tal cual los valores
 // lanzados por JS y las interrupciones.
-(N) => {
+(N, ran) => {
   'use strict';
-  const O = Object, defProp = O.defineProperty, create = O.create, freeze = O.freeze, gopd = O.getOwnPropertyDescriptor, setProto = O.setPrototypeOf;
+  const O = Object, create = O.create, freeze = O.freeze, gopd = O.getOwnPropertyDescriptor, setProto = O.setPrototypeOf, rawDefine = O.defineProperty;
+  // El cuerpo corre cuando ya ha corrido la pagina: el descriptor no hereda lo que ella ponga en
+  // `Object.prototype`.
+  const defProp = (o, k, d) => rawDefine(o, k, setProto(d, null));
   const apply = Reflect.apply, construct = Reflect.construct, isArray = Array.isArray;
   const WM = WeakMap, wmGet = WM.prototype.get, wmSet = WM.prototype.set;
   const MapC = Map, mapGet = MapC.prototype.get, mapSet = MapC.prototype.set;
   const BigIntC = BigInt, asIntN = BigInt.asIntN, asUintN = BigInt.asUintN;
-  const NumberC = Number, StringC = String, MathC = Math, isNaNC = NumberC.isNaN;
+  const NumberC = Number, StringC = String, trunc = Math.trunc, isNaNC = NumberC.isNaN;
   const PromiseC = Promise, pThen = PromiseC.prototype.then;
   const ErrorC = Error, TypeErrorC = TypeError, RangeErrorC = RangeError;
   const iterSym = Symbol.iterator, tagSym = Symbol.toStringTag;
@@ -19,6 +22,9 @@
   // Los datos internos (arrays de las nativas, registros) se leen siempre por indice o propiedad propia:
   // nada de desestructurar, `...` ni `for of`, que pasan por intrinsecos que la pagina puede cambiar.
 
+  // Lo demas, al primer uso de `WebAssembly` (o al recibir un modulo): antes solo se toma lo de
+  // fabrica.
+  const build = () => {
   const H = new WM();
   const brand = (o) => (o !== null && (typeof o === 'object' || typeof o === 'function')) ? apply(wmGet, H, [o]) : undefined;
   const mark = (o, rec) => { setProto(rec, null); apply(wmSet, H, [o, rec]); return o; };
@@ -37,7 +43,7 @@
   // ---------- errores ----------
   function nativeError(name) {
     const C = { [name]: function (message, options) { return construct(ErrorC, [message, options], new.target || C); } }[name];
-    O.setPrototypeOf(C, ErrorC);
+    setProto(C, ErrorC);
     const P = create(ErrorC.prototype);
     defProp(P, 'constructor', { value: C, writable: true, configurable: true });
     defProp(P, 'name', { value: name, writable: true, configurable: true });
@@ -66,7 +72,7 @@
     // ToNumber de WebIDL: un BigInt es un TypeError.
     let n = +v;
     if (isNaNC(n) || n === Infinity || n === -Infinity) throw new TypeErrorC(what + ' must be convertible to a valid number');
-    n = MathC.trunc(n);
+    n = trunc(n);
     if (n < 0 || n > (max === undefined ? 4294967295 : max)) throw new TypeErrorC(what + ' must be in the unsigned long range');
     return n + 0;
   }
@@ -464,5 +470,9 @@
   // Clonado estructurado (postMessage a un worker, structuredClone): `Module` y `Memory` por su asa.
   N.setShare((o) => { const r = brand(o); return r !== undefined && (r.k === 'M' || r.k === 'Mem') ? [r.k, r.h] : undefined; },
     (k, h) => k === 'M' ? moduleObj(h) : byHandle('Memory', Memory, 'Mem', h));
+  ran('wasm');
   return ns;
+  };
+  let made;
+  return () => made || (made = build());
 }

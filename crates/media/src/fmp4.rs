@@ -588,6 +588,11 @@ impl Parser {
         self.buf.len() + self.moof.as_ref().map_or(0, |m| m.0.len())
     }
 
+    /// Hay un `moof` o su `mdat` a medio llegar.
+    pub fn in_media_segment(&self) -> bool {
+        self.moof.is_some() || matches!(header(&self.buf), Ok(Some((kind, ..))) if &kind == b"moof" || &kind == b"mdat")
+    }
+
     /// Olvida lo que estuviera a medias (`abort()`, `changeType()`).
     pub fn reset(&mut self) {
         self.buf.clear();

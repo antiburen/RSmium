@@ -21,7 +21,7 @@ pub struct RangeData {
     pub end: (NodeId, u32),
 }
 
-fn ranges(cx: &Cx) -> Vec<u64> {
+pub(crate) fn ranges(cx: &Cx) -> Vec<u64> {
     let mut p = cx.page.borrow_mut();
     let s = cx.s.borrow();
     p.ev.live_ranges.retain(|&d| matches!(s.objs.get(d), Some(ObjData::Range(_))));
@@ -168,7 +168,15 @@ fn store(cx: &Cx, rt: &mut Runtime, v: Value, d: u64, r: RangeData) -> Res<()> {
     if let Some(ObjData::Range(x)) = cx.s.borrow_mut().objs.get_mut(d) {
         **x = r;
     }
-    // El rango mantiene vivos los arboles de sus extremos.
+    pin_ends(cx, rt, v, r)?;
+    if cx.page.borrow().ev.selection_range == Some(d) {
+        cx.with_host(|h, doc| h.selection_changed(doc));
+    }
+    Ok(())
+}
+
+/// El rango `v` mantiene vivos los arboles de sus extremos.
+pub(crate) fn pin_ends(cx: &Cx, rt: &mut Runtime, v: Value, r: RangeData) -> Res<()> {
     let ks = {
         let root = cx.tree_root(r.start.0);
         cx.keeper_for(rt, root)?
@@ -179,9 +187,6 @@ fn store(cx: &Cx, rt: &mut Runtime, v: Value, d: u64, r: RangeData) -> Res<()> {
         cx.keeper_for(rt, root)?
     };
     cx.slot_set(rt, v, "ke", ke)?;
-    if cx.page.borrow().ev.selection_range == Some(d) {
-        cx.with_host(|h, doc| h.selection_changed(doc));
-    }
     Ok(())
 }
 
@@ -193,6 +198,7 @@ pub fn new_range(cx: &Cx, rt: &mut Runtime, start: (NodeId, u32), end: (NodeId, 
     let v = cx.new_obj(rt, c, ObjData::Range(Box::new(r)))?;
     let d = cx.obj_data(rt, v).unwrap_or(0);
     cx.page.borrow_mut().ev.live_ranges.push(d);
+    cx.s.borrow_mut().holds.ranges.insert(d, v);
     store(cx, rt, v, d, r)?;
     Ok(v)
 }

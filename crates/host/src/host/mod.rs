@@ -2955,7 +2955,8 @@ impl Processes {
                     req.redirect_check = Some(crate::csp::redirect_check(lists, own, c.clone()));
                 }
                 let size = req.body.len();
-                let fetch = p.net.client.fetch(req);
+                // Los de una pestana (y sus marcos) no dejan sin hilos de red a las demas.
+                let fetch = p.net.client.fetch_for(u64::from(top), req);
                 let (id, gone) = (self.keepalive.number(), Arc::new(Mutex::new(false)));
                 let beacon = keepalive.then(|| (size, Site::from_origin(&ctx.origin)));
                 let pace = paced.then(|| broker::Pace::new(h.unread.clone()));

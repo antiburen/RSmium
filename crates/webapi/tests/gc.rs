@@ -3,6 +3,9 @@
 
 mod common;
 use common::*;
+use rsm_webapi::{Window, WindowOptions};
+use std::cell::Cell;
+use std::rc::Rc;
 
 #[test]
 fn identidad_estable() {
@@ -109,6 +112,130 @@ fn arbol_alcanzado_por_oyente_de_ventana() {
     check(&mut w, "window.dispatchEvent(new Event('ping')); eq(window.visto, 'vivo');");
 }
 
+#[test]
+fn una_lista_estatica_sujeta_sus_nodos() {
+    let (mut w, _) = window();
+    js(
+        &mut w,
+        r#"
+        document.body.innerHTML = '<div id=c><p>uno<b></b></p><p>dos</p></div><div id=h></div><template><i></i><i></i></template>';
+        var c = document.getElementById('c');
+        var quitados = c.querySelectorAll('p');
+        document.querySelector('p').marca = 7;
+        c.innerHTML = '';
+        var sombra = document.getElementById('h').attachShadow({ mode: 'open' });
+        sombra.innerHTML = '<u></u><s></s>';
+        var enSombra = sombra.querySelectorAll('*');
+        sombra = null;
+        document.getElementById('h').remove();
+        var tpl = document.querySelector('template');
+        var enPlantilla = tpl.content.querySelectorAll('i');
+        tpl.remove(); tpl = null;
+        var frag = document.createDocumentFragment();
+        frag.append(document.createElement('em'), document.createElement('em'));
+        var deFragmento = frag.querySelectorAll('em');
+        document.body.append(frag);
+        frag = null;
+        document.body.innerHTML = '';
+        // La que se pide con el nodo ya fuera, y otra que se suelta antes de quitar nada.
+        var suelto = document.createElement('div');
+        suelto.innerHTML = '<a></a><a></a>';
+        var deSuelto = suelto.querySelectorAll('a');
+        suelto.querySelectorAll('a');
+        suelto.firstChild.remove();
+        suelto = null;
+        c = null;
+        // Varias listas sobre los mismos nodos, muchas sueltas antes de quitar nada y otra despues.
+        var doble = document.createElement('div');
+        doble.innerHTML = '<s></s><s></s>';
+        var primera = doble.querySelectorAll('s'), segunda = doble.querySelectorAll('s'), tercera = doble.querySelectorAll('s');
+        for (let i = 0; i < 200; i++) doble.querySelectorAll('s');
+        doble.firstChild.remove();
+        primera = null;
+        "#,
+    );
+    for _ in 0..3 {
+        w.collect_garbage();
+    }
+    js(&mut w, "doble.textContent = ''; segunda = null; doble = null;");
+    for _ in 0..3 {
+        w.collect_garbage();
+    }
+    check(
+        &mut w,
+        r#"
+        eq(quitados.length, 2); eq(quitados[0].textContent, 'uno'); eq(quitados[0].marca, 7); eq(quitados[1].textContent, 'dos');
+        eq(quitados[0].firstElementChild.nodeName, 'B'); eq(quitados[1].parentNode, null);
+        eq(enSombra[0].nodeName, 'U'); eq(enSombra[1].nodeName, 'S'); eq(enSombra[0].nextSibling, enSombra[1]);
+        eq(enPlantilla[1].nodeName, 'I'); eq(enPlantilla[0].nextSibling, enPlantilla[1]);
+        eq(deFragmento[0].nodeName, 'EM'); eq(deFragmento[1].nodeName, 'EM');
+        eq(deSuelto[0].nodeName, 'A'); eq(deSuelto[1].nodeName, 'A');
+        eq(tercera[0].nodeName, 'S'); eq(tercera[1].nodeName, 'S');
+        "#,
+    );
+    // Los nodos de un registro de mutacion son arboles distintos: la lista los sujeta aunque el
+    // registro ya no exista.
+    js(
+        &mut w,
+        r#"
+        var caja = document.createElement('div');
+        document.body.append(caja);
+        caja.innerHTML = '<q>1</q><q>2</q><q>3</q>';
+        var obs = new MutationObserver(function () {});
+        obs.observe(caja, { childList: true });
+        caja.innerHTML = '';
+        var fuera = obs.takeRecords().map(function (r) { return r.removedNodes; }).filter(function (l) { return l.length; })[0];
+        obs.disconnect(); obs = null; caja = null;
+        "#,
+    );
+    for _ in 0..3 {
+        w.collect_garbage();
+    }
+    check(&mut w, "eq(fuera.length, 3); eq(fuera[0].textContent, '1'); eq(fuera[2].textContent, '3');");
+    // Al soltar las listas, sus nodos se liberan.
+    w.collect_garbage();
+    let base = w.node_count();
+    js(
+        &mut w,
+        "for (let i = 0; i < 100; i++) { const d = document.createElement('div'); d.innerHTML = '<p></p><p></p>'; document.body.append(d); const l = d.querySelectorAll('p'); d.firstChild.remove(); d.remove(); }",
+    );
+    js(&mut w, "quitados = enSombra = enPlantilla = deFragmento = deSuelto = fuera = tercera = null; document.body.textContent = '';");
+    for _ in 0..4 {
+        w.collect_garbage();
+    }
+    assert!(w.node_count() <= base, "nodos: {} (antes {base})", w.node_count());
+}
+
+#[test]
+fn un_rango_en_una_sombra_o_una_plantilla_sujeta_su_arbol() {
+    let (mut w, _) = window();
+    js(
+        &mut w,
+        r#"
+        document.body.innerHTML = '<div id=h></div><section><template><i>t</i></template></section>';
+        var h = document.getElementById('h');
+        h.attachShadow({ mode: 'open' }).innerHTML = '<p>en sombra</p>';
+        var r = document.createRange();
+        r.selectNodeContents(h.shadowRoot.firstChild);
+        var t = document.createRange();
+        t.selectNodeContents(document.querySelector('template').content.firstChild);
+        h.remove(); h = null;
+        document.querySelector('section').remove();
+        "#,
+    );
+    for _ in 0..3 {
+        w.collect_garbage();
+    }
+    check(
+        &mut w,
+        r#"
+        eq(r.startContainer.textContent, 'en sombra'); eq(r.toString(), 'en sombra');
+        eq(r.startContainer.getRootNode().host.id, 'h');
+        eq(t.startContainer.textContent, 't');
+        "#,
+    );
+}
+
 /// Modelo en JS, sin referencias a nodos, de los arboles que la pagina puede alcanzar. Cada paso
 /// crea, mueve, quita, suelta o sujeta al azar; todo nodo al que se vuelve tiene que ser el mismo
 /// objeto (su propiedad `uid`) y estar donde dice el modelo.
@@ -116,7 +243,7 @@ const AZAR: &str = r#"
 var seed = 20240607;
 function rnd(n) { seed ^= seed << 13; seed >>>= 0; seed ^= seed >>> 17; seed ^= seed << 5; seed >>>= 0; return seed % n; }
 function fallo(m) { throw new Error(m + ' (semilla ' + seed + ')'); }
-var M = new Map(), next = 1, held = [], ranges = [], marcas = new WeakMap();
+var M = new Map(), next = 1, held = [], ranges = [], lists = [], marcas = new WeakMap();
 // `owner`: la plantilla o el anfitrion de un contenido o de una raiz de sombra.
 function alta(tag, fresh) { const u = next++; M.set(u, { tag, kids: [], parent: null, owner: null, shadow: null, content: null, fresh: !!fresh }); return u; }
 const BODY = 0; M.set(BODY, { tag: 'body', kids: [], parent: null, owner: null, shadow: null, content: null, fresh: false });
@@ -138,9 +265,6 @@ function nuevo() {
 const cabe = tag => tag !== '#text';
 function raiz(u) { for (;;) { const m = M.get(u); if (m.parent !== null) u = m.parent; else if (m.owner !== null) u = m.owner; else return u; } }
 function dentro(u, a) { while (u !== null) { if (u === a) return true; const m = M.get(u); u = m.parent !== null ? m.parent : m.owner; } return false; }
-// Un rango dentro de una sombra o de una plantilla no sujeta su arbol si luego se separa el
-// anfitrion (guarda el guardian de cuando se puso): esos no se crean.
-function aparte(u) { for (; u !== null; u = M.get(u).parent) if (M.get(u).tag === '#shadow' || M.get(u).tag === '#content') return true; return false; }
 function bajo(u, a) { while (u !== null) { if (u === a) return true; u = M.get(u).parent; } return false; }
 function quita(u) {
     const p = M.get(u).parent; if (p === null) return;
@@ -159,6 +283,11 @@ function paseo(n, u) {
     return [n, u];
 }
 function elige() {
+    // Tambien se vuelve a los nodos por las listas estaticas, que los sujetan.
+    if (lists.length && rnd(6) === 0) {
+        const x = lists[rnd(lists.length)];
+        if (x.uids.length) { const i = rnd(x.uids.length); return paseo(mira(x.l[i], x.uids[i]), x.uids[i]); }
+    }
     if (!held.length || rnd(4) === 0) return paseo(mira(document.body, BODY), BODY);
     const h = held[rnd(held.length)];
     return paseo(mira(h.node, h.uid), h.uid);
@@ -187,7 +316,7 @@ function paso() {
     else if (op === 6) { const [a, au] = elige(); if (au !== BODY && M.get(au).parent !== null) { a.remove ? a.remove() : a.parentNode.removeChild(a); quita(au); } }
     else if (op === 7) { if (held.length) held.splice(rnd(held.length), 1); }
     else if (op === 8) { const [a, au] = elige(); sujeta(a, au); }
-    else if (op === 9) { const [a, au] = elige(); if (aparte(au)) return; const r = document.createRange(); r.setStart(a, 0); r.setEnd(a, 0); ranges.push({ r, uid: au }); if (ranges.length > 6) ranges.shift(); }
+    else if (op === 9) { const [a, au] = elige(); const r = document.createRange(); r.setStart(a, 0); r.setEnd(a, 0); ranges.push({ r, uid: au }); if (ranges.length > 6) ranges.shift(); }
     else if (op === 10) {
         const [a, au] = elige();
         if (!a.querySelectorAll) return;
@@ -197,6 +326,7 @@ function paso() {
         const l = a.querySelectorAll('*');
         if (l.length !== uids.length) fallo('lista de ' + au);
         uids.forEach((u, i) => mira(l[i], u));
+        if (rnd(2)) { lists.push({ l, uids }); if (lists.length > 6) lists.shift(); }
     } else if (op === 11) { const [a, au] = elige(); a.addEventListener('x', () => a.uid); a.onclick = () => a; }
     else if (op === 12) {
         const [a, au] = elige(), m = M.get(au);
@@ -213,13 +343,15 @@ function paso() {
             const s = alta('span', true), q = alta('section', true), t = alta('#text', true);
             M.get(s).kids.push(q); M.get(q).parent = s; m.kids.push(s, t); M.get(s).parent = au; M.get(t).parent = au;
         }
-    } else if (ranges.length) ranges.splice(rnd(ranges.length), 1);
+    } else if (rnd(2)) { if (ranges.length) ranges.splice(rnd(ranges.length), 1); }
+    else if (lists.length) lists.splice(rnd(lists.length), 1);
 }
 // Lo que ya nadie alcanza sale del modelo: no se puede volver a ello.
 function poda() {
     const vivas = new Set([BODY]);
     for (const h of held) vivas.add(raiz(h.uid));
     for (const r of ranges) vivas.add(raiz(r.uid));
+    for (const x of lists) for (const u of x.uids) vivas.add(raiz(u));
     const muertos = [];
     for (const u of M.keys()) if (!vivas.has(raiz(u))) muertos.push(u);
     for (const u of muertos) M.delete(u);
@@ -248,6 +380,7 @@ function verifica() {
     una(document.body, BODY);
     for (const h of held) una(h.node, h.uid);
     for (const r of ranges) una(r.r.startContainer, r.uid);
+    for (const x of lists) x.uids.forEach((u, i) => una(x.l[i], u));
 }
 "#;
 
@@ -268,7 +401,7 @@ fn al_azar(tandas: u32, pasos: u32, estres: bool) {
         }
     }
     js(&mut w, "verifica()");
-    js(&mut w, "held = []; ranges = []; document.body.innerHTML = ''; M = null;");
+    js(&mut w, "held = []; ranges = []; lists = []; document.body.innerHTML = ''; M = null;");
     w.runtime().set_gc_stress(false);
     for _ in 0..3 {
         w.collect_garbage();
@@ -320,4 +453,27 @@ fn los_objetos_vivos_conservan_su_dato_durante_la_tarea() {
         eq(n, 200);
         "#,
     );
+}
+
+/// La instalacion guarda valores en Rust entre guiones internos: con el recolector a tope desde
+/// el principio ninguno se puede soltar antes de tiempo, ni en la primera ventana ni en la de
+/// otro documento de su mismo runtime.
+#[test]
+fn se_instala_con_el_recolector_forzado() {
+    let o = WindowOptions {
+        url: "https://example.test/a".into(),
+        limits: rsm_js::Limits { gc_stress: true, ..Default::default() },
+        task_time_limit: std::time::Duration::from_secs(36000),
+        ..Default::default()
+    };
+    let api = "typeof WebAssembly.instantiate + ',' + typeof document.createElement('p').click";
+    let (mut a, _) = window_with("<!DOCTYPE html><body></body>", o.clone());
+    assert_eq!(js(&mut a, api), "function,function");
+    let mut agent = a.share(1).expect("comparte");
+    let mut parser = rsm_html::Parser::new(rsm_html::ParserOptions::default());
+    parser.feed_str("<!DOCTYPE html><body></body>");
+    parser.finish();
+    let host = Box::new(TestHost(Rc::new(Shared { seed: Cell::new(1), ..Default::default() })));
+    let Ok(Ok(mut b)) = Window::new_in(&mut agent, 2, host, o, parser) else { panic!("fuera del agente") };
+    assert_eq!(js(&mut b, api), "function,function");
 }

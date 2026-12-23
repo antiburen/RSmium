@@ -349,3 +349,185 @@ fn la_red_los_datos_y_wasm_no_usan_nada_de_la_pagina() {
     // Resolver una promesa con un objeto consulta su `then`: eso lo manda el lenguaje.
     assert_eq!((got.0.replace("Object.prototype.then", "").trim(), got.1.as_str()), ("", "5"));
 }
+
+/// Los guiones que no corren hasta que la pagina usa algo suyo: una ventana vacia no ejecuta
+/// ninguno, y mirar que sus nombres estan tampoco.
+#[test]
+fn una_ventana_vacia_no_ejecuta_los_guiones_de_carga_tardia() {
+    let mut t = page("<p id=p>p</p><svg id=s></svg>");
+    assert_eq!(t.js("Object.getOwnPropertyNames(window).length; Object.keys(window); ['SVGLength', 'Animation', 'WebAssembly', 'Clipboard', 'ClipboardItem', 'DataTransfer', 'EventSource', 'FontFace'].filter(n => n in window).length + ' ' + document.getAnimations().length + p.getAnimations().length"), "8 00");
+    // Saber que estan, recorrer la ventana, borrarlos o pisarlos no es usarlos.
+    t.js(
+        "var o = Object.prototype; o.hasOwnProperty.call(window, 'WebAssembly'); window.propertyIsEnumerable('Clipboard'); Object.hasOwn(window, 'SVGLength');
+        for (var k in window) {} Object.entries(window); Object.values(window); Object.assign({}, window); ({ ...window }); Reflect.ownKeys(window);
+        o.hasOwnProperty.call(window, 'FontFace'); window.propertyIsEnumerable('EventSource'); document.fonts; delete window.SVGNumber; window.Animation = 7; ''",
+    );
+    assert_eq!(t.js("%guiones"), "");
+    for (use_it, ran) in [
+        ("typeof s.createSVGNumber()", "svgdom"),
+        ("typeof document.timeline", "svgdom animations"),
+        ("typeof WebAssembly", "svgdom animations wasm"),
+        ("typeof navigator.clipboard", "svgdom animations wasm clipboard"),
+        ("typeof new DataTransfer()", "svgdom animations wasm clipboard datatransfer"),
+        ("typeof new EventSource('http://test/sse')", "svgdom animations wasm clipboard datatransfer eventsource"),
+        ("typeof new FontFace('a', 'url(a.woff)')", "svgdom animations wasm clipboard datatransfer eventsource fonts"),
+    ] {
+        assert_eq!(t.js(use_it), "object", "{use_it}");
+        assert_eq!(t.js("%guiones"), ran, "{use_it}");
+    }
+    assert_eq!(t.js("typeof SVGNumber + ' ' + Animation"), "undefined 7");
+}
+
+/// Corren despues que la pagina: lo que ella haya cambiado antes del primer uso no les llega.
+#[test]
+fn los_guiones_de_carga_tardia_corren_sin_nada_de_la_pagina() {
+    let mut t = page("<p id=p>p</p><svg id=s></svg>");
+    t.js(common::TRAPS);
+    t.js("var U8 = Uint8Array, bytes = new U8([0, 97, 115, 109, 1, 0, 0, 0]), number = SVGSVGElement.prototype.createSVGNumber,
+        animate = Element.prototype.animate, timeline = gopd(Document.prototype, 'timeline').get, clipboard = gopd(Navigator.prototype, 'clipboard').get,
+        fonts = document.fonts, add = Object.getPrototypeOf(fonts).add, has = Object.getPrototypeOf(fonts).has, opts = { __proto__: null, duration: 50 }, frames = { __proto__: null, opacity: ['0', '1'] }, items = { __proto__: null, 'text/plain': 'a' }, got = ''; ''");
+    assert_eq!(t.js("%guiones"), "");
+    t.js("spy(['Animation', 'KeyframeEffect', 'DataTransfer', 'DataTransferItemList', 'DataTransferItem', 'EventSource', 'FontFace']);
+        var n = Ap(number, s, []); var a = Ap(animate, p, [frames, opts]); var tl = Ap(timeline, document, []);
+        var ok = WebAssembly.validate(bytes); new WebAssembly.Module(bytes); var cb = Ap(clipboard, navigator, []); var item = new ClipboardItem(items);
+        var dt = new DataTransfer(); dt.items.add('b', 'text/plain'); var es = new EventSource('http://test/sse'); var face = new FontFace('z', 'url(z.woff)'); Ap(add, fonts, [face]);
+        got = typeof n + ' ' + typeof a + ' ' + typeof tl + ' ' + ok + ' ' + typeof cb + ' ' + typeof item + ' ' + typeof dt + ' ' + typeof es + ' ' + Ap(has, fonts, [face]); ''");
+    t.settle();
+    // La promesa `finished` de la animacion consulta `then`: eso lo manda el lenguaje.
+    assert_eq!(t.js("on = false; seen.join(' ').replace('Object.prototype.then', '').trim()"), "");
+    assert_eq!(t.js("got"), "object object object true object object object object true");
+    assert_eq!(t.js("%guiones"), "svgdom animations wasm clipboard datatransfer eventsource fonts");
+}
+
+/// Todos los globales, sus estaticos, sus prototipos y los objetos que cuelgan de ellos, y lo que
+/// solo se alcanza por una llamada. `walk(global, toString)` mira cada funcion, metodo y accesor
+/// con el `toString` que se le da (el de este realm o el de un marco).
+const WALK: &str = r#"
+    var bad = [], checked = 0;
+    function walk(w, toStr) {
+      // El propio `walk` es de la pagina.
+      const seen = new Set([walk]);
+      const look = (f, path) => {
+        checked++;
+        const s = toStr.call(f), name = Object.getOwnPropertyDescriptor(f, 'name');
+        const n = name && typeof name.value === 'string' ? name.value : '';
+        if (!/^function [^(){}]*(\[[^\]]*\])?\(\) \{ \[native code\] \}$/.test(s)) bad.push(path + ': ' + s.slice(0, 60));
+        else if (n !== '' && s !== 'function ' + n + '() { [native code] }' && !/^(get|set) /.test(n)) bad.push(path + ' dice ' + s);
+      };
+      const own = (o, path, depth) => {
+        if (o === null || (typeof o !== 'object' && typeof o !== 'function') || seen.has(o)) return;
+        seen.add(o);
+        if (typeof o === 'function') look(o, path);
+        for (const k of Reflect.ownKeys(o)) {
+          const d = Reflect.getOwnPropertyDescriptor(o, k);
+          if (!d) continue;
+          const at = path + '.' + String(k);
+          if (d.get) look(d.get, at + ' get');
+          if (d.set) look(d.set, at + ' set');
+          const v = d.value;
+          if (typeof v === 'function' || (typeof v === 'object' && v !== null && depth > 0)) own(v, at, depth - 1);
+        }
+        const p = Object.getPrototypeOf(o);
+        if (p !== null) own(p, path + '.__proto__', 0);
+      };
+      own(w, 'window', 3);
+      const d = w.document;
+      const late = [
+        () => w.navigator.clipboard, () => d.timeline, () => d.fonts, () => d.fonts.values(), () => new w.URLSearchParams('a=1').entries(),
+        () => new w.Headers().entries(), () => new w.DataTransfer().items, () => new w.ReadableStream().getReader(),
+        () => w.indexedDB, () => w.caches, () => w.navigator.locks, () => w.navigator.storage, () => new w.BroadcastChannel('c'),
+        () => new w.EventSource('http://test/sse'), () => w.WebAssembly, () => d.createElement('a').animate([], 1),
+        () => d.createElementNS('http://www.w3.org/2000/svg', 'svg').createSVGTransform(), () => w.location, () => w.history,
+      ];
+      for (let i = 0; i < late.length; i++) {
+        let v;
+        try { v = late[i](); } catch (e) { bad.push('no se alcanza el ' + i + ': ' + e); continue; }
+        own(v, 'late' + i, 2);
+      }
+    }
+"#;
+
+/// Ningun global ensena el codigo de un guion interno: su `toString` es el de una funcion nativa,
+/// antes y despues de usarlo y visto desde otro realm.
+#[test]
+fn ninguna_funcion_del_navegador_ensena_su_codigo() {
+    let mut t = page("<p id=p>p</p>");
+    t.resource("http://test/sse", "text/event-stream", "data: uno\n\n");
+    t.js(WALK);
+    // Antes de que nada los haya llamado.
+    assert_eq!(t.js("walk(window, Function.prototype.toString); bad.slice(0, 40).join('\\n') + (bad.length > 40 ? '\\n... ' + bad.length : '')"), "");
+    t.js("p.animate([{ opacity: 0 }, { opacity: 1 }], 10); WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])); new ClipboardItem({ 'text/plain': 'a' }); ''");
+    t.settle();
+    t.js("var f = document.createElement('iframe'); document.body.append(f); ''");
+    assert_eq!(t.js("bad = []; walk(window, f.contentWindow.Function.prototype.toString); bad.slice(0, 40).join('\\n')"), "");
+    assert_eq!(t.js("bad = []; walk(f.contentWindow, Function.prototype.toString); bad.slice(0, 40).join('\\n')"), "");
+    assert_eq!(t.js("String(checked > 6000)"), "true", "{}", t.js("String(checked)"));
+    // Lo que escribe la pagina si ensena su codigo.
+    assert_eq!(t.js("String(function mia(a) { return a; })"), "function mia(a) { return a; }");
+}
+
+/// La primera vez la piden varios a la vez, o desde dentro de otra, y aun asi el guion corre una
+/// sola vez y da siempre los mismos objetos.
+#[test]
+fn un_guion_de_carga_tardia_corre_una_sola_vez() {
+    let mut t = page("<p id=p>p</p><svg id=s></svg>");
+    let got = t.js("var n = s.createSVGNumber(), a = [SVGNumber, SVGLength, SVGTransform];
+        var an = p.animate([], 1), tl = document.timeline;
+        var cb = navigator.clipboard, item = new ClipboardItem({ 'text/plain': 'a' });
+        var wa = WebAssembly, again = [s.createSVGNumber(), p.animate([], 1), navigator.clipboard, document.timeline, WebAssembly];
+        [n instanceof a[0], again[0] instanceof SVGNumber, an instanceof Animation, again[1] instanceof Animation, cb === again[2], cb instanceof Clipboard,
+         item instanceof ClipboardItem, tl === again[3], wa === again[4]].join(' ')");
+    assert_eq!(got, "true true true true true true true true true");
+    assert_eq!(t.js("%guiones"), "svgdom animations clipboard wasm");
+
+    // La pila se agota a media carga: se intenta de nuevo y queda entera.
+    let mut t = page("");
+    let got = t.js("var tried = 0, got;
+        (function down() { try { down(); } catch (e) {} if (tried < 200 && got === undefined) { tried++; try { got = WebAssembly; } catch (e) {} } })();
+        String(got !== undefined && got === WebAssembly && typeof got.instantiate)");
+    assert_eq!(got, "function");
+    assert_eq!(t.js("%guiones"), "wasm");
+
+    // Congelar lo de fabrica antes del primer uso tampoco lo estorba.
+    let mut t = page("<p id=p>p</p><svg id=s></svg>");
+    let got = t.js("Object.freeze(Object.prototype); Object.freeze(Function.prototype); Object.freeze(Array.prototype); Object.freeze(Element.prototype);
+        [typeof s.createSVGTransform(), typeof p.animate({ opacity: ['0', '1'] }, 10), typeof navigator.clipboard, typeof WebAssembly].join(' ')");
+    assert_eq!(got, "object object object object");
+    assert_eq!(t.js("%guiones"), "svgdom animations clipboard wasm");
+}
+
+#[test]
+fn las_trazas_de_la_pagina_no_llevan_los_guiones_del_navegador() {
+    let mut t = page("<p>x</p>");
+    // Cada expresion falla dentro de un guion del navegador (o llama a la pagina desde uno): la
+    // traza es la de la pagina, como en Chrome.
+    for expr in [
+        "document.createElementNS('http://www.w3.org/2000/svg', 'svg').createSVGNumber().value = NaN",
+        "new ClipboardItem({})",
+        "new DataTransferItem()",
+        "new EventSource('http://[')",
+        "document.fonts.has(1)",
+        "document.body.animate(5)",
+        "indexedDB.open('x', 0)",
+        "new ReadableStream(5)",
+        "new BroadcastChannel()",
+        "document.fonts.add(new FontFace('a', 'url(a.woff)')).forEach(() => { throw new RangeError('dentro') })",
+        "document.fonts.add(new FontFace('b', 'url(b.woff)')).forEach(() => { const o = {}; Error.captureStackTrace(o); throw o })",
+    ] {
+        let got = t.js(&format!("try {{ {expr}; 'no falla' }} catch (e) {{ String(e.stack) }}"));
+        // `rsm:eval` es el propio codigo de la prueba.
+        assert!(got.contains("    at rsm:eval:"), "{expr}: {got}");
+        assert!(!got.replace("rsm:eval", "").contains("rsm:"), "{expr}: {got}");
+    }
+    // `window.onerror` recibe el sitio de la pagina; la consola conserva ademas el del guion.
+    t.load(
+        "<!DOCTYPE html><p>x</p><script>
+        window.onerror = (m, file, line, col, e) => console.log([file.includes('rsm:'), file.slice(file.lastIndexOf('/') + 1) !== '', line, e.stack.includes('rsm:')].join(' '));
+        document.createElementNS('http://www.w3.org/2000/svg', 'svg').createSVGNumber().value = NaN;
+        </script>",
+    );
+    assert_eq!(t.logs(), ["false true 3 false"]);
+    t.load("<!DOCTYPE html><p>x</p><script>\ndocument.createElementNS('http://www.w3.org/2000/svg', 'svg').createSVGNumber().value = NaN;\n</script>");
+    let log: Vec<&str> = t.host.console.iter().map(|c| c.1.as_str()).collect();
+    assert!(log.iter().any(|l| l.contains("rsm:svgdom") && l.contains("non-finite")), "{log:?}");
+}

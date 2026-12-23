@@ -53,6 +53,8 @@ pub struct Areas {
     /// `window.chrome` (las clases, y despues su instalacion en el realm; `true` en un worker).
     pub compat_register: Register,
     pub compat_install: fn(&Rc<Cx>, &mut Runtime, bool) -> Res<()>,
+    /// La forma de WebIDL para las interfaces de `clases`, escritas en JavaScript.
+    pub idl_apply: fn(&Cx, &mut Runtime, Value) -> Res<()>,
     /// `getContext('webgl' | 'webgl2')` de un `<canvas>` (con su nodo) o de un `OffscreenCanvas`.
     pub webgl_context: fn(&Cx, &mut Runtime, Option<NodeId>, Value, Value, Value, Value, bool) -> HostResult,
     /// Imagen actual de un lienzo con contexto WebGL, si lo tiene.
@@ -152,7 +154,8 @@ pub struct Areas {
     pub window_opener: fn(&Cx, &mut Runtime) -> HostResult,
     pub set_window_opener: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult,
     pub window_closing: fn(&Cx) -> bool,
-    pub window_close: fn(&Cx),
+    /// Con la pagina de la ventana y quien la cierra, si es otro documento del agente.
+    pub window_close: fn(&Cx, Option<(u32, Rc<Cx>)>),
     pub window_open: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult,
     /// Pantalla completa: los metodos de `Element`, `HTMLVideoElement` y `Document`, lo que sale
     /// del documento, los eventos pendientes y `ShadowRoot.fullscreenElement`.
@@ -217,6 +220,7 @@ static SIN_AREAS: Areas = Areas {
     trusted_types: |_, _, _| Ok(Value::UNDEFINED),
     compat_register: |_, _, _| Ok(()),
     compat_install: |_, _, _| Ok(()),
+    idl_apply: |_, _, _| Ok(()),
     webgl_context: |_, _, _, _, _, _, _, _| Ok(Value::NULL),
     webgl_snapshot: |_, _, _| Ok(None),
     webgl_is_global: |_| false,
@@ -270,7 +274,7 @@ static SIN_AREAS: Areas = Areas {
     window_opener: |_, _| Ok(Value::NULL),
     set_window_opener: |_, _, _| Ok(Value::UNDEFINED),
     window_closing: |_| false,
-    window_close: |_| {},
+    window_close: |_, _| {},
     window_open: |_, _, _| Ok(Value::NULL),
     fullscreen_element: |c| c,
     fullscreen_video: |c| c,

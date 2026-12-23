@@ -362,6 +362,7 @@ fn net_context(profile: &Profile, incognito: bool, user_agent: Option<&str>, cli
         accept_language: crate::locale::accept_language(&languages),
         user_agent: user_agent.map_or_else(rsm_net::default_user_agent, str::to_string),
         client_hints: client_hints.cloned(),
+        keep_session_cookies: !incognito && profile.settings.startup == crate::profile::STARTUP_CONTINUE,
         ..Config::default()
     };
     let client = Client::new(cfg.clone()).unwrap_or_else(|_| Client::new(Config { profile_dir: None, incognito: true, ..cfg }).expect("cliente en memoria"));
@@ -2404,7 +2405,13 @@ impl App {
             SettingChange::BookmarksBar(v) => st.show_bookmarks_bar = v,
             SettingChange::HomeButton(v) => st.show_home_button = v,
             SettingChange::Engine(v) => st.search_engine = v,
-            SettingChange::Startup(v) => st.startup = v,
+            SettingChange::Startup(v) => {
+                st.startup = v;
+                // Al dejar de «continuar», las cookies de sesion salen del disco ya.
+                let client = &self.s.normal.client;
+                client.cookies().set_keep_session(v == crate::profile::STARTUP_CONTINUE);
+                let _ = client.flush();
+            }
             SettingChange::AskDownload(v) => st.ask_download_location = v,
             SettingChange::OpenPdf(v) => self.s.procs.set_pdf_viewer(&mut st.permissions, v),
             SettingChange::Javascript(v) => self.s.procs.scripts.set_enabled(&mut st.permissions, v),

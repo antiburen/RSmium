@@ -261,6 +261,8 @@ pub struct CookieJar {
     inherited: Mutex<Option<SiteRules>>,
     /// Los sitios sin regla se borran al cerrar.
     clear_by_default: AtomicBool,
+    /// Las cookies de sesion (sin caducidad) tambien se guardan: «continuar donde lo dejaste».
+    keep_session: AtomicBool,
     /// Sitios de nivel superior en los que el usuario permite las cookies de terceros.
     third_party_allowed: Mutex<HashSet<String>>,
     /// Decision del usuario sobre la Storage Access API por (sitio incrustado, sitio de nivel
@@ -313,6 +315,8 @@ impl CookieJar {
                 map.remove(&host);
             }
         }
+        drop(map);
+        self.resave_session();
     }
 
     /// Las reglas propias, ordenadas por dominio.
@@ -325,6 +329,7 @@ impl CookieJar {
     /// Quita las reglas propias.
     pub fn clear_site_rules(&self) {
         guard(&self.rules).clear();
+        self.resave_session();
     }
 
     /// Ve ademas las reglas de `parent` (el perfil normal), tambien las que se pongan despues.
@@ -355,9 +360,25 @@ impl CookieJar {
         canonical_host(url).and_then(|h| self.site_rule(&h))
     }
 
+    /// Si las cookies de sesion pasan a la siguiente sesion, como hace Chrome con «continuar
+    /// donde lo dejaste». Las de sitios que se borran al cerrar no se guardan nunca. Al apagarlo
+    /// salen del disco en el siguiente guardado.
+    pub fn set_keep_session(&self, on: bool) {
+        self.keep_session.store(on, Ordering::Relaxed);
+        self.mark_dirty();
+    }
+
+    /// Una regla cambio: puede que alguna cookie de sesion guardada ya no deba estarlo.
+    fn resave_session(&self) {
+        if self.keep_session.load(Ordering::Relaxed) {
+            self.mark_dirty();
+        }
+    }
+
     /// Si los sitios sin regla se borran al cerrar.
     pub fn set_clear_by_default(&self, on: bool) {
         self.clear_by_default.store(on, Ordering::Relaxed);
+        self.resave_session();
     }
 
     pub fn clears_by_default(&self) -> bool {
@@ -379,8 +400,21 @@ impl CookieJar {
     /// (`ShouldDeleteCookieOnExit`): las de un host que se borra, salvo que un sitio permitido
     /// tambien las reciba, y las particionadas en un sitio que se borra. Devuelve cuantas.
     pub fn clear_on_exit(&self) -> usize {
+        let goes = self.leaving();
+        let mut st = self.lock();
+        let before = st.cookies.len();
+        st.cookies.retain(|c| !goes(c));
+        let removed = before - st.cookies.len();
+        if removed > 0 {
+            st.dirty = true;
+        }
+        removed
+    }
+
+    /// Que cookies no pasan a la siguiente sesion, con las reglas de ahora.
+    fn leaving(&self) -> impl Fn(&Cookie) -> bool + '_ {
         let rules = self.site_rules();
-        let goes = |domain: &str, host_only: bool| {
+        let goes = move |domain: &str, host_only: bool| {
             let rule = self.site_rule(domain);
             let mut clear = match rule {
                 Some(SiteRule::ClearOnExit) => true,
@@ -401,14 +435,7 @@ impl CookieJar {
             }
             clear
         };
-        let mut st = self.lock();
-        let before = st.cookies.len();
-        st.cookies.retain(|c| !(goes(&c.domain, c.host_only) || c.partition.as_deref().is_some_and(|p| goes(site_host(p), true))));
-        let removed = before - st.cookies.len();
-        if removed > 0 {
-            st.dirty = true;
-        }
-        removed
+        move |c: &Cookie| goes(&c.domain, c.host_only) || c.partition.as_deref().is_some_and(|p| goes(site_host(p), true))
     }
 
     /// Excepcion del usuario: en las paginas de `top_level_site` los marcos y recursos de
@@ -843,7 +870,8 @@ impl CookieJar {
         self.len() == 0
     }
 
-    /// Serializa las cookies persistentes si hubo cambios desde la ultima vez.
+    /// Serializa las cookies persistentes (y, con `set_keep_session`, las de sesion, con
+    /// caducidad 0) si hubo cambios desde la ultima vez.
     pub(crate) fn take_dirty_snapshot(&self) -> Option<Vec<u8>> {
         let mut st = self.lock();
         if !st.dirty {
@@ -852,7 +880,9 @@ impl CookieJar {
         st.dirty = false;
         let now = time::now();
         let mut out = String::new();
-        for c in st.cookies.iter().filter(|c| c.expires.is_some_and(|e| e > now)) {
+        let keep = self.keep_session.load(Ordering::Relaxed);
+        let leaving = self.leaving();
+        for c in st.cookies.iter().filter(|c| c.expires.map_or_else(|| keep && !leaving(c), |e| e > now)) {
             let ss = match c.same_site {
                 SameSite::Strict => "s",
                 SameSite::Lax => "l",
@@ -886,6 +916,9 @@ impl CookieJar {
     pub(crate) fn load_snapshot(&self, data: &[u8]) {
         let text = String::from_utf8_lossy(data);
         let now = time::now();
+        let keep = self.keep_session.load(Ordering::Relaxed);
+        // Cookies de sesion guardadas que ya no se quieren: hay que reescribir el archivo.
+        let mut unwanted = false;
         let mut st = self.lock();
         for line in text.lines().take(MAX_TOTAL) {
             let f: Vec<&str> = line.split('\t').collect();
@@ -896,7 +929,11 @@ impl CookieJar {
             let partition = f.get(11).map(|p| crate::store::unescape(p)).filter(|p| !p.is_empty() && p.len() <= MAX_ATTRIBUTE_VALUE);
             let num = |s: &str| s.parse::<i64>().ok();
             let (Some(exp), Some(creation), Some(last)) = (num(f[5]), num(f[9]), num(f[10])) else { continue };
-            if exp <= now {
+            if exp != 0 && exp <= now {
+                continue;
+            }
+            if exp == 0 && !keep {
+                unwanted = true;
                 continue;
             }
             let same_site = match f[8] {
@@ -918,7 +955,7 @@ impl CookieJar {
                 domain: f[2].to_ascii_lowercase(),
                 host_only: f[3] == "1",
                 path: crate::store::unescape(f[4]),
-                expires: Some(exp.min(now.saturating_add(MAX_AGE_SECS))),
+                expires: (exp != 0).then(|| exp.min(now.saturating_add(MAX_AGE_SECS))),
                 secure: f[6] == "1",
                 http_only: f[7] == "1",
                 same_site,
@@ -928,7 +965,7 @@ impl CookieJar {
                 seq,
             });
         }
-        st.dirty = false;
+        st.dirty = unwanted;
     }
 }
 
@@ -1329,6 +1366,37 @@ mod tests {
         assert_eq!(default_path(&u("https://a.com/x")), "/");
         assert!(domain_match("a.b.com", "b.com"));
         assert!(!domain_match("ab.com", "b.com"));
+    }
+
+    #[test]
+    fn session_cookies_are_saved_only_when_asked_and_never_for_sites_cleared_on_exit() {
+        let jar = CookieJar::new(true);
+        jar.set_keep_session(true);
+        jar.set_site_rule("b.com", Some(SiteRule::ClearOnExit));
+        assert!(set(&jar, "https://a.com/", "s=1"));
+        assert!(set(&jar, "https://b.com/", "s=2"));
+        let snap = jar.take_dirty_snapshot().unwrap();
+        let text = String::from_utf8_lossy(&snap).into_owned();
+        assert!(text.contains("a.com") && !text.contains("b.com"));
+        let kept = CookieJar::new(true);
+        kept.set_keep_session(true);
+        kept.load_snapshot(&snap);
+        assert_eq!(get(&kept, "https://a.com/").as_deref(), Some("s=1"));
+        // Sigue siendo de sesion, y no hay nada que reescribir.
+        assert_eq!(kept.all()[0].expires, None);
+        assert!(kept.take_dirty_snapshot().is_none());
+        // Sin «continuar» no se cargan, y el archivo se rehace sin ellas.
+        let gone = CookieJar::new(true);
+        gone.load_snapshot(&snap);
+        assert_eq!(gone.len(), 0);
+        assert_eq!(gone.take_dirty_snapshot().as_deref(), Some(&[][..]));
+        // Al cambiar una regla dejan de guardarse las de ese sitio, y todas al apagarlo.
+        jar.set_site_rule("a.com", Some(SiteRule::ClearOnExit));
+        assert_eq!(jar.take_dirty_snapshot().as_deref(), Some(&[][..]));
+        jar.set_site_rule("a.com", None);
+        assert!(!jar.take_dirty_snapshot().unwrap().is_empty());
+        jar.set_keep_session(false);
+        assert_eq!(jar.take_dirty_snapshot().as_deref(), Some(&[][..]));
     }
 
     #[test]

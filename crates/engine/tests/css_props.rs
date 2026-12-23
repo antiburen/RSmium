@@ -323,3 +323,44 @@ fn specified_values_keep_colour_keywords_and_functions() {
     );
     assert_eq!(t.js("document.styleSheets[0].cssRules[0].cssText"), "a { color: red; border-top: 1px solid blue; }");
 }
+
+#[test]
+fn the_first_container_rule_of_a_laid_out_page_applies_at_once() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><body>").settle();
+    // La pagina ya esta maquetada cuando llegan la primera regla `@container` y su contenedor.
+    let script = "document.head.appendChild(document.createElement('style')).textContent = \
+        '#c { width: 100px; container-type: inline-size } @container (width > 50px) { p { z-index: 3 } }'; \
+        document.body.innerHTML = '<div id=c><p id=p></p></div>'; getComputedStyle(document.getElementById('p')).zIndex";
+    assert_eq!(t.js(script), "3");
+}
+
+#[test]
+fn relative_units_in_container_conditions_are_the_containers() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><style>:root { font-size: 10px } main { font-size: 10px } main.big { font-size: 20px } #c { container-type: inline-size; width: 100px } \
+         #c > div { font-size: 16px } p { position: relative } @container (width: 5em) { p { z-index: 1 } } @container (width: 10rem) { p { z-index: 2 } }</style>\
+         <main><div id=c><div><p id=p></p></div></div></main>",
+    )
+    .settle();
+    // 5em del contenedor (10px) son 50px; 10rem, 100px.
+    let z = "getComputedStyle(document.getElementById('p')).zIndex";
+    assert_eq!(t.js(z), "2");
+    // Al crecer la fuente del contenedor, que sus descendientes no heredan, 5em son 100px.
+    assert_eq!(t.js(&format!("document.documentElement.style.fontSize = '12px'; document.querySelector('main').className = 'big'; {z}")), "1");
+}
+
+#[test]
+fn a_table_is_not_a_size_container() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><style>#c { width: 200px; container-type: inline-size } p { position: relative; z-index: 1 } \
+         @container (min-width: 1px) { p { z-index: 2 } }</style><div id=c><p id=p></p></div>",
+    )
+    .settle();
+    let z = "getComputedStyle(document.getElementById('p')).zIndex";
+    assert_eq!(t.js(z), "2");
+    assert_eq!(t.js(&format!("document.getElementById('c').style.display = 'table'; {z}")), "1");
+    assert_eq!(t.js(&format!("document.getElementById('c').style.display = ''; {z}")), "2");
+}

@@ -1301,10 +1301,14 @@ impl Page {
         // tras una recoleccion completa.
         if source == "%heap" {
             return self.doc.as_mut()?.js(|w| {
-                let rt = w.runtime();
+                let Some(rt) = w.lent_runtime() else { return Err("sin ejecutar".to_string()) };
                 rt.collect_garbage();
                 Ok(rt.heap_stats().to_string())
             });
+        }
+        // `%guiones`: los guiones internos de carga tardia que han llegado a correr.
+        if source == "%guiones" {
+            return self.doc.as_mut()?.js(|w| Ok(w.deferred_ran().join(" ")));
         }
         let src = source.to_string();
         let r = self.doc.as_mut()?.js(move |w| w.eval(&src, "rsm:eval"));

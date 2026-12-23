@@ -425,3 +425,11 @@ fn registered_urls_are_computed_against_their_sheet() {
         "url(\"https://example.test/dir/r.png\")"
     );
 }
+
+#[test]
+fn the_style_of_a_font_face_rule_is_read_only() {
+    let mut t = page("@font-face { font-family: f; src: url(f.woff2) }");
+    let script = "var r = $.cssRules[0]; var d = Object.getOwnPropertyDescriptor(CSSFontFaceRule.prototype, 'style'); \
+        r.style.fontWeight = 'bold'; [typeof d.get, typeof d.set, r.style === r.style, r.style.fontWeight].join(' ')";
+    assert_eq!(t.js(script), "function undefined true bold");
+}

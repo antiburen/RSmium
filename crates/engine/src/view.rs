@@ -1073,6 +1073,10 @@ impl View {
         self.sync_shadow(doc);
         if self.restyle_step(doc, now) != StyleChange::None {
             self.style_pending = true;
+            // La primera regla `@container` solo se conoce al recalcular.
+            if self.styles.uses_container_queries() {
+                self.flush(doc, now);
+            }
         }
     }
 
@@ -1333,6 +1337,18 @@ impl View {
     /// Lo que hay bajo un punto del viewport, entrando en los `<svg>` en linea hasta sus formas.
     pub(crate) fn hit_test(&self, doc: &Document, x: f32, y: f32) -> Option<rsm_layout::Hit> {
         self.layout.hit_test(x, y).map(|h| svg::hit::refine(self, doc, h))
+    }
+
+    /// Los elementos bajo un punto, el de encima primero; en un `<svg>` en linea, delante la
+    /// forma que hay encima.
+    pub(crate) fn elements_at(&self, doc: &Document, x: f32, y: f32) -> Vec<NodeId> {
+        let mut all = self.layout.elements_at(x, y);
+        if let Some(h) = self.hit_test(doc, x, y)
+            && !all.contains(&h.element)
+        {
+            all.insert(0, h.element);
+        }
+        all
     }
 
     /// El punto del texto bajo una posicion del viewport (`caretPositionFromPoint`) y la caja del

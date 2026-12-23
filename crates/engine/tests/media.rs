@@ -622,3 +622,67 @@ fn a_page_plays_with_sound_without_a_gesture_only_when_allowed() {
         assert_eq!(t.logs().contains(&"NotAllowedError"), !allowed, "permitido: {allowed}");
     }
 }
+
+/// Pasos de un reproductor sobre un `SourceBuffer`: sustituir un tramo no se lleva lo que sigue
+/// (las marcas se suman en coma flotante), un hueco de mas de una muestra parte `buffered`, a
+/// medio segmento no cambian el modo ni el desfase, y `abort()` deja llegar el `updatestart`.
+#[test]
+fn source_buffer_splices_gaps_partial_segments_and_abort_as_chrome() {
+    let mut t = Test::scripted();
+    let key = |n: usize| -> Vec<(u32, bool)> { (0..n).map(|i| (0, i == 0)).collect() };
+    let parts = [
+        ("init", init_of(false)),
+        ("a", fragment(&[(1, 0, &key(3))])),
+        ("b", fragment(&[(1, 300, &key(2))])),
+        ("over", fragment(&[(1, 200, &key(1))])),
+        ("near", fragment(&[(1, 600, &key(1))])),
+        ("far", fragment(&[(1, 850, &key(1))])),
+        ("late", fragment(&[(1, 2000, &key(2))])),
+    ];
+    for (name, data) in parts {
+        t.resource(&format!("https://example.test/dir/{name}.mp4"), "video/mp4", data);
+    }
+    t.load(
+        "<!DOCTYPE html><body><video></video><script>
+        const v = document.querySelector('video'), ms = new MediaSource();
+        ms.addEventListener('sourceopen', async () => {
+          const sb = ms.addSourceBuffer('video/mp4; codecs=\"avc1.640028\"'), log = [];
+          const done = () => new Promise(r => sb.addEventListener('updateend', r, { once: true }));
+          const get = async name => (await fetch(name + '.mp4')).arrayBuffer();
+          const show = () => Array.from({ length: sb.buffered.length }, (_, i) => +sb.buffered.start(i).toFixed(2) + '-' + +sb.buffered.end(i).toFixed(2)).join();
+          for (const name of ['init', 'a', 'b', 'over', 'near', 'far']) {
+            sb.appendBuffer(await get(name));
+            await done();
+            if (name == 'over' || name == 'far') log.push(show());
+          }
+          const late = await get('late');
+          sb.appendBuffer(late.slice(0, late.byteLength - 4));
+          await done();
+          for (const [what, set] of [['mode', () => sb.mode = 'sequence'], ['offset', () => sb.timestampOffset = 1]]) {
+            try { set(); log.push(what + ' ok'); } catch (e) { log.push(what + ' ' + e.name); }
+          }
+          sb.appendBuffer(late.slice(late.byteLength - 4));
+          await done();
+          sb.timestampOffset = 0;
+          log.push(show());
+          const seen = [];
+          for (const n of ['updatestart', 'update', 'abort', 'updateend']) sb.addEventListener(n, () => seen.push(n));
+          sb.appendBuffer(late);
+          sb.abort();
+          await done();
+          log.push(seen.join());
+          document.title = log.join('|');
+        });
+        v.src = URL.createObjectURL(ms);
+        </script>",
+    );
+    for _ in 0..300 {
+        if t.host.titles.last().is_some_and(|s| s.contains("updateend")) {
+            break;
+        }
+        t.serve();
+        t.tick(10);
+    }
+    let want = ["0-0.5", "0-0.7,0.85-0.95", "mode InvalidStateError", "offset InvalidStateError", "0-0.7,0.85-0.95,2-2.2", "updatestart,abort,updateend"];
+    assert_eq!(t.host.titles.last().map(String::as_str), Some(want.join("|").as_str()));
+}

@@ -33,9 +33,8 @@ pub fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     let c7 = cx.clone();
     let op = rt.new_function("op", 3, move |rt, call| face_op(&c7, rt, call));
     let glue = rt.eval(FONT_FACES, "rsm:fonts").map_err(|e| cx.jerr(e))?;
-    let ctor = call(cx, rt, glue, Value::UNDEFINED, &[data, op])?;
-    let g = rt.global_object();
-    rt.define_property(g, "FontFace", ctor, false).map_err(|e| cx.jerr(e))?;
+    let [later, ran] = rsm_webapi_core::deferred::helpers(cx, rt);
+    call(cx, rt, glue, Value::UNDEFINED, &[data, op, later, ran])?;
     Ok(())
 }
 
@@ -101,78 +100,100 @@ fn face_op(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> HostResult {
 /// `new FontFace(familia, 'url(...)', descriptores)` y anaden. Los origenes binarios
 /// (`ArrayBuffer`) no se cargan: la cara queda en `error`. `loaded` de una cara creada por un
 /// script se resuelve mirando su estado cada poco mientras se descarga.
-const FONT_FACES: &str = r#"((faces, op) => { const TE = TypeError, R = Reflect.apply, DP = Object.defineProperty, OC = Object.create, Str = String, Prom = Promise, DOMEx = DOMException;
+const FONT_FACES: &str = r#"((faces, op, lazy, ran) => { const TE = TypeError, R = Reflect.apply, DP = Object.defineProperty, OC = Object.create, Str = String, Prom = Promise, DOMEx = DOMException;
   const MG = Map.prototype.get, MS = Map.prototype.set, MD = Map.prototype.delete, WG = WeakMap.prototype.get, WS = WeakMap.prototype.set, WH = WeakMap.prototype.has;
   const MapC = Map, ObjectC = Object, PThen = Promise.prototype.then, isView = ArrayBuffer.isView, AB = ArrayBuffer, later = globalThis.setTimeout;
+  const setProto = ObjectC.setPrototypeOf, toStringTag = Symbol.toStringTag, iterator = Symbol.iterator, FFS = FontFaceSet;
+  const Iter = ObjectC.getPrototypeOf([][iterator]());
+  // La clase corre despues que la pagina: sus descriptores no heredan lo que ella haya puesto.
+  const dp = (o, k, desc) => DP(o, k, setProto(desc, null));
   const mget = (m, k) => R(MG, m, [k]), mset = (m, k, v) => R(MS, m, [k, v]), mdel = (m, k) => R(MD, m, [k]);
   const wget = (m, k) => R(WG, m, [k]), wset = (m, k, v) => R(WS, m, [k, v]), whas = (m, k) => R(WH, m, [k]);
   const S = new WeakMap(), mine = new WeakMap(), loaded = new WeakMap(), added = new MapC(); let sheet = new MapC();
   const d = (o, k, v) => DP(o, k, { __proto__: null, value: v, writable: true, configurable: true });
-  const quote = s => { let out = '"'; for (let i = 0; i < s.length; i++) { const c = s[i]; out += c === '\\' || c === '"' ? '\\' + c : c === '\n' ? '\\a ' : c; } return out + '"'; };
-  const DESC = [['style', 'font-style'], ['weight', 'font-weight'], ['stretch', 'font-stretch'], ['unicodeRange', 'unicode-range'], ['display', 'font-display'], ['featureSettings', 'font-feature-settings']];
-  const netErr = () => new DOMEx('A network error occurred.', 'NetworkError');
-  function FontFace(family, source) { const descriptors = arguments.length > 2 ? arguments[2] : undefined;
-    if (!new.target) throw new TE("Failed to construct 'FontFace': Please use the 'new' operator, this DOM object constructor cannot be called as a function.");
-    if (arguments.length < 2) throw new TE(`Failed to construct 'FontFace': 2 arguments required, but only ${arguments.length} present.`);
-    family = Str(family); const ds = descriptors == null ? { __proto__: null } : ObjectC(descriptors);
-    const r = [-1, family, 'normal', 'normal', 'normal', 'U+0-10FFFF', 'auto', 'normal', 'error'];
-    let css = '@font-face{font-family:' + quote(family) + ';';
-    for (let i = 0; i < DESC.length; i++) { const v = ds[DESC[i][0]]; if (v !== undefined) { r[i + 2] = Str(v); css += DESC[i][1] + ':' + Str(v) + ';'; } }
-    const binary = source instanceof AB || isView(source);
-    if (!binary) { r[0] = op(0, css + 'src:' + Str(source) + '}'); if (r[0] >= 0) r[8] = 'unloaded'; }
-    wset(S, this, r);
-    let ok, ko; const p = new Prom((a, b) => { ok = a; ko = b; });
-    // Que el rechazo no se informe, sin que `then` consulte la especie de la pagina.
-    DP(p, 'constructor', { __proto__: null, value: undefined, configurable: true }); R(PThen, p, [undefined, () => {}]); delete p.constructor;
-    wset(mine, this, { p, ok, ko, polling: false, settled: r[0] < 0 });
-    if (r[0] < 0) ko(binary ? netErr() : new DOMEx(`Failed to construct 'FontFace': The source provided ('${source}') could not be parsed as a value list.`, 'SyntaxError'));
-  }
-  const P = FontFace.prototype;
-  DP(FontFace, 'prototype', { writable: false });
-  const row = f => { const r = wget(S, f); if (!r) throw new TE('Illegal invocation'); return r; };
-  const settle = (f, st) => { const m = wget(mine, f); if (!m || m.settled) return; if (st === 'loaded') { m.settled = true; m.ok(f); }
-    else if (st === 'error') { m.settled = true; m.ko(netErr()); } };
-  const statusOf = f => { const r = row(f); if (!whas(mine, f)) return r[8]; const st = r[0] < 0 ? 'error' : op(1, r[0]); r[8] = st; settle(f, st); return st; };
-  // Mira el estado cada 50 ms mientras se descarga, como mucho un minuto; sin descarga en marcha,
-  // `patience` vueltas.
-  const watch = (f, patience) => { const m = wget(mine, f); if (!m || m.polling || m.settled || !later) return; m.polling = true; let n = 0, total = 0;
-    const tick = () => { const st = statusOf(f); if (m.settled || ++total > 1200 || (st === 'unloaded' && ++n > patience)) { m.polling = false; return; } later(tick, 50); };
-    later(tick, 0); };
-  const NAMES = ['family', 'style', 'weight', 'stretch', 'unicodeRange', 'display', 'featureSettings'];
-  for (let i = 0; i < NAMES.length; i++) DP(P, NAMES[i], { get() { return row(this)[i + 1]; }, enumerable: true, configurable: true });
-  DP(P, 'status', { get() { return statusOf(this); }, enumerable: true, configurable: true });
-  const NORMAL = ['variant', 'variationSettings', 'ascentOverride', 'descentOverride', 'lineGapOverride'];
-  for (let i = 0; i < NORMAL.length; i++) DP(P, NORMAL[i], { get() { row(this); return 'normal'; }, enumerable: true, configurable: true });
-  const loadedOf = f => { const r = row(f); const m = wget(mine, f); if (m) { statusOf(f); return m.p; } let p = wget(loaded, f);
-    if (!p) { p = R(PThen, document.fonts.ready, [() => { if (r[8] === 'error') throw netErr(); return f; }]); wset(loaded, f, p); } return p; };
-  DP(P, 'loaded', { get() { return loadedOf(this); }, enumerable: true, configurable: true });
-  d(P, 'load', function load() { const r = row(this); if (r[0] >= 0) op(4, r[0]); if (whas(mine, this)) watch(this, 40); return loadedOf(this); });
-  DP(P, Symbol.toStringTag, { value: 'FontFace', configurable: true });
-  // Las caras de las hojas se guardan solo mientras siguen en ellas; las de los scripts, mientras
-  // estan en el conjunto.
-  const list = () => { const rows = faces(), out = [], next = new MapC();
-    for (let i = 0; i < rows.length; i++) { const r = rows[i]; let f = mget(added, r[0]);
-      if (!f) { f = mget(sheet, r[0]) || OC(P); mset(next, r[0], f); wset(S, f, r); }
-      DP(out, i, { __proto__: null, value: f, writable: true, enumerable: true, configurable: true }); }
-    sheet = next; return out; };
-  const self = s => { if (!(s instanceof FontFaceSet)) throw new TE('Illegal invocation'); };
-  const face = (f, m) => { if (!whas(S, f)) throw new TE(`Failed to execute '${m}' on 'FontFaceSet': parameter 1 is not of type 'FontFace'.`); };
-  const FP = FontFaceSet.prototype;
-  const Iter = Object.getPrototypeOf([][Symbol.iterator]());
-  const IP = OC(Iter); d(IP, 'next', function () { return this.n(); });
-  DP(IP, Symbol.toStringTag, { value: 'FontFaceSet Iterator', configurable: true });
-  const iter = (s, pair) => { self(s); const a = list(); let i = 0; const it = OC(IP);
-    DP(it, 'n', { __proto__: null, value: () => i < a.length ? { value: pair ? [a[i], a[i++]] : a[i++], done: false } : { value: undefined, done: true } }); return it; };
-  DP(FP, 'size', { get() { self(this); return faces().length; }, enumerable: true, configurable: true });
-  d(FP, 'has', function has(f) { self(this); face(f, 'has'); const a = list(); for (let i = 0; i < a.length; i++) if (a[i] === f) return true; return false; });
-  d(FP, 'forEach', function forEach(cb, thisArg) { self(this); if (typeof cb !== 'function') throw new TE("Failed to execute 'forEach' on 'FontFaceSet': The callback provided as parameter 1 is not a function.");
-    const a = list(); for (let i = 0; i < a.length; i++) R(cb, thisArg, [a[i], a[i], this]); });
-  d(FP, 'values', function values() { return iter(this, false); });
-  d(FP, 'keys', function keys() { return iter(this, false); });
-  d(FP, 'entries', function entries() { return iter(this, true); });
-  d(FP, Symbol.iterator, FP.values);
-  d(FP, 'add', function add(f) { self(this); face(f, 'add'); const r = wget(S, f); if (whas(mine, f) && r[0] >= 0 && op(2, r[0])) { mset(added, r[0], f); watch(f, 40); } return this; });
-  d(FP, 'delete', ({ delete(f) { self(this); face(f, 'delete'); const r = wget(S, f); if (!whas(mine, f) || r[0] < 0 || !op(3, r[0])) return false; mdel(added, r[0]); return true; } }).delete);
-  d(FP, 'clear', function clear() { self(this); const a = list(); for (let i = 0; i < a.length; i++) { const r = wget(S, a[i]); if (whas(mine, a[i]) && op(3, r[0])) mdel(added, r[0]); } });
-  return FontFace;
+  // `FontFace` y lo que hace `document.fonts`, al primer uso de cualquiera de ellos.
+  const build = () => {
+    const quote = s => { let out = '"'; for (let i = 0; i < s.length; i++) { const c = s[i]; out += c === '\\' || c === '"' ? '\\' + c : c === '\n' ? '\\a ' : c; } return out + '"'; };
+    const DESC = [['style', 'font-style'], ['weight', 'font-weight'], ['stretch', 'font-stretch'], ['unicodeRange', 'unicode-range'], ['display', 'font-display'], ['featureSettings', 'font-feature-settings']];
+    const netErr = () => new DOMEx('A network error occurred.', 'NetworkError');
+    function FontFace(family, source) { const descriptors = arguments.length > 2 ? arguments[2] : undefined;
+      if (!new.target) throw new TE("Failed to construct 'FontFace': Please use the 'new' operator, this DOM object constructor cannot be called as a function.");
+      if (arguments.length < 2) throw new TE(`Failed to construct 'FontFace': 2 arguments required, but only ${arguments.length} present.`);
+      family = Str(family); const ds = descriptors == null ? { __proto__: null } : ObjectC(descriptors);
+      const r = [-1, family, 'normal', 'normal', 'normal', 'U+0-10FFFF', 'auto', 'normal', 'error'];
+      let css = '@font-face{font-family:' + quote(family) + ';';
+      for (let i = 0; i < DESC.length; i++) { const v = ds[DESC[i][0]]; if (v !== undefined) { r[i + 2] = Str(v); css += DESC[i][1] + ':' + Str(v) + ';'; } }
+      const binary = source instanceof AB || isView(source);
+      if (!binary) { r[0] = op(0, css + 'src:' + Str(source) + '}'); if (r[0] >= 0) r[8] = 'unloaded'; }
+      wset(S, this, r);
+      let ok, ko; const p = new Prom((a, b) => { ok = a; ko = b; });
+      // Que el rechazo no se informe, sin que `then` consulte la especie de la pagina.
+      dp(p, 'constructor', { __proto__: null, value: undefined, configurable: true }); R(PThen, p, [undefined, () => {}]); delete p.constructor;
+      wset(mine, this, { p, ok, ko, polling: false, settled: r[0] < 0 });
+      if (r[0] < 0) ko(binary ? netErr() : new DOMEx(`Failed to construct 'FontFace': The source provided ('${source}') could not be parsed as a value list.`, 'SyntaxError'));
+    }
+    const P = FontFace.prototype;
+    // Lo de `document.fonts`, para los miembros que ya estan en su prototipo.
+    const M = { __proto__: null };
+    dp(FontFace, 'prototype', { writable: false });
+    const row = f => { const r = wget(S, f); if (!r) throw new TE('Illegal invocation'); return r; };
+    const settle = (f, st) => { const m = wget(mine, f); if (!m || m.settled) return; if (st === 'loaded') { m.settled = true; m.ok(f); }
+      else if (st === 'error') { m.settled = true; m.ko(netErr()); } };
+    const statusOf = f => { const r = row(f); if (!whas(mine, f)) return r[8]; const st = r[0] < 0 ? 'error' : op(1, r[0]); r[8] = st; settle(f, st); return st; };
+    // Mira el estado cada 50 ms mientras se descarga, como mucho un minuto; sin descarga en marcha,
+    // `patience` vueltas.
+    const watch = (f, patience) => { const m = wget(mine, f); if (!m || m.polling || m.settled || !later) return; m.polling = true; let n = 0, total = 0;
+      const tick = () => { const st = statusOf(f); if (m.settled || ++total > 1200 || (st === 'unloaded' && ++n > patience)) { m.polling = false; return; } later(tick, 50); };
+      later(tick, 0); };
+    const NAMES = ['family', 'style', 'weight', 'stretch', 'unicodeRange', 'display', 'featureSettings'];
+    for (let i = 0; i < NAMES.length; i++) dp(P, NAMES[i], { get() { return row(this)[i + 1]; }, enumerable: true, configurable: true });
+    dp(P, 'status', { get() { return statusOf(this); }, enumerable: true, configurable: true });
+    const NORMAL = ['variant', 'variationSettings', 'ascentOverride', 'descentOverride', 'lineGapOverride'];
+    for (let i = 0; i < NORMAL.length; i++) dp(P, NORMAL[i], { get() { row(this); return 'normal'; }, enumerable: true, configurable: true });
+    const loadedOf = f => { const r = row(f); const m = wget(mine, f); if (m) { statusOf(f); return m.p; } let p = wget(loaded, f);
+      if (!p) { p = R(PThen, document.fonts.ready, [() => { if (r[8] === 'error') throw netErr(); return f; }]); wset(loaded, f, p); } return p; };
+    dp(P, 'loaded', { get() { return loadedOf(this); }, enumerable: true, configurable: true });
+    d(P, 'load', function load() { const r = row(this); if (r[0] >= 0) op(4, r[0]); if (whas(mine, this)) watch(this, 40); return loadedOf(this); });
+    dp(P, toStringTag, { value: 'FontFace', configurable: true });
+    // Las caras de las hojas se guardan solo mientras siguen en ellas; las de los scripts, mientras
+    // estan en el conjunto.
+    const list = () => { const rows = faces(), out = [], next = new MapC();
+      for (let i = 0; i < rows.length; i++) { const r = rows[i]; let f = mget(added, r[0]);
+        if (!f) { f = mget(sheet, r[0]) || OC(P); mset(next, r[0], f); wset(S, f, r); }
+        dp(out, i, { __proto__: null, value: f, writable: true, enumerable: true, configurable: true }); }
+      sheet = next; return out; };
+    const self = s => { if (!(s instanceof FFS)) throw new TE('Illegal invocation'); };
+    const face = (f, m) => { if (!whas(S, f)) throw new TE(`Failed to execute '${m}' on 'FontFaceSet': parameter 1 is not of type 'FontFace'.`); };
+    const IP = OC(Iter); d(IP, 'next', function () { return this.n(); });
+    dp(IP, toStringTag, { value: 'FontFaceSet Iterator', configurable: true });
+    const iter = (s, pair) => { self(s); const a = list(); let i = 0; const it = OC(IP);
+      dp(it, 'n', { __proto__: null, value: () => i < a.length ? { value: pair ? [a[i], a[i++]] : a[i++], done: false } : { value: undefined, done: true } }); return it; };
+    d(M, 'size', function () { self(this); return faces().length; });
+    d(M, 'has', function has(f) { self(this); face(f, 'has'); const a = list(); for (let i = 0; i < a.length; i++) if (a[i] === f) return true; return false; });
+    d(M, 'forEach', function forEach(cb, thisArg) { self(this); if (typeof cb !== 'function') throw new TE("Failed to execute 'forEach' on 'FontFaceSet': The callback provided as parameter 1 is not a function.");
+      const a = list(); for (let i = 0; i < a.length; i++) R(cb, thisArg, [a[i], a[i], this]); });
+    d(M, 'values', function values() { return iter(this, false); });
+    d(M, 'keys', function keys() { return iter(this, false); });
+    d(M, 'entries', function entries() { return iter(this, true); });
+    d(M, 'add', function add(f) { self(this); face(f, 'add'); const r = wget(S, f); if (whas(mine, f) && r[0] >= 0 && op(2, r[0])) { mset(added, r[0], f); watch(f, 40); } return this; });
+    d(M, 'delete', ({ delete(f) { self(this); face(f, 'delete'); const r = wget(S, f); if (!whas(mine, f) || r[0] < 0 || !op(3, r[0])) return false; mdel(added, r[0]); return true; } }).delete);
+    d(M, 'clear', function clear() { self(this); const a = list(); for (let i = 0; i < a.length; i++) { const r = wget(S, a[i]); if (whas(mine, a[i]) && op(3, r[0])) mdel(added, r[0]); } });
+    ran('fonts', { __proto__: null, FontFace });
+    return { __proto__: null, FontFace, M };
+  };
+  const FP = FFS.prototype;
+  let built;
+  const made = () => built || (built = build());
+  lazy(globalThis, 'FontFace', () => made().FontFace);
+  const via = (name, self, args) => R(made().M[name], self, args);
+  dp(FP, 'size', { get() { return via('size', this, []); }, enumerable: true, configurable: true });
+  d(FP, 'has', function has(f) { return via('has', this, [f]); });
+  d(FP, 'forEach', function forEach(cb, thisArg) { return via('forEach', this, [cb, thisArg]); });
+  d(FP, 'values', function values() { return via('values', this, []); });
+  d(FP, 'keys', function keys() { return via('keys', this, []); });
+  d(FP, 'entries', function entries() { return via('entries', this, []); });
+  d(FP, iterator, FP.values);
+  d(FP, 'add', function add(f) { return via('add', this, [f]); });
+  d(FP, 'delete', ({ delete(f) { return via('delete', this, [f]); } }).delete);
+  d(FP, 'clear', function clear() { return via('clear', this, []); });
 })"#;

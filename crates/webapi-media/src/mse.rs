@@ -116,6 +116,8 @@ pub(crate) struct SbData {
     removed: bool,
     sequence: bool,
     updating: bool,
+    /// El `appendBuffer` en curso ya anuncio `updatestart`.
+    started: bool,
     /// Sube con cada `abort()`: la tarea de un anadido anterior ya no hace nada.
     generation: u32,
     timestamp_offset: f64,
@@ -241,7 +243,8 @@ fn reopen_of(cx: &Cx, rt: &mut Runtime, sb: Value, d: u64) -> Res<()> {
 fn track_ranges(t: &TrackState) -> Vec<(f64, f64)> {
     let mut out: Vec<(f64, f64)> = Vec::new();
     for f in &t.frames {
-        let fudge = (f.end - f.pts).max(0.0) * 1.5 + 1e-6;
+        // Como Chrome: un hueco de hasta una muestra no parte el tramo.
+        let fudge = (f.end - f.pts).max(0.0) + 1e-6;
         match out.last_mut() {
             Some(l) if f.pts <= l.1 + fudge => l.1 = l.1.max(f.end),
             _ => out.push((f.pts, f.end)),
@@ -412,8 +415,10 @@ fn info_of(id: u32, t: &TrackDesc) -> MseTrackInfo {
     MseTrackInfo { id, video: t.video, codec: t.codec, a: t.a, b: t.b, config: t.config.clone(), par: t.par }
 }
 
+/// Al tic mas cercano: las marcas se suman en coma flotante, y el fin de una muestra no puede
+/// pisar por un error de redondeo el principio de la siguiente (se llevaria su fotograma clave).
 fn ticks(s: f64) -> i64 {
-    rsm_media::to_ticks(s.max(0.0))
+    rsm_media::to_ticks(s.max(0.0) + 0.5 / rsm_media::TICKS as f64)
 }
 
 /// Muestras de una pista aun sin mandar al reproductor.
@@ -503,11 +508,11 @@ fn take_media(cx: &Cx, d: u64, b: u64, frames: Vec<Frame>, data: &[u8]) -> Resul
             // antes de eso (un fotograma B tras el P del que depende) no quita nada.
             let from = match t.highest_end {
                 None => Some(pts),
-                Some(h) => (h <= pts).then_some(h),
+                Some(h) => (ticks(h) <= ticks(pts)).then_some(h),
             };
-            if let Some(from) = from.filter(|from| end > *from) {
+            if let Some(from) = from.filter(|from| ticks(end) > ticks(*from)) {
                 match batch.spans.last_mut() {
-                    Some(span) if from <= span.1 => span.1 = span.1.max(end),
+                    Some(span) if ticks(from) <= ticks(span.1) => span.1 = span.1.max(end),
                     _ => batch.spans.push((from, end)),
                 }
             }
@@ -545,17 +550,20 @@ fn remove_meta(t: &mut TrackState, start: f64, end: f64) -> usize {
     let mut freed = 0;
     let mut cut = false;
     let mut keep = Vec::with_capacity(t.frames.len());
+    // En tics, como quita el reproductor.
+    let (start, end) = (ticks(start), ticks(end));
     for f in t.frames.drain(..) {
-        if f.pts >= start && f.pts < end {
+        let pts = ticks(f.pts);
+        if pts >= start && pts < end {
             cut = true;
             freed += f.size;
             continue;
         }
-        if cut && f.pts >= end && !f.key {
+        if cut && pts >= end && !f.key {
             freed += f.size;
             continue;
         }
-        if f.pts >= end {
+        if pts >= end {
             cut = false;
         }
         keep.push(f);
@@ -604,6 +612,12 @@ fn evict(cx: &Cx, d: u64, b: u64, need: usize) -> bool {
     ok
 }
 
+/// Los sucesos de abortar el `appendBuffer` en curso. El `updatestart` que `appendBuffer` dejo
+/// en cola sale aunque se aborte antes de que empiece.
+fn queue_aborted(cx: &Cx, rt: &mut Runtime, sb: Value, started: bool) {
+    queue_fire(cx, rt, sb, if started { &["abort", "updateend"] } else { &["updatestart", "abort", "updateend"] });
+}
+
 /// Ejecuta un `appendBuffer` en su tarea.
 fn run_append(cx: &Cx, rt: &mut Runtime, sb: Value, b: u64, generation: u32) -> Res<()> {
     let Some((removed, gen_now, data)) = sb_data(cx, b, |x| (x.removed, x.generation, std::mem::take(&mut x.queued))) else { return Ok(()) };
@@ -611,7 +625,12 @@ fn run_append(cx: &Cx, rt: &mut Runtime, sb: Value, b: u64, generation: u32) -> 
         return Ok(());
     }
     let d = sb_data(cx, b, |x| x.source).unwrap_or(0);
+    sb_data(cx, b, |x| x.started = true);
     crate::events::fire_at(cx, rt, sb, "updatestart", false, false)?;
+    // Su oyente pudo abortarlo.
+    if sb_data(cx, b, |x| x.removed || x.generation != generation).unwrap_or(true) {
+        return Ok(());
+    }
     sb_data(cx, b, |x| x.parser.push(&data));
     let mut failure: Option<&'static str> = None;
     let mut highest = 0.0f64;
@@ -758,6 +777,15 @@ fn check_open(cx: &Cx, rt: &mut Runtime, b: u64, what: &str) -> Res<(u64, Value)
     }
     let _ = rt;
     Ok((d, Value::UNDEFINED))
+}
+
+/// El modo y el desfase no cambian con un segmento de medios a medio llegar.
+fn not_mid_segment(cx: &Cx, rt: &mut Runtime, b: u64, what: &str) -> Res<()> {
+    if sb_data(cx, b, |x| x.parser.in_media_segment()).unwrap_or(false) {
+        let why = format!("Failed to set the '{what}' property on 'SourceBuffer': The SourceBuffer is still parsing a media segment.");
+        return Err(dom_err(cx, rt, "InvalidStateError", &why));
+    }
+    Ok(())
 }
 
 /// Un `MediaSource` de esta URL se adjunta a `node`. `false` si la URL no es de uno cerrado.
@@ -925,6 +953,7 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
                 removed: false,
                 sequence: false,
                 updating: false,
+                started: false,
                 generation: 0,
                 timestamp_offset: 0.0,
                 window_start: 0.0,
@@ -959,14 +988,14 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
             };
             let sb = call.arg(0);
             let was_active = sb_data(cx, b, |x| x.active).unwrap_or(false);
-            let was = sb_data(cx, b, |x| {
+            let (was, started) = sb_data(cx, b, |x| {
                 x.removed = true;
                 x.generation += 1;
-                std::mem::replace(&mut x.updating, false)
+                (std::mem::replace(&mut x.updating, false), x.started)
             })
-            .unwrap_or(false);
+            .unwrap_or((false, false));
             if was {
-                queue_fire(cx, rt, sb, &["abort", "updateend"]);
+                queue_aborted(cx, rt, sb, started);
             }
             let old = tracks_of(cx, d).len();
             ms_data(cx, d, |m| m.buffers.retain(|x| *x != b));
@@ -1044,6 +1073,7 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
                 };
                 let (d, _) = check_open(cx, rt, b, "mode")?;
                 reopen_of(cx, rt, call.this, d)?;
+                not_mid_segment(cx, rt, b, "mode")?;
                 sb_data(cx, b, |x| {
                     x.sequence = sequence;
                     x.group_start = sequence.then_some(x.group_end);
@@ -1080,6 +1110,7 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
                 }
                 let (d, _) = check_open(cx, rt, b, "timestampOffset")?;
                 reopen_of(cx, rt, call.this, d)?;
+                not_mid_segment(cx, rt, b, "timestampOffset")?;
                 sb_data(cx, b, |x| {
                     x.timestamp_offset = v;
                     if x.sequence {
@@ -1139,7 +1170,7 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
                 return Err(dom_err(cx, rt, "QuotaExceededError", "Failed to execute 'appendBuffer' on 'SourceBuffer': The SourceBuffer is full, and cannot free space to append additional buffers."));
             }
             let generation = sb_data(cx, b, |x| {
-                x.updating = true;
+                (x.updating, x.started) = (true, false);
                 x.queued = data;
                 x.generation
             })
@@ -1163,16 +1194,16 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
             if sb_data(cx, b, |x| x.removing).unwrap_or(false) {
                 return Err(dom_err(cx, rt, "InvalidStateError", "Failed to execute 'abort' on 'SourceBuffer': Aborting asynchronous remove() operation is disallowed."));
             }
-            let was = sb_data(cx, b, |x| {
+            let (was, started) = sb_data(cx, b, |x| {
                 x.generation += 1;
                 x.reset_parser();
                 x.queued.clear();
                 (x.window_start, x.window_end) = (0.0, f64::INFINITY);
-                std::mem::replace(&mut x.updating, false)
+                (std::mem::replace(&mut x.updating, false), x.started)
             })
-            .unwrap_or(false);
+            .unwrap_or((false, false));
             if was {
-                queue_fire(cx, rt, call.this, &["abort", "updateend"]);
+                queue_aborted(cx, rt, call.this, started);
             }
             UNDEF
         })
@@ -1186,7 +1217,7 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
                 return Err(cx.type_error(rt, "Failed to execute 'remove' on 'SourceBuffer': The start or end provided is outside the valid range."));
             }
             reopen_of(cx, rt, call.this, d)?;
-            sb_data(cx, b, |x| (x.updating, x.removing) = (true, true));
+            sb_data(cx, b, |x| (x.updating, x.removing, x.started) = (true, true, false));
             let r: Rooted = rt.root(call.this);
             crate::eventloop::queue_task(
                 cx,
@@ -1196,6 +1227,7 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
                     if gone {
                         return Ok(());
                     }
+                    sb_data(cx, b, |x| x.started = true);
                     crate::events::fire_at(cx, rt, sb, "updatestart", false, false)?;
                     let media = ms_data(cx, d, |m| m.media).flatten();
                     let mut out = Vec::new();

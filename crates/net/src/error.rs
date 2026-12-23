@@ -116,6 +116,10 @@ impl NetError {
 
     pub(crate) fn from_io(e: &std::io::Error, phase: TimeoutPhase) -> NetError {
         use std::io::ErrorKind::*;
+        // La dio por muerta el keepalive: como una cortada (en Chrome, `ERR_CONNECTION_RESET`).
+        if rsm_sys::net::is_keepalive_failure(e) {
+            return NetError::ConnectionClosed;
+        }
         match e.kind() {
             TimedOut | WouldBlock => NetError::Timeout(phase),
             UnexpectedEof | ConnectionReset | ConnectionAborted | BrokenPipe => NetError::ConnectionClosed,
@@ -175,3 +179,19 @@ impl fmt::Display for NetError {
 }
 
 impl std::error::Error for NetError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Lo que Windows devuelve en una conexion que el keepalive dio por muerta (`WSAENETRESET` en
+    /// la llamada en curso, `WSAENOTCONN` en las siguientes) permite repetir en otra una peticion
+    /// que iba en una conexion reutilizada, como Chrome.
+    #[test]
+    fn a_connection_dropped_by_keepalive_is_retried_like_a_closed_one() {
+        for code in [10052, 10057] {
+            let e = NetError::from_io(&std::io::Error::from_raw_os_error(code), TimeoutPhase::Response);
+            assert!(e.is_stale_connection(), "{code}: {e:?}");
+        }
+    }
+}

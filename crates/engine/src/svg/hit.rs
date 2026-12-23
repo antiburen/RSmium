@@ -59,7 +59,7 @@ pub(crate) fn hit_test(
 ) -> Option<NodeId> {
     let (styles, hidden) = (styles.map(|s| s.0), styles.map(|s| s.1));
     let refers = doc.descendants(node).any(|n| doc.element(n).is_some_and(|e| e.name == *"use" || e.attributes.iter().any(|a| a.value.contains("url("))));
-    let ids = if refers { Ids::Doc(doc) } else { Ids::None };
+    let ids = if refers { Ids::around(doc, node) } else { Ids::None };
     let color = styles.and_then(|s| s.style(node)).map_or(Color::BLACK, |s| util::color(s.resolve_color(&s.text.color)));
     let pics = super::Pictures::default();
     let mut r = Renderer { doc, styles, hidden, shaper, out: Builder::new(), items: 0, ids, view: (w, h), shared, file: None, pics };

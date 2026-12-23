@@ -501,6 +501,7 @@ host: Host: fn cssom_style(&mut self, node: NodeId, text: &str)
 host: Host: fn decode_image(&mut self, bytes: &[u8]) -> Option<crate::Bitmap>
 host: Host: fn digest(&mut self, algorithm: DigestAlgorithm, data: &[u8]) -> Option<Vec<u8>>
 host: Host: fn element_from_point(&mut self, doc: &Document, x: f64, y: f64) -> Option<NodeId>
+host: Host: fn elements_from_point(&mut self, doc: &Document, x: f64, y: f64) -> Vec<NodeId>
 host: Host: fn fetch(&mut self, request: FetchRequest) -> Option<RequestId>
 host: Host: fn fetch_from_worker(&mut self, request: FetchRequest, worker: u32) -> Option<RequestId>
 host: Host: fn focus_changed(&mut self, doc: &Document, node: Option<NodeId>)

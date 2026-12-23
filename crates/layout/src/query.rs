@@ -722,6 +722,49 @@ impl Layout {
     /// `pointer-events` y `visibility`.
     pub fn hit_test(&self, x: f32, y: f32) -> Option<Hit> {
         let mut found: Option<(&PaintItem, (f32, f32))> = None;
+        self.hits(x, y, |i, p| found = Some((i, p)));
+        let Some((i, p)) = found else {
+            // Fuera de toda caja, el evento es de la raiz.
+            let node = self.root_at(x, y)?;
+            return Some(Hit { node, element: node, part: Part::Element, x, y, scrollbar: false });
+        };
+        let b = self.tree.b(i.bx);
+        let node = b.node?;
+        let element = self.item_element(i)?;
+        let part = if b.part == Part::Anonymous && b.parent != NONE { self.tree.b(b.parent).part } else { b.part };
+        Some(Hit { node, element, part, x: p.0 - i.rect.x, y: p.1 - i.rect.y, scrollbar: i.kind == PaintKind::Scrollbars })
+    }
+
+    /// Los elementos con una caja bajo un punto del viewport, el de encima primero y la raiz al
+    /// final (`elementsFromPoint`).
+    pub fn elements_at(&self, x: f32, y: f32) -> Vec<NodeId> {
+        let mut all = Vec::new();
+        self.hits(x, y, |i, _| all.extend(self.tree.b(i.bx).node.and(self.item_element(i))));
+        all.reverse();
+        all.extend(self.root_at(x, y));
+        let mut seen = std::collections::HashSet::new();
+        all.retain(|&n| seen.insert(n));
+        all
+    }
+
+    /// El elemento raiz, si el punto cae en el viewport.
+    fn root_at(&self, x: f32, y: f32) -> Option<NodeId> {
+        let r = (self.tree.root != NONE).then(|| self.tree.b(self.tree.root))?;
+        let inside = x >= 0.0 && y >= 0.0 && x < self.viewport.0 && y < self.viewport.1;
+        r.node.filter(|_| inside)
+    }
+
+    /// El elemento de lo pintado: el de un texto es el que lo contiene.
+    fn item_element(&self, i: &PaintItem) -> Option<NodeId> {
+        let b = self.tree.b(i.bx);
+        match b.part {
+            Part::Text if b.parent != NONE => self.element_of(b.parent),
+            _ => self.element_of(i.bx),
+        }
+    }
+
+    /// Lo pintado que recibe el puntero en un punto, de abajo arriba.
+    fn hits<'a>(&'a self, x: f32, y: f32, mut found: impl FnMut(&'a PaintItem, (f32, f32))) {
         // Punto en cada espacio de coordenadas abierto; `None` si la transformacion lo anula.
         let mut spaces = vec![Some((x, y))];
         // Recortes abiertos que dejan fuera el punto.
@@ -773,24 +816,9 @@ impl Layout {
                 }
             }
             if st.inherited.pointer_events != PointerEvents::None {
-                found = Some((i, p));
+                found(i, p);
             }
         }
-        let Some((i, p)) = found else {
-            // Fuera de toda caja, el evento es de la raiz.
-            let r = (self.tree.root != NONE).then(|| self.tree.b(self.tree.root))?;
-            let inside = x >= 0.0 && y >= 0.0 && x < self.viewport.0 && y < self.viewport.1;
-            let node = r.node.filter(|_| inside)?;
-            return Some(Hit { node, element: node, part: Part::Element, x, y, scrollbar: false });
-        };
-        let b = self.tree.b(i.bx);
-        let node = b.node?;
-        let element = match b.part {
-            Part::Text if b.parent != NONE => self.element_of(b.parent)?,
-            _ => self.element_of(i.bx)?,
-        };
-        let part = if b.part == Part::Anonymous && b.parent != NONE { self.tree.b(b.parent).part } else { b.part };
-        Some(Hit { node, element, part, x: p.0 - i.rect.x, y: p.1 - i.rect.y, scrollbar: i.kind == PaintKind::Scrollbars })
     }
 
     fn element_of(&self, b: u32) -> Option<NodeId> {

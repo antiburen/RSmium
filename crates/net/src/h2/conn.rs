@@ -14,18 +14,14 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Ventana de recepcion de un flujo cuando la conexion tiene sitio: lo que el servidor puede mandar
-/// antes de que se consuma.
+/// Ventana de recepcion de cada flujo, la que se anuncia (`SETTINGS_INITIAL_WINDOW_SIZE`).
 const STREAM_WINDOW: u32 = 1024 * 1024;
-/// La que se anuncia (`SETTINGS_INITIAL_WINDOW_SIZE`), que todo flujo tiene siempre: con ella
-/// avanza cualquiera aunque los cuerpos que nadie lee ocupen el resto.
-const BASE_WINDOW: u32 = frame::DEFAULT_WINDOW as u32;
-/// Bytes sin consumir que una conexion deja que se acumulen (la ventana de sesion de Chrome),
-/// contando lo que cada flujo puede aun mandar. Las ventanas por encima de [`BASE_WINDOW`] salen
-/// de lo que queda tras reservar la base de [`DEFAULT_MAX_CONCURRENT`] flujos.
-const CONN_CAP: usize = 15 * 1024 * 1024;
-/// Ventana de recepcion de la conexion. Se devuelve al recibir: el tope lo ponen las de los flujos.
-const CONN_WINDOW: u32 = CONN_CAP as u32;
+/// Ventana de recepcion de la conexion. Las de los flujos suman mas, como en Chrome.
+const CONN_WINDOW: u32 = 15 * 1024 * 1024;
+/// Tope de lo que una conexion guarda sin leer mas lo que el servidor puede aun mandar. Mientras lo
+/// sin leer quepa en lo que este tope pasa de [`CONN_WINDOW`], no le quita ventana a los demas: los
+/// cuerpos que nadie lee no los frenan.
+const CONN_CAP: usize = 32 * 1024 * 1024;
 /// Tabla HPACK que permitimos al servidor.
 const HEADER_TABLE: u32 = 4096;
 /// Tamano maximo descomprimido de un bloque de cabeceras.
@@ -226,8 +222,6 @@ struct StreamState {
     recv_window: i64,
     /// Bytes consumidos aun no devueltos con WINDOW_UPDATE.
     unacked: u32,
-    /// Ventana concedida: cota de lo que puede quedar sin consumir (en camino o entregado).
-    limit: u32,
     /// Bytes entregados a la peticion y aun sin consumir.
     buffered: u32,
     got_head: bool,
@@ -262,12 +256,10 @@ struct Worker {
     peer_max_frame: usize,
     conn_send_window: i64,
     conn_recv_window: i64,
-    conn_unacked: u32,
-    /// Suma de lo que las ventanas de los flujos abiertos pasan de [`BASE_WINDOW`].
-    extra: usize,
+    /// Bytes entregados a las peticiones y aun sin consumir, de todos los flujos.
+    unread: usize,
     /// Bytes sin consumir de flujos ya cerrados, por clave, y su suma.
     ended: HashMap<u64, u32>,
-    ended_bytes: usize,
     block: Option<HeaderBlock>,
     goaway_last: Option<u32>,
     got_settings: bool,
@@ -319,10 +311,8 @@ impl Worker {
             peer_max_frame: frame::DEFAULT_MAX_FRAME as usize,
             conn_send_window: frame::DEFAULT_WINDOW,
             conn_recv_window: CONN_WINDOW as i64,
-            extra: 0,
+            unread: 0,
             ended: HashMap::new(),
-            ended_bytes: 0,
-            conn_unacked: 0,
             block: None,
             goaway_last: None,
             got_settings: false,
@@ -346,7 +336,7 @@ impl Worker {
             (frame::SETTINGS_HEADER_TABLE_SIZE, HEADER_TABLE),
             (frame::SETTINGS_ENABLE_PUSH, 0),
             (frame::SETTINGS_MAX_CONCURRENT_STREAMS, 100),
-            (frame::SETTINGS_INITIAL_WINDOW_SIZE, BASE_WINDOW),
+            (frame::SETTINGS_INITIAL_WINDOW_SIZE, STREAM_WINDOW),
             (frame::SETTINGS_MAX_HEADER_LIST_SIZE, MAX_HEADER_LIST as u32),
         ]);
         frame::write_frame(&mut out, frame::SETTINGS, 0, 0, &settings);
@@ -399,6 +389,7 @@ impl Worker {
             self.process_commands()?;
             self.open_pending()?;
             self.send_bodies();
+            self.replenish();
             if !self.flush()? {
                 return Ok(());
             }
@@ -450,12 +441,12 @@ impl Worker {
                                 frame::write_rst(&mut self.wbuf, id, ErrorCode::Cancel);
                             }
                             // Quien esperaba lo suyo se fue: nada queda guardado.
-                            self.extra -= (s.limit - BASE_WINDOW) as usize;
+                            self.unread -= s.buffered as usize;
                             self.stream_closed();
                         }
                     } else {
                         if let Some(n) = self.ended.remove(&key) {
-                            self.ended_bytes -= n as usize;
+                            self.unread -= n as usize;
                         }
                         self.pending.retain(|c| !matches!(c, Cmd::Open { key: k, .. } if *k == key));
                     }
@@ -471,57 +462,49 @@ impl Worker {
         }
     }
 
-    /// La peticion consumio `n` bytes: se devuelven a la ventana de su flujo, que se amplia hasta
-    /// [`STREAM_WINDOW`] si la conexion tiene sitio.
+    /// La peticion consumio `n` bytes: se devuelven a la ventana de su flujo (la de la conexion, en
+    /// [`Self::replenish`]).
     fn consumed(&mut self, key: u64, n: usize) {
         let n = n.min(u32::MAX as usize) as u32;
         let Some(&id) = self.keys.get(&key) else {
             if let Some(left) = self.ended.get_mut(&key) {
                 let n = n.min(*left);
                 *left -= n;
-                self.ended_bytes -= n as usize;
+                self.unread -= n as usize;
                 if *left == 0 {
                     self.ended.remove(&key);
                 }
             }
             return;
         };
-        let spare = self.spare();
         let Some(s) = self.streams.get_mut(&id) else { return };
-        s.buffered = s.buffered.saturating_sub(n);
+        let n = n.min(s.buffered);
+        s.buffered -= n;
+        self.unread -= n as usize;
         s.unacked = s.unacked.saturating_add(n);
-        if !s.end_remote && s.unacked >= s.limit / 2 {
-            let grow = STREAM_WINDOW.saturating_sub(s.limit).min(spare);
-            s.limit += grow;
-            self.extra += grow as usize;
-            let inc = s.unacked + grow;
-            s.recv_window += inc as i64;
+        if !s.end_remote && s.unacked >= STREAM_WINDOW / 2 {
+            s.recv_window += s.unacked as i64;
+            frame::write_window_update(&mut self.wbuf, id, s.unacked);
             s.unacked = 0;
-            frame::write_window_update(&mut self.wbuf, id, inc);
         }
     }
 
-    /// Lo que aun se puede conceder por encima de las ventanas base.
-    fn spare(&self) -> u32 {
-        let pool = CONN_CAP - DEFAULT_MAX_CONCURRENT * BASE_WINDOW as usize;
-        pool.saturating_sub(self.extra + self.ended_bytes).min(u32::MAX as usize) as u32
-    }
-
-    /// El flujo de `s` deja de existir: de su ventana solo sigue ocupado lo que aun no se consumio.
+    /// El flujo de `s` deja de existir: lo que aun no se consumio de el sigue guardado.
     fn release(&mut self, s: &StreamState) {
-        self.extra -= (s.limit - BASE_WINDOW) as usize;
         if s.buffered > 0 {
             self.ended.insert(s.key, s.buffered);
-            self.ended_bytes += s.buffered as usize;
         }
     }
 
-    fn credit_conn(&mut self, n: usize) {
-        self.conn_unacked = self.conn_unacked.saturating_add(n as u32);
-        if self.conn_unacked >= CONN_WINDOW / 4 {
-            frame::write_window_update(&mut self.wbuf, 0, self.conn_unacked);
-            self.conn_recv_window += self.conn_unacked as i64;
-            self.conn_unacked = 0;
+    /// Devuelve ventana a la conexion: abierta hasta [`CONN_WINDOW`] mientras ella mas lo sin leer
+    /// quepan en [`CONN_CAP`].
+    fn replenish(&mut self) {
+        let target = CONN_CAP.saturating_sub(self.unread).min(CONN_WINDOW as usize) as i64;
+        let give = target - self.conn_recv_window;
+        // En tandas; con mucho sin leer el objetivo es pequeno, y la tanda con el.
+        if give > 0 && give >= (target / 2).min(i64::from(CONN_WINDOW / 4)) {
+            frame::write_window_update(&mut self.wbuf, 0, give as u32);
+            self.conn_recv_window = target;
         }
     }
 
@@ -552,12 +535,6 @@ impl Worker {
             }
             sent.store(true, Ordering::Release);
             self.write_headers(id, &block, end_stream);
-            // El principio de la respuesta va con la ventana entera si hay sitio.
-            let grow = (STREAM_WINDOW - BASE_WINDOW).min(self.spare());
-            if grow > 0 {
-                frame::write_window_update(&mut self.wbuf, id, grow);
-                self.extra += grow as usize;
-            }
             self.streams.insert(
                 id,
                 StreamState {
@@ -566,9 +543,8 @@ impl Worker {
                     body,
                     body_sent: 0,
                     send_window: self.peer_initial_window,
-                    recv_window: (BASE_WINDOW + grow) as i64,
+                    recv_window: STREAM_WINDOW as i64,
                     unacked: 0,
-                    limit: BASE_WINDOW + grow,
                     buffered: 0,
                     got_head: false,
                     informational: 0,
@@ -852,10 +828,6 @@ impl Worker {
             return Err(ConnError(ErrorCode::FlowControl, "ventana de conexion excedida".into()));
         }
         self.conn_recv_window -= len;
-        // La ventana de la conexion se devuelve al recibir: lo que frena a quien no lee es la de su
-        // flujo. Devolviendola al consumir, unos pocos cuerpos sin leer la agotaban y paraban todos
-        // los demas de la conexion.
-        self.credit_conn(p.len());
         let (data, pad) = frame::strip_padding(h.flags, p).ok_or_else(|| ConnError(ErrorCode::Protocol, "relleno".into()))?;
         let end = h.flags & frame::FLAG_END_STREAM != 0;
         if data.is_empty() && !end {
@@ -888,6 +860,7 @@ impl Worker {
         }
         if !data.is_empty() {
             s.buffered += data.len() as u32;
+            self.unread += data.len();
             // Si la peticion ya no escucha, llegara un Reset por su lado.
             let _ = s.events.send(StreamEvent::Data(data.to_vec()));
         }
@@ -1459,85 +1432,112 @@ pub(crate) mod tests {
         assert!(got_err);
     }
 
-    /// Los cuerpos que nadie lee llenan la ventana de su flujo, no la de la conexion: los demas
-    /// siguen llegando, y entre todos no pasan de [`CONN_CAP`]. Al soltarlos, otro vuelve a tener
-    /// la ventana entera.
-    #[test]
-    fn unread_streams_do_not_stall_the_others_and_are_capped() {
-        const UNREAD: usize = 40;
+    /// `unread` respuestas que nadie lee y una mas, contra un servidor que manda todo lo que las
+    /// ventanas anunciadas dejan. Devuelve lo que mando a las que nadie lee, tras comprobar que la
+    /// ultima llega (`at_once`: sin soltar las demas) y que al soltarlas vuelve la ventana.
+    fn fill_unread(unread: usize, at_once: bool) -> usize {
         let (report, reported) = mpsc::channel();
         let addr = h2_server(move |s, r| {
-            // Las ventanas de cada flujo, segun lo que anuncia el cliente.
-            let mut initial = frame::DEFAULT_WINDOW as usize;
+            // Las ventanas, segun lo que anuncia el cliente.
+            let (mut initial, mut conn) = (frame::DEFAULT_WINDOW as usize, frame::DEFAULT_WINDOW as usize);
             let mut windows: HashMap<u32, usize> = HashMap::new();
             let mut ids = Vec::new();
-            let mut track = |h: frame::FrameHeader, p: &[u8], windows: &mut HashMap<u32, usize>, ids: &mut Vec<u32>| match h.kind {
-                frame::SETTINGS => {
-                    for c in p.chunks(6) {
-                        if u16::from_be_bytes([c[0], c[1]]) == frame::SETTINGS_INITIAL_WINDOW_SIZE {
-                            initial = u32::from_be_bytes([c[2], c[3], c[4], c[5]]) as usize;
+            // Lee una trama y apunta lo que abre; devuelve si es la respuesta a un PING.
+            let mut read = |s: &mut TcpStream, r: &mut ServerReader, conn: &mut usize, windows: &mut HashMap<u32, usize>, ids: &mut Vec<u32>| {
+                let (h, p) = r.frame(s).expect("el cliente cerro");
+                match h.kind {
+                    frame::SETTINGS => {
+                        for c in p.chunks(6) {
+                            if u16::from_be_bytes([c[0], c[1]]) == frame::SETTINGS_INITIAL_WINDOW_SIZE {
+                                initial = u32::from_be_bytes([c[2], c[3], c[4], c[5]]) as usize;
+                            }
                         }
                     }
-                }
-                frame::HEADERS => {
-                    ids.push(h.stream);
-                    windows.insert(h.stream, initial);
-                }
-                frame::WINDOW_UPDATE if h.stream != 0 => {
-                    if let Some(w) = windows.get_mut(&h.stream) {
-                        *w += u32::from_be_bytes([p[0], p[1], p[2], p[3]]) as usize;
+                    frame::HEADERS => {
+                        ids.push(h.stream);
+                        windows.insert(h.stream, initial);
                     }
+                    frame::WINDOW_UPDATE => {
+                        let inc = u32::from_be_bytes([p[0], p[1], p[2], p[3]]) as usize;
+                        if h.stream == 0 {
+                            *conn += inc;
+                        } else if let Some(w) = windows.get_mut(&h.stream) {
+                            *w += inc;
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
+                h.kind == frame::PING && h.flags & frame::FLAG_ACK != 0
             };
-            while ids.len() <= UNREAD {
-                let (h, p) = r.frame(s).unwrap();
-                track(h, &p, &mut windows, &mut ids);
+            while ids.len() <= unread {
+                read(s, r, &mut conn, &mut windows, &mut ids);
             }
-            let chunk = vec![0u8; 16384];
             let mut out = Vec::new();
             for &id in &ids {
                 frame::write_frame(&mut out, frame::HEADERS, frame::FLAG_END_HEADERS, id, &resp_headers("200", &[]));
             }
-            // Cada uno de los primeros, todo lo que puede (la mitad acaba); despues, el que se lee.
+            let chunk = vec![0u8; 16384];
             let mut total = 0;
-            for (i, &id) in ids[..UNREAD].iter().enumerate() {
-                let mut left = windows[&id];
-                total += left;
-                while left > 0 {
-                    let n = left.min(chunk.len());
-                    left -= n;
-                    let flags = if left == 0 && i % 2 == 0 { frame::FLAG_END_STREAM } else { 0 };
-                    frame::write_frame(&mut out, frame::DATA, flags, id, &chunk[..n]);
+            loop {
+                let before = total;
+                for id in &ids[..unread] {
+                    let w = windows.get_mut(id).unwrap();
+                    while (*w).min(conn) > 0 {
+                        let n = (*w).min(conn).min(chunk.len());
+                        *w -= n;
+                        conn -= n;
+                        total += n;
+                        frame::write_frame(&mut out, frame::DATA, 0, *id, &chunk[..n]);
+                    }
                 }
-            }
-            frame::write_frame(&mut out, frame::DATA, frame::FLAG_END_STREAM, ids[UNREAD], b"leido");
-            let _ = s.write_all(&out);
-            let _ = report.send(total);
-            // El siguiente que se abre: su ventana.
-            let before = ids.len();
-            while let Some((h, p)) = r.frame(s) {
-                let new = ids.len() > before && h.kind == frame::WINDOW_UPDATE && h.stream == ids[before];
-                track(h, &p, &mut windows, &mut ids);
-                if new {
-                    let _ = report.send(windows[&ids[before]]);
+                // Con la respuesta al PING ya han llegado las ampliaciones por lo mandado antes.
+                frame::write_frame(&mut out, frame::PING, 0, 0, &[0; 8]);
+                s.write_all(&out).unwrap();
+                out.clear();
+                while !read(s, r, &mut conn, &mut windows, &mut ids) {}
+                if total == before {
                     break;
                 }
             }
+            let _ = report.send(total);
+            while conn < 5 {
+                read(s, r, &mut conn, &mut windows, &mut ids);
+            }
+            frame::write_frame(&mut out, frame::DATA, frame::FLAG_END_STREAM, ids[unread], b"leido");
+            s.write_all(&out).unwrap();
+            while conn < CONN_WINDOW as usize / 4 * 3 {
+                read(s, r, &mut conn, &mut windows, &mut ids);
+            }
+            let _ = report.send(conn);
             hasta_que_cierre(s);
         });
         let c = client(addr);
-        let ctx = ctx();
-        let mut streams: Vec<_> = (0..=UNREAD).map(|_| c.open(req(), Arc::from(&b""[..])).unwrap()).collect();
+        // El plazo solo evita que la prueba se cuelgue.
+        let ctx = Ctx { deadline: Instant::now() + Duration::from_secs(120), idle: Duration::from_secs(60), ..ctx() };
+        let mut streams: Vec<_> = (0..=unread).map(|_| c.open(req(), Arc::from(&b""[..])).unwrap()).collect();
         let mut last = streams.pop().unwrap();
-        assert!(last.wait_head(&ctx, Duration::from_secs(5)).is_ok());
-        assert_eq!(last.next_chunk(&ctx).unwrap().unwrap(), b"leido");
+        assert!(last.wait_head(&ctx, Duration::from_secs(60)).is_ok());
         let total = reported.recv_timeout(Duration::from_secs(60)).unwrap();
-        assert!(total <= CONN_CAP, "{total}");
-        assert!(total > CONN_CAP / 2, "con sitio, los primeros van con la ventana entera: {total}");
-        drop(streams);
-        let _new = c.open(req(), Arc::from(&b""[..])).unwrap();
-        assert_eq!(reported.recv_timeout(Duration::from_secs(60)).unwrap(), STREAM_WINDOW as usize);
+        if at_once {
+            assert_eq!(last.next_chunk(&ctx).unwrap().unwrap(), b"leido");
+            drop(streams);
+        } else {
+            drop(streams);
+            assert_eq!(last.next_chunk(&ctx).unwrap().unwrap(), b"leido");
+        }
+        assert!(reported.recv_timeout(Duration::from_secs(60)).is_ok(), "la conexion no recupera su ventana");
+        total
+    }
+
+    /// Los cuerpos que nadie lee no paran a los demas aunque sumen mas que la ventana de la
+    /// conexion, y lo sin leer no pasa de [`CONN_CAP`].
+    #[test]
+    fn unread_streams_do_not_stall_the_others_and_are_capped() {
+        let n = CONN_WINDOW as usize / STREAM_WINDOW as usize + 9;
+        assert_eq!(fill_unread(n, true), n * STREAM_WINDOW as usize);
+        // Cien flujos sin leer (100 MiB de ventanas) se quedan en el tope de la conexion.
+        let total = fill_unread(99, false);
+        assert!(total <= CONN_CAP && total >= CONN_CAP - CONN_WINDOW as usize / 4, "{total}");
     }
 
     #[test]

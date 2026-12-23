@@ -1093,7 +1093,7 @@ fn aborting_fetches_starts_the_queued_ones() {
     t.page.document_data(
         &mut t.host,
         b"<!DOCTYPE html><script>const running = new AbortController(), waiting = new AbortController();\
-          for (let i = 0; i < 64; i++) fetch('a' + i, { signal: running.signal }).catch(() => {});\
+          for (let i = 0; i < 192; i++) fetch('a' + i, { signal: running.signal }).catch(() => {});\
           fetch('dropped', { signal: waiting.signal }).catch(() => {});\
           fetch('queued').catch(() => {});\
           setTimeout(() => { waiting.abort(); running.abort(); }, 1);</script>",

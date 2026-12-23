@@ -150,6 +150,8 @@ pub(crate) struct Seen {
     pub related: Option<NodeId>,
     /// El objetivo redirigido es este punto: fase `AT_TARGET`, burbujee o no el evento.
     pub at_target: bool,
+    /// El punto esta dentro de una sombra (sus oyentes no cambian `window.event`).
+    pub in_shadow: bool,
     /// El punto es una raiz de sombra cerrada.
     closed_root: bool,
     /// Se llega al punto, un slot de una sombra cerrada, desde un nodo asignado a el.
@@ -164,7 +166,7 @@ fn outside(d: &Document, related: Option<NodeId>) -> Option<NodeId> {
 impl Seen {
     /// El punto de la ventana, detras de `last`.
     pub(crate) fn window(d: &Document, last: Seen, related: Option<NodeId>) -> Seen {
-        Seen { target: last.target, related: outside(d, related), at_target: false, closed_root: false, closed_slot: false }
+        Seen { target: last.target, related: outside(d, related), at_target: false, in_shadow: false, closed_root: false, closed_slot: false }
     }
 
     /// "clear targets": lo que se veria al acabar esta dentro de una sombra.
@@ -182,7 +184,8 @@ pub(crate) fn event_path(d: &Document, target: NodeId, composed: bool, related: 
     if first == Some(target) && related != Some(target) {
         return out;
     }
-    out.push((target, Seen { target, related: first, at_target: true, closed_root: closed(target), closed_slot: false }));
+    let in_shadow = |n: NodeId| d.containing_shadow_root(n).is_some();
+    out.push((target, Seen { target, related: first, at_target: true, in_shadow: in_shadow(target), closed_root: closed(target), closed_slot: false }));
     let start_root = d.root_of(target);
     let mut seen_target = target;
     let mut slottable = d.assigned_slot(target).is_some();
@@ -200,7 +203,7 @@ pub(crate) fn event_path(d: &Document, target: NodeId, composed: bool, related: 
             }
             seen_target = p;
         }
-        out.push((p, Seen { target: seen_target, related: rel, at_target, closed_root: closed(p), closed_slot }));
+        out.push((p, Seen { target: seen_target, related: rel, at_target, in_shadow: in_shadow(p), closed_root: closed(p), closed_slot }));
         cur = p;
     }
     out

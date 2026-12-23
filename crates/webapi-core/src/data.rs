@@ -1115,7 +1115,9 @@ pub(crate) fn install(cx: &Cx, rt: &mut Runtime) -> Res<()> {
     }
     (crate::areas::areas().streams_install)(&cx.self_rc(), rt)?;
     if !crate::worker::is_worker(cx) {
-        let clip = rt.eval(include_str!("datatransfer.js"), "rsm:datatransfer").map_err(|e| cx.jerr(e))?;
+        let setup = rt.eval(include_str!("datatransfer.js"), "rsm:datatransfer").map_err(|e| cx.jerr(e))?;
+        let natives = crate::deferred::helpers(&cx.self_rc(), rt);
+        let clip = rt.call_raw(setup, Value::UNDEFINED, &natives)?;
         for (name, key) in [("make", "clipMake"), ("seal", "clipSeal"), ("read", "clipRead"), ("is", "clipIs")] {
             let v = rt.get_property(clip, name).map_err(|e| cx.jerr(e))?;
             cx.set_misc(rt, key, v);

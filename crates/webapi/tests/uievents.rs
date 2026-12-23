@@ -131,3 +131,81 @@ fn pointer_tilt_and_angles_fill_each_other_like_chrome() {
 {"tiltX":200,"tiltY":-10} 200 -10 1.186474797446 5.832051343534"##
     );
 }
+
+/// `window.event`; lo esperado es lo que da Chrome 159 con este mismo guion.
+const EVENTO_EN_CURSO: &str = r#"function probe() {
+  const out = [];
+  const N = e => e === undefined ? 'undef' : e === null ? 'null' : typeof e === 'object' && e && 'type' in e ? e.type : String(e);
+  const d = Object.getOwnPropertyDescriptor(window, 'event');
+  out.push('desc ' + [typeof d.get, typeof d.set, d.enumerable, d.configurable, d.get && d.get.name, d.set && d.set.name, 'event' in window, 'event' in Window.prototype].join(' '));
+  out.push('fuera ' + N(window.event));
+  const a = document.createElement('div'); document.body.appendChild(a);
+  a.addEventListener('uno', e => { out.push('uno ' + N(window.event) + (window.event === e)); a.dispatchEvent(new Event('dos')); out.push('vuelta ' + N(window.event)); });
+  a.addEventListener('dos', e => out.push('dos ' + N(window.event)));
+  a.dispatchEvent(new Event('uno'));
+  out.push('despues ' + N(window.event));
+  a.onclick = function () { out.push('onclick ' + N(window.event) + ' ' + N(event)); };
+  a.click();
+  a.setAttribute('onfoo', 'x');
+  a.setAttribute('onclick', 'window.L = event.type + " " + (window.event === event)'); a.click(); out.push('atributo ' + window.L);
+  const t = new EventTarget(); t.addEventListener('tres', () => out.push('EventTarget ' + N(window.event))); t.dispatchEvent(new Event('tres'));
+  a.addEventListener('obj', { handleEvent() { out.push('handleEvent ' + N(window.event)); } }); a.dispatchEvent(new Event('obj'));
+  a.addEventListener('lanza', () => { throw new Error('x'); });
+  window.onerror = () => { out.push('onerror ' + N(window.event)); return true; };
+  a.addEventListener('lanza', () => out.push('tras lanzar ' + N(window.event)));
+  a.dispatchEvent(new Event('lanza'));
+  window.onerror = null;
+  // Sombra: dentro no cambia.
+  const h = document.createElement('div'); document.body.appendChild(h);
+  const r = h.attachShadow({ mode: 'open' }); const b = document.createElement('b'); r.appendChild(b);
+  b.addEventListener('s', () => out.push('en sombra ' + N(window.event)));
+  r.addEventListener('s', () => out.push('en raiz ' + N(window.event)));
+  h.addEventListener('s', () => out.push('en anfitrion ' + N(window.event)));
+  b.dispatchEvent(new Event('s', { bubbles: true, composed: true }));
+  a.addEventListener('fuera', () => b.dispatchEvent(new Event('s', { bubbles: true, composed: true }))); a.dispatchEvent(new Event('fuera'));
+  // Otra ventana: la del oyente.
+  const f = document.createElement('iframe'); document.body.appendChild(f);
+  const w = f.contentWindow;
+  w.out = out; w.N = N; w.parentWin = window;
+  const g = w.eval('(function () { out.push("marco: el suyo " + N(window.event) + " el de arriba " + N(parentWin.event)); })');
+  a.addEventListener('m', g); a.dispatchEvent(new Event('m'));
+  const g2 = () => out.push('arriba sobre nodo del marco: ' + N(window.event) + ' marco ' + N(w.event));
+  w.document.body.addEventListener('n', g2); w.document.body.dispatchEvent(new w.Event('n'));
+  // Reemplazable.
+  a.addEventListener('rep', () => out.push('tras asignar ' + N(window.event)));
+  window.event = 'mio';
+  a.dispatchEvent(new Event('rep'));
+  out.push('asignado ' + N(window.event) + ' ' + JSON.stringify(Object.getOwnPropertyDescriptor(window, 'event')));
+  return out.join('\n');
+}
+"#;
+
+#[test]
+fn window_event_como_chrome() {
+    let (mut w, _) = window();
+    let got = js(&mut w, &format!("{EVENTO_EN_CURSO}\nprobe()"));
+    let want = r#"desc function function true true get event set event true false
+fuera undef
+uno unotrue
+dos dos
+vuelta uno
+despues undef
+onclick click click
+atributo click true
+EventTarget tres
+handleEvent obj
+onerror error
+tras lanzar lanza
+en sombra undef
+en raiz undef
+en anfitrion s
+en sombra fuera
+en raiz fuera
+en anfitrion s
+marco: el suyo m el de arriba undef
+arriba sobre nodo del marco: n marco undef
+tras asignar mio
+asignado mio {"value":"mio","writable":true,"enumerable":true,"configurable":true}"#;
+    let (got, want): (Vec<&str>, Vec<&str>) = (got.lines().collect(), want.lines().collect());
+    assert_eq!(got, want);
+}

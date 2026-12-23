@@ -17,6 +17,7 @@ Layout:: fn client_transform(&self, node: NodeId) -> Option<[f32; 6]>
 Layout:: fn clip_to_root(&self, node: NodeId, inside: bool, root: Option<NodeId>, mut r: Rect) -> Option<Option<Rect>>
 Layout:: fn collapsed_borders(&self, i: &PaintItem) -> Vec<(Rect, &ComputedStyle, u8)>
 Layout:: fn column_rules(&self, i: &PaintItem) -> Vec<Rect>
+Layout:: fn elements_at(&self, x: f32, y: f32) -> Vec<NodeId>
 Layout:: fn emphasis_centers(&self, i: &PaintItem) -> Vec<f32>
 Layout:: fn glyph_run(&self, i: &PaintItem) -> Option<GlyphRun<'_>>
 Layout:: fn grid_tracks(&self, node: NodeId) -> Option<(&[f32], &[f32])>

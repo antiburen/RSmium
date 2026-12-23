@@ -157,8 +157,12 @@ impl Window {
         let cx = crate::global::install(&mut rt, host, &o, doc, worker.is_some(), Install::First)?;
         let mut w = Window::around(Slot(Some(Box::new(rt))), cx, &o);
         if let Some(link) = worker {
-            crate::worker::setup_scope(&w.cx, &mut w.rt, &before, link).map_err(|v| w.rt.to_js_error(v).to_string())?;
-            rsm_webapi_perf::observer::for_worker(&w.cx, &mut w.rt).map_err(|v| w.rt.to_js_error(v).to_string())?;
+            let cx = &w.cx;
+            w.rt.hold_values(|rt| {
+                crate::worker::setup_scope(cx, rt, &before, link)?;
+                rsm_webapi_perf::observer::for_worker(cx, rt)
+            })
+            .map_err(|v| w.rt.to_js_error(v).to_string())?;
         }
         w.hide_unsupported()?;
         Ok(w)
@@ -170,9 +174,14 @@ impl Window {
 
     /// Quita lo que esta ventana no puede ofrecer.
     fn hide_unsupported(&mut self) -> Result<(), String> {
-        crate::canvas::hide_if_unsupported(&self.cx, &mut self.rt).map_err(|v| self.rt.to_js_error(v).to_string())?;
-        crate::webgl::hide_disabled(&self.cx, &mut self.rt).map_err(|v| self.rt.to_js_error(v).to_string())?;
-        crate::subtle::hide_if_insecure(&self.cx, &mut self.rt).map_err(|v| self.rt.to_js_error(v).to_string())
+        let cx = &self.cx;
+        self.rt
+            .hold_values(|rt| {
+                crate::canvas::hide_if_unsupported(cx, rt)?;
+                crate::webgl::hide_disabled(cx, rt)?;
+                crate::subtle::hide_if_insecure(cx, rt)
+            })
+            .map_err(|v| self.rt.to_js_error(v).to_string())
     }
 
     // ---- agente ----
@@ -472,9 +481,19 @@ impl Window {
         })
         .ok_or("sin ejecutar")?
     }
-    /// El `Runtime` de la pagina.
+    /// Los guiones internos cuyo cuerpo ha corrido (para las pruebas).
+    #[doc(hidden)]
+    pub fn deferred_ran(&self) -> Vec<String> {
+        rsm_webapi_core::deferred::ran(&self.cx)
+    }
+    /// El `Runtime` de la pagina. Solo para quien sabe que lo tiene (no esta en un agente).
     pub fn runtime(&mut self) -> &mut Runtime {
         &mut self.rt
+    }
+    /// El `Runtime`, si la ventana lo tiene ahora: en un agente solo mientras se le presta, y
+    /// nunca despues de retirarla.
+    pub fn lent_runtime(&mut self) -> Option<&mut Runtime> {
+        self.rt.0.as_deref_mut()
     }
     /// Estado de interaccion de un elemento para el estilo (foco, formularios,
     /// dialogos modales), ya combinado con [`Host::interaction_state`].
@@ -1554,6 +1573,7 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     trusted_types: crate::trusted::trusted_types,
     compat_register: crate::compat::register,
     compat_install: crate::compat::install,
+    idl_apply: crate::idl::apply_to,
     webgl_context: crate::webgl::get_context,
     webgl_snapshot: crate::webgl::canvas_snapshot,
     webgl_is_global: crate::webgl::is_global,

@@ -132,6 +132,12 @@ impl Parser {
         self.level = if self.init.is_some() { Level::Segment } else { Level::Start };
     }
 
+    /// Hay un `Cluster` de tamano conocido a medio llegar. Uno sin tamano (directos) no dice
+    /// donde acaba: no cuenta.
+    pub fn in_media_segment(&self) -> bool {
+        self.cluster.is_some_and(|c| c.end.is_some())
+    }
+
     /// Siguiente cosa completa; `None` si hacen falta mas bytes.
     #[allow(clippy::should_implement_trait)] // falible y reanudable: no es un `Iterator`
     pub fn next(&mut self) -> Res<Option<Item>> {

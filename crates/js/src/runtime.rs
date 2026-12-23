@@ -291,13 +291,16 @@ pub struct Limits {
     pub call_depth: usize,
     /// Reentradas nativas maximas (funciones nativas que llaman a JS).
     pub native_depth: u32,
+    /// Pruebas: el runtime recolecta en cada punto seguro desde que se crea
+    /// ([`Runtime::set_gc_stress`]).
+    pub gc_stress: bool,
     /// Profundidad maxima de anidamiento sintactico. El analisis de fuentes anidados
     /// se hace en un hilo auxiliar con pila amplia; se acota a 4000.
     pub parse_depth: u32,
 }
 impl Default for Limits {
     fn default() -> Limits {
-        Limits { heap_bytes: 256 << 20, stack_values: 1 << 20, call_depth: 10_000, native_depth: 200, parse_depth: 2000 }
+        Limits { heap_bytes: 256 << 20, stack_values: 1 << 20, call_depth: 10_000, native_depth: 200, parse_depth: 2000, gc_stress: false }
     }
 }
 
@@ -374,7 +377,12 @@ pub struct Runtime {
     pub(crate) stop: Option<Stop>,
     /// Traza de donde se agoto el presupuesto de tiempo, para informar de ella.
     pub(crate) stop_trace: String,
+    /// Trazas completas de los ultimos errores a cuya `stack` se le quitaron lineas de guiones
+    /// del navegador: para la consola de diagnostico. Sin raiz: se vacia al recoger.
+    pub(crate) full_traces: Vec<(Value, String)>,
     pub(crate) native_depth: u32,
+    /// Preparativos del anfitrion en curso ([`Runtime::hold_values`]).
+    pub(crate) held: u32,
     pub(crate) host_fns: Vec<Option<HostFn>>,
     pub(crate) free_host_fns: Vec<u32>,
     pub(crate) spare_roots: Vec<u32>,
@@ -511,7 +519,9 @@ impl Runtime {
             ticks: TICKS,
             stop: None,
             stop_trace: String::new(),
+            full_traces: Vec::new(),
             native_depth: 0,
+            held: 0,
             host_fns: Vec::new(),
             free_host_fns: Vec::new(),
             spare_roots: Vec::new(),
@@ -972,6 +982,7 @@ impl Runtime {
             std::time::Instant::now()
         });
         self.in_gc = true;
+        self.full_traces.clear();
         // Menor si no toca la completa: la completa cuando el heap supera su umbral, cuando
         // se pide y, en estres, una de cada tres.
         let full = self.heap.want_full || self.heap.bytes > self.heap.threshold || self.heap.stress && self.heap.gc_count.is_multiple_of(3);
@@ -1248,7 +1259,16 @@ impl Runtime {
         let limit = self.stack_trace_limit();
         let Some(limit) = limit else { return Value::UNDEFINED };
         let mut out = self.stack_header(o);
-        out.push_str(&self.trace_from(skip, limit));
+        let (trace, hidden) = self.trace_view(skip, limit, false);
+        out.push_str(&trace);
+        if hidden {
+            let mut full = self.trace_view(skip, limit, true).0;
+            full.truncate(full.trim_end().len());
+            if self.full_traces.len() == 8 {
+                self.full_traces.remove(0);
+            }
+            self.full_traces.push((Value::obj(o), full));
+        }
         if out.ends_with('\n') {
             out.pop();
         }
@@ -1266,20 +1286,25 @@ impl Runtime {
     }
     /// Lineas `    at nombre (fuente:linea:columna)` de la pila actual, cada una con su salto.
     pub(crate) fn trace(&mut self) -> String {
-        self.trace_from(0, 10)
+        self.trace_view(0, 10, false).0
     }
     /// Como [`Self::trace`], sin las `skip` lineas de arriba y con `limit` como mucho. Como V8:
     /// `new F` para constructores y sin nombre (`at fuente:l:c`) para el codigo de nivel
     /// superior y las funciones anonimas.
     /// Las funciones de la biblioteca en curso salen como `at Array.map (<anonymous>)` encima del
     /// marco que las llamo; `skip` cuenta marcos del script (con las nativas que tengan encima).
-    pub(crate) fn trace_from(&mut self, skip: usize, limit: usize) -> String {
+    /// Sin `internal`, como la ve la pagina: no salen los marcos de los guiones del navegador ni
+    /// las nativas que ellos llaman (en Chrome el DOM no deja marcos). Dice si quito alguno.
+    pub(crate) fn trace_view(&mut self, skip: usize, limit: usize, internal: bool) -> (String, bool) {
         let mut out = String::new();
+        let mut hidden = false;
         let n = self.frames.len();
         let natives: Vec<NativeAt> = self.natives.iter().filter(|a| a.f != u32::MAX).copied().collect();
         let mut k = natives.len();
         let mut lines = 0;
         for i in (0..n).rev() {
+            let hide = !internal && self.heap.func(self.frames[i].func).is_some_and(|d| d.code.consts.source.is_builtin());
+            hidden |= hide;
             // Las nativas que llamo este marco, de la mas reciente a la mas antigua.
             while k > 0 && natives[k - 1].depth as usize > i {
                 k -= 1;
@@ -1289,12 +1314,12 @@ impl Runtime {
                     && natives[k - 1].depth == natives[k].depth
                     && self.data_name(ObjId(natives[k].f)).is_some_and(|name| name.starts_with("[Symbol."))
                     && self.native_line(natives[k - 1]).is_some();
-                if let Some(l) = self.native_line(natives[k]).filter(|_| !delegated && n - i > skip && lines < limit) {
+                if let Some(l) = self.native_line(natives[k]).filter(|_| !hide && !delegated && n - i > skip && lines < limit) {
                     out.push_str(&l);
                     lines += 1;
                 }
             }
-            if n - i <= skip {
+            if hide || n - i <= skip {
                 continue;
             }
             if lines >= limit {
@@ -1320,7 +1345,7 @@ impl Runtime {
                 out.push_str(&format!("    at {ty}{name}{alias} ({}:{l}:{c})\n", src.name));
             }
         }
-        out
+        (out, hidden)
     }
     /// Clave con la que se llamo a un metodo si no es su nombre, como el `[as toString]` de V8:
     /// la propiedad de datos del receptor (o de sus prototipos) que guarda la funcion, si la que
@@ -1562,7 +1587,7 @@ impl Runtime {
                 }
             }
             self.stop = Some(Stop::Timeout);
-            self.stop_trace = self.trace();
+            self.stop_trace = self.trace_view(0, 10, true).0;
             // Cortado, hasta la siguiente entrada cada comprobacion corta otra vez: un anfitrion que
             // llamo a codigo y se traga este error no salva al script que lo llamo a el.
             self.ticks = 1;

@@ -152,6 +152,7 @@ areas: Areas.fullscreen_element: fn(Cls) -> Cls
 areas: Areas.fullscreen_run_events: fn(&Cx, &mut Runtime) -> Res<()>
 areas: Areas.fullscreen_shadow_element: fn(&Cx, &mut Runtime, NodeId) -> HostResult
 areas: Areas.fullscreen_video: fn(Cls) -> Cls
+areas: Areas.idl_apply: fn(&Cx, &mut Runtime, Value) -> Res<()>
 areas: Areas.is_media_source: fn(&ObjData) -> bool
 areas: Areas.is_window_proxy: fn(&Cx, &mut Runtime, Value) -> bool
 areas: Areas.lazy_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>
@@ -202,7 +203,7 @@ areas: Areas.webgl_context: fn(&Cx, &mut Runtime, Option<NodeId>, Value, Value, 
 areas: Areas.webgl_is_global: fn(&str) -> bool
 areas: Areas.webgl_register: Register
 areas: Areas.webgl_snapshot: fn(&Cx, &mut Runtime, Value) -> Res<Option<crate::Bitmap>>
-areas: Areas.window_close: fn(&Cx)
+areas: Areas.window_close: fn(&Cx, Option<(u32, Rc<Cx>)>)
 areas: Areas.window_closing: fn(&Cx) -> bool
 areas: Areas.window_open: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult
 areas: Areas.window_opener: fn(&Cx, &mut Runtime) -> HostResult
@@ -495,6 +496,7 @@ cx: State.objs: Slab
 cx: State.owner_doc: FastMap<NodeId, NodeId>
 cx: State.pending_free: Vec<NodeId>
 cx: State.pins: FastMap<NodeId, u32>
+cx: State.ran: Vec<String>
 cx: State.root_keeper: FastMap<NodeId, (Value, u64)>
 cx: State.template_of: FastMap<NodeId, NodeId>
 cx: State.wrap_serial: u32
@@ -541,6 +543,8 @@ data: struct FormDataData
 data: struct ParamsData
 data: struct ReaderData
 data: struct UrlData
+deferred: fn helpers(cx: &Rc<Cx>, rt: &mut Runtime) -> [Value; 2]
+deferred: fn ran(cx: &Cx) -> Vec<String>
 document: fn body_of(d: &Document, doc: NodeId) -> Option<NodeId>
 document: fn is_html_document(cx: &Cx, d: &Document, n: NodeId) -> bool
 document: fn new_document(cx: &Cx, rt: &mut Runtime, info: DocInfo) -> Res<NodeId>
@@ -823,6 +827,7 @@ mod csp
 mod custom
 mod cx
 mod data
+mod deferred
 mod document
 mod domcore
 mod element

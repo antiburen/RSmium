@@ -894,16 +894,16 @@ pub fn dispatch_along(cx: &Cx, rt: &mut Runtime, path: &[Value], ev: Value, d: u
             if stopped() {
                 break;
             }
-            invoke_listeners(cx, rt, tg[i].0, tg[i].1, ev, d, &ty, (true, CAPTURING))?;
+            invoke_listeners(cx, rt, tg[i].0, tg[i].1, ev, d, &ty, (true, CAPTURING, false))?;
         }
         if !stopped() {
-            invoke_listeners(cx, rt, tg[0].0, tg[0].1, ev, d, &ty, (true, AT_TARGET))?;
+            invoke_listeners(cx, rt, tg[0].0, tg[0].1, ev, d, &ty, (true, AT_TARGET, false))?;
         }
         for (i, &(t, v)) in tg.iter().enumerate() {
             if stopped() || (i > 0 && !bubbles) {
                 break;
             }
-            invoke_listeners(cx, rt, t, v, ev, d, &ty, (false, if i == 0 { AT_TARGET } else { BUBBLING }))?;
+            invoke_listeners(cx, rt, t, v, ev, d, &ty, (false, if i == 0 { AT_TARGET } else { BUBBLING }, false))?;
         }
         cx.slot_set(rt, ev, "currentTarget", Value::NULL)?;
         let canceled = with_event(cx, d, |e| {
@@ -1032,7 +1032,8 @@ fn dispatch_inner(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ev:
                 }
             });
         }
-        invoke_listeners(cx, rt, t, v, ev, d, &ty, (capture, phase))?;
+        let in_shadow = seen.as_ref().is_some_and(|s| s[i].in_shadow);
+        invoke_listeners(cx, rt, t, v, ev, d, &ty, (capture, phase, in_shadow))?;
     }
     cx.slot_set(rt, ev, "currentTarget", Value::NULL)?;
     // Al acabar quedan los del ultimo punto en el que el objetivo cambia, salvo que esten dentro
@@ -1071,8 +1072,18 @@ fn show(cx: &Cx, rt: &mut Runtime, ev: Value, seen: Seen) -> Res<()> {
     Ok(())
 }
 
-/// Llama a los oyentes de `t`: los de captura o los demas (`capture`), con `phase` en `eventPhase`.
-fn invoke_listeners(cx: &Cx, rt: &mut Runtime, t: Tgt, tv: Value, ev: Value, d: u64, ty: &str, (capture, phase): (bool, u8)) -> Res<()> {
+/// `window.event` mientras dura un oyente; al soltarlo vuelve el de antes.
+struct Current<'a>(&'a Cell<Value>, Value);
+
+impl Drop for Current<'_> {
+    fn drop(&mut self) {
+        self.0.set(self.1);
+    }
+}
+
+/// Llama a los oyentes de `t`: los de captura o los demas (`capture`), con `phase` en
+/// `eventPhase`. En un punto dentro de una sombra (`in_shadow`) `window.event` no cambia.
+fn invoke_listeners(cx: &Cx, rt: &mut Runtime, t: Tgt, tv: Value, ev: Value, d: u64, ty: &str, (capture, phase, in_shadow): (bool, u8, bool)) -> Res<()> {
     if tv.is_undefined() {
         return Ok(());
     }
@@ -1129,9 +1140,14 @@ fn invoke_listeners(cx: &Cx, rt: &mut Runtime, t: Tgt, tv: Value, ev: Value, d: 
             rt.delete_property(store, &l.id.to_string()).map_err(|e| cx.jerr(e))?;
         }
         // El codigo de un documento retirado no corre como oyente, como en los navegadores.
-        if cb.is_nullish() || rt.realm_of(cb).is_some_and(|r| !rt.realm_is_alive(r)) {
+        let realm = rt.realm_of(cb);
+        if cb.is_nullish() || realm.is_some_and(|r| !rt.realm_is_alive(r)) {
             continue;
         }
+        // `window.event` es el de la ventana del oyente, que puede ser otra del mismo runtime.
+        let other = if realm == cx.realm.get() { None } else { crate::blank::owner_of(cx, rt, cb) };
+        let window = other.as_ref().map_or(cx, |o| &*o.0);
+        let _current = (!in_shadow).then(|| Current(&window.current_event, window.current_event.replace(ev)));
         with_event(cx, d, |e| e.in_passive = l.passive);
         if l.handler {
             call_handler(cx, rt, t, tv, cb, ev, d, ty)?;

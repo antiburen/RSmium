@@ -96,7 +96,8 @@
 //! [`Value`] es un identificador de 8 bytes que no mantiene vivo lo que
 //! referencia. Un valor devuelto por el runtime es valido hasta la siguiente
 //! llamada al runtime que ejecute codigo; para conservarlo mas tiempo hay que
-//! enraizarlo con [`Runtime::root`]. Excepcion: si el anfitrion encadena muchas
+//! enraizarlo con [`Runtime::root`] (o, al preparar el runtime, hacerlo todo dentro de
+//! [`Runtime::hold_values`]). Excepcion: si el anfitrion encadena muchas
 //! llamadas sin ejecutar codigo (mas de 16 384 valores entregados con el heap
 //! pidiendo recolectar, o mas de un millon en cualquier caso), las de antes dejan
 //! de estar protegidas. Usar un valor caducado no compromete la

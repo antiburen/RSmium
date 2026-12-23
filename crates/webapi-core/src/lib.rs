@@ -40,6 +40,8 @@ pub mod cx;
 #[doc(hidden)]
 pub mod data;
 #[doc(hidden)]
+pub mod deferred;
+#[doc(hidden)]
 pub mod document;
 #[doc(hidden)]
 pub mod domcore;
@@ -67,6 +69,7 @@ pub mod fullscreen;
 pub mod geometry;
 #[doc(hidden)]
 pub mod global;
+mod holds;
 mod inner_text;
 #[doc(hidden)]
 pub mod input;

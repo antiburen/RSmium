@@ -385,3 +385,23 @@ fn host_slot_conserva_lo_devuelto() {
     }
     assert_eq!(rt.get_index(v, 0).unwrap().as_number(), Some(7.0));
 }
+
+/// El anfitrion corre algo en un realm ya retirado (un getter de la ventana de un marco quitado)
+/// y se recoge: el activo no se puede soltar, asi que sus raices siguen siendo validas.
+#[test]
+fn realm_retirado_activo_conserva_sus_raices() {
+    let mut rt = runtime();
+    let other = rt.create_realm().unwrap();
+    let prev = rt.enter_realm(other).unwrap();
+    // Solo la raiz del anfitrion alcanza la funcion.
+    let f = rt.eval("(function () { return 'sigue' })", "test.js").unwrap();
+    let kept = rt.root(f);
+    assert!(rt.remove_realm(other));
+    rt.collect_garbage();
+    // Lo nuevo ocuparia el hueco de la funcion si se hubiera soltado.
+    ev_in(&mut rt, "var junk = []; for (var i = 0; i < 3000; i++) junk.push(function () { return 'otro' }); 1");
+    let f = kept.get(&rt);
+    let r = rt.call_function(f, rsm_js::Value::UNDEFINED, &[]).map(|v| common::show(&mut rt, v));
+    assert_eq!(r.ok().as_deref(), Some("sigue"));
+    rt.enter_realm(prev).unwrap();
+}

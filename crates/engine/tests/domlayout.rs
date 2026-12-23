@@ -193,3 +193,43 @@ fn scroll_into_view_if_needed_like_chrome() {
     assert_eq!(step("s.scrollTop -= 30; p.scrollIntoViewIfNeeded()"), "929,0");
     assert_eq!(step("s.scrollTop = 0; p.scrollIntoViewIfNeeded(false)"), "918,0");
 }
+
+/// `elementsFromPoint` da los que tienen caja bajo el punto, de arriba abajo; lo esperado es lo
+/// que da Chrome 159 con este mismo guion.
+#[test]
+fn elements_from_point_como_chrome() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><meta charset=utf-8><style>body{margin:0;font:16px/20px monospace}</style><body>");
+    let got = t.js(concat!(r#"function probe() {
+  const css = 'position:absolute;margin:0;';
+  document.body.innerHTML =
+    '<div id=a style="' + css + 'left:0;top:0;width:100px;height:100px"><div id=b style="width:50px;height:50px;background:red"></div></div>' +
+    '<div id=c style="' + css + 'left:25px;top:25px;width:50px;height:50px"></div>' +
+    '<div id=d style="' + css + 'left:25px;top:25px;width:50px;height:50px;z-index:-1"></div>' +
+    '<div id=e style="' + css + 'left:25px;top:25px;width:50px;height:50px;pointer-events:none"></div>' +
+    '<div id=f style="' + css + 'left:25px;top:25px;width:50px;height:50px;visibility:hidden"><i id=g style="visibility:visible;display:block;width:5px;height:50px"></i></div>' +
+    '<div id=t style="' + css + 'left:0;top:200px;width:300px;font:16px/20px monospace"><span id=s>texto <b id=n>gordo</b></span><br>otra</div>' +
+    '<svg id=v style="' + css + 'left:0;top:300px" width=100 height=100><g id=gr><rect id=r1 width=80 height=80 /><rect id=r2 width=40 height=40 fill=red /></g></svg>' +
+    '<table id=tb style="' + css + 'left:200px;top:0" cellspacing=0 cellpadding=0><tbody id=body><tr id=tr><td id=td style="width:50px;height:50px">x</td></tr></tbody></table>' +
+    '<div id=out style="' + css + 'left:400px;top:0;width:10px;height:10px;overflow:visible"><div id=in style="margin-left:50px;width:20px;height:20px"></div></div>';
+  const N = l => Array.from(l).map(n => n.id || n.localName).join(',');
+  const pts = [[30, 30], [10, 10], [27, 60], [5, 205], [60, 205], [10, 225], [60, 360], [90, 390], [220, 20], [455, 10], [700, 500], [900, 10], [-1, 5]];
+  return pts.map(([x, y]) => x + ',' + y + ': ' + N(document.elementsFromPoint(x, y)) + ' | ' + (e => e ? e.id || e.localName : null)(document.elementFromPoint(x, y))).join('\n');
+}
+"#, "\nprobe()"));
+    let want = r#"30,30: c,b,a,d,html | c
+10,10: b,a,html | b
+27,60: g,c,a,d,html | g
+5,205: s,t,html | s
+60,205: n,s,t,html | n
+10,225: t,html | t
+60,360: r1,v,html | r1
+90,390: v,html | v
+220,20: td,tb,html | td
+455,10: in,html | in
+700,500: html | html
+900,10:  | null
+-1,5:  | null"#;
+    let (got, want): (Vec<&str>, Vec<&str>) = (got.lines().collect(), want.lines().collect());
+    assert_eq!(got, want);
+}

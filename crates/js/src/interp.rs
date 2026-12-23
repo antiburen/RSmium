@@ -2243,8 +2243,7 @@ impl Runtime {
             if excluded.contains(&k) {
                 continue;
             }
-            let Some(d) = self.get_own(from, k)? else { continue };
-            if d.attrs & A_E == 0 {
+            if self.own_enumerable(from, k)? != Some(true) {
                 continue;
             }
             let v = self.get(from, k, src)?;

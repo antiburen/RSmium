@@ -1009,3 +1009,50 @@ fn los_intrinsecos_de_un_marco_en_blanco_sirven_tras_quitarlo() {
     );
     assert!(errors(&sh).is_empty(), "{:?}", errors(&sh));
 }
+
+#[test]
+fn una_ventana_de_un_agente_sin_su_runtime_no_hace_nada() {
+    // Lo que el integrador pida a una ventana sin prestarle el runtime, o tras retirarla, no
+    // puede cerrar el proceso.
+    let (mut w, sh) = window();
+    let mut agent = w.share(1).expect("sin compartir");
+    let pedir = |w: &mut rsm_webapi::Window| {
+        assert!(w.lent_runtime().is_none());
+        assert!(w.eval("1", "prueba").is_err());
+        w.fire_load();
+        w.finish_parsing();
+        w.run_blocking_script();
+        w.run_tasks(8);
+        w.next_wakeup();
+        w.run_animation_frame(1.0);
+        w.run_idle_callbacks(1.0);
+        w.run_resize_observers();
+        w.run_intersection_observers();
+        w.set_timezone(&[]);
+        w.gl_layers_changed(&[]);
+        w.present_webgl();
+        w.set_hidden(true);
+        w.before_unload_within(std::time::Duration::from_millis(1));
+        w.page_transition(false, true);
+        w.resized();
+        w.media_changed();
+        w.history_traversed("about:blank", 0);
+        w.fragment_navigated("about:blank#a");
+        w.fail_pending_fetches();
+        w.perf_presented();
+        w.set_focus(None);
+        w.clear_selection();
+        w.selection();
+        w.collect_garbage();
+        w.gc_count();
+        w.js_heap_bytes();
+        w.unload(std::time::Duration::from_millis(1), true);
+    };
+    pedir(&mut w);
+    w.lend(&mut agent);
+    assert_eq!(js(&mut w, "1 + 1"), "2");
+    w.retire();
+    w.unlend(&mut agent);
+    pedir(&mut w);
+    assert!(errors(&sh).is_empty(), "{:?}", errors(&sh));
+}

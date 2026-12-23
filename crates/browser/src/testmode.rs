@@ -1085,6 +1085,7 @@ impl Runner {
                         "matar_pagina" => Some(Cmd::KillHung),
                         "terceros_incognito" => Some(Cmd::Page(PageAction::Setting(SettingChange::ThirdPartyCookies(1)))),
                         "terceros_permitir" => Some(Cmd::Page(PageAction::Setting(SettingChange::ThirdPartyCookies(2)))),
+                        "inicio_nueva" => Some(Cmd::Page(PageAction::Setting(SettingChange::Startup(crate::profile::STARTUP_NEW_TAB)))),
                         "inicio_continuar" => Some(Cmd::Page(PageAction::Setting(SettingChange::Startup(crate::profile::STARTUP_CONTINUE)))),
                         _ => None,
                     };

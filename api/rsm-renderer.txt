@@ -244,6 +244,7 @@ renderer::engine: PageEngine: fn set_rendered(&mut self, host: &mut dyn EngineHo
 renderer::engine: PageEngine: fn set_screen(&mut self, host: &mut dyn EngineHost, screen: rsm_webapi::ScreenInfo)
 renderer::engine: PageEngine: fn set_visible(&mut self, host: &mut dyn EngineHost, visible: bool)
 renderer::engine: PageEngine: fn set_zoom(&mut self, host: &mut dyn EngineHost, zoom: f32)
+renderer::engine: PageEngine: fn settle(&mut self, host: &mut dyn EngineHost)
 renderer::engine: PageEngine: fn share(&mut self, page: PageId) -> Option<rsm_webapi::Agent>
 renderer::engine: PageEngine: fn stop(&mut self, host: &mut dyn EngineHost)
 renderer::engine: PageEngine: fn stop_find(&mut self, host: &mut dyn EngineHost, action: StopFindAction)

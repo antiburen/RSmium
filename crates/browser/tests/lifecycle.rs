@@ -122,6 +122,9 @@ fn serve(s: &mut TcpStream, b: u16, log: &Mutex<Vec<String>>) {
                 let unload = if param("unload") == "0" { "" } else { UNLOAD };
                 format!("<!doctype html><title>cargando</title>{RECORDER}{unload}{hostile}{frames}<script>onload = () => document.title = 'listo';</script>")
             }
+            // Al dejar de verse arma un temporizador.
+            "/oculta" => "<!doctype html><script>document.addEventListener('visibilitychange', () => { if (document.hidden) setTimeout(() => fetch('/log?who=oculta&seq=temporizador'), 0); }); onload = () => document.title = 'listo';</script>".into(),
+            "/tema" => "<!doctype html><script>matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => setTimeout(() => document.title = 'oscura', 0)); onload = () => document.title = 'listo';</script>".into(),
             "/hijo" => format!("<!doctype html>{RECORDER}{UNLOAD}"),
             // Espera a que lleguen `n` balizas en total.
             "/fin" => format!(
@@ -262,4 +265,38 @@ fn an_endless_unload_handler_does_not_hold_the_navigation() {
     log.sort();
     let seq = "beforeunload-undefined-visible,pagehide-false-visible,visibilitychange-undefined-hidden,unload-undefined-hidden";
     assert_eq!(log, [format!("mismo {seq}"), format!("otro {seq}")]);
+}
+
+/// Un temporizador que pide un suceso que llega sin mas compania (la pagina deja de verse,
+/// cambia el tema) se cumple: el renderer no se queda dormido
+/// hasta que le llegue otra cosa.
+#[test]
+fn a_hidden_page_runs_the_timer_its_visibility_listener_sets() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let s = sites();
+    let (a, b) = (s.a, s.b);
+    // La pagina que espera la baliza es del otro sitio: otro proceso, que no despierta a este.
+    let script = format!(
+        "navegar http://127.0.0.1:{a}/oculta\nesperar_carga\nesperar_titulo listo 120\n\
+         tecla ctrl+t\nnavegar http://127.0.0.2:{b}/fin?n=1\nesperar_carga\nesperar_titulo hecho 60\ntitulo titulos.txt\nsalir\n"
+    );
+    let titles = run("oculta", &script);
+    assert_eq!(titles, ["hecho"]);
+    assert_eq!(*s.log.lock().unwrap(), ["oculta temporizador"]);
+}
+
+#[test]
+fn a_theme_change_runs_the_timer_its_listener_sets() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let s = sites();
+    let a = s.a;
+    let script = format!(
+        "tema claro\nnavegar http://127.0.0.1:{a}/tema\nesperar_carga\nesperar_titulo listo 120\n\
+         tema oscuro\nesperar_titulo oscura 60\ntitulo titulos.txt\nsalir\n"
+    );
+    assert_eq!(run("tema", &script), ["oscura"]);
 }

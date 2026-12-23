@@ -247,7 +247,7 @@ pub(crate) fn render(
     let refers = doc.descendants(node).any(|n| {
         doc.element(n).is_some_and(|e| matches!(&*e.name.as_str(), "use" | "marker" | "mask") || e.attributes.iter().any(|a| a.value.contains("url(")))
     });
-    let ids = if refers { Ids::Doc(doc) } else { Ids::None };
+    let ids = if refers { Ids::around(doc, node) } else { Ids::None };
     let color = styles.and_then(|s| s.style(node)).map_or(Color::BLACK, |s| util::color(s.resolve_color(&s.text.color)));
     let pics_in = std::mem::take(pics);
     let mut r = Renderer { doc, styles, hidden, shaper, out: Builder::new(), items: 0, ids, view: (w, h), shared, file: None, pics: pics_in };
@@ -296,7 +296,9 @@ fn stylesheet(doc: &Document, root: NodeId) -> Option<(StyleEngine, Hidden)> {
 /// Calcula en `out` el estilo de los elementos sin caja de los subarboles `roots`.
 pub(crate) fn hidden_styles(doc: &Document, styles: &mut StyleEngine, state: &dyn ElementState, roots: impl IntoIterator<Item = NodeId>, out: &mut Hidden) {
     for root in roots {
-        for n in doc.descendants(root) {
+        // La raiz tambien: la clase que da el trazo suele ir en el `<symbol>` o el `<svg>` que
+        // apunta el `<use>`.
+        for n in std::iter::once(root).chain(doc.descendants(root)) {
             if out.len() >= MAX_HIDDEN {
                 return;
             }
@@ -379,22 +381,38 @@ pub(crate) enum Ids<'a> {
     /// documento entero por cada `<svg>` que se pintaba con referencias: en YouTube, decenas de
     /// iconos con `<use>` en un documento de miles de nodos, en cada fotograma.
     Doc(&'a Document),
+    /// Un `<svg>` de un arbol de sombra: solo se ve lo que esta en su arbol.
+    Shadow(&'a Document, NodeId),
 }
 
-impl Ids<'_> {
+impl<'a> Ids<'a> {
+    /// Los que ve el elemento `node`.
+    pub(crate) fn around(doc: &'a Document, node: NodeId) -> Self {
+        doc.containing_shadow_root(node).map_or(Ids::Doc(doc), |root| Ids::Shadow(doc, root))
+    }
+
     /// Un fragmento se busca tal cual y, si no esta, descodificado (`url(#%66oo)` es `#foo`).
     pub(crate) fn get(&self, id: &str) -> Option<NodeId> {
         self.find(id).or_else(|| self.find(&percent_decoded(id)?))
     }
 
     fn find(&self, id: &str) -> Option<NodeId> {
-        let Ids::Doc(doc) = self else { return None };
+        let (doc, shadow) = match *self {
+            Ids::None => return None,
+            Ids::Doc(doc) => (doc, None),
+            Ids::Shadow(doc, root) => (doc, Some(root)),
+        };
         let svg = |n: NodeId| doc.element(n).is_some_and(|e| e.namespace == Namespace::Svg);
-        match doc.element_by_id(id) {
-            Some(n) if svg(n) => Some(n),
-            // Un elemento HTML con el mismo id va antes: el SVG, si lo hay, esta mas adelante.
-            Some(_) => doc.descendants(doc.root()).find(|n| svg(*n) && doc.element(*n).and_then(|e| e.id()) == Some(id)),
-            None => None,
+        let search = |root: NodeId| doc.descendants(root).find(|n| svg(*n) && doc.element(*n).and_then(|e| e.id()) == Some(id));
+        match shadow {
+            // El indice del documento no cuenta los arboles de sombra.
+            Some(root) => search(root),
+            None => match doc.element_by_id(id) {
+                Some(n) if svg(n) => Some(n),
+                // Un elemento HTML con el mismo id va antes: el SVG, si lo hay, esta mas adelante.
+                Some(_) => search(doc.root()),
+                None => None,
+            },
         }
     }
 }

@@ -744,6 +744,7 @@ impl Process {
                     self.lend(page);
                     if let Some(p) = self.pages.get_mut(&page) {
                         p.engine.scrolled(&mut p.ctx, to, serial);
+                        p.engine.settle(&mut p.ctx);
                         Self::flush(&self.chan, &mut self.outbox, &mut p.ctx);
                     }
                     self.give_back(page);
@@ -754,6 +755,7 @@ impl Process {
                 self.lend(page);
                 if let Some(p) = self.pages.get_mut(&page) {
                     p.engine.wheel_seen(&mut p.ctx, &event);
+                    p.engine.settle(&mut p.ctx);
                     Self::flush(&self.chan, &mut self.outbox, &mut p.ctx);
                 }
                 self.give_back(page);
@@ -993,6 +995,7 @@ impl Process {
             self.lend(id);
             if let Some(p) = self.pages.get_mut(&id) {
                 f(p);
+                p.engine.settle(&mut p.ctx);
                 Self::flush(&self.chan, &mut self.outbox, &mut p.ctx);
             }
             self.give_back(id);
@@ -1116,6 +1119,8 @@ impl Process {
             T::HistoryList { doc, history, .. } if doc == h.doc => e.history_listed(h, history),
             T::BeforeUnload { page, request } => {
                 let wants = !p.frozen && e.before_unload(h);
+                // Lo que pidieron sus oyentes sale antes que la respuesta.
+                e.settle(h);
                 h.out.push(ToBrowser::BeforeUnloadReply { page, doc: h.doc, request, wants });
             }
             T::Freeze { page } => {
@@ -1219,6 +1224,7 @@ impl Process {
             }
             _ => {}
         }
+        p.engine.settle(&mut p.ctx);
         Self::flush(&self.chan, &mut self.outbox, &mut p.ctx);
     }
 
@@ -1556,8 +1562,11 @@ mod tests {
             redirected: false,
         };
         start_document(e, h, doc, &head, true, |_| {});
+        e.settle(h);
         e.document_data(h, html.as_bytes());
+        e.settle(h);
         e.document_end(h, None);
+        e.settle(h);
     }
 
     fn console(out: &[ToBrowser], doc: DocumentId) -> Vec<String> {
