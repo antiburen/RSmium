@@ -336,6 +336,7 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
     }
     crate::texttracks::register(cx, rt, reg)?;
     crate::session::register(cx, rt, reg)?;
+    crate::pip::register(cx, rt, reg)?;
     let te = reg.get("HTMLTrackElement");
     constants(rt, te, &[("NONE", 0), ("LOADING", 1), ("LOADED", 2), ("ERROR", 3)])?;
 

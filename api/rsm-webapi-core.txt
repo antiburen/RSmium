@@ -108,17 +108,24 @@ areas: Areas.uadata_register: Register
 areas: Areas.wasm_register: Register
 areas: Areas.webgl_context: fn(&Cx, &mut Runtime, Option<NodeId>, Value, Value, Value, Value, bool) -> HostResult
 areas: Areas.webgl_register: Register
-areas: Areas.webgl_snapshot: fn(&Cx, &mut Runtime, Value) -> Res<Option<crate::Bitmap>>, pub webgl_is_global: fn(&str) -> bool, pub lazy_is_global: fn(&str) -> bool, pub lazy_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub cache_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub cache_relay: fn(&Cx, u32, Vec<u8>), pub cache_relay_gone: fn(&Cx, u32), pub media_element: fn(Cls) -> Cls, pub media_video: fn(Cls) -> Cls, pub media_track_element: fn(Cls) -> Cls, pub media_session: fn(&Cx, &mut Runtime, Value) -> HostResult, pub media_audio_ctor: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub is_media_source: fn(&ObjData) -> bool, pub cites_node: fn(&ObjData, &dyn Fn(&NodeId) -> bool) -> bool, pub worker_main: fn(crate::worker::Init), pub crypto_key_of: fn(&Cx, &Runtime, Value) -> Option<Arc<rsm_crypto::Key>>, pub crypto_wrap_key: fn(&Cx, &mut Runtime, Arc<rsm_crypto::Key>) -> Res<Value>, pub perf_register: Register, pub perf_register_observers: Register, pub perf_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub perf_request: fn(&Cx, &mut Runtime, crate::host::RequestId, &str, &'static str) -> Res<()>, pub csp_violation: fn(&Cx, &mut Runtime, &str, &str, &str, &str, bool) -> Res<()>, pub cssom_register: Register, pub cssom_install: fn(&mut Runtime) -> Result<(), rsm_js::JsError>, pub style_mixin: fn(Cls) -> Cls, pub sheet_owner_mixin: fn(Cls) -> Cls, pub style_sheets: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub computed_style: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub sheet_id: fn(&Cx, &Runtime, Value) -> Option<u64>, pub constructed_sheet: fn(&ObjData) -> Option<u64>, pub fonts_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub audio_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
+areas: Areas.webgl_snapshot: fn(&Cx, &mut Runtime, Value) -> Res<Option<crate::Bitmap>>, pub webgl_is_global: fn(&str) -> bool, pub lazy_is_global: fn(&str) -> bool, pub lazy_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub cache_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub cache_relay: fn(&Cx, u32, Vec<u8>), pub cache_relay_gone: fn(&Cx, u32), pub media_element: fn(Cls) -> Cls, pub media_video: fn(Cls) -> Cls, pub media_document: fn(Cls) -> Cls, pub media_shadow_root: fn(Cls) -> Cls, pub media_track_element: fn(Cls) -> Cls, pub media_session: fn(&Cx, &mut Runtime, Value) -> HostResult, pub media_audio_ctor: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub is_media_source: fn(&ObjData) -> bool, pub cites_node: fn(&ObjData, &dyn Fn(&NodeId) -> bool) -> bool, pub worker_main: fn(crate::worker::Init), pub crypto_key_of: fn(&Cx, &Runtime, Value) -> Option<Arc<rsm_crypto::Key>>, pub crypto_wrap_key: fn(&Cx, &mut Runtime, Arc<rsm_crypto::Key>) -> Res<Value>, pub perf_register: Register, pub perf_register_observers: Register, pub perf_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub perf_request: fn(&Cx, &mut Runtime, crate::host::RequestId, &str, &'static str) -> Res<()>, pub csp_violation: fn(&Cx, &mut Runtime, &str, &str, &str, &str, bool) -> Res<()>, pub cssom_register: Register, pub cssom_install: fn(&mut Runtime) -> Result<(), rsm_js::JsError>, pub style_mixin: fn(Cls) -> Cls, pub sheet_owner_mixin: fn(Cls) -> Cls, pub style_sheets: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub computed_style: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub sheet_id: fn(&Cx, &Runtime, Value) -> Option<u64>, pub constructed_sheet: fn(&ObjData) -> Option<u64>, pub fonts_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub audio_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
 areas: IdbState.out: RefCell<Vec<u8>>, pub stream: RefCell<Stream>, pub inbox: RefCell<VecDeque<Item>>, pub queued: Cell<bool>, pub woken: Cell<bool>, pub cleanup: Cell<bool>, pub installed: Cell<bool>, pub busy: Cell<bool>, pub activity: Cell<bool>, pub broken: Cell<bool>,
 areas: Pending.cue_serial: u64
 areas: Pending.last_time: HashMap<NodeId, f64>
 areas: Pending.next: u32
+areas: Pending.pip: Option<PictureInPicture>
+areas: Pending.pip_asked: Vec<(NodeId, Rooted)>
+areas: Pending.pip_exits: Vec<Rooted>
 areas: Pending.playing: HashMap<NodeId, Rooted>
 areas: Pending.promises: HashMap<u32, Rooted>
 areas: Pending.session: Session
 areas: Pending.track_fetches: HashMap<RequestId, TrackFetch>
 areas: Pending.undelivered: u32
 areas: Pending.video_callbacks: Vec<(NodeId, u32, Rooted)>
+areas: PictureInPicture.node: NodeId
+areas: PictureInPicture.serial: u32
+areas: PictureInPicture.size: (u32, u32)
+areas: PictureInPicture.window: Rooted
 areas: Session.handlers: Vec<(&'static str, Rooted)>
 areas: Session.playback: &'static str
 areas: TrackFetch.bytes: Vec<u8>
@@ -129,6 +136,7 @@ areas: fn install(a: Areas)
 areas: struct Areas
 areas: struct IdbState
 areas: struct Pending
+areas: struct PictureInPicture
 areas: struct Session
 areas: struct TrackFetch
 bind: Cls.b: ClassBuilder
@@ -333,12 +341,14 @@ data: struct ParamsData
 data: struct ReaderData
 data: struct UrlData
 document: fn storage_access_reply(cx: &Cx, id: u32, granted: bool)
+document: fn this_doc(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<NodeId>
 domcore: const MAX_DEPTH: usize
 domcore: const MAX_NODES: usize
 domcore: fn append(cx: &Cx, rt: &mut Runtime, node: NodeId, parent: NodeId) -> Res<()>
 domcore: fn check_capacity(cx: &Cx, rt: &mut Runtime, extra: usize) -> Res<()>
 domcore: fn create_element(cx: &Cx, rt: &mut Runtime, ns: Namespace, name: &str) -> Res<NodeId>
 domcore: fn get_attr(doc: &Document, el: NodeId, name: &str) -> Option<String>
+domcore: fn remove_attribute(cx: &Cx, rt: &mut Runtime, el: NodeId, ns: Option<rsm_dom::Atom>, local: &str) -> Res<Option<String>>
 domcore: fn set_attribute(cx: &Cx, rt: &mut Runtime, el: NodeId, ns: Option<rsm_dom::Atom>, prefix: Option<rsm_dom::Atom>, local: &str, value: &str) -> Res<()>
 element: const HTML_NS: &str
 element: const MATHML_NS: &str
@@ -867,8 +877,10 @@ page: PageState.window_name: String
 page: PageState.ws: crate::websocket::WsState
 page: const ACTIVATION_EXPIRY: std::time::Duration
 page: fn base_url(cx: &Cx) -> Url
+page: fn consume_activation(cx: &Cx)
 page: fn resolve(cx: &Cx, s: &str) -> Option<Url>
 page: fn secure_context(cx: &Cx) -> bool
+page: fn transient_activation(cx: &Cx) -> bool
 page: struct PageState
 pointerlock: const LOCKED: u8
 pointerlock: const RELEASED: u8

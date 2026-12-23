@@ -562,6 +562,11 @@ pub trait Host {
     fn fullscreen(&mut self, id: u32, on: bool) {
         let _ = (id, on);
     }
+    /// El documento pide algo de la ventana flotante para su reproductor `player`, de tamano
+    /// natural `width` x `height`. Se contesta con [`crate::Page::picture_in_picture`].
+    fn picture_in_picture(&mut self, player: u32, ask: PictureInPictureAsk, width: u32, height: u32) {
+        let _ = (player, ask, width, height);
+    }
     /// El documento pide bloquear el puntero (`on`; `unadjusted`: sin la aceleracion del
     /// sistema) o soltarlo. Se responde con [`crate::Page::pointer_lock_reply`].
     fn pointer_lock(&mut self, id: u32, on: bool, unadjusted: bool) {
@@ -654,11 +659,36 @@ pub enum ScriptDialog<'a> {
     Prompt(&'a str),
 }
 
+/// Lo que un documento pide de la ventana flotante: cerrarla, abrirla para un video o decir
+/// que este cambio.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PictureInPictureAsk {
+    Exit,
+    Request,
+    Update,
+}
+
+/// Lo que el anfitrion cuenta de la ventana flotante: negada, abierta, con otro tamano, cerrada
+/// (con `Closed`, ademas, el usuario quiere el video parado) o su boton de reproducir y parar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PictureInPictureEvent {
+    Refused,
+    Entered,
+    Resized,
+    Left,
+    Closed,
+    Toggle,
+}
+
 /// Servicios que los scripts necesitan con respuesta inmediata. El motor los llama mientras
 /// corre un script, asi que no pueden esperar al proceso navegador: quien los implementa
 /// responde con lo que ya tiene (una cache que el navegador valida y corrige despues). Salvo
 /// [`ScriptServices::dialog`], que espera al usuario como manda HTML.
 pub trait ScriptServices {
+    /// `document.pictureInPictureEnabled`: el documento puede pedir la ventana flotante.
+    fn picture_in_picture_allowed(&mut self) -> bool {
+        true
+    }
     /// `alert`, `confirm` o `prompt`: no vuelve hasta que el usuario (o el navegador) contesta.
     /// `Some` si se acepto (con lo escrito, en `prompt`); `None` si se cancelo o no se muestra.
     fn dialog(&mut self, kind: ScriptDialog<'_>, message: &str) -> Option<String> {

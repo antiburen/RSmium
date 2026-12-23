@@ -299,6 +299,20 @@ pub enum MediaNotice {
     Reject(Vec<u32>, &'static str, &'static str),
 }
 
+/// Lo que el integrador cuenta a los scripts de la ventana flotante de un `<video>` (ver
+/// [`crate::Window::picture_in_picture_notice`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PipNotice {
+    /// No se puede abrir la ventana.
+    Refused,
+    /// El video esta en ella; su tamano.
+    Entered { width: u32, height: u32 },
+    /// La ventana cambio de tamano.
+    Resized { width: u32, height: u32 },
+    /// El video ya no esta en ella.
+    Left,
+}
+
 /// Algoritmos de `crypto.subtle.digest`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DigestAlgorithm {
@@ -681,6 +695,20 @@ pub trait Host {
     /// `scrollIntoView`: `block` e `inline` son `start`, `center`, `end` o `nearest`.
     fn scroll_into_view(&mut self, doc: &Document, node: NodeId, block: &str, inline: &str, behavior: ScrollBehavior) {
         let _ = (doc, node, block, inline, behavior);
+    }
+    /// `document.pictureInPictureEnabled`: el documento puede pedir la ventana flotante. Sin
+    /// navegador que tenga una, no.
+    fn picture_in_picture_allowed(&mut self) -> bool {
+        false
+    }
+    /// El video `node` pide la ventana flotante (`on`) o la devuelve. Se contesta con
+    /// `Window::picture_in_picture_notice`.
+    fn picture_in_picture(&mut self, doc: &Document, node: NodeId, on: bool) {
+        let _ = (doc, node, on);
+    }
+    /// El video en la ventana flotante es ahora `target` (`:picture-in-picture`).
+    fn picture_in_picture_element(&mut self, doc: &Document, target: Option<NodeId>) {
+        let _ = (doc, target);
     }
     /// `document.fullscreenEnabled`: el documento puede pedir la pantalla completa. Sin
     /// navegador que tenga una ventana, no.

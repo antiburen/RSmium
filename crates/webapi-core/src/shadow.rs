@@ -419,6 +419,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             },
         );
     let sr = crate::events::handler_props(sr, &["slotchange"]);
+    let sr = (crate::areas::areas().media_shadow_root)(sr);
     sr.node(rt, reg);
     let slot = Cls::new(cx, "HTMLSlotElement")
         .parent(reg.get("HTMLElement"))

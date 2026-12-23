@@ -426,7 +426,8 @@ pub fn set_attribute(cx: &Cx, rt: &mut Runtime, el: NodeId, ns: Option<rsm_dom::
 }
 
 /// Quita un atributo. Devuelve su valor anterior.
-pub(crate) fn remove_attribute(cx: &Cx, rt: &mut Runtime, el: NodeId, ns: Option<rsm_dom::Atom>, local: &str) -> Res<Option<String>> {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn remove_attribute(cx: &Cx, rt: &mut Runtime, el: NodeId, ns: Option<rsm_dom::Atom>, local: &str) -> Res<Option<String>> {
     let local_atom = rsm_dom::Atom::new(local);
     let old = {
         let d = cx.doc();

@@ -913,6 +913,15 @@ impl w::Host for Bridge {
     fn fullscreen_allowed(&mut self) -> bool {
         self.services(false, |s| s.fullscreen_allowed())
     }
+    fn picture_in_picture_allowed(&mut self) -> bool {
+        self.services(false, |s| s.picture_in_picture_allowed())
+    }
+    fn picture_in_picture(&mut self, _doc: &Document, node: NodeId, on: bool) {
+        self.view((), |v, _| v.shared.media.borrow_mut().pip_asked(node, on));
+    }
+    fn picture_in_picture_element(&mut self, doc: &Document, target: Option<NodeId>) {
+        self.view((), |v, _| v.set_picture_in_picture(doc, target));
+    }
     fn fullscreen(&mut self, id: u32, on: bool) {
         let mut q = self.q.borrow_mut();
         if q.fullscreen.len() < MAX_QUEUED {

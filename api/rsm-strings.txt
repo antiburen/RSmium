@@ -165,6 +165,7 @@ const PDF_LOADING: &Text
 const PDF_PASSWORD: &Text
 const PDF_TOO_BIG: &Text
 const PIN: &Text
+const PIP_TITLE: &Text
 const POINTER_EXIT: &Text
 const PROTOCOL: &Text
 const PROV_BANNER: &Text

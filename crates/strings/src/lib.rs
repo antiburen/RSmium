@@ -777,6 +777,7 @@ pub const ALL: &[(&str, &Text)] = &[
     ("FORM_PATTERN", FORM_PATTERN),
     ("FILE_BUTTON", FILE_BUTTON),
     ("FILE_NONE", FILE_NONE),
+    ("PIP_TITLE", PIP_TITLE),
     ("FULLSCREEN_EXIT", FULLSCREEN_EXIT),
     ("FULLSCREEN_POINTER_EXIT", FULLSCREEN_POINTER_EXIT),
     ("POINTER_EXIT", POINTER_EXIT),
@@ -855,6 +856,8 @@ pub fn storage_access_prompt(top: &str) -> String {
 pub fn fullscreen_by(origin: &str) -> String {
     tr(format!("{origin} está a pantalla completa"), format!("{origin} is full screen"))
 }
+/// Nombre de la ventana flotante de un video.
+pub const PIP_TITLE: &Text = &Text::new("Imagen en imagen", "Picture in picture");
 pub const FULLSCREEN_EXIT: &Text = &Text::new("Pulsa Esc para salir", "Press Esc to exit full screen");
 /// A pantalla completa y con el puntero bloqueado a la vez.
 pub const FULLSCREEN_POINTER_EXIT: &Text = &Text::new("Pulsa Esc para salir y recuperar el ratón", "Press Esc to exit full screen and get your pointer back");

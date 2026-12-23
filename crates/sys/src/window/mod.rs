@@ -10,6 +10,7 @@
 pub mod auth;
 pub mod clipboard;
 pub mod dialog;
+mod floating;
 mod pointer_lock;
 mod types;
 
@@ -101,6 +102,8 @@ const HTCLOSE: isize = 20;
 const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
 const WS_CAPTION: u32 = 0x00C0_0000;
 const WS_THICKFRAME: u32 = 0x0004_0000;
+const WS_EX_TOPMOST: u32 = 0x0000_0008;
+const WM_SIZING: u32 = 0x0214;
 const WS_POPUP: u32 = 0x8000_0000;
 const WS_CLIPCHILDREN: u32 = 0x0200_0000;
 const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
@@ -647,6 +650,7 @@ impl Drop for Dib {
 enum Kind {
     Main,
     Popup,
+    Floating,
 }
 
 struct ClickState {
@@ -681,6 +685,8 @@ struct WinState {
     ime_area: Cell<Option<Rect>>,
     redraw_requested: Cell<bool>,
     last_state: Cell<Option<SizeState>>,
+    /// Forma que mantiene una ventana flotante al cambiar de tamano.
+    aspect: Cell<Option<(u32, u32)>>,
 }
 
 impl WinState {
@@ -1026,6 +1032,11 @@ fn nc_area(code: usize) -> HitArea {
 /// Procesa un mensaje; `None` lo pasa a DefWindowProc.
 fn handle(st: &WinState, u: &'static User32, hwnd: HWND, msg: u32, wp: usize, lp: isize) -> Option<isize> {
     let main = st.kind == Kind::Main;
+    if st.kind == Kind::Floating
+        && let Some(r) = st.floating_message(msg, wp, lp)
+    {
+        return Some(r);
+    }
     match msg {
         WM_CREATE => None,
         WM_NCCALCSIZE if main && wp != 0 => {
@@ -1487,7 +1498,7 @@ impl Window {
         let cmd = match (activate, self.st.kind) {
             (true, Kind::Main) => SW_SHOW,
             (false, Kind::Main) => SW_SHOWNOACTIVATE,
-            (_, Kind::Popup) => SW_SHOWNA,
+            (_, Kind::Popup | Kind::Floating) => SW_SHOWNA,
         };
         // SAFETY: ventana valida.
         unsafe { (self.u().ShowWindow)(self.hwnd(), cmd) };
@@ -1858,6 +1869,7 @@ fn new_state(el: &EventLoop, kind: Kind, frame: FrameOptions, min_size: (u32, u3
         ime_area: Cell::new(None),
         redraw_requested: Cell::new(false),
         last_state: Cell::new(None),
+        aspect: Cell::new(None),
     })
 }
 

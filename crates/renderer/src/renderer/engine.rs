@@ -232,6 +232,8 @@ pub trait EngineHost {
     fn fullscreen(&mut self, id: u32, on: bool);
     /// El documento pide bloquear el puntero o soltarlo.
     fn pointer_lock(&mut self, id: u32, on: bool, unadjusted: bool);
+    /// El documento pide algo de la ventana flotante para su reproductor `player`.
+    fn picture_in_picture(&mut self, player: PlayerId, ask: rsm_protocol::PipAsk, width: u32, height: u32);
     /// El documento saco de la pantalla completa el elemento de su marco `frame`.
     fn frame_fullscreen_exit(&mut self, frame: u32);
     /// El foco paso a un campo rellenable (o salio, con `None`).
@@ -324,6 +326,8 @@ pub trait PageEngine {
     /// navegador.
     fn fullscreen_reply(&mut self, host: &mut dyn EngineHost, id: u32, on: bool) {}
     fn pointer_lock_reply(&mut self, host: &mut dyn EngineHost, id: u32, result: u8) {}
+    /// Lo que pasa con la ventana flotante del reproductor `player`.
+    fn picture_in_picture(&mut self, host: &mut dyn EngineHost, player: PlayerId, event: rsm_protocol::PipEvent, width: u32, height: u32) {}
     /// El elemento del marco `frame` entra o sale de pantalla completa porque su documento lo
     /// pide.
     fn frame_fullscreen(&mut self, host: &mut dyn EngineHost, frame: u32, on: bool) {}

@@ -206,6 +206,7 @@ impl Processes {
     /// suyo o de algo que tenia dentro, la pestana sale de ella.
     pub(crate) fn fullscreen_lost(&mut self, page: PageId) {
         self.pointer_lock_lost(page);
+        self.pip_lost(page);
         let top = self.top_of(page);
         let Some(t) = self.pages.get(&top) else { return };
         let held = t.tree.fullscreen.owner.into_iter().chain(t.tree.fullscreen.pending.as_ref().map(|p| p.page));

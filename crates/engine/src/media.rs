@@ -26,6 +26,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod extra;
+mod pip;
 
 /// Elementos con estado a la vez; los que pasen de aqui no cargan nada.
 const MAX_MEDIA: usize = 256;
@@ -76,6 +77,8 @@ enum Order {
     Close(u32, NodeId),
     /// Datos del `MediaSource` adjunto.
     Mse(u32, w::MseRequest),
+    /// La ventana flotante, para ese reproductor; el tamano natural del video.
+    Pip(u32, crate::host::PictureInPictureAsk, (u32, u32)),
 }
 
 pub(crate) struct Media {
@@ -92,6 +95,8 @@ pub(crate) struct Media {
     connected: bool,
     /// Ultima visibilidad comunicada al reproductor.
     watched: bool,
+    /// En la ventana flotante: el reproductor y el tamano natural que sabe el anfitrion.
+    pip: Option<(u32, (u32, u32))>,
     /// Ultimo movimiento del raton sobre los controles.
     pub touched: Option<Instant>,
     looping: bool,
@@ -142,6 +147,7 @@ pub(crate) struct Medias {
     pub activated: bool,
     orders: Vec<Order>,
     notices: Vec<(NodeId, w::MediaNotice)>,
+    pip_notices: Vec<(NodeId, w::PipNotice)>,
     /// Elementos cuyo tamano natural cambio.
     resized: Vec<NodeId>,
     /// Salidas de los `AudioContext`, con numeros de reproductor de este mismo espacio.
@@ -269,6 +275,7 @@ impl Medias {
             picture: None,
             pool: Vec::new(),
             started: false,
+            pip: None,
             connected: false,
             watched: true,
             touched: None,
@@ -618,7 +625,11 @@ impl Doc {
             let mut g = self.view.shared.media.borrow_mut();
             if doc.get(n).is_none() {
                 // El nodo ya no existe.
-                if let Some(p) = g.map.remove(&n).and_then(|m| m.player) {
+                let m = g.map.remove(&n);
+                if let Some((p, _)) = m.as_ref().and_then(|m| m.pip) {
+                    g.orders.push(Order::Pip(p, crate::host::PictureInPictureAsk::Exit, (0, 0)));
+                }
+                if let Some(p) = m.and_then(|m| m.player) {
                     g.orders.push(Order::Close(p, n));
                 }
                 continue;
@@ -638,10 +649,12 @@ impl Doc {
             let video = doc.element(n).is_some_and(|e| e.is_html("video"));
             // Quien pide cada fotograma (`requestVideoFrameCallback`) lo usa aunque no se vea.
             let wanted = near || m.frame_wait.is_some();
-            let watched = shown && connected && wanted && video;
+            // En la ventana flotante se ve aunque la pagina no.
+            let floating = m.pip.is_some();
+            let watched = floating || (shown && connected && wanted && video);
             if m.el.has_video {
                 // Fuera del documento no hay donde verlo, pero la pagina puede estar usandolo.
-                let idle = video && m.el.silent() && (!shown || (connected && !wanted));
+                let idle = video && !floating && m.el.silent() && (!shown || (connected && !wanted));
                 m.el.set_suspended(idle, clock);
                 if watched != m.watched && m.player.is_some() {
                     m.watched = watched;
@@ -663,7 +676,7 @@ impl Doc {
             if let Some(t) = m.el.tick(now) {
                 next = Some(next.map_or(t, |x| x.min(t)));
             }
-            if watched && m.el.has_video && !m.overlay {
+            if shown && watched && m.el.has_video && !m.overlay {
                 let seq = m.control.as_ref().map_or(0, Control::frame_seq);
                 if seq != 0 && m.gpu && m.seen.map(|s| s.0) != Some(seq) {
                     // En la GPU no hay anillo ni nada que convertir: basta repintar una vez para
@@ -699,11 +712,13 @@ impl Doc {
                     }
                 }
             }
-            if gone {
+            // En la ventana flotante sigue sonando fuera del documento (como en Chrome).
+            if gone && !floating {
                 g.with(doc, n, &base, |e, m, _, clock| e.pause(m, clock));
             } else {
                 g.collect(doc, n);
             }
+            g.pip_follow(n, doc.element(n).is_some_and(|e| e.attr("disablepictureinpicture").is_some()));
         }
         if redraw {
             self.view.canvas.stale = true;
@@ -724,9 +739,10 @@ impl Doc {
                 g.with(doc, n, &base, |e, m, _, _| e.stable(m));
             }
         }
-        let (orders, notices, resized, audio) = {
+        let (orders, notices, resized, audio, pip) = {
             let mut g = self.view.shared.media.borrow_mut();
-            (std::mem::take(&mut g.orders), std::mem::take(&mut g.notices), std::mem::take(&mut g.resized), std::mem::take(&mut g.audio.orders))
+            let pip = std::mem::take(&mut g.pip_notices);
+            (std::mem::take(&mut g.orders), std::mem::take(&mut g.notices), std::mem::take(&mut g.resized), std::mem::take(&mut g.audio.orders), pip)
         };
         for o in audio {
             use crate::webaudio::AudioOrder as A;
@@ -765,6 +781,7 @@ impl Doc {
                     }
                 }
                 Order::Mse(p, r) => host.media_source(p, r),
+                Order::Pip(p, ask, (width, height)) => host.picture_in_picture(p, ask, width, height),
             }
         }
         for n in resized {
@@ -775,12 +792,17 @@ impl Doc {
         }
         // Pistas de texto cambiadas desde un script: el siguiente paso las repasa.
         let tracks = self.view.shared.media.borrow().map.values().any(|m| m.tracks_dirty);
-        if notices.is_empty() || !self.dom.scripted() {
+        if (notices.is_empty() && pip.is_empty()) || !self.dom.scripted() {
             return tracks && self.dom.scripted();
         }
         for (n, x) in notices {
             if self.dom.doc().get(n).is_some() {
                 self.js(move |w| w.media_notice(n, x));
+            }
+        }
+        for (n, x) in pip {
+            if self.dom.doc().get(n).is_some() {
+                self.js(move |w| w.picture_in_picture_notice(n, x));
             }
         }
         true
@@ -806,6 +828,7 @@ impl Doc {
         }
         g.orders.clear();
         g.notices.clear();
+        g.pip_notices.clear();
     }
 }
 

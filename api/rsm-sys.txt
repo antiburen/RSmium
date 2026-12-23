@@ -253,6 +253,7 @@ Window:: fn minimize(&self)
 Window:: fn monitor_rect(&self) -> Rect
 Window:: fn monitor_work_area(&self) -> Rect
 Window:: fn new(el: &EventLoop, attrs: &WindowAttributes) -> io::Result<Window>
+Window:: fn new_floating(el: &EventLoop, title: &str, rect: Rect, min_size: (u32, u32), topmost: bool) -> io::Result<Window>
 Window:: fn new_popup(el: &EventLoop, owner: &Window, rect: Rect, background: u32) -> io::Result<Window>
 Window:: fn outer_rect(&self) -> Rect
 Window:: fn present(&self, frame: &Frame<'_>, damage: &[Rect]) -> io::Result<()>
@@ -260,6 +261,7 @@ Window:: fn refresh_rate(&self) -> Option<u32>
 Window:: fn request_redraw(&self)
 Window:: fn restore(&self)
 Window:: fn scale_factor(&self) -> f32
+Window:: fn set_aspect(&self, aspect: (u32, u32))
 Window:: fn set_cursor(&self, c: Cursor)
 Window:: fn set_frame_options(&self, f: FrameOptions)
 Window:: fn set_fullscreen(&self, on: bool)

@@ -264,6 +264,9 @@ impl e::ScriptServices for Services {
     fn fullscreen_allowed(&mut self) -> bool {
         self.features & p::frame_features::FULLSCREEN != 0
     }
+    fn picture_in_picture_allowed(&mut self) -> bool {
+        self.features & p::frame_features::PICTURE_IN_PICTURE != 0
+    }
     fn dialog(&mut self, kind: e::ScriptDialog<'_>, message: &str) -> Option<String> {
         let (kind, default) = match kind {
             e::ScriptDialog::Alert => (p::DialogKind::Alert, ""),
@@ -699,6 +702,14 @@ impl e::Host for Bridge<'_> {
     }
     fn pointer_lock(&mut self, id: u32, on: bool, unadjusted: bool) {
         self.0.pointer_lock(id, on, unadjusted);
+    }
+    fn picture_in_picture(&mut self, player: u32, ask: e::PictureInPictureAsk, width: u32, height: u32) {
+        let ask = match ask {
+            e::PictureInPictureAsk::Exit => p::PipAsk::Exit,
+            e::PictureInPictureAsk::Request => p::PipAsk::Request,
+            e::PictureInPictureAsk::Update => p::PipAsk::Update,
+        };
+        self.0.picture_in_picture(player, ask, width, height);
     }
     fn frame_fullscreen_exit(&mut self, frame: u32) {
         self.0.frame_fullscreen_exit(frame);
@@ -1228,6 +1239,18 @@ impl PageEngine for Engine {
     }
     fn pointer_lock_reply(&mut self, host: &mut dyn EngineHost, id: u32, result: u8) {
         self.page.pointer_lock_reply(&mut Bridge(host), id, result);
+        self.after(host);
+    }
+    fn picture_in_picture(&mut self, host: &mut dyn EngineHost, player: u32, event: p::PipEvent, width: u32, height: u32) {
+        let event = match event {
+            p::PipEvent::Refused => e::PictureInPictureEvent::Refused,
+            p::PipEvent::Entered => e::PictureInPictureEvent::Entered,
+            p::PipEvent::Resized => e::PictureInPictureEvent::Resized,
+            p::PipEvent::Left => e::PictureInPictureEvent::Left,
+            p::PipEvent::Closed => e::PictureInPictureEvent::Closed,
+            p::PipEvent::Toggle => e::PictureInPictureEvent::Toggle,
+        };
+        self.page.picture_in_picture(&mut Bridge(host), player, event, width, height);
         self.after(host);
     }
     fn frame_fullscreen(&mut self, host: &mut dyn EngineHost, frame: u32, on: bool) {

@@ -105,6 +105,8 @@ pub struct Fake {
     pub fullscreen: Vec<(u32, bool)>,
     /// Peticiones de bloqueo del puntero: (numero, pedirlo, sin aceleracion).
     pub pointer_lock: Vec<(u32, bool, bool)>,
+    /// Lo pedido de la ventana flotante: (reproductor, que, ancho, alto del video).
+    pub pip: Vec<(u32, rsm_engine::host::PictureInPictureAsk, u32, u32)>,
 }
 
 impl Fake {
@@ -140,6 +142,9 @@ impl Host for Fake {
     }
     fn pointer_lock(&mut self, id: u32, on: bool, unadjusted: bool) {
         self.pointer_lock.push((id, on, unadjusted));
+    }
+    fn picture_in_picture(&mut self, player: u32, ask: rsm_engine::host::PictureInPictureAsk, width: u32, height: u32) {
+        self.pip.push((player, ask, width, height));
     }
     fn media_open(&mut self, player: u32, url: &str, cors: MediaCors, _mime: &str) {
         self.media_calls.push(player::Call::Open { player, url: url.into(), cors });

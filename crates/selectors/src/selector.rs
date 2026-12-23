@@ -108,7 +108,7 @@ pseudo_classes! {
     OnlyOfType = "only-of-type", Scope = "scope", Defined = "defined",
     Fullscreen = "fullscreen" | "-webkit-full-screen", Modal = "modal",
     PopoverOpen = "popover-open", Open = "open", Autofill = "autofill" | "-webkit-autofill",
-    Playing = "playing", Paused = "paused",
+    Playing = "playing", Paused = "paused", PictureInPicture = "picture-in-picture",
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

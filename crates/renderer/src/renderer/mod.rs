@@ -570,6 +570,9 @@ impl EngineHost for PageCtx {
     fn pointer_lock(&mut self, id: u32, on: bool, unadjusted: bool) {
         self.out.push(ToBrowser::PointerLock { page: self.id, doc: self.doc, request: id, on, unadjusted });
     }
+    fn picture_in_picture(&mut self, player: PlayerId, ask: rsm_protocol::PipAsk, width: u32, height: u32) {
+        self.out.push(ToBrowser::PictureInPicture { page: self.id, doc: self.doc, player, ask, width, height });
+    }
     fn frame_fullscreen_exit(&mut self, frame: u32) {
         self.out.push(ToBrowser::FrameFullscreen { page: self.id, doc: self.doc, frame, on: false });
     }
@@ -777,6 +780,7 @@ impl Process {
             | T::FrameRendered { page, .. }
             | T::Fullscreen { page, .. }
             | T::PointerLock { page, .. }
+            | T::PictureInPicture { page, .. }
             | T::FrameFullscreen { page, .. }
             | T::WsOpened { page, .. }
             | T::WsMessage { page, .. }
@@ -888,6 +892,7 @@ impl Process {
             }
             T::Fullscreen { doc, request, on, .. } if doc == h.doc => e.fullscreen_reply(h, request, on),
             T::PointerLock { doc, request, result, .. } if doc == h.doc => e.pointer_lock_reply(h, request, result as u8),
+            T::PictureInPicture { doc, player, event, width, height, .. } if doc == h.doc => e.picture_in_picture(h, player, event, width, height),
             T::FrameFullscreen { doc, frame, on, .. } if doc == h.doc => {
                 e.frame_fullscreen(h, frame, on);
                 if on && h.frame_acks.len() < limits::MAX_FRAMES_PER_DOCUMENT {

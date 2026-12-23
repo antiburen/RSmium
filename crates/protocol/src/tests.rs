@@ -131,6 +131,7 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
         },
         ToRenderer::Fullscreen { page: 1, doc: 2, request: 3, on: true },
         ToRenderer::PointerLock { page: 1, doc: 2, request: 3, result: PointerLockResult::Locked },
+        ToRenderer::PictureInPicture { page: 1, doc: 2, player: 3, event: PipEvent::Entered, width: 4, height: 5 },
         ToRenderer::FrameFullscreen { page: 1, doc: 2, frame: 3, on: false },
         ToRenderer::FrameLoaded { page: 1, doc: 2, frame: 3 },
         ToRenderer::FrameMessage {
@@ -251,6 +252,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
         },
         ToBrowser::Fullscreen { page: 1, doc: 2, request: 3, on: true },
         ToBrowser::PointerLock { page: 1, doc: 2, request: 3, on: true, unadjusted: false },
+        ToBrowser::PictureInPicture { page: 1, doc: 2, player: 3, ask: PipAsk::Request, width: 4, height: 5 },
         ToBrowser::FrameFullscreen { page: 1, doc: 2, frame: 3, on: true },
         ToBrowser::FrameDetach { page: 1, doc: 2, frame: 3 },
         ToBrowser::FramePlacements {

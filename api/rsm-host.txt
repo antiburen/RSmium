@@ -117,6 +117,7 @@ MediaHub:: fn new(cfg: MediaConfig, listener: HubListener) -> MediaHub
 MediaHub:: fn open(&self, host: u32, (page, doc): (PageId, DocumentId), id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>, client: Client, request: Request, mime: String, incognito: bool)
 MediaHub:: fn open_audio(&self, host: u32, (page, doc): (PageId, DocumentId), id: PlayerId, renderer: &SandboxedProcess, chan: &AsyncChannel, sample_rate: u32)
 MediaHub:: fn open_mse(&self, host: u32, (page, doc): (PageId, DocumentId), id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>, incognito: bool)
+MediaHub:: fn playing(&self, page: PageId, id: PlayerId) -> bool
 MediaHub:: fn poll_gpu(&self)
 MediaHub:: fn probe(&self)
 MediaHub:: fn processes(&self) -> Vec<(u32, u64, u64)>
@@ -125,6 +126,7 @@ MediaHub:: fn refresh_formats(&self)
 MediaHub:: fn renderer_formats(&self, incognito: bool) -> Option<Formats>
 MediaHub:: fn seeking(&self) -> bool
 MediaHub:: fn set_extensions(&self, on: bool)
+MediaHub:: fn set_floating(&self, shown: Option<(PageId, PlayerId)>)
 MediaHub:: fn set_gpu(&self, incognito: bool, gpu: GpuHost)
 MediaHub:: fn set_gpu_compositing(&self, incognito: bool, on: bool)
 MediaHub:: fn set_page_muted(&self, page: PageId, muted: bool)
@@ -152,6 +154,7 @@ Processes:: fn autofill_fill(&mut self, page: PageId, doc: DocumentId, field: u3
 Processes:: fn background_at_create(&self, page: PageId) -> Option<bool>
 Processes:: fn before_unload(&mut self, top: PageId) -> bool
 Processes:: fn close_page(&mut self, page: PageId)
+Processes:: fn close_picture_in_picture(&mut self, pause: bool)
 Processes:: fn close_profile_requests(&mut self, incognito: bool)
 Processes:: fn composite_videos(&self, page: PageId, zone: (i32, i32, i32, i32), out: &mut [u8], stride: usize, origin: (i32, i32))
 Processes:: fn composite_videos_except(&self, page: PageId, zone: (i32, i32, i32, i32), out: &mut [u8], stride: usize, origin: (i32, i32), except: &[rsm_protocol::PlayerId])
@@ -189,8 +192,14 @@ Processes:: fn page_fetches(&self, page: PageId) -> usize
 Processes:: fn page_in_background(&self, page: PageId) -> Option<bool>
 Processes:: fn page_key(&self, page: PageId) -> Option<&SiteKey>
 Processes:: fn page_pid(&self, page: PageId) -> Option<u32>
+Processes:: fn paint_picture_in_picture(&self, out: &mut [u8], width: u32, height: u32, dest: Rect)
 Processes:: fn permission_dismiss(&mut self, page: PageId, request: RequestId)
 Processes:: fn permission_reply(&mut self, page: PageId, request: RequestId, granted: bool)
+Processes:: fn picture_in_picture(&self) -> Option<PipVideo>
+Processes:: fn picture_in_picture_asked(&self) -> Option<PipVideo>
+Processes:: fn picture_in_picture_reply(&mut self, window: Option<(u32, u32)>) -> bool
+Processes:: fn picture_in_picture_resized(&mut self, width: u32, height: u32)
+Processes:: fn picture_in_picture_toggle(&mut self)
 Processes:: fn pointer_lock_reply(&mut self, top: PageId, result: PointerLockResult)
 Processes:: fn poll(&mut self, out: &mut Vec<PageEvent>)
 Processes:: fn priority_boosted(&self, page: PageId) -> bool
@@ -266,6 +275,11 @@ coord: struct Key
 embed: fn embedding_allowed(headers: &[(&str, &str)], url: &Url, ancestors: &[Origin]) -> Result<(), &'static str>
 embed: fn frame_src_allowed(policies: &[String], own: &Url, target: &Url) -> bool
 embed: fn object_src_allowed(policies: &[String], own: &Url, target: &Url) -> bool
+frames::pip: PipVideo.height: u32
+frames::pip: PipVideo.page: PageId
+frames::pip: PipVideo.player: PlayerId
+frames::pip: PipVideo.width: u32
+frames::pip: struct PipVideo
 frames::storage_access: const ACCESS_KIND: u32
 frames::storage_access: const ACCESS_PREFIX: &str
 frames::storage_access: const EXCEPTION_KIND: u32
@@ -355,6 +369,7 @@ host: PageEvent::HoverLink { page: PageId, url: Option<Url> }
 host: PageEvent::LoadState { page: PageId, state: LoadState, progress: f32 }
 host: PageEvent::Navigate { page: PageId, nav: Box<PageNavigation> }
 host: PageEvent::Permission { page: PageId, request: RequestId, kind: PermissionKind, origin: Origin }
+host: PageEvent::PictureInPictureRequest { page: PageId }
 host: PageEvent::PointerLockEnded { page: PageId, by_page: bool }
 host: PageEvent::PointerLockRequest { page: PageId, origin: String, unadjusted: bool }
 host: PageEvent::PopupBlocked { page: PageId, url: Url }
@@ -396,6 +411,7 @@ host: struct ProcessInfo
 host: struct Processes
 host: struct SiteKey
 host: use crate::embed
+host: use crate::frames::pip::PipVideo
 host: use crate::frames::storage_access
 host: use crate::graphics::gpu
 host: use crate::network::{broker, scripts}

@@ -67,6 +67,9 @@ pub struct Areas {
     pub cache_relay_gone: fn(&Cx, u32),
     pub media_element: fn(Cls) -> Cls,
     pub media_video: fn(Cls) -> Cls,
+    /// Los miembros de Picture in Picture de `Document` y de `ShadowRoot`.
+    pub media_document: fn(Cls) -> Cls,
+    pub media_shadow_root: fn(Cls) -> Cls,
     pub media_track_element: fn(Cls) -> Cls,
     /// `navigator.mediaSession`.
     pub media_session: fn(&Cx, &mut Runtime, Value) -> HostResult,
@@ -152,6 +155,8 @@ static SIN_AREAS: Areas = Areas {
     cache_relay_gone: |_, _| {},
     media_element: |c| c,
     media_video: |c| c,
+    media_document: |c| c,
+    media_shadow_root: |c| c,
     media_track_element: |c| c,
     media_session: |_, _, _| Ok(Value::UNDEFINED),
     media_audio_ctor: |cx, rt, _| Err(cx.type_error(rt, "Illegal constructor")),
@@ -197,6 +202,20 @@ pub struct Pending {
     pub session: Session,
     /// `requestVideoFrameCallback` pendientes: elemento, numero y funcion.
     pub video_callbacks: Vec<(NodeId, u32, Rooted)>,
+    /// El video de este documento que esta en la ventana flotante.
+    pub pip: Option<PictureInPicture>,
+    /// `requestPictureInPicture` sin contestar (el video y su promesa) y `exitPictureInPicture`.
+    pub pip_asked: Vec<(NodeId, Rooted)>,
+    pub pip_exits: Vec<Rooted>,
+}
+
+/// Un video en la ventana flotante.
+pub struct PictureInPicture {
+    pub node: NodeId,
+    /// Su `PictureInPictureWindow`, con su numero y su tamano.
+    pub window: Rooted,
+    pub serial: u32,
+    pub size: (u32, u32),
 }
 
 /// El archivo WebVTT de un `<track>` mientras llega.

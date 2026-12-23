@@ -39,6 +39,10 @@
 //! `ajustes_cookies <archivo>` anota las excepciones y accesos que la pagina de ajustes de la
 //! pestana activa deja quitar, y `quitar_ajuste_cookies <clave>` quita uno como su boton.
 //! `pantalla <archivo>` anota si una pagina ocupa la ventana, su origen y si se ve el aviso.
+//! Ventana flotante de un video: `flotante <archivo>` la describe, `flotante_clic
+//! cerrar|volver|play` pulsa un boton suyo, `flotante_tamano <ancho> <alto>` la redimensiona y
+//! `flotante_capturar <archivo.png>` la captura; `esperar_flotante_cuadros <n>` espera a que
+//! le lleguen `n` fotogramas mas, y `esperar_flotante_fin` a que ya no haya ventana.
 
 use crate::app::App;
 use crate::app::cmd::{Cmd, PageAction, SettingChange};
@@ -87,6 +91,12 @@ pub struct Runner {
     /// lo presente: archivo, ventana, si ya se repinto con lo de la pagina y plazo (solo un tope
     /// contra cuelgues).
     wait_capture: Option<(PathBuf, usize, bool, Instant)>,
+    /// `flotante_capturar`: archivo y plazo.
+    wait_floating: Option<(PathBuf, Instant)>,
+    /// `esperar_flotante_cuadros`: fotogramas que tiene que llegar a tener y plazo.
+    wait_floating_frames: Option<(u64, Instant)>,
+    /// `esperar_flotante_fin`: plazo.
+    wait_floating_gone: Option<Instant>,
     /// `esperar_titulo`: prefijo que espera en el titulo de la pestana activa y plazo.
     wait_title: Option<(String, Instant)>,
     /// `esperar_videos_quietos`: plazo (solo un tope contra cuelgues).
@@ -152,6 +162,9 @@ impl Runner {
             wait_gpu_frames: None,
             lost_at_kill: 0,
             wait_capture: None,
+            wait_floating: None,
+            wait_floating_frames: None,
+            wait_floating_gone: None,
             wait_title: None,
             wait_abandoned: None,
             wait_unclaimed: None,
@@ -262,10 +275,39 @@ impl Runner {
                     return false;
                 }
             }
-            if open && let Err(e) = capture(app, w, path) {
+            if open && let Err(e) = capture(&app.windows[w].win, path) {
                 log(&self.base, &format!("captura {}: {e}", path.display()));
             }
             self.wait_capture = None;
+        }
+        if let Some((n, limit)) = self.wait_floating_frames {
+            if app.floating.as_ref().is_none_or(|f| f.frames < n) {
+                if now < limit {
+                    return false;
+                }
+                log(&self.base, &format!("plazo agotado: esperar_flotante_cuadros (llegaron {:?})", app.floating.as_ref().map(|f| f.frames)));
+            }
+            self.wait_floating_frames = None;
+        }
+        if let Some(limit) = self.wait_floating_gone {
+            if app.floating.is_some() {
+                if now < limit {
+                    return false;
+                }
+                log(&self.base, "plazo agotado: esperar_flotante_fin");
+            }
+            self.wait_floating_gone = None;
+        }
+        if let Some((path, limit)) = &self.wait_floating {
+            if let Some(f) = &app.floating {
+                if !f.presented() && now < *limit {
+                    return false;
+                }
+                if let Err(e) = capture(&f.win, path) {
+                    log(&self.base, &format!("captura {}: {e}", path.display()));
+                }
+            }
+            self.wait_floating = None;
         }
         if let Some(limit) = self.wait_video_lost {
             if crate::host::media::gpu_stats()[3] <= self.lost_at_kill && now < limit {
@@ -770,7 +812,7 @@ impl Runner {
                         self.wait_capture = Some((path, w, drawn, now + Duration::from_secs(60)));
                         return false;
                     }
-                    if let Err(e) = capture(app, w, &path) {
+                    if let Err(e) = capture(&app.windows[w].win, &path) {
                         log(&self.base, &format!("captura {}: {e}", path.display()));
                     }
                 }
@@ -797,6 +839,44 @@ impl Runner {
                     }
                     line.push('\n');
                     let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(line.as_bytes()));
+                }
+                // La ventana flotante de un video: tamano, si reproduce y si ensena sus botones.
+                "flotante" => {
+                    let path = self.path(rest);
+                    let line = app.floating.as_ref().map_or_else(|| "sin_flotante".into(), |f| f.describe()) + "\n";
+                    let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(line.as_bytes()));
+                }
+                "flotante_clic" => {
+                    use crate::page_pip::Button;
+                    let b = match rest {
+                        "cerrar" => Button::Close,
+                        "volver" => Button::Back,
+                        _ => Button::Play,
+                    };
+                    app.click_floating(b);
+                }
+                "flotante_tamano" => {
+                    if let Some(f) = &app.floating {
+                        f.resize(num(0) as i32, num(1) as i32);
+                    }
+                }
+                // Hasta que lleguen a la ventana flotante `n` fotogramas mas de su video.
+                "esperar_flotante_cuadros" => {
+                    let have = app.floating.as_ref().map_or(0, |f| f.frames);
+                    self.wait_floating_frames = Some((have + u64::from(num(0).max(1.0) as u32), now + Duration::from_secs(60)));
+                    return false;
+                }
+                "esperar_flotante_fin" => {
+                    self.wait_floating_gone = Some(now + Duration::from_secs(60));
+                    return false;
+                }
+                "flotante_capturar" => {
+                    let path = self.path(rest);
+                    if app.floating.is_some() {
+                        app.floating_event(WindowEvent::RedrawRequested);
+                        self.wait_floating = Some((path, now + Duration::from_secs(60)));
+                        return false;
+                    }
                 }
                 "medios" => {
                     let path = self.path(rest);
@@ -1107,8 +1187,8 @@ fn media_report(app: &App, w: usize) -> String {
     s
 }
 
-fn capture(app: &App, w: usize, path: &Path) -> Result<(), String> {
-    let img = app.windows[w].win.capture().map_err(|e| e.to_string())?;
+fn capture(win: &rsm_sys::window::Window, path: &Path) -> Result<(), String> {
+    let img = win.capture().map_err(|e| e.to_string())?;
     let mut rgba = Vec::with_capacity(img.pixels.len() * 4);
     for p in &img.pixels {
         let [b, g, r, _] = p.to_le_bytes();

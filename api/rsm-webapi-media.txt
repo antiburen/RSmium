@@ -15,12 +15,17 @@ media: struct VideoFrame
 mod capabilities
 mod media
 mod mse
+mod pip
 mod session
 mod texttracks
 mse: fn attach(cx: &Cx, rt: &mut Runtime, url: &str, node: NodeId) -> bool
 mse: fn detach(cx: &Cx, rt: &mut Runtime, node: NodeId)
 mse: fn is_media_source(o: &ObjData) -> bool
 mse: fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()>
+pip: fn document(c: Cls) -> Cls
+pip: fn notice(cx: &Cx, rt: &mut Runtime, n: NodeId, what: PipNotice) -> Res<()>
+pip: fn shadow_root(c: Cls) -> Cls
+pip: fn video(c: Cls) -> Cls
 session: fn navigator_session(cx: &Cx, rt: &mut Runtime, navigator: Value) -> HostResult
 session: fn run_action(cx: &Cx, rt: &mut Runtime, action: &str) -> bool
 texttracks: CueState.next: Option<f64>

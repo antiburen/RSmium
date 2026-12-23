@@ -44,6 +44,13 @@ BrowserWindow:: fn theme(&self) -> &'static Theme
 BrowserWindow:: fn toolbar_visible(&self, h: Hit) -> bool
 Download:: fn resumable(&self) -> bool
 DownloadPrompt:: fn reject(self)
+Floating:: fn button_center(&self, b: Button) -> (i32, i32)
+Floating:: fn describe(&self) -> String
+Floating:: fn has_gpu(&self) -> bool
+Floating:: fn id(&self) -> WindowId
+Floating:: fn paint(&mut self, sh: &Shared)
+Floating:: fn presented(&self) -> bool
+Floating:: fn resize(&self, width: i32, height: i32)
 Fonts:: fn carets(&self, s: &str, size: f32) -> Vec<(usize, f32)>
 Fonts:: fn ellipsize(&self, s: &str, size: f32, bold: bool, w: f32) -> String
 Fonts:: fn measure(&self, s: &str, size: f32, bold: bool) -> f32
@@ -115,6 +122,7 @@ TextEdit:: fn undo(&mut self)
 UaVariant:: fn parse(s: &str) -> Option<UaVariant>
 UaVariant:: fn user_agent(self) -> String
 app: App.exiting: bool
+app: App.floating: Option<Box<crate::page_pip::Floating>>,
 app: App.s: Shared
 app: App.test: Option<crate::testmode::Runner>
 app: App.windows: Vec<BrowserWindow>
@@ -639,6 +647,7 @@ impl AutofillState
 impl BrowserWindow
 impl Download
 impl DownloadPrompt
+impl Floating
 impl Fonts
 impl Internal
 impl MenuItem
@@ -662,6 +671,7 @@ mod commands
 mod identity
 mod omnibox
 mod page_fullscreen
+mod page_pip
 mod page_pointer
 mod strings
 mod testmode
@@ -695,6 +705,14 @@ page_fullscreen: PageFullscreen.page: PageId
 page_fullscreen: PageFullscreen.tab: u64
 page_fullscreen: PageFullscreen.was: bool
 page_fullscreen: struct PageFullscreen
+page_pip: Button::Back
+page_pip: Button::Close
+page_pip: Button::Play
+page_pip: Floating.frames: u64
+page_pip: Floating.video: PipVideo
+page_pip: Floating.win: Window
+page_pip: enum Button
+page_pip: struct Floating
 page_pointer: PageLock.origin: String
 page_pointer: PageLock.page: PageId
 page_pointer: PageLock.tab: u64
@@ -732,6 +750,7 @@ ui::edit: TextEdit.text: String
 ui::edit: const MAX_TEXT: usize
 ui::edit: struct TextEdit
 ui::icons: Icon::Back
+ui::icons: Icon::BackToTab
 ui::icons: Icon::Bookmark
 ui::icons: Icon::Check
 ui::icons: Icon::ChevronDown
@@ -755,7 +774,9 @@ ui::icons: Icon::Maximize
 ui::icons: Icon::Menu
 ui::icons: Icon::Minimize
 ui::icons: Icon::NewWindow
+ui::icons: Icon::Pause
 ui::icons: Icon::Pin
+ui::icons: Icon::Play
 ui::icons: Icon::Plus
 ui::icons: Icon::Reload
 ui::icons: Icon::Restore

@@ -913,6 +913,13 @@ impl Window {
         self.run(move |cx, rt| rsm_webapi_media::session::run_action(cx, rt, action)).unwrap_or(false)
     }
 
+    /// Lo que pasa con la ventana flotante del video `node`.
+    pub fn picture_in_picture_notice(&mut self, node: NodeId, notice: crate::PipNotice) {
+        self.run(move |cx, rt| {
+            let _ = rsm_webapi_media::pip::notice(cx, rt, node, notice);
+        });
+    }
+
     pub fn media_notice(&mut self, node: NodeId, notice: crate::MediaNotice) {
         self.run(move |cx, rt| {
             let _ = crate::media::notice(cx, rt, node, notice);
@@ -1049,7 +1056,9 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     cache_relay: rsm_webapi_cache::relay_up,
     cache_relay_gone: rsm_webapi_cache::relay_gone,
     media_element: crate::media::element,
-    media_video: crate::media::video,
+    media_video: |c| rsm_webapi_media::pip::video(crate::media::video(c)),
+    media_document: rsm_webapi_media::pip::document,
+    media_shadow_root: rsm_webapi_media::pip::shadow_root,
     media_track_element: rsm_webapi_media::texttracks::track_element,
     media_session: rsm_webapi_media::session::navigator_session,
     media_audio_ctor: crate::media::audio_ctor,

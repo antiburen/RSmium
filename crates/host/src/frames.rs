@@ -36,6 +36,7 @@
 
 pub(crate) mod before_unload;
 pub(crate) mod fullscreen;
+pub mod pip;
 pub(crate) mod pointerlock;
 pub(crate) mod ports;
 pub mod storage_access;

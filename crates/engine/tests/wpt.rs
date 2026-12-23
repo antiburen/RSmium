@@ -63,6 +63,18 @@ fn serve_pointer_lock(t: &mut Test) {
     }
 }
 
+/// Hace de navegador: abre la ventana flotante (del tamano del video) y la cierra cuando se pide.
+fn serve_picture_in_picture(t: &mut Test) {
+    use rsm_engine::host::{PictureInPictureAsk as Ask, PictureInPictureEvent as Event};
+    for (player, ask, width, height) in std::mem::take(&mut t.host.pip) {
+        match ask {
+            Ask::Request => t.page.picture_in_picture(&mut t.host, player, Event::Entered, width, height),
+            Ask::Exit => t.page.picture_in_picture(&mut t.host, player, Event::Left, 0, 0),
+            Ask::Update => {}
+        }
+    }
+}
+
 /// Da los clics que pidio `test_driver`, uno por vuelta.
 fn serve_clicks(t: &mut Test) {
     let next = t.page.eval(&mut t.host, "self.__clicks && __clicks.length ? __clicks[0].x + ',' + __clicks[0].y : ''");
@@ -372,6 +384,7 @@ fn run_one(root: &Path, url_path: &str, html: Option<&str>, extra: &[(String, St
         serve_pointer_lock(&mut t);
         serve_clicks(&mut t);
         serve_fullscreen(&mut t);
+        serve_picture_in_picture(&mut t);
         t.tick(if i < 100 { 10 } else { 100 });
         if i.is_multiple_of(10) {
             t.paint();

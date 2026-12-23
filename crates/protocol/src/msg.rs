@@ -125,6 +125,8 @@ wire_enum! {
         FrameFullscreen = 66 { page: PageId, doc: DocumentId, frame: u32, on: bool },
         /// Respuesta a `ToBrowser::PointerLock`; con `request` cero, el navegador suelta el puntero.
         PointerLock = 67 { page: PageId, doc: DocumentId, request: u32, result: PointerLockResult },
+        /// La ventana flotante del video `player`; `width` y `height`, los de la ventana.
+        PictureInPicture = 68 { page: PageId, doc: DocumentId, player: PlayerId, event: PipEvent, width: u32, height: u32 },
         /// El marco `frame` del documento termino de cargar (bien o mal: no se dice cual).
         FrameLoaded = 61 { page: PageId, doc: DocumentId, frame: u32 },
         /// `postMessage` de otra ventana. `origin` lo pone el navegador: es el del documento
@@ -255,6 +257,9 @@ wire_enum! {
         /// `requestPointerLock` (`on`; `unadjusted`: sin la aceleracion del sistema) o
         /// `exitPointerLock`. `request` es un numero del documento, distinto de cero.
         PointerLock = 69 { page: PageId, doc: DocumentId, request: u32, on: bool, unadjusted: bool },
+        /// `requestPictureInPicture` y lo que sigue, para el reproductor `player`; `width` y
+        /// `height`, el tamano natural del video.
+        PictureInPicture = 70 { page: PageId, doc: DocumentId, player: PlayerId, ask: PipAsk, width: u32, height: u32 },
         /// Carga `url` (o `srcdoc`) en el marco `frame` del documento, creandolo si no existia.
         FrameNavigate = 60 {
             page: PageId, doc: DocumentId, frame: u32, url: String, srcdoc: Option<String>, name: String,

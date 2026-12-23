@@ -21,6 +21,7 @@ pub(crate) mod download_queue;
 pub mod identity;
 pub mod omnibox;
 pub mod page_fullscreen;
+pub mod page_pip;
 pub mod page_pointer;
 pub(crate) mod permission_policy;
 pub(crate) mod question_guard;

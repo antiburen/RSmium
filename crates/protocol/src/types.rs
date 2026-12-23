@@ -302,6 +302,19 @@ wire_unit_enum! {
     pub enum PointerLockResult { Released = 0, Locked = 1, NoGesture = 2, NotFocused = 3, Sandboxed = 4, InUse = 5, Cooldown = 6 }
 }
 
+wire_unit_enum! {
+    /// Que pide un documento sobre la ventana flotante para un video suyo: abrirla, decir que el
+    /// video cambio (otra fuente u otro tamano) o cerrarla.
+    pub enum PipAsk { Exit = 0, Request = 1, Update = 2 }
+}
+
+wire_unit_enum! {
+    /// Lo que el navegador cuenta al documento de la ventana flotante: negada, abierta, con otro
+    /// tamano, cerrada (con `Closed`, ademas, el usuario quiere el video parado) o su boton de
+    /// reproducir y parar.
+    pub enum PipEvent { Refused = 0, Entered = 1, Resized = 2, Left = 3, Closed = 4, Toggle = 5 }
+}
+
 /// Funciones que la politica de permisos da al documento de un marco (`FrameContext`).
 pub mod frame_features {
     pub const FULLSCREEN: u32 = 1;

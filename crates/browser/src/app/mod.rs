@@ -282,6 +282,8 @@ pub struct App {
     leave_replay: bool,
     /// Descargas que esperan plaza.
     pub(crate) waiting: DownloadQueue,
+    /// La ventana flotante de un video, si la hay.
+    pub floating: Option<Box<crate::page_pip::Floating>>,
 }
 
 /// Idiomas que se piden a los sitios en esta sesion: siguen al de la interfaz si lo eligio el
@@ -464,6 +466,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
     let mut app = App {
         leave_replay: false,
         waiting: DownloadQueue::default(),
+        floating: None,
         windows: Vec::new(),
         s,
         test: None,
@@ -519,6 +522,13 @@ pub fn run(opts: Options, started: Instant) -> i32 {
 impl App {
     fn event(&mut self, el: &EventLoop, ev: Event) {
         match ev {
+            Event::Window { id, event } if self.floating.as_ref().is_some_and(|f| f.id() == id) => {
+                if self.test.is_none()
+                    || !matches!(event, WindowEvent::MouseMove { .. } | WindowEvent::MouseLeave | WindowEvent::MouseDown { .. } | WindowEvent::MouseUp { .. })
+                {
+                    self.floating_event(event);
+                }
+            }
             Event::Window { id, event } => {
                 let Some(w) = self.windows.iter().position(|x| x.win.id() == id) else { return };
                 // En modo de prueba solo cuenta el raton del guion: el del usuario puede estar
@@ -532,6 +542,7 @@ impl App {
             Event::Timer(_) => self.tick(el),
         }
         self.settle_dialogs();
+        self.pip_sync();
         if self.exiting {
             el.exit();
         }
@@ -659,13 +670,21 @@ impl App {
         }
         // Cada video, en la GPU solo si el navegador lo compone debajo de una ventana por GPU (la
         // de incognito, en su propio proceso de GPU).
-        let shown: Vec<(rsm_protocol::PageId, rsm_protocol::PlayerId)> = self
+        let mut shown: Vec<(rsm_protocol::PageId, rsm_protocol::PlayerId)> = self
             .windows
             .iter()
             .filter(|w| w.gpu.is_some())
             .filter_map(|w| w.tab().page)
             .flat_map(|page| self.s.procs.videos(page).iter().map(move |v| (page, v.player)))
             .collect();
+        // La ventana flotante lo compone como las demas; sin GPU, necesita los fotogramas.
+        if let Some(f) = &self.floating {
+            let video = (f.video.page, f.video.player);
+            shown.retain(|x| *x != video);
+            if f.has_gpu() {
+                shown.push(video);
+            }
+        }
         self.s.procs.media.reconcile(|page, player| shown.contains(&(page, player)));
     }
 
@@ -1240,7 +1259,7 @@ impl App {
         None
     }
 
-    fn find_page(&self, page: rsm_protocol::PageId) -> Option<(usize, usize)> {
+    pub(crate) fn find_page(&self, page: rsm_protocol::PageId) -> Option<(usize, usize)> {
         for (wi, w) in self.windows.iter().enumerate() {
             if let Some(ti) = w.tabs.iter().position(|t| t.page == Some(page)) {
                 return Some((wi, ti));
@@ -1505,6 +1524,7 @@ impl App {
             | PageEvent::FullscreenRequest { page, .. }
             | PageEvent::PointerLockEnded { page, .. }
             | PageEvent::PointerLockRequest { page, .. }
+            | PageEvent::PictureInPictureRequest { page }
             | PageEvent::VideoFrame { page }
             | PageEvent::GlFrame { page }
             | PageEvent::Frozen { page, .. }
@@ -1513,6 +1533,10 @@ impl App {
             | PageEvent::FormSubmitted { page, .. }
             | PageEvent::Gone { page, .. } => *page,
         };
+        // El video de la ventana flotante puede ser de un marco o de una pestana oculta.
+        if let PageEvent::VideoFrame { page } = e {
+            self.pip_frame(page);
+        }
         if let PageEvent::Frozen { ok, .. } = e {
             return self.on_frozen(page, ok);
         }
@@ -1529,6 +1553,9 @@ impl App {
             }
             if let PageEvent::PointerLockRequest { .. } = e {
                 self.s.procs.pointer_lock_reply(page, rsm_protocol::PointerLockResult::NotFocused);
+            }
+            if let PageEvent::PictureInPictureRequest { .. } = e {
+                self.s.procs.picture_in_picture_reply(None);
             }
             return;
         };
@@ -1572,6 +1599,7 @@ impl App {
                     );
                 }
             }
+            PageEvent::PictureInPictureRequest { .. } => self.pip_request(el, w),
             PageEvent::GlFrame { .. } => {
                 // La imagen nueva ya esta en el proceso de GPU: basta presentar de nuevo.
                 let win = &mut self.windows[w];

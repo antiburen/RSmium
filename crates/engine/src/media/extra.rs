@@ -119,10 +119,20 @@ impl Doc {
         if vk == 0xB3 && target.is_some_and(|t| t.1) {
             action = "pause";
         }
+        match target {
+            Some((n, _)) => self.media_act(host, n, action),
+            None => self.dom.scripted() && self.js(move |w| w.media_session_action(action)) == Some(true),
+        }
+    }
+
+    /// El usuario pide `action` para el video o el audio `n`: lo que la pagina atienda con
+    /// `mediaSession` y, si no atiende nada, reproducirlo o pararlo. `false` si no hay que hacer
+    /// nada.
+    pub(super) fn media_act(&mut self, host: &mut dyn Host, n: NodeId, action: &'static str) -> bool {
         if self.dom.scripted() && self.js(move |w| w.media_session_action(action)) == Some(true) {
             return true;
         }
-        let Some((n, playing)) = target else { return false };
+        let Some(playing) = self.view.shared.media.borrow().get(n).map(|m| !m.el.paused) else { return false };
         let act: fn(&mut Element, &Markup, Option<i64>) = match action {
             "play" if !playing => |e, m, clock| e.play(m, None, true, clock),
             "pause" | "stop" if playing => |e, m, clock| e.pause(m, clock),

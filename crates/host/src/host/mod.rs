@@ -10,6 +10,7 @@ mod autofill;
 mod coord;
 mod dialogs;
 pub use crate::embed;
+pub use crate::frames::pip::PipVideo;
 pub use crate::frames::storage_access;
 use crate::frames::{self, ports};
 pub use crate::graphics::gpu;
@@ -386,6 +387,12 @@ pub enum PageEvent {
         origin: String,
         unadjusted: bool,
     },
+    /// Un documento de la pestana `page` pide la ventana flotante para un video
+    /// ([`Processes::picture_in_picture_asked`]): se contesta con
+    /// [`Processes::picture_in_picture_reply`].
+    PictureInPictureRequest {
+        page: PageId,
+    },
     /// La pestana `page` suelta el puntero porque la pagina o su documento lo decidieron.
     PointerLockEnded {
         page: PageId,
@@ -604,6 +611,7 @@ pub struct Processes {
     pub(crate) deferred: Vec<PageEvent>,
     /// Peticiones con `keepalive` de documentos retirados, en vuelo.
     pub(crate) keepalive: keepalive::Keepalive,
+    pub(crate) pip: crate::frames::pip::Pip,
     /// Paginas cerradas cuyo documento aun puede enviar lo de un documento retirado.
     closed: storage_access::ClosedPages,
     /// Preguntas de `beforeunload` en curso (ver [`frames::before_unload`]).
@@ -691,6 +699,7 @@ impl Processes {
             ports: ports::Ports::default(),
             deferred: Vec::new(),
             keepalive: keepalive::Keepalive::default(),
+            pip: Default::default(),
             closed: Default::default(),
             leave: Default::default(),
             media,
@@ -887,6 +896,7 @@ impl Processes {
     /// Cierra una pagina; si el renderer se queda sin paginas, termina.
     pub fn close_page(&mut self, page: PageId) {
         let cross = self.cross_site(page);
+        self.pip_lost(page);
         self.page_closing(page);
         self.cancel_dialog(page);
         let Some(mut p) = self.pages.remove(&page) else { return };
@@ -1454,7 +1464,8 @@ impl Processes {
                     }
                 }
                 HostMsg::Media(media::HubEvent::Frame { page }) => {
-                    if self.pages.get(&page).is_some_and(|p| p.visible && !p.videos.is_empty()) {
+                    // La ventana flotante se pinta aunque la pagina no se vea.
+                    if self.pages.get(&page).is_some_and(|p| p.visible && !p.videos.is_empty()) || self.pip.shows(page) {
                         out.push(PageEvent::VideoFrame { page });
                     }
                 }
@@ -1787,6 +1798,7 @@ impl Processes {
             | B::FrameRendered { page, doc, .. }
             | B::Fullscreen { page, doc, .. }
             | B::PointerLock { page, doc, .. }
+            | B::PictureInPicture { page, doc, .. }
             | B::FrameFullscreen { page, doc, .. }
             | B::WsOpen { page, doc, .. }
             | B::WsSend { page, doc, .. }
@@ -1905,6 +1917,9 @@ impl Processes {
             B::Fullscreen { doc, request, on, .. } => return self.on_fullscreen(page, doc, request, on, out),
             B::FrameFullscreen { frame, on, .. } => return self.on_frame_fullscreen(page, frame, on),
             B::PointerLock { doc, request, on, unadjusted, .. } => return self.on_pointer_lock(page, doc, request, on, unadjusted, out),
+            B::PictureInPicture { doc, player, ask, width, height, .. } => {
+                return self.on_picture_in_picture((page, doc, player), ask, (width, height), out);
+            }
             B::NavigateFrame { window, name, url, method, body, content_type, user_gesture, replace, form, .. } => {
                 return self.on_navigate_frame(page, window, &name, &url, method, body.map(|b| b.0), content_type, (user_gesture, replace, form), out);
             }
@@ -2239,7 +2254,10 @@ impl Processes {
                 self.media.open_audio(host_id, (page, doc), player, &h.process, &h.chan, sample_rate);
             }
             B::MediaCommand { player, command, .. } => self.media.command(page, player, command),
-            B::MediaClose { player, .. } => self.media.close(page, player),
+            B::MediaClose { player, .. } => {
+                self.pip_dropped(page, player);
+                self.media.close(page, player);
+            }
             B::CancelFetch { request, .. } => {
                 if let Some(f) = p.fetches.remove(&request) {
                     f.cancel.cancel();
@@ -2301,6 +2319,7 @@ impl Processes {
             B::FrameNavigate { .. } | B::FrameDetach { .. } | B::FramePlacements { .. } | B::PostMessage { .. } | B::NavigateFrame { .. } => {}
             B::PortMessage { .. } | B::PortClose { .. } | B::FrameRendered { .. } | B::Idb { .. } | B::Cache { .. } | B::Gl { .. } => {}
             B::Broadcast { .. } | B::Locks { .. } | B::CoordGone { .. } | B::Fullscreen { .. } | B::PointerLock { .. } | B::FrameFullscreen { .. } => {}
+            B::PictureInPicture { .. } => {}
             B::AutofillFocus { .. } | B::FormSubmitted { .. } => {}
         }
     }
