@@ -47,7 +47,7 @@ fn doc_of_simple(d: &Document, s: &crate::cx::State, n: NodeId) -> NodeId {
 pub fn is_html_document(cx: &Cx, d: &Document, n: NodeId) -> bool {
     let doc = doc_of(cx, d, n);
     if doc == d.root() {
-        return cx.page.try_borrow().map_or(true, |p| !p.content_type.contains("xml"));
+        return cx.page.try_borrow().map_or(true, |p| p.content_type == "text/html" || !p.content_type.contains("xml"));
     }
     cx.s.try_borrow().ok().and_then(|s| s.docs.get(&doc).map(|i| i.html)).unwrap_or(true)
 }
@@ -152,8 +152,17 @@ fn set_title(cx: &Cx, rt: &mut Runtime, doc: NodeId, v: &str) -> Res<()> {
 fn create_element(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let doc = this_doc(cx, rt, call)?;
     need(cx, rt, call, 1, "createElement")?;
-    let name = arg_str(cx, rt, call, 0)?;
-    if !crate::element::valid_element_name(&name) {
+    // Un nombre corto y ASCII se usa sin copiarlo a la memoria dinamica.
+    let mut short = [0; 32];
+    let long;
+    let name: &str = match rt.short_ascii(call.arg(0), &mut short) {
+        Some(s) => s,
+        None => {
+            long = arg_str(cx, rt, call, 0)?;
+            &long
+        }
+    };
+    if !crate::element::valid_element_name(name) {
         return Err(dom_err(
             cx,
             rt,
@@ -162,13 +171,19 @@ fn create_element(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         ));
     }
     let html = is_html_document(cx, &cx.doc(), doc);
-    let local = if html { name.to_ascii_lowercase() } else { name };
+    let lower;
+    let local: &str = if html && name.bytes().any(|b| b.is_ascii_uppercase()) {
+        lower = name.to_ascii_lowercase();
+        &lower
+    } else {
+        name
+    };
     let opts = call.arg(1);
     let is = if opts.is_object() { dict_str(cx, rt, opts, "is")? } else { None };
-    if let Some(n) = crate::custom::create_for_script(cx, rt, doc, &local, is.as_deref())? {
+    if let Some(n) = crate::custom::create_for_script(cx, rt, doc, local, is.as_deref())? {
         return cx.wrap(rt, n);
     }
-    let n = domcore::create_element(cx, rt, Namespace::Html, &local)?;
+    let n = domcore::create_element(cx, rt, Namespace::Html, local)?;
     if let Some(is) = &is {
         crate::custom::set_is_value(cx, n, is);
     }

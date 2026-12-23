@@ -22,11 +22,11 @@
 
 use crate::host::{ConsoleLevel, Host};
 use crate::obj::ObjData;
+use rsm_dom::FastMap;
 use rsm_dom::{Document, NodeData, NodeId};
 use rsm_html::Parser;
 use rsm_js::{ClassId, ErrorType, HostResult, Rooted, Runtime, Value};
 use std::cell::{Cell, OnceCell, Ref, RefCell, RefMut};
-use std::collections::HashMap;
 use std::rc::Rc;
 
 /// Resultado de las operaciones internas: `Err` lleva el valor JS lanzado.
@@ -182,27 +182,27 @@ pub struct State {
     pub wrap_serial: u32,
     pub keeper_serial: u32,
     /// Guardian (dato) -> raiz.
-    pub keeper_root: HashMap<u64, NodeId>,
+    pub keeper_root: FastMap<u64, NodeId>,
     /// Raiz -> (guardian, dato).
-    pub root_keeper: HashMap<NodeId, (Value, u64)>,
+    pub root_keeper: FastMap<NodeId, (Value, u64)>,
     pub pending_free: Vec<NodeId>,
     /// Nodos que un `MutationRecord` aun no envuelto mantiene vivos (cuenta).
-    pub pins: HashMap<NodeId, u32>,
+    pub pins: FastMap<NodeId, u32>,
     pub objs: Slab,
     /// Contenido de `<template>` -> la plantilla.
-    pub template_of: HashMap<NodeId, NodeId>,
+    pub template_of: FastMap<NodeId, NodeId>,
     /// Objetivo (dato del objeto, 0 para la ventana) -> oyentes.
-    pub listeners: HashMap<u64, Vec<Listener>>,
+    pub listeners: FastMap<u64, Vec<Listener>>,
     pub listener_serial: u64,
     /// Entradas en la capa superior hasta ahora (dialogos modales y popovers).
     pub layer_entries: u32,
-    pub node_extra: HashMap<NodeId, crate::obj::NodeExtra>,
+    pub node_extra: FastMap<NodeId, crate::obj::NodeExtra>,
     /// Documentos secundarios (DOMParser, createHTMLDocument...): datos propios.
-    pub docs: HashMap<NodeId, crate::obj::DocInfo>,
+    pub docs: FastMap<NodeId, crate::obj::DocInfo>,
     /// Documentos secundarios abiertos con `write`/`open`: lo escrito y los bytes ya analizados.
-    pub written: HashMap<NodeId, (String, usize)>,
+    pub written: FastMap<NodeId, (String, usize)>,
     /// Documento propietario de raices separadas que no son del principal.
-    pub owner_doc: HashMap<NodeId, NodeId>,
+    pub owner_doc: FastMap<NodeId, NodeId>,
 }
 
 impl State {
@@ -220,7 +220,7 @@ pub struct Helpers {
     pub nobj: Rooted,
     pub terminate: Value,
     pub trampoline: Rooted,
-    pub misc: RefCell<HashMap<&'static str, Rooted>>,
+    pub misc: RefCell<FastMap<&'static str, Rooted>>,
 }
 
 #[doc(hidden)] // interno de rsm-webapi
@@ -269,19 +269,19 @@ impl Cx {
                 wraps: Vec::new(),
                 wrap_serial: 0,
                 keeper_serial: 0,
-                keeper_root: HashMap::new(),
-                root_keeper: HashMap::new(),
+                keeper_root: Default::default(),
+                root_keeper: Default::default(),
                 pending_free: Vec::new(),
-                pins: HashMap::new(),
+                pins: Default::default(),
                 objs: Slab::new(),
-                template_of: HashMap::new(),
-                listeners: HashMap::new(),
+                template_of: Default::default(),
+                listeners: Default::default(),
                 listener_serial: 0,
                 layer_entries: 0,
-                node_extra: HashMap::new(),
-                docs: HashMap::new(),
-                written: HashMap::new(),
-                owner_doc: HashMap::new(),
+                node_extra: Default::default(),
+                docs: Default::default(),
+                written: Default::default(),
+                owner_doc: Default::default(),
             }),
             fin: Rc::default(),
             classes: OnceCell::new(),
@@ -662,37 +662,21 @@ impl Cx {
         if s.pins.is_empty() {
             return false;
         }
-        let d = self.doc();
-        let mut stack = vec![top];
-        while let Some(n) = stack.pop() {
-            if s.pins.contains_key(&n) {
-                return true;
-            }
-            stack.extend(d.children(n));
-            stack.extend(d.element(n).and_then(|e| e.template_contents));
-            stack.extend(d.shadow_root(n));
-        }
-        false
+        self.doc().any_in_subtree(top, |n| s.pins.contains_key(&n))
     }
 
     fn wrappers_in(&self, rt: &Runtime, top: NodeId) -> Vec<Value> {
-        let d = self.doc();
         let s = self.s.borrow();
         let mut out = Vec::new();
-        let mut stack = vec![top];
-        while let Some(n) = stack.pop() {
+        self.doc().any_in_subtree(top, |n| {
             if let Some(w) = s.wraps.get(n.index())
                 && w.node == Some(n)
                 && rt.host_data(w.val).is_some_and(|x| x.1 == w.data)
             {
                 out.push(w.val);
             }
-            stack.extend(d.children(n));
-            if let Some(t) = d.element(n).and_then(|e| e.template_contents) {
-                stack.push(t);
-            }
-            stack.extend(d.shadow_root(n));
-        }
+            false
+        });
         out
     }
 
@@ -736,7 +720,10 @@ impl Cx {
             s.keeper_root.remove(&kd);
             return Ok(());
         }
-        let ws = self.wrappers_in(rt, node);
+        // Lo comun es un nodo sin nada debajo: se resuelve sin juntar una lista.
+        let alone = self.doc().is_alone(node);
+        let (one, many) = if alone { (self.live_wrapper(rt, node), Vec::new()) } else { (None, self.wrappers_in(rt, node)) };
+        let ws: &[Value] = if alone { one.as_slice() } else { &many };
         let detached = new_root == node && node != main;
         if ws.is_empty() {
             if detached {
@@ -751,7 +738,7 @@ impl Cx {
             return Ok(());
         }
         let dest = self.keeper_for(rt, new_root)?;
-        for w in ws {
+        for &w in ws {
             self.join(rt, dest, w);
         }
         Ok(())
@@ -861,7 +848,7 @@ impl Cx {
             }
             // Si quedara algun envoltorio vivo (p. ej. un nodo que el parser
             // volvio a colgar), se le da un guardian en vez de liberar.
-            let alive = self.wrappers_in(rt, root);
+            let alive = if self.doc().is_alone(root) { Vec::new() } else { self.wrappers_in(rt, root) };
             if !alive.is_empty() {
                 if let Ok(k) = self.keeper_for(rt, root) {
                     for w in alive {
@@ -879,8 +866,9 @@ impl Cx {
     fn forget_subtree(&self, root: NodeId) {
         let d = self.doc();
         let mut s = self.s.borrow_mut();
-        let mut stack = vec![root];
-        while let Some(n) = stack.pop() {
+        // La pila solo reserva memoria si el nodo tiene algo debajo.
+        let (mut stack, mut first) = (Vec::new(), Some(root));
+        while let Some(n) = first.take().or_else(|| stack.pop()) {
             s.node_extra.remove(&n);
             s.docs.remove(&n);
             s.written.remove(&n);

@@ -1894,8 +1894,19 @@ impl Runtime {
             return Ok(v);
         }
         let (g, key) = (self.global, PropKey::Str(id));
-        if let Some(v) = self.get_fast(g, key) {
-            return Ok(v);
+        // Un solo recorrido para datos y accesores: muchos globales (`document`, por ejemplo) son
+        // accesores de un prototipo y no tienen cache.
+        let mut cur = g;
+        while !matches!(self.heap.obj(cur).kind, Kind::Proxy(..) | Kind::Host(..) | Kind::Namespace(_) | Kind::Typed(_) | Kind::Prim(_)) {
+            match self.own(cur, key) {
+                Own::Data(v, _) if !v.is_empty() => return Ok(self.keep(v)),
+                Own::Acc(f, ..) if f.is_undefined() => return Ok(Value::UNDEFINED),
+                Own::Acc(f, ..) => return self.call(f, Value::obj(g), &[]),
+                Own::Data(..) => break,
+                Own::None => {}
+            }
+            let Some(p) = self.heap.obj(cur).proto.as_obj() else { break };
+            cur = p;
         }
         if !self.has(g, key)? {
             if type_of {
