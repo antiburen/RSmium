@@ -531,3 +531,53 @@ fn las_trazas_de_la_pagina_no_llevan_los_guiones_del_navegador() {
     let log: Vec<&str> = t.host.console.iter().map(|c| c.1.as_str()).collect();
     assert!(log.iter().any(|l| l.contains("rsm:svgdom") && l.contains("non-finite")), "{log:?}");
 }
+
+/// Una pagina con un marco de otro origen en `f`, puesto despues de cargar: se prueba sin
+/// `settle`, que con un marco que no llega a cargar no encuentra la pagina en reposo.
+fn page_with_remote_frame() -> Test {
+    let mut t = page("");
+    t.js("var f = document.createElement('iframe'); f.src = 'https://otro.test/'; document.body.appendChild(f); ''");
+    t
+}
+
+/// La ventana de un marco de otro origen: mensajes, navegacion, indices y nombres, y lo negado.
+#[test]
+fn las_ventanas_de_otro_origen_no_usan_nada_de_la_pagina() {
+    let mut t = page_with_remote_frame();
+    t.js(common::TRAPS);
+    t.js("var get = gopd(HTMLIFrameElement.prototype, 'contentWindow').get, w, post, out = ''; ''");
+    t.js("spy(); w = Ap(get, f, []); post = w.postMessage; Ap(post, w, ['a']); Ap(post, w, ['b', '*']); w.focus(); w.blur(); w.close();
+          out += (w.window === w) + ' ' + (w.self === w) + ' ' + w.length + ' ' + w.closed; w.top; w.parent; w.opener; w[0]; w.nombre;
+          keys(w); gopd(w, 'location'); 'then' in w; try { w.document } catch (e) { out += ' negado' } try { w.otra = 1 } catch (e) {}
+          w.location.replace('about:blank'); w.location = 'about:blank'; ''");
+    for _ in 0..8 {
+        t.serve();
+        t.tick(100);
+    }
+    assert_eq!(t.js("on = false; seen.join(' ')"), "");
+    let done = t.js("out");
+    assert!(done.starts_with("true true") && done.ends_with("negado"), "{done}");
+    assert_eq!(t.host.messages.len(), 2);
+}
+
+/// El `arguments[1]` que falta no sale de `Object.prototype` (una contaminacion de prototipos):
+/// un `postMessage` de un solo argumento no llega a otro origen.
+#[test]
+fn object_prototype_no_elige_el_destino_de_un_mensaje_a_otro_origen() {
+    let mut t = page_with_remote_frame();
+    t.js("Object.prototype[1] = '*'; Object.prototype[2] = []; f.contentWindow.postMessage('a'); ''");
+    assert_eq!(t.host.messages.iter().map(|m| m.1.as_str()).collect::<Vec<_>>(), ["https://example.test"]);
+}
+
+/// Un argumento que falta no se busca en `Object.prototype`: ni en `disconnect()` ni en los
+/// constructores que la pagina no puede usar.
+#[test]
+fn un_argumento_que_falta_no_sale_de_object_prototype() {
+    let got = trapped(
+        "",
+        "var node = new AudioContext().createGain(), cut = node.disconnect, D = NavigationDestination, T = NavigationTransition, A = NavigationActivation, n = 0",
+        "Ap(cut, node, []); try { new D() } catch (e) { n++ } try { new T() } catch (e) { n++ } try { new A() } catch (e) { n++ }",
+        "n",
+    );
+    assert_eq!(got, ("".into(), "3".into()));
+}

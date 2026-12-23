@@ -47,7 +47,7 @@ rsm:cssom | - | al instalar; el iterador recorre la lista con los metodos que ya
 rsm:eval | - | no es un guion interno: evalua lo que pide quien maneja la pagina
 rsm:extras | - | solo corre al instalar: captura `defineProperty`
 rsm:fonts-def | - | solo corre al instalar: captura `defineProperty`
-rsm:frames | - | pendiente: las ventanas de los marcos no tienen aun prueba de trampas
+rsm:frames | crates/engine/tests/internal.rs | las_ventanas_de_otro_origen_no_usan_nada_de_la_pagina
 rsm:names | - | lee los nombres del global antes de la pagina
 rsm:pistas | - | solo corre al instalar
 rsm:plugins | - | solo corre al instalar

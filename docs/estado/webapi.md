@@ -355,8 +355,7 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   propio. Las listas internas y las animaciones (también las de sombras cerradas) no pasan por los iteradores, `Set` ni
   `WeakMap` de la página, y los eventos de confianza que piden los scripts solo van a sus propios objetos. `streams.js`
   aún busca otros métodos al usarlos: se pueden interceptar, sin dar datos que la página no tenga. Cada script interno
-  está en `pruebas/guiones.txt` con su prueba de trampas o el motivo de no tenerla, y `cargo x comprobar` lo exige; las
-  ventanas de los marcos aún no tienen prueba.
+  está en `pruebas/guiones.txt` con su prueba de trampas o el motivo de no tenerla, y `cargo x comprobar` lo exige.
 - Escribir en `contenteditable` y `designMode` (también `plaintext-only`): texto, Intro, Mayús+Intro, borrar (con Ctrl,
   la palabra), deshacer y rehacer, Ctrl+B/I/U, composición con IME y pegar y cortar (el HTML pegado se limpia de lo que
   se ejecuta), con `beforeinput`/`input`, `inputType` y `getTargetRanges()` como Chrome. La selección de `getSelection()`
