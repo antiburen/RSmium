@@ -87,6 +87,18 @@ impl Table {
     }
 }
 
+/// El `OpusHead` (de Ogg) de un `dOps` de MP4: los mismos campos, en big endian. `None` si esta
+/// incompleto, no es la version 0 o no tiene de 1 a 8 canales.
+pub fn opus_head(d: &[u8]) -> Option<Vec<u8>> {
+    if d.len() < 11 || d[0] != 0 || !(1..=8).contains(&d[1]) {
+        return None;
+    }
+    let mut h = b"OpusHead".to_vec();
+    h.extend_from_slice(&[1, d[1], d[3], d[2], d[7], d[6], d[5], d[4], d[9], d[8], d[10]]);
+    h.extend_from_slice(&d[11..]);
+    Some(h)
+}
+
 /// Demultiplexor de la pista de audio.
 #[derive(Debug)]
 pub struct Demuxer {

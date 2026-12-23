@@ -195,10 +195,14 @@ pub enum MseCodec {
     Aac,
     Vp9,
     Opus,
+    Flac,
+    Mp3,
+    Vorbis,
 }
 
 /// Pista de un `MediaSource`: `a` y `b` son ancho y alto (video) o frecuencia y canales;
-/// `config`, el `avcC` (H.264), el `hvcC` (HEVC), el AudioSpecificConfig (AAC) o el de WebM.
+/// `config`, el `avcC` (H.264), el `hvcC` (HEVC), el AudioSpecificConfig (AAC), el `OpusHead`
+/// (Opus), el `STREAMINFO` (FLAC) o las tres cabeceras (Vorbis, como el `CodecPrivate` de WebM).
 #[derive(Clone, Debug, PartialEq)]
 pub struct MseTrackInfo {
     pub id: u32,

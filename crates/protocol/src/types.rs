@@ -773,12 +773,18 @@ pub const MAX_MSE_FRAME: u32 = 16 << 20;
 /// Codecs de una pista de Media Source Extensions ([`MseTrack::codec`]).
 pub const MSE_CODEC_H264: u8 = 1;
 pub const MSE_CODEC_AAC: u8 = 2;
-/// VP9 en WebM: muestras tal cual (supertramas incluidas), sin configuracion previa.
+/// VP9 (en WebM o MP4): muestras tal cual (supertramas incluidas), sin configuracion previa.
 pub const MSE_CODEC_VP9: u8 = 3;
-/// Opus en WebM: `config` es el `OpusHead` (`CodecPrivate`).
+/// Opus (en WebM o MP4): `config` es el `OpusHead`.
 pub const MSE_CODEC_OPUS: u8 = 4;
 /// HEVC (`hvc1`/`hev1`): `config` es el `hvcC`; solo lo decodifica el proceso de GPU.
 pub const MSE_CODEC_HEVC: u8 = 5;
+/// FLAC (en MP4): `config` es el bloque `STREAMINFO`.
+pub const MSE_CODEC_FLAC: u8 = 6;
+/// MP3 suelto: cada muestra es una trama entera, sin configuracion.
+pub const MSE_CODEC_MP3: u8 = 7;
+/// Vorbis en WebM: `config` son sus tres cabeceras, como el `CodecPrivate`.
+pub const MSE_CODEC_VORBIS: u8 = 8;
 
 wire_struct! {
     /// Pista de Media Source Extensions: `a` y `b` son ancho y alto (video) o frecuencia y
@@ -819,7 +825,7 @@ impl MseOp {
                         let codec = if t.video {
                             matches!(t.codec, MSE_CODEC_H264 | MSE_CODEC_VP9 | MSE_CODEC_HEVC)
                         } else {
-                            matches!(t.codec, MSE_CODEC_AAC | MSE_CODEC_OPUS)
+                            matches!(t.codec, MSE_CODEC_AAC | MSE_CODEC_OPUS | MSE_CODEC_FLAC | MSE_CODEC_MP3 | MSE_CODEC_VORBIS)
                         };
                         codec && t.config.0.len() <= MAX_MSE_CONFIG && t.a <= 1 << 20 && t.b <= 1 << 20
                     })

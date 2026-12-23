@@ -686,3 +686,67 @@ fn source_buffer_splices_gaps_partial_segments_and_abort_as_chrome() {
     let want = ["0-0.5", "0-0.7,0.85-0.95", "mode InvalidStateError", "offset InvalidStateError", "0-0.7,0.85-0.95,2-2.2", "updatestart,abort,updateend"];
     assert_eq!(t.host.titles.last().map(String::as_str), Some(want.join("|").as_str()));
 }
+
+#[test]
+fn source_buffer_takes_loose_mp3_and_adts_with_generated_timestamps() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><body><audio></audio><script>
+        const a = document.querySelector('audio'), ms = new MediaSource();
+        // MPEG-1 capa III a 48 kHz (384 bytes, 24 ms) y AAC-LC a 48 kHz (1024 muestras).
+        const mp3 = n => Uint8Array.from({ length: n * 384 }, (_, i) => [0xFF, 0xFB, 0x94, 0x00][i % 384] ?? 0);
+        const aac = n => Uint8Array.from({ length: n * 16 }, (_, i) => [0xFF, 0xF1, 0x4C, 0x80, 0x02, 0x1F, 0xFC][i % 16] ?? 1);
+        ms.addEventListener('sourceopen', async () => {
+          const log = [], sb = ms.addSourceBuffer('audio/mpeg');
+          const done = () => new Promise(r => sb.addEventListener('updateend', r, { once: true }));
+          const add = async data => { sb.appendBuffer(data); await done(); };
+          const show = () => Array.from({ length: sb.buffered.length }, (_, i) => +sb.buffered.start(i).toFixed(3) + '-' + +sb.buffered.end(i).toFixed(3)).join() + ' ' + +sb.timestampOffset.toFixed(3);
+          log.push(['audio/mpeg', 'audio/aac', 'audio/mp3', 'audio/mpeg; codecs=\"mp3\"'].map(MediaSource.isTypeSupported).join());
+          log.push(sb.mode);
+          try { sb.mode = 'segments'; log.push('set'); } catch (e) { log.push(e.name); }
+          await add(mp3(10));
+          log.push(show());
+          // Una trama partida entre dos anadidos, y otro detras: seguidos.
+          const next = mp3(5);
+          await add(next.subarray(0, 500));
+          await add(next.subarray(500));
+          log.push(show());
+          sb.timestampOffset = 1;
+          await add(mp3(10));
+          log.push(show());
+          // La ventana descarta las tramas que no caben enteras, y el reloj sigue.
+          sb.abort();
+          sb.appendWindowEnd = 2.1;
+          sb.timestampOffset = 2;
+          await add(mp3(10));
+          log.push(show());
+          sb.appendWindowEnd = Infinity;
+          sb.changeType('audio/aac');
+          sb.timestampOffset = 3;
+          await add(aac(3));
+          log.push(sb.mode, show());
+          document.title = log.join('|');
+        });
+        a.src = URL.createObjectURL(ms);
+        </script>",
+    );
+    for _ in 0..300 {
+        if t.host.titles.last().is_some_and(|s| s.matches('|').count() >= 8) {
+            break;
+        }
+        t.serve();
+        t.tick(10);
+    }
+    let want = [
+        "true,true,false,false",
+        "sequence",
+        "TypeError",
+        "0-0.24 0.24",
+        "0-0.36 0.36",
+        "0-0.36,1-1.24 1.24",
+        "0-0.36,1-1.24,2-2.096 2.24",
+        "sequence",
+        "0-0.36,1-1.24,2-2.096,3-3.064 3.064",
+    ];
+    assert_eq!(t.host.titles.last().map(String::as_str), Some(want.join("|").as_str()));
+}

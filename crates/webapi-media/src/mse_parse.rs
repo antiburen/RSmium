@@ -1,16 +1,22 @@
-//! Lo que entra por un `SourceBuffer`, sea MP4 fragmentado ([`rsm_media::fmp4`]) o WebM
-//! ([`rsm_media::webm::stream`]), en una sola forma: segmentos de inicializacion con sus pistas
-//! y muestras con tiempos en la escala de su pista.
+//! Lo que entra por un `SourceBuffer`, sea MP4 fragmentado ([`rsm_media::fmp4`]), WebM
+//! ([`rsm_media::webm::stream`]) o MP3 y AAC sueltos ([`rsm_media::mpeg`]), en una sola forma:
+//! segmentos de inicializacion con sus pistas y muestras con tiempos en la escala de su pista.
+//! En MP3 y AAC sueltos no hay marcas de tiempo: las muestras salen con 0 y las pone quien las
+//! recibe, una detras de otra.
 //!
 //! WebM no dice la duracion de cada bloque (`SimpleBlock`): como Chrome, la de una muestra es la
 //! distancia a la siguiente de su pista, y la ultima de un cluster espera a que este acabe y se
 //! estima con la mayor vista en la pista (o, sin ninguna, 63 ms en video y 23 ms en audio).
 
 use rsm_media::fmp4;
+use rsm_media::mpeg;
 use rsm_media::webm::stream as webm;
 use rsm_media::webm::{Codec as WebmCodec, TrackKind};
 use rsm_webapi_host::host::MseCodec;
 
+/// Escala de tiempo de MP3 y AAC sueltos: la menor en la que una muestra de cualquiera de sus
+/// frecuencias dura un numero entero.
+const MPEG_TIMESCALE: u32 = 28_224_000;
 /// Escala de tiempo de las pistas de WebM: nanosegundos.
 const WEBM_TIMESCALE: u32 = 1_000_000_000;
 /// Duracion que se supone sin otra informacion, como Chrome (`kDefault*BufferDurationInMs`).
@@ -56,11 +62,26 @@ pub(crate) enum Parsed {
 pub(crate) enum Kind {
     Mp4,
     WebM,
+    /// `audio/mpeg`: tramas de capa III sueltas.
+    Mp3,
+    /// `audio/aac`: tramas ADTS sueltas.
+    Adts,
 }
 
 impl Kind {
     pub fn of(mime: &str) -> Kind {
-        if rsm_media::mime::essence(mime).ends_with("/webm") { Kind::WebM } else { Kind::Mp4 }
+        match rsm_media::mime::essence(mime).as_str() {
+            "audio/mpeg" => Kind::Mp3,
+            "audio/aac" => Kind::Adts,
+            e if e.ends_with("/webm") => Kind::WebM,
+            _ => Kind::Mp4,
+        }
+    }
+
+    /// El formato no lleva marcas de tiempo (la marca `generate timestamps` del registro de
+    /// formatos de MSE): las muestras van una detras de otra, en modo `sequence`.
+    pub fn generates_timestamps(self) -> bool {
+        matches!(self, Kind::Mp3 | Kind::Adts)
     }
 }
 
@@ -83,8 +104,16 @@ struct WebmState {
 }
 
 enum Inner {
-    Mp4 { parser: fmp4::Parser, init: Option<fmp4::Init> },
+    Mp4 {
+        parser: fmp4::Parser,
+        init: Option<fmp4::Init>,
+    },
     WebM(Box<WebmState>),
+    /// `init`: el formato que llego detras de muestras aun sin entregar.
+    Mpeg {
+        stream: mpeg::Stream,
+        init: Option<InitDesc>,
+    },
 }
 
 pub(crate) struct StreamParser {
@@ -96,6 +125,8 @@ impl StreamParser {
         let inner = match kind {
             Kind::Mp4 => Inner::Mp4 { parser: fmp4::Parser::default(), init: None },
             Kind::WebM => Inner::WebM(Box::default()),
+            Kind::Mp3 => Inner::Mpeg { stream: mpeg::Stream::new(mpeg::Kind::Mp3), init: None },
+            Kind::Adts => Inner::Mpeg { stream: mpeg::Stream::new(mpeg::Kind::Adts), init: None },
         };
         StreamParser { inner }
     }
@@ -104,6 +135,8 @@ impl StreamParser {
         match self.inner {
             Inner::Mp4 { .. } => Kind::Mp4,
             Inner::WebM(_) => Kind::WebM,
+            Inner::Mpeg { ref stream, .. } if stream.kind() == mpeg::Kind::Mp3 => Kind::Mp3,
+            Inner::Mpeg { .. } => Kind::Adts,
         }
     }
 
@@ -111,6 +144,7 @@ impl StreamParser {
         match &mut self.inner {
             Inner::Mp4 { parser, .. } => parser.push(data),
             Inner::WebM(w) => w.parser.push(data),
+            Inner::Mpeg { stream, .. } => stream.push(data),
         }
     }
 
@@ -119,6 +153,8 @@ impl StreamParser {
         match &self.inner {
             Inner::Mp4 { parser, .. } => parser.in_media_segment(),
             Inner::WebM(w) => w.parser.in_media_segment(),
+            // Cada trama es un segmento entero.
+            Inner::Mpeg { .. } => false,
         }
     }
 
@@ -130,6 +166,10 @@ impl StreamParser {
             Inner::WebM(w) => {
                 w.parser.reset();
                 w.held.clear();
+            }
+            Inner::Mpeg { stream, init } => {
+                stream.reset();
+                *init = None;
             }
         }
     }
@@ -147,8 +187,41 @@ impl StreamParser {
                 Some(fmp4::Item::Media { frames, data }) => Ok(Some(Parsed::Media { frames, data })),
             },
             Inner::WebM(w) => w.next(),
+            Inner::Mpeg { stream, init } => Ok(mpeg_next(stream, init)),
         }
     }
+}
+
+/// Las tramas que haya de MP3 o AAC sueltos (o su formato, cuando empieza o cambia).
+fn mpeg_next(stream: &mut mpeg::Stream, init: &mut Option<InitDesc>) -> Option<Parsed> {
+    if let Some(i) = init.take() {
+        return Some(Parsed::Init(i));
+    }
+    let codec = if stream.kind() == mpeg::Kind::Mp3 { MseCodec::Mp3 } else { MseCodec::Aac };
+    let (mut frames, mut data): (Vec<fmp4::Frame>, Vec<u8>) = (Vec::new(), Vec::new());
+    while frames.len() < BATCH {
+        let rate = stream.rate();
+        match stream.next() {
+            None => break,
+            Some(mpeg::Item::Format { rate, channels, config }) => {
+                let track =
+                    TrackDesc { id: 1, video: false, codec, a: rate, b: channels, config, par: (1, 1), timescale: MPEG_TIMESCALE, language: "und".into() };
+                let desc = InitDesc { tracks: vec![track], duration: None };
+                if frames.is_empty() {
+                    return Some(Parsed::Init(desc));
+                }
+                // Las muestras de antes van primero.
+                *init = Some(desc);
+                break;
+            }
+            Some(mpeg::Item::Frame { data: frame, samples }) => {
+                let duration = i64::from(samples) * i64::from(MPEG_TIMESCALE / rate.max(1));
+                frames.push(fmp4::Frame { track: 1, dts: 0, pts: 0, duration, key: true, offset: data.len(), size: frame.len(), discard: 0 });
+                data.extend_from_slice(&frame);
+            }
+        }
+    }
+    (!frames.is_empty()).then_some(Parsed::Media { frames, data })
 }
 
 fn from_mp4(i: &fmp4::Init) -> InitDesc {
@@ -160,6 +233,9 @@ fn from_mp4(i: &fmp4::Init) -> InitDesc {
                 fmp4::Codec::Avc { config, width, height, par } => (true, MseCodec::H264, *width, *height, config.clone(), *par),
                 fmp4::Codec::Hevc { config, width, height, par } => (true, MseCodec::Hevc, *width, *height, config.clone(), *par),
                 fmp4::Codec::Aac { config, channels, rate } => (false, MseCodec::Aac, *rate, *channels, config.clone(), (1, 1)),
+                fmp4::Codec::Vp9 { width, height, par } => (true, MseCodec::Vp9, *width, *height, Vec::new(), *par),
+                fmp4::Codec::Opus { head, channels } => (false, MseCodec::Opus, 48_000, *channels, head.clone(), (1, 1)),
+                fmp4::Codec::Flac { info, channels, rate } => (false, MseCodec::Flac, *rate, *channels, info.clone(), (1, 1)),
             };
             TrackDesc { id: t.id, video, codec, a, b, config, par, timescale: t.timescale, language: t.language.clone() }
         })
@@ -167,7 +243,8 @@ fn from_mp4(i: &fmp4::Init) -> InitDesc {
     InitDesc { tracks, duration: i.duration }
 }
 
-/// Pistas de WebM que se reproducen aqui: VP9 y Opus. El resto es un error (MSE no se finge).
+/// Pistas de WebM que se reproducen aqui: VP9, Opus y Vorbis. El resto es un error (MSE no se
+/// finge).
 fn from_webm(i: &webm::Init) -> Result<InitDesc, &'static str> {
     let mut tracks = Vec::new();
     for t in &i.tracks {
@@ -185,6 +262,17 @@ fn from_webm(i: &webm::Init) -> Result<InitDesc, &'static str> {
                     return Err("pista Opus sin OpusHead");
                 }
                 (false, MseCodec::Opus, 48_000, t.channels)
+            }
+            (TrackKind::Audio, WebmCodec::Vorbis) => {
+                // Las cabeceras dicen la frecuencia y los canales de verdad, como en Chrome.
+                let head = rsm_media::webm::xiph_headers(&t.codec_private).and_then(|h| {
+                    let h = h[0].strip_prefix(b"\x01vorbis")?.get(4..9)?;
+                    Some((u32::from_le_bytes(h[1..5].try_into().ok()?), u32::from(h[0])))
+                });
+                let Some((rate, channels)) = head.filter(|h| h.0 > 0 && h.1 > 0) else {
+                    return Err("pista Vorbis sin sus cabeceras");
+                };
+                (false, MseCodec::Vorbis, rate, channels)
             }
             (TrackKind::Other, _) => continue,
             _ => return Err("codec de WebM no admitido en MediaSource"),

@@ -30,15 +30,15 @@ pub struct Info {
 
 /// Cabecera de una trama.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Header {
+pub(crate) struct Header {
     /// 1 (MPEG-1), 2 (MPEG-2) o 25 (MPEG-2.5).
     version: u8,
-    layer: u8,
-    sample_rate: u32,
-    channels: u32,
+    pub(crate) layer: u8,
+    pub(crate) sample_rate: u32,
+    pub(crate) channels: u32,
     /// Bytes de la trama, con la propia cabecera.
-    len: usize,
-    samples: u32,
+    pub(crate) len: usize,
+    pub(crate) samples: u32,
 }
 
 const RATES: [u32; 3] = [44_100, 48_000, 32_000];
@@ -48,7 +48,7 @@ const V1_L3: [u32; 14] = [32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 2
 const V2_L1: [u32; 14] = [32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256];
 const V2_L23: [u32; 14] = [8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160];
 
-fn header(b: &[u8]) -> Option<Header> {
+pub(crate) fn header(b: &[u8]) -> Option<Header> {
     let h = u32::from_be_bytes(b.get(..4)?.try_into().ok()?);
     if h >> 21 != 0x7FF {
         return None;
@@ -114,15 +114,16 @@ fn id3_len(data: &[u8]) -> Option<usize> {
     (total <= data.len()).then_some(total)
 }
 
+/// Si la trama `frame` no lleva sonido sino la cabecera Xing/Info o VBRI del archivo.
+pub(crate) fn is_info_frame(frame: &[u8]) -> bool {
+    header(frame).is_some_and(|h| {
+        h.layer == 3 && (matches!(frame.get(4 + side_len(&h)..8 + side_len(&h)), Some(b"Xing" | b"Info")) || frame.get(36..40) == Some(b"VBRI"))
+    })
+}
+
 /// Tramas que declara la cabecera Xing/Info o VBRI de la primera trama, si la tiene.
 fn declared_frames(frame: &[u8], h: &Header) -> Option<u32> {
-    let side = match (h.version, h.channels) {
-        (1, 1) => 17,
-        (1, _) => 32,
-        (_, 1) => 9,
-        _ => 17,
-    };
-    let at = 4 + side;
+    let at = 4 + side_len(h);
     let n = if h.layer == 3 && matches!(frame.get(at..at + 4), Some(b"Xing" | b"Info")) {
         let flags = u32::from_be_bytes(frame.get(at + 4..at + 8)?.try_into().ok()?);
         if flags & 1 == 0 {

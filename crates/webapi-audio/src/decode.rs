@@ -544,41 +544,6 @@ fn ns_to_samples(ns: u64, rate: u32) -> u64 {
     ((u128::from(ns) * u128::from(rate) + 500_000_000) / 1_000_000_000).min(u128::from(u64::MAX)) as u64
 }
 
-/// Las tres cabeceras de Vorbis de un `CodecPrivate` de Matroska (encaje de Xiph).
-fn xiph_headers(b: &[u8]) -> Option<[Vec<u8>; 3]> {
-    if b.first() != Some(&2) {
-        return None;
-    }
-    let mut at = 1;
-    let mut lens = [0usize; 2];
-    for l in &mut lens {
-        loop {
-            let v = *b.get(at)?;
-            at += 1;
-            *l += usize::from(v);
-            if v < 255 {
-                break;
-            }
-        }
-    }
-    let first = b.get(at..at.checked_add(lens[0])?)?.to_vec();
-    at += lens[0];
-    let second = b.get(at..at.checked_add(lens[1])?)?.to_vec();
-    at += lens[1];
-    Some([first, second, b[at..].to_vec()])
-}
-
-/// `OpusHead` (de Ogg) a partir de un `dOps` de MP4 (los mismos campos, en big endian).
-fn dops_head(d: &[u8]) -> Option<Head> {
-    if d.len() < 11 || d[0] != 0 {
-        return None;
-    }
-    let mut h = b"OpusHead".to_vec();
-    h.extend_from_slice(&[1, d[1], d[3], d[2], d[7], d[6], d[5], d[4], d[9], d[8], d[10]]);
-    h.extend_from_slice(&d[11..]);
-    Head::parse(&h)
-}
-
 /// `t` de una escala de `scale` a 48 kHz (hacia abajo); `None` con la escala a cero.
 fn to_48k(t: u64, scale: u32) -> Option<u64> {
     if scale == 0 {
@@ -645,7 +610,7 @@ fn open_adts(bytes: &[u8]) -> Option<(Container, Option<Pending>)> {
 fn open_mp4(demux: mp4::Demuxer) -> Option<(Container, Option<Pending>)> {
     let t = &demux.track;
     let mp4::Codec::Opus(dops) = &t.codec else { return None };
-    let head = dops_head(dops)?;
+    let head = Head::parse(&mp4::opus_head(dops)?)?;
     let pre = head.pre_skip as u64;
     let total = to_48k(t.duration, t.timescale)?;
     let (start, keep) = match t.edit {
@@ -691,7 +656,7 @@ impl Compressed {
             } else if t.codec == webm::Codec::Vorbis {
                 // Las cabeceras se comprueban al crear el decodificador. Como Chrome, los canales y
                 // la frecuencia son los de la cabecera, no los de la pista.
-                Pending::Vorbis(Box::new(xiph_headers(&t.codec_private)?), t.codec_delay_ns)
+                Pending::Vorbis(Box::new(webm::xiph_headers(&t.codec_private)?), t.codec_delay_ns)
             } else {
                 return None;
             };

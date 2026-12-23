@@ -25,7 +25,8 @@ use wpt_runner::{End, Options, details, run, summary};
 #[test]
 fn engine_child_entry() {
     if rsm_sys::sandbox::is_sandboxed_child() {
-        rsmium::renderer::child_main(rsmium::renderer::ENGINE);
+        // Como wptrunner, que deja reproducir sin gesto del usuario.
+        rsmium::renderer::child_main(rsmium::renderer::ENGINE_AUTOPLAY);
     }
 }
 

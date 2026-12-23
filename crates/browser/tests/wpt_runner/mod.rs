@@ -498,7 +498,14 @@ fn run_other(server: &Server, job: &Job, exe: &Path, profile: &Path, result: &mu
     let _ = std::fs::remove_dir_all(profile);
     let mut child = Command::new(exe)
         .args(["--headless=new", "--no-first-run", "--no-default-browser-check", "--disable-background-networking"])
-        .args(["--disable-component-update", "--disable-sync", "--mute-audio", "--disable-popup-blocking", "--disable-features=HttpsUpgrades"])
+        .args([
+            "--disable-component-update",
+            "--disable-sync",
+            "--mute-audio",
+            "--autoplay-policy=no-user-gesture-required",
+            "--disable-popup-blocking",
+            "--disable-features=HttpsUpgrades",
+        ])
         .arg(format!("--user-data-dir={}", profile.display()))
         .arg(format!("--proxy-server=http://127.0.0.1:{}", server.addr.port()))
         .arg("--proxy-bypass-list=<-loopback>")

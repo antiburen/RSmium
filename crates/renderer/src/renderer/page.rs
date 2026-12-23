@@ -47,6 +47,17 @@ const OUT_QUEUE: usize = 100_000;
 const COOKIE_REFRESH: Duration = Duration::from_millis(200);
 
 pub fn create(init: EngineInit) -> Box<dyn PageEngine> {
+    Box::new(build(init))
+}
+
+/// Como [`create`], con medios que se reproducen sin gesto del usuario.
+pub fn create_with_autoplay(init: EngineInit) -> Box<dyn PageEngine> {
+    let mut engine = build(init);
+    engine.page.allow_autoplay();
+    Box::new(engine)
+}
+
+fn build(init: EngineInit) -> Engine {
     let options = e::PageOptions {
         fonts: init.fonts,
         width: init.width,
@@ -62,7 +73,7 @@ pub fn create(init: EngineInit) -> Box<dyn PageEngine> {
     let now = Instant::now();
     let mut page = Page::new(options);
     page.set_video_overlay(true);
-    Box::new(Engine {
+    Engine {
         waker: init.waker,
         page,
         timing: None,
@@ -79,7 +90,7 @@ pub fn create(init: EngineInit) -> Box<dyn PageEngine> {
         permission_requests: Vec::new(),
         quota: (now, OUT_BURST),
         listeners: None,
-    })
+    }
 }
 
 struct Engine {
@@ -1592,6 +1603,9 @@ fn mse_codec(c: e::MseCodec) -> u8 {
         e::MseCodec::Aac => p::MSE_CODEC_AAC,
         e::MseCodec::Vp9 => p::MSE_CODEC_VP9,
         e::MseCodec::Opus => p::MSE_CODEC_OPUS,
+        e::MseCodec::Flac => p::MSE_CODEC_FLAC,
+        e::MseCodec::Mp3 => p::MSE_CODEC_MP3,
+        e::MseCodec::Vorbis => p::MSE_CODEC_VORBIS,
     }
 }
 

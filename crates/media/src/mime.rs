@@ -129,6 +129,10 @@ fn codec_name(container: Container, c: &str) -> Option<&'static str> {
             _ => return None,
         },
         (Container::Mp4, "mp3") => codec::MP3,
+        // En MP4, como Chrome, solo la cadena completa (`vp09.PP.LL.DD`), no `vp9`.
+        (Container::Mp4, "vp09") if vp9_profile(c).is_some() => codec::VP9,
+        (Container::Mp4, "opus") => codec::OPUS,
+        (Container::Mp4, "flac") => codec::FLAC,
         (Container::WebM, "vp8") => codec::VP8,
         (Container::WebM, "vp9" | "vp09") => codec::VP9,
         (Container::WebM, "av01") => codec::AV1,
@@ -200,7 +204,15 @@ impl Formats {
         }
         match codecs_param(mime) {
             Some(list) if !list.is_empty() => {
-                if list.iter().all(|x| codec_name(c, x).is_some_and(|n| n == codec::PCM || self.has(n))) {
+                // En MP4, FLAC y VP9 los decodifican los propios: VP9 de 8 bits siempre (por
+                // software o en la GPU) y el de 10 solo con la GPU.
+                let ours = |x: &str, n: &str| {
+                    c == Container::Mp4 && (n == codec::FLAC || (n == codec::VP9 && (vp9_profile(x) == Some(false) || self.vp9_hardware(true).is_some())))
+                };
+                // Un tipo `audio/*` no lleva video.
+                let audio = essence(mime).starts_with("audio/");
+                let video = |n: &str| [codec::H264, codec::HEVC, codec::VP8, codec::VP9, codec::AV1].contains(&n);
+                if list.iter().all(|x| codec_name(c, x).is_some_and(|n| !(audio && video(n)) && (n == codec::PCM || ours(x, n) || self.has(n)))) {
                     "probably"
                 } else {
                     ""
@@ -238,8 +250,9 @@ impl Formats {
     }
 
     /// `MediaSource.isTypeSupported` para WebM: VP9 (`vp9` o `vp09.PP.LL.DD...`, perfiles 0 y 2
-    /// de 8 y 10 bits) solo si el proceso de GPU decodifica ese perfil, y Opus (`opus`, con el
-    /// decodificador propio) siempre. `audio/webm` solo con Opus. Sin codecs no se promete nada.
+    /// de 8 y 10 bits) solo si el proceso de GPU decodifica ese perfil, y Opus y Vorbis (con los
+    /// decodificadores propios) siempre. `audio/webm` solo con audio. Sin codecs no se promete
+    /// nada.
     pub fn mse_webm(&self, mime: &str) -> bool {
         let e = essence(mime);
         if mime.len() > 512 || (e != "video/webm" && e != "audio/webm") {
@@ -254,7 +267,7 @@ impl Formats {
                     vp9 = true;
                     ten_bit |= t;
                 }
-                None if c == "opus" => {}
+                None if c == "opus" || c == "vorbis" => {}
                 None => return false,
             }
         }
@@ -282,7 +295,8 @@ pub fn depends_on_gpu(mime: &str) -> bool {
     lower.split(';').skip(1).filter_map(|p| p.trim().strip_prefix("codecs=")).any(|c| {
         c.trim_matches(|c| c == '"' || c == '\'' || c == ' ').split(',').any(|x| {
             let x = x.trim();
-            x.starts_with("hvc1") || x.starts_with("hev1")
+            // Y VP9 de 10 bits, que tampoco.
+            x.starts_with("hvc1") || x.starts_with("hev1") || x.starts_with("vp09.02")
         })
     })
 }
@@ -353,7 +367,11 @@ mod tests {
             assert!(none.mse_webm(opus), "{opus}");
             assert!(!webm_depends_on_gpu(opus));
         }
-        for no in ["audio/webm; codecs=\"vp9\"", "audio/webm; codecs=\"vorbis\"", "audio/webm", "audio/webm; codecs=\"opus, vorbis\""] {
+        for yes in ["audio/webm; codecs=\"vorbis\"", "video/webm; codecs=\"vorbis\"", "audio/webm; codecs=\"opus, vorbis\""] {
+            assert!(none.mse_webm(yes), "{yes}");
+            assert!(!webm_depends_on_gpu(yes));
+        }
+        for no in ["audio/webm; codecs=\"vp9\"", "audio/webm; codecs=\"vp9, vorbis\"", "audio/webm", "audio/webm; codecs=\"opus, vp8\""] {
             assert!(!none.mse_webm(no), "{no}");
         }
         assert!(!none.mse_webm("video/webm; codecs=\"vp9, opus\""));
@@ -424,6 +442,27 @@ mod tests {
         for t in ["video/mp4", "audio/mpeg", "video/webm", "audio/wav"] {
             assert_eq!(none.can_play_type(t), "");
         }
+        // En MP4, Opus con el del sistema o el propio, FLAC y VP9 de 8 bits siempre con los
+        // propios, y el de 10 solo con la GPU. Como Chrome, `vp9` suelto no vale en MP4, ni video
+        // en `audio/mp4`.
+        for (mime, played) in [
+            ("audio/mp4; codecs=\"opus\"", "probably"),
+            ("audio/mp4; codecs=\"Opus\"", "probably"),
+            ("audio/mp4; codecs=\"fLaC\"", "probably"),
+            ("video/mp4; codecs=\"vp09.00.10.08, flac\"", "probably"),
+            ("video/mp4; codecs=\"vp09.02.10.10\"", ""),
+            ("video/mp4; codecs=\"vp9\"", ""),
+            ("video/mp4; codecs=\"vp09\"", ""),
+            ("audio/mp4; codecs=\"vp09.00.10.08\"", ""),
+            ("audio/mp4; codecs=\"avc1.42E01E\"", ""),
+        ] {
+            assert_eq!(f.can_play_type(mime), played, "{mime}");
+        }
+        let mut names = all().names().to_vec();
+        names.push(mse_vp9_name(true, 4096, 2304));
+        assert_eq!(Formats::new(names).can_play_type("video/mp4; codecs=\"vp09.02.10.10\""), "probably");
+        assert!(depends_on_gpu("video/mp4; codecs=\"vp09.02.10.10\""));
+        assert!(!depends_on_gpu("video/mp4; codecs=\"vp09.00.10.08\""));
         // Con VP9 instalado, si.
         let mut names = all().names().to_vec();
         names.push("vp9".into());

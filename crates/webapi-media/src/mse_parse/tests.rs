@@ -91,7 +91,7 @@ fn webm_vp9_init_segment() {
             language: "und".into()
         }]
     );
-    // VP8, Vorbis, Opus sin OpusHead o una pista sin tamano no se fingen.
+    // VP8, Vorbis sin sus cabeceras, Opus sin OpusHead o una pista sin tamano no se fingen.
     for bad in [
         init(&[track(1, 1, "V_VP9", Some((640, 360))), track(2, 2, "A_OPUS", None)]),
         init(&[track(1, 1, "V_VP9", Some((640, 360))), opus_track(2, 2, b"OpusHeax")]),
@@ -164,6 +164,30 @@ fn kind_of_mime() {
     assert_eq!(Kind::of("VIDEO/WEBM"), Kind::WebM);
     assert_eq!(Kind::of("video/mp4; codecs=\"avc1.42E01E\""), Kind::Mp4);
     assert_eq!(Kind::of("audio/mp4"), Kind::Mp4);
+    assert_eq!(Kind::of("Audio/MPEG"), Kind::Mp3);
+    assert_eq!(Kind::of("audio/aac"), Kind::Adts);
+    assert!(Kind::Mp3.generates_timestamps() && Kind::Adts.generates_timestamps());
+    assert!(!Kind::Mp4.generates_timestamps() && !Kind::WebM.generates_timestamps());
+}
+
+/// La frecuencia y los canales de una pista Vorbis son los de su cabecera de identificacion, y su
+/// configuracion las tres cabeceras tal como van en `CodecPrivate`.
+#[test]
+fn webm_vorbis_track() {
+    let mut ident = b"\x01vorbis".to_vec();
+    ident.extend_from_slice(&0u32.to_le_bytes());
+    ident.push(6);
+    ident.extend_from_slice(&44_100u32.to_le_bytes());
+    ident.resize(30, 0);
+    let private = [&[2, 30, 7][..], &ident, b"\x03vorbis", b"\x05vorbis"].concat();
+    let entry = [uel(0xD7, 1), uel(0x83, 2), el(0x86, b"A_VORBIS"), el(0x63A2, &private)].concat();
+    let mut p = StreamParser::new(Kind::WebM);
+    p.push(&init(&[el(0xAE, &entry)]));
+    let items = all(&mut p);
+    let [Parsed::Init(i)] = &items[..] else { panic!("{} cosas", items.len()) };
+    let t = &i.tracks[0];
+    assert_eq!((t.video, t.codec, t.a, t.b), (false, MseCodec::Vorbis, 44_100, 6));
+    assert_eq!(t.config, private);
 }
 
 /// Segmentos de inicializacion que cambian de numero de pista: la lista de duraciones vistas no

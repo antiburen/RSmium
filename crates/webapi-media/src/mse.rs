@@ -172,14 +172,22 @@ fn this_sb(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<u64> {
     }
 }
 
-/// Codecs de un tipo MIME que MSE acepta aqui: MP4 con H.264 y AAC, y WebM con Opus y con VP9 si
-/// el proceso de GPU decodifica ese perfil (por software solo se decodifica lo que el hardware
-/// no puede, y hasta 1080p: no se anuncia lo que no se puede mantener).
+/// Codecs de un tipo MIME que MSE acepta aqui: MP4 con H.264, HEVC, AAC, Opus, FLAC y VP9, y
+/// WebM con Opus y VP9. VP9 solo si el proceso de GPU decodifica ese perfil (por software solo se
+/// decodifica lo que el hardware no puede, y hasta 1080p: no se anuncia lo que no se puede
+/// mantener).
 pub(crate) fn supported(cx: &Cx, mime: &str) -> bool {
     if Kind::of(mime) == Kind::WebM {
         return cx.with_host(|h, _| h.mse_webm(mime));
     }
     let lower = mime.trim().to_ascii_lowercase();
+    // MP3 y AAC sueltos, sin parametros (como Chrome, que con `codecs` dice que no). MP3 lo
+    // decodifica el propio; AAC, el del sistema.
+    match lower.as_str() {
+        "audio/mpeg" => return true,
+        "audio/aac" => return !cx.with_host(|h, _| h.can_play_type("audio/aac")).is_empty(),
+        _ => {}
+    }
     let mut parts = lower.split(';');
     let essence = parts.next().unwrap_or("").trim();
     if essence != "video/mp4" && essence != "audio/mp4" {
@@ -190,6 +198,11 @@ pub(crate) fn supported(cx: &Cx, mime: &str) -> bool {
         .flat_map(|c| c.split(',').map(|x| x.trim().to_string()).collect::<Vec<_>>())
         .filter(|c| !c.is_empty())
         .collect();
+    // Los que decodifican los decodificadores propios: Opus y FLAC siempre; VP9, como en WebM.
+    let own = |c: &str| match c {
+        "opus" | "flac" => true,
+        c => essence == "video/mp4" && c.starts_with("vp09.") && cx.with_host(|h, _| h.mse_webm(&format!("video/webm; codecs=\"{c}\""))),
+    };
     let ours = |c: &str| {
         // HEVC solo si lo decodifica el proceso de GPU: lo dice `canPlayType` mas abajo.
         let video = ["avc1", "avc3", "hev1", "hvc1"].iter().any(|v| c == *v || c.strip_prefix(v).is_some_and(|r| r.starts_with('.')));
@@ -198,11 +211,22 @@ pub(crate) fn supported(cx: &Cx, mime: &str) -> bool {
         (video && essence == "video/mp4") || audio
     };
     // Sin `codecs` no se sabe que hay dentro: Chrome dice que no.
-    if codecs.is_empty() || !codecs.iter().all(|c| ours(c)) {
+    if codecs.is_empty() {
         return false;
     }
-    // Y que el sistema los decodifique de verdad.
-    let probe = format!("{essence}; codecs=\"{}\"", codecs.join(","));
+    let mut system = Vec::new();
+    for c in &codecs {
+        if ours(c) {
+            system.push(c.as_str());
+        } else if !own(c) {
+            return false;
+        }
+    }
+    // Y que el sistema decodifique de verdad los que son suyos.
+    if system.is_empty() {
+        return true;
+    }
+    let probe = format!("{essence}; codecs=\"{}\"", system.join(","));
     !cx.with_host(|h, _| h.can_play_type(&probe)).is_empty()
 }
 
@@ -462,6 +486,9 @@ fn take_media(cx: &Cx, d: u64, b: u64, frames: Vec<Frame>, data: &[u8]) -> Resul
     let mut highest = 0.0f64;
     sb_data(cx, b, |x| {
         let mut batches: Vec<Batch> = x.tracks.iter().map(|_| Batch::default()).collect();
+        // Sin marcas de tiempo cada muestra empieza donde acaba la anterior, que es lo que
+        // lleva `timestampOffset` (tambien por las que la ventana descarta, como Chrome).
+        let generate = x.parser.kind().generates_timestamps();
         for (n, f) in frames.iter().enumerate() {
             let Some(i) = x.tracks.iter().position(|t| t.file == f.track) else { continue };
             let scale = f64::from(x.tracks[i].timescale);
@@ -481,7 +508,7 @@ fn take_media(cx: &Cx, d: u64, b: u64, frames: Vec<Frame>, data: &[u8]) -> Resul
                 let t = &x.tracks[i];
                 // Atras o con un hueco de mas de dos muestras (como Chrome, de las mayores del
                 // grupo): empieza otro grupo, en todas las pistas.
-                if t.last_dts.is_none_or(|l| dts >= l && dts - l <= 2.0 * t.max_duration.max(duration) + 1e-6) {
+                if generate || t.last_dts.is_none_or(|l| dts >= l && dts - l <= 2.0 * t.max_duration.max(duration) + 1e-6) {
                     break (pts, dts);
                 }
                 if x.sequence {
@@ -495,6 +522,9 @@ fn take_media(cx: &Cx, d: u64, b: u64, frames: Vec<Frame>, data: &[u8]) -> Resul
                 }
             };
             let (end, ws, we) = (pts + duration, x.window_start, x.window_end);
+            if generate {
+                x.timestamp_offset = end;
+            }
             let (t, batch) = (&mut x.tracks[i], &mut batches[i]);
             if pts < ws || end > we || pts < 0.0 {
                 t.need_key = true;
@@ -948,20 +978,21 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
                 return Err(dom_err(cx, rt, "QuotaExceededError", "Failed to execute 'addSourceBuffer' on 'MediaSource': This MediaSource has reached the limit of SourceBuffer objects it can handle. No additional SourceBuffer objects may be added."));
             }
             let c = cx.c().get("SourceBuffer");
+            let kind = Kind::of(&t);
             let data = SbData {
                 source: d,
                 removed: false,
-                sequence: false,
+                sequence: kind.generates_timestamps(),
                 updating: false,
                 started: false,
                 generation: 0,
                 timestamp_offset: 0.0,
                 window_start: 0.0,
                 window_end: f64::INFINITY,
-                parser: StreamParser::new(Kind::of(&t)),
+                parser: StreamParser::new(kind),
                 init: None,
                 tracks: Vec::new(),
-                group_start: None,
+                group_start: kind.generates_timestamps().then_some(0.0),
                 group_end: 0.0,
                 bytes: 0,
                 queued: Vec::new(),
@@ -1073,6 +1104,10 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
                 };
                 let (d, _) = check_open(cx, rt, b, "mode")?;
                 reopen_of(cx, rt, call.this, d)?;
+                // Sin marcas de tiempo solo cabe ponerlas una detras de otra.
+                if !sequence && sb_data(cx, b, |x| x.parser.kind().generates_timestamps()).unwrap_or(false) {
+                    return Err(cx.type_error(rt, "Failed to set the 'mode' property on 'SourceBuffer': The mode value provided (segments) is invalid for a byte stream format that uses generated timestamps."));
+                }
                 not_mid_segment(cx, rt, b, "mode")?;
                 sb_data(cx, b, |x| {
                     x.sequence = sequence;
@@ -1268,6 +1303,8 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
                 if x.parser.kind() != Kind::of(&t) {
                     x.parser = StreamParser::new(Kind::of(&t));
                 }
+                // Lo que no lleva marcas pasa a `sequence`; lo demas se queda como estaba.
+                x.sequence |= Kind::of(&t).generates_timestamps();
                 x.reset_parser();
             });
             UNDEF

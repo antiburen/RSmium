@@ -8,7 +8,7 @@
 use super::Shm;
 use super::cache::Cache;
 use super::mse::Store;
-use super::opus::ADec;
+use super::opus::{ADec, SoftFlac};
 use super::remote::{self, GpuFrame, Pulled, Remote};
 use super::soft::{self, SoftFrame, SoftVp9};
 use rsm_media::audio::to_stereo;
@@ -139,6 +139,8 @@ impl Source {
             Source::File(d) => match d.video_config(i).ok()? {
                 (rsm_sys::media::Codec::H264, w, h, seq) => Some((VIDEO_CODEC_H264, w, h, seq)),
                 (rsm_sys::media::Codec::Hevc, w, h, seq) => Some((VIDEO_CODEC_HEVC, w, h, seq)),
+                // VP9 no necesita cabeceras aparte: van en cada fotograma clave.
+                (rsm_sys::media::Codec::Vp9, w, h, _) => Some((VIDEO_CODEC_VP9, w, h, Vec::new())),
                 _ => None,
             },
             Source::Mse(s) => s
@@ -156,19 +158,26 @@ impl Source {
         }
     }
 
-    /// Decodificador en este proceso: VP9 de Media Source Extensions con el propio (hasta
-    /// 1080p); lo demas con el del sistema.
+    /// Decodificador en este proceso: VP9 con el propio (hasta 1080p; el del sistema es una
+    /// extension que este proceso no siempre puede cargar); lo demas con el del sistema.
     fn local_video(&self, i: u32) -> io::Result<VDec> {
-        if let Source::Mse(s) = self
-            && let Some((w, h)) = s.vp9_config(i)
-        {
-            return SoftVp9::new(w, h).map(|d| VDec::Soft(Box::new(d)));
+        let vp9 = match self {
+            Source::Mse(s) => s.vp9_config(i),
+            Source::File(d) => d.streams().iter().find(|s| s.index == i && s.codec == rsm_sys::media::Codec::Vp9).map(|s| (s.width, s.height)),
+        };
+        match vp9 {
+            // Uno de un archivo mayor de lo que se decodifica por software, con el del sistema.
+            Some((w, h)) if matches!(self, Source::Mse(_)) || rsm_media::vp9::software_ok(w, h) => SoftVp9::new(w, h).map(|d| VDec::Soft(Box::new(d))),
+            _ => self.video_decoder(i).map(VDec::Local),
         }
-        self.video_decoder(i).map(VDec::Local)
     }
     fn audio_decoder(&self, i: u32) -> io::Result<ADec> {
         match self {
-            Source::File(d) => d.audio_decoder(i).map(ADec::System),
+            Source::File(d) => d.audio_decoder(i).map(ADec::System).or_else(|e| {
+                // FLAC dentro de MP4: Windows lo demultiplexa pero no lo decodifica.
+                let flac = d.streams().iter().find(|s| s.index == i && s.codec == rsm_sys::media::Codec::Flac);
+                flac.map_or(Err(e), |s| SoftFlac::headerless(s.sample_rate, s.channels).map(|d| ADec::Flac(Box::new(d))))
+            }),
             Source::Mse(s) => s.audio_decoder(i),
         }
     }
@@ -1604,6 +1613,64 @@ mod tests {
         let data = std::fs::read(&path).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         data
+    }
+
+    /// Un MP4 progresivo con un segundo de FLAC estereo a 48 kHz (tramas de 4096 muestras con
+    /// subtramas constantes): Windows lo demultiplexa y lo decodifica el propio.
+    fn flac_mp4() -> Vec<u8> {
+        use rsm_codecs::flac;
+        let bx = |kind: &[u8], body: &[u8]| [&((body.len() + 8) as u32).to_be_bytes(), kind, body].concat();
+        let full = |kind: &[u8], flags: u32, rest: &[u8]| bx(kind, &[&flags.to_be_bytes(), rest].concat());
+        let be = |v: &[u32]| v.iter().flat_map(|x| x.to_be_bytes()).collect::<Vec<u8>>();
+        let frames: Vec<Vec<u8>> = (0..12u8)
+            .map(|n| {
+                let mut f = vec![0xFF, 0xF8, 0xCA, 0x18, n];
+                f.push(flac::crc8(&f));
+                f.extend_from_slice(&[0, 0x10, 0, 0, 0xF0, 0]);
+                let crc = flac::crc16(&f);
+                f.extend_from_slice(&crc.to_be_bytes());
+                f
+            })
+            .collect();
+        let mut info = [0u8; 34];
+        info[..4].copy_from_slice(&[0x10, 0, 0x10, 0]);
+        info[10..14].copy_from_slice(&[0x0B, 0xB8, 0x02, 0xF0]);
+        let dfla = full(b"dfLa", 0, &[&[0x80, 0, 0, 34][..], &info].concat());
+        let entry = bx(b"fLaC", &[&[0; 6][..], &[0, 1], &[0; 8], &[0, 2, 0, 16, 0, 0, 0, 0], &be(&[48_000 << 16]), &dfla].concat());
+        let (n, total) = (frames.len() as u32, frames.len() as u32 * 4096);
+        let matrix = be(&[0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x4000_0000]);
+        let ftyp = bx(b"ftyp", b"isom\0\0\x02\0isommp41");
+        let moov = |data_at: u32| {
+            let mvhd = full(b"mvhd", 0, &[&be(&[0, 0, 48_000, total, 0x10000])[..], &[1, 0], &[0; 10], &matrix, &[0; 24], &be(&[2])].concat());
+            let tkhd = full(b"tkhd", 3, &[&be(&[0, 0, 1, 0, total])[..], &[0; 12], &[1, 0, 0, 0], &matrix, &[0; 8]].concat());
+            let mdhd = full(b"mdhd", 0, &[&be(&[0, 0, 48_000, total])[..], &[0x55, 0xC4, 0, 0]].concat());
+            let hdlr = full(b"hdlr", 0, &[&[0; 4][..], b"soun", &[0; 13]].concat());
+            let dinf = bx(b"dinf", &full(b"dref", 0, &[be(&[1]), full(b"url ", 1, &[])].concat()));
+            let sizes: Vec<u32> = frames.iter().map(|f| f.len() as u32).collect();
+            let stbl = bx(
+                b"stbl",
+                &[
+                    full(b"stsd", 0, &[be(&[1]), entry.clone()].concat()),
+                    full(b"stts", 0, &be(&[1, n, 4096])),
+                    full(b"stsc", 0, &be(&[1, 1, n, 1])),
+                    full(b"stsz", 0, &[be(&[0, n]), be(&sizes)].concat()),
+                    full(b"stco", 0, &be(&[1, data_at])),
+                ]
+                .concat(),
+            );
+            let minf = bx(b"minf", &[full(b"smhd", 0, &[0; 4]), dinf, stbl].concat());
+            bx(b"moov", &[mvhd, bx(b"trak", &[tkhd, bx(b"mdia", &[mdhd, hdlr, minf].concat())].concat())].concat())
+        };
+        let data_at = (ftyp.len() + moov(0).len() + 8) as u32;
+        [ftyp.clone(), moov(data_at), bx(b"mdat", &frames.concat())].concat()
+    }
+
+    #[test]
+    fn flac_inside_mp4_plays_with_our_decoder() {
+        let mut f = Fake::open_clip(flac_mp4(), 0);
+        f.control.set_clock(0, true);
+        f.listen(TICKS_PER_SECOND * 9 / 10);
+        assert_eq!((f.ears.rate, f.ears.segments), (48_000, 1));
     }
 
     /// Como [`clip`] pero de `seconds` segundos y con sonido (en silencio). Los dos duran lo

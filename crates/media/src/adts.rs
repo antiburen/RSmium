@@ -66,7 +66,7 @@ pub enum Event {
 }
 
 /// Bytes de una etiqueta ID3v2 al principio de `b` (0 si no hay).
-fn id3_len(b: &[u8]) -> usize {
+pub(crate) fn id3_len(b: &[u8]) -> usize {
     match b.get(..10) {
         Some(h) if h.starts_with(b"ID3") && h[6..10].iter().all(|&x| x < 0x80) => {
             let size = h[6..10].iter().fold(0usize, |a, &x| (a << 7) | usize::from(x));

@@ -163,6 +163,11 @@ impl Codec {
         [Codec::H264, Codec::Hevc, Codec::Vp8, Codec::Vp9, Codec::Av1, Codec::Aac, Codec::Mp3, Codec::Opus, Codec::Vorbis, Codec::Flac];
 
     fn from_subtype(g: &GUID) -> Codec {
+        // Lo que el demultiplexador de MP4 no conoce lo da como el identificador de su caja sobre
+        // `MFMPEG4Format_Base`.
+        if *g == guid(u32::from_be_bytes(*b"fLaC"), 0x767A, 0x494D, [0xB4, 0x78, 0xF2, 0x9D, 0x25, 0xDC, 0x90, 0x37]) {
+            return Codec::Flac;
+        }
         if g.d2 != 0 || g.d3 != 0x10 || g.d4 != [0x80, 0, 0, 0xAA, 0, 0x38, 0x9B, 0x71] {
             return if *g == guid(0x8D2FD10B, 0x5841, 0x4a6b, [0x89, 0x05, 0x58, 0x8F, 0xEC, 0x1A, 0xDE, 0xD9]) { Codec::Vorbis } else { Codec::Unknown };
         }

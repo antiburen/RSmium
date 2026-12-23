@@ -70,6 +70,7 @@ pub mod hevc;
 pub mod mime;
 pub mod mp3;
 pub mod mp4;
+pub mod mpeg;
 pub mod ogg;
 pub mod ranges;
 pub mod scale;

@@ -39,6 +39,10 @@ use std::time::{Duration, Instant};
 /// Motor que usa el ejecutable: `rsm-engine`, a traves de su adaptador.
 pub const ENGINE: EngineFactory = page::create;
 
+/// El de las pruebas automaticas que reproducen medios sin gesto del usuario, como Chrome con
+/// `--autoplay-policy=no-user-gesture-required` (lo que hace wptrunner). El ejecutable no lo usa.
+pub const ENGINE_AUTOPLAY: EngineFactory = page::create_with_autoplay;
+
 /// Fotogramas en vuelo que puede tener una pagina sin que el compositor los muestre: espera
 /// maxima antes de darlos por perdidos.
 const COMMIT_TIMEOUT: Duration = Duration::from_millis(500);

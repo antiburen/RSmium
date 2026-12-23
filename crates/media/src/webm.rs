@@ -168,6 +168,30 @@ impl Codec {
     }
 }
 
+/// Las tres cabeceras de Vorbis de un `CodecPrivate` de Matroska (encaje de Xiph).
+pub fn xiph_headers(b: &[u8]) -> Option<[Vec<u8>; 3]> {
+    if b.first() != Some(&2) {
+        return None;
+    }
+    let mut at = 1;
+    let mut lens = [0usize; 2];
+    for l in &mut lens {
+        loop {
+            let v = *b.get(at)?;
+            at += 1;
+            *l += usize::from(v);
+            if v < 255 {
+                break;
+            }
+        }
+    }
+    let first = b.get(at..at.checked_add(lens[0])?)?.to_vec();
+    at += lens[0];
+    let second = b.get(at..at.checked_add(lens[1])?)?.to_vec();
+    at += lens[1];
+    Some([first, second, b[at..].to_vec()])
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Track {
     pub number: u64,

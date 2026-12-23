@@ -5,7 +5,7 @@
 //! en orden de decodificacion y se entregan al reproductor desde donde toque tras cada salto.
 //! Lo que llega se valida igual: el navegador lo reenvia, pero viene de una pagina.
 
-use super::opus::{ADec, SoftOpus};
+use super::opus::{ADec, SoftFlac, SoftMp3, SoftOpus, SoftVorbis};
 use rsm_media::fmp4;
 use rsm_protocol::{MseFrame, MseOp, MseTrack};
 use rsm_sys::media::{AudioDecoder, Demuxed, Packet, StreamKind, VideoDecoder};
@@ -338,7 +338,7 @@ impl Store {
         (c.cfg.codec == rsm_protocol::MSE_CODEC_VP9).then_some((c.cfg.a, c.cfg.b))
     }
 
-    /// AAC con el decodificador del sistema; Opus con el propio.
+    /// AAC con el decodificador del sistema; Opus y FLAC con los propios.
     pub fn audio_decoder(&self, id: u32) -> io::Result<ADec> {
         let (codec, rate, channels, config) = {
             let g = lock(&self.st);
@@ -348,6 +348,15 @@ impl Store {
         };
         if codec == rsm_protocol::MSE_CODEC_OPUS {
             return SoftOpus::new(&config).map(|d| ADec::Opus(Box::new(d)));
+        }
+        if codec == rsm_protocol::MSE_CODEC_VORBIS {
+            return SoftVorbis::new(&config).map(|d| ADec::Vorbis(Box::new(d)));
+        }
+        if codec == rsm_protocol::MSE_CODEC_MP3 {
+            return SoftMp3::new(rate, channels).map(|d| ADec::Mp3(Box::new(d)));
+        }
+        if codec == rsm_protocol::MSE_CODEC_FLAC {
+            return SoftFlac::new(&config).map(|d| ADec::Flac(Box::new(d)));
         }
         AudioDecoder::aac(rate, channels, &config).map(ADec::System)
     }
@@ -519,13 +528,14 @@ fn disposable_h264(data: &[u8], length: usize) -> bool {
 /// Muestra por la que empezar tras saltar a `at`: el ultimo fotograma clave que no pasa de
 /// `at` (o la ultima muestra, en audio); si no lo hay, una que empiece poco despues. `None`:
 /// aun no hay datos alli.
-/// Primera muestra que entregar tras resolver un salto a `at` en `i`: en Opus, la que contiene el
+/// Primera muestra que entregar tras resolver un salto a `at` en `i`: en Opus, Vorbis (cada paquete
+/// se solapa con el anterior) y MP3 (que toma bits de las tramas anteriores), la que contiene el
 /// punto 80 ms antes, sin pasar del principio de lo guardado ni de un cambio de configuracion.
 /// Los huecos que hay por medio no cortan: dentro de 80 ms no cabe uno mayor que [`SNAP`], y
 /// `resolve` ya decidio que el tramo llega seguido hasta `at`.
 fn preroll(t: &Track, i: usize, at: i64) -> usize {
-    let opus = t.frames.get(i).and_then(|f| t.config(f.config)).is_some_and(|c| c.cfg.codec == rsm_protocol::MSE_CODEC_OPUS);
-    if !opus {
+    let needs = [rsm_protocol::MSE_CODEC_OPUS, rsm_protocol::MSE_CODEC_MP3, rsm_protocol::MSE_CODEC_VORBIS];
+    if !t.frames.get(i).and_then(|f| t.config(f.config)).is_some_and(|c| needs.contains(&c.cfg.codec)) {
         return i;
     }
     let mut j = i;

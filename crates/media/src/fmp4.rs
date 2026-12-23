@@ -24,11 +24,17 @@ pub enum Codec {
     Hevc { config: Vec<u8>, width: u32, height: u32, par: (u32, u32) },
     /// AAC con su AudioSpecificConfig.
     Aac { config: Vec<u8>, channels: u32, rate: u32 },
+    /// VP9 (perfiles 0 y 2): no necesita configuracion, lo dice cada fotograma clave.
+    Vp9 { width: u32, height: u32, par: (u32, u32) },
+    /// Opus con su `OpusHead` (la de Ogg, a partir de `dOps`); siempre sale a 48 kHz.
+    Opus { head: Vec<u8>, channels: u32 },
+    /// FLAC con su bloque `STREAMINFO` (34 bytes, de `dfLa`).
+    Flac { info: Vec<u8>, channels: u32, rate: u32 },
 }
 
 impl Codec {
     pub fn is_video(&self) -> bool {
-        matches!(self, Codec::Avc { .. } | Codec::Hevc { .. })
+        matches!(self, Codec::Avc { .. } | Codec::Hevc { .. } | Codec::Vp9 { .. })
     }
 }
 
@@ -368,6 +374,43 @@ fn parse_trak(trak: &[u8]) -> Res<Option<Track>> {
             let par = pixel_aspect(r.rest(), (width, height), shown)?;
             Codec::Hevc { config: hvcc.to_vec(), width, height, par }
         }
+        b"vp09" if &handler == b"vide" => {
+            let mut r = Rd::new(entry);
+            r.skip(24)?;
+            let (width, height) = (u32::from(r.u16()?), u32::from(r.u16()?));
+            r.skip(50)?;
+            let mut vpcc = Rd::new(need(r.rest(), b"vpcC", "vp09 sin vpcC")?);
+            // Version 1: perfil, nivel y en un byte la profundidad y el submuestreo.
+            let (version, _) = vpcc.full()?;
+            let (profile, _level, depth) = (vpcc.u8()?, vpcc.u8()?, vpcc.u8()? >> 4);
+            if version != 1 || !matches!((profile, depth), (0, 8) | (2, 10)) {
+                return Err(Error::Unsupported("perfil de VP9 no admitido"));
+            }
+            let par = pixel_aspect(r.rest(), (width, height), shown)?;
+            Codec::Vp9 { width, height, par }
+        }
+        b"Opus" if &handler == b"soun" => {
+            let dops = need(sample_entry_audio(entry)?, b"dOps", "Opus sin dOps")?;
+            let head = crate::mp4::opus_head(dops).ok_or(bad("dOps"))?;
+            let channels = u32::from(head[9]);
+            Codec::Opus { head, channels }
+        }
+        b"fLaC" if &handler == b"soun" => {
+            let mut r = Rd::new(need(sample_entry_audio(entry)?, b"dfLa", "fLaC sin dfLa")?);
+            let (version, _) = r.full()?;
+            // El primer bloque de metadatos es siempre STREAMINFO, de 34 bytes.
+            let block = r.take(4)?;
+            if version != 0 || block[0] & 0x7F != 0 || block[1..] != [0, 0, 34] {
+                return Err(bad("dfLa"));
+            }
+            let info = r.take(34)?.to_vec();
+            let rate = u32::from_be_bytes([0, info[10], info[11], info[12]]) >> 4;
+            let channels = u32::from((info[12] >> 1) & 7) + 1;
+            if rate == 0 {
+                return Err(bad("dfLa sin frecuencia"));
+            }
+            Codec::Flac { info, channels, rate }
+        }
         b"mp4a" if &handler == b"soun" => {
             let mut r = Rd::new(entry);
             r.skip(16)?;
@@ -382,6 +425,13 @@ fn parse_trak(trak: &[u8]) -> Res<Option<Track>> {
         _ => return Err(Error::Unsupported("codec no admitido")),
     };
     Ok(Some(Track { id, timescale, codec, defaults: Defaults::default(), shift: 0, language, edit: edit_list(trak)? }))
+}
+
+/// Las cajas que siguen a los campos fijos de una entrada de audio (`AudioSampleEntry`).
+fn sample_entry_audio(entry: &[u8]) -> Res<&[u8]> {
+    let mut r = Rd::new(entry);
+    r.skip(28)?;
+    Ok(r.rest())
 }
 
 /// Proporcion de los pixeles de una pista de video segun el contenedor, como en Chrome: la del
@@ -953,6 +1003,44 @@ mod tests {
             let Some(Item::Media { frames, .. }) = p.next(Some(&i)).unwrap() else { panic!("sin muestras") };
             assert_eq!((frames[0].dts, frames[0].pts), (30_000 + shift, 30_000 + shift), "{entries:?}");
         }
+    }
+
+    /// Las entradas de los codecs que se decodifican con los propios: VP9, Opus y FLAC.
+    #[test]
+    fn vp9_opus_and_flac_tracks() {
+        let vp09 = |profile: u8, depth: u8| {
+            let vpcc = bx(b"vpcC", &full(1, 0, &[profile, 10, depth << 4 | 2, 1, 1, 1, 0, 0]));
+            bx(b"vp09", &cat(&[&[0; 24], &320u16.to_be_bytes(), &240u16.to_be_bytes(), &[0; 50], &vpcc]))
+        };
+        let audio = |kind: &[u8; 4], child: Vec<u8>| bx(kind, &cat(&[&[0; 16], &2u16.to_be_bytes(), &[0; 6], &(48_000u32 << 16).to_be_bytes(), &child]));
+        // Version 0, 2 canales, retardo 312, 44100 Hz de origen, ganancia 0, familia 0.
+        let dops = [0, 2, 1, 56, 0, 0, 0xAC, 0x44, 0, 0, 0];
+        let mut info = [0u8; 34];
+        // 96000 Hz, 2 canales y 24 bits, que la entrada de audio no sabe decir.
+        info[10..14].copy_from_slice(&[0x17, 0x70, 0x03, 0x70]);
+        let dfla = |block: u8, body: &[u8]| bx(b"dfLa", &full(0, 0, &cat(&[&[block, 0, 0, body.len() as u8], body])));
+        let parse = |handler: &[u8; 4], entry: Vec<u8>| {
+            let moov = bx(b"moov", &trak(1, 48_000, handler, entry));
+            let mut p = Parser::default();
+            p.push(&cat(&[&bx(b"ftyp", b"iso6\0\0\0\0"), &moov]));
+            match p.next(None) {
+                Ok(Some(Item::Init(i))) => Ok(i.tracks[0].codec.clone()),
+                other => Err(format!("{other:?}")),
+            }
+        };
+        assert_eq!(parse(b"vide", vp09(0, 8)), Ok(Codec::Vp9 { width: 320, height: 240, par: (1, 1) }));
+        assert!(parse(b"vide", vp09(2, 10)).unwrap().is_video());
+        // Perfiles que no se decodifican.
+        assert!(parse(b"vide", vp09(1, 8)).is_err());
+        assert!(parse(b"vide", vp09(2, 12)).is_err());
+        let Ok(Codec::Opus { head, channels: 2 }) = parse(b"soun", audio(b"Opus", bx(b"dOps", &dops))) else { panic!("Opus") };
+        assert_eq!(head, b"OpusHead\x01\x02\x38\x01\x44\xAC\0\0\0\0\0");
+        assert!(parse(b"soun", audio(b"Opus", bx(b"dOps", &dops[..8]))).is_err());
+        assert_eq!(parse(b"soun", audio(b"fLaC", dfla(0x80, &info))), Ok(Codec::Flac { info: info.to_vec(), channels: 2, rate: 96_000 }));
+        // Que no empiece por STREAMINFO, que mida otra cosa o que no diga la frecuencia.
+        assert!(parse(b"soun", audio(b"fLaC", dfla(0x84, &info))).is_err());
+        assert!(parse(b"soun", audio(b"fLaC", dfla(0x80, &info[..18]))).is_err());
+        assert!(parse(b"soun", audio(b"fLaC", dfla(0x80, &[0; 34]))).is_err());
     }
 
     #[test]

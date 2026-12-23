@@ -2019,7 +2019,8 @@ fn media_source_opus() {
     let mut r = open("/mse-opus");
     let said = r.until("LISTO");
     println!("{said:#?}");
-    assert_eq!(said[0], "tipos true,true,false,false");
+    // Vorbis tambien, con el decodificador propio; `audio/webm` sin codecs no.
+    assert_eq!(said[0], "tipos true,true,true,false");
     assert_eq!(said[1], "anadido 1 0.00 2.00");
     r.click(500, 300);
     let said = r.until("FIN");
