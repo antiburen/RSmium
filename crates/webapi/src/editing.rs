@@ -83,7 +83,7 @@ fn target_ranges(cx: &Rc<Cx>, rt: &mut Runtime, call_: &CallInfo) -> rsm_js::Hos
     let list = cx.slot_get(rt, call_.this, "targetRanges")?;
     let mut ranges = Vec::new();
     if list.is_object() {
-        let current = cx.slot_get(rt, call_.this, "currentTarget")?;
+        let current = rsm_webapi_core::events::current_target_of_event(cx, rt, call_.this);
         let from = cx.node_of(rt, current).unwrap_or_else(|| cx.doc().root());
         let length = get(cx, rt, list, "length")?;
         for i in 0..to_u32(cx, rt, length)? {

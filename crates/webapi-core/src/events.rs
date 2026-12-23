@@ -246,7 +246,7 @@ pub fn new_event(cx: &Cx, rt: &mut Runtime, class: &str, ty: &str, bubbles: bool
     let c = cx.c().get(class);
     let time = crate::window_api::coarse_now(cx);
     let data = EventData { ty: ty.into(), bubbles, cancelable, initialized: true, time, ..Default::default() };
-    let v = cx.new_obj(rt, c, ObjData::Event(Box::new(data)))?;
+    let v = cx.new_event_obj(rt, c, ObjData::Event(Box::new(data)))?;
     let d = cx.obj_data(rt, v).unwrap_or(0);
     Ok((v, d))
 }
@@ -355,7 +355,7 @@ pub fn event_ctor(class: &'static str, members: &'static str) -> impl Fn(&Cx, &m
             // `which` es heredado; se deja en el valor del diccionario.
         }
         let c = cx.c().get(class);
-        let v = cx.new_obj_for(rt, call, c, ObjData::Event(Box::new(data)))?;
+        let v = cx.new_obj_for_bare(rt, call, c, ObjData::Event(Box::new(data)))?;
         for (name, jv) in js {
             cx.slot_set(rt, v, name, jv)?;
         }
@@ -454,6 +454,35 @@ fn ev_str(name: &'static str, nullable: bool) -> impl Fn(&Cx, &mut Runtime, &Cal
         }
     }
 }
+/// `target` del evento `ev` (`undefined` si no se ha despachado).
+#[doc(hidden)] // interno de rsm-webapi
+pub fn target_of_event(cx: &Cx, rt: &mut Runtime, ev: Value) -> Value {
+    let k = cx.hp().target.get(rt);
+    rt.host_slot(ev, k)
+}
+#[doc(hidden)] // interno de rsm-webapi
+pub fn set_event_target(cx: &Cx, rt: &mut Runtime, ev: Value, v: Value) {
+    let k = cx.hp().target.get(rt);
+    rt.put_host_slot(ev, k, v);
+}
+/// `currentTarget` del evento `ev` (`undefined` si no se ha despachado).
+#[doc(hidden)] // interno de rsm-webapi
+pub fn current_target_of_event(cx: &Cx, rt: &mut Runtime, ev: Value) -> Value {
+    let k = cx.hp().current_target.get(rt);
+    rt.host_slot(ev, k)
+}
+fn set_current_target(cx: &Cx, rt: &mut Runtime, ev: Value, v: Value) {
+    let k = cx.hp().current_target.get(rt);
+    rt.put_host_slot(ev, k, v);
+}
+fn target_getter(of: fn(&Cx, &mut Runtime, Value) -> Value) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
+    move |cx, rt, call| {
+        this_event(cx, rt, call)?;
+        let v = of(cx, rt, call.this);
+        Ok(if v.is_undefined() { Value::NULL } else { v })
+    }
+}
+
 fn ev_js(name: &'static str, default_null: bool) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
     move |cx, rt, call| {
         this_event(cx, rt, call)?;
@@ -495,7 +524,7 @@ fn init_event(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         e.cancelable = cancelable;
     });
     if !with_event(cx, d, |e| e.dispatching).unwrap_or(true) {
-        cx.slot_set(rt, call.this, "target", Value::NULL)?;
+        set_event_target(cx, rt, call.this, Value::NULL);
     }
     UNDEF
 }
@@ -865,6 +894,37 @@ fn event_path(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ev: Val
     Ok((path, seen))
 }
 
+/// Si no hay nada que llamar al despachar `ty` sobre `target` fuera de arboles de sombra: ni
+/// oyentes del tipo (o de su nombre antiguo) ni atributos `on*`. Ante la duda, falso.
+fn nobody_listens(cx: &Cx, target: Tgt, ty: &str) -> bool {
+    let old = legacy_type(ty);
+    let s = cx.s.borrow();
+    let hears = |key: u64| s.listeners.get(&key).is_some_and(|v| v.iter().any(|l| *l.ty == *ty || old == Some(&*l.ty)));
+    let has_attr = |e: &rsm_dom::Element| {
+        e.attributes
+            .iter()
+            .any(|a| a.name.as_str().strip_prefix("on").is_some_and(|x| x.eq_ignore_ascii_case(ty) || old.is_some_and(|o| x.eq_ignore_ascii_case(o))))
+    };
+    // Los de la ventana pueden estar en los atributos del `<body>`.
+    let window = |d: &rsm_dom::Document| !hears(0) && !crate::document::body_of(d, d.root()).and_then(|b| d.element(b)).is_some_and(has_attr);
+    match target {
+        Tgt::Obj(k) => !hears(k),
+        Tgt::Window => window(&cx.doc()),
+        Tgt::Node(n) => {
+            let d = cx.doc();
+            let mut top = n;
+            for at in std::iter::once(n).chain(d.ancestors(n)) {
+                top = at;
+                let key = s.wraps.get(at.index()).filter(|w| w.node == Some(at)).map(|w| w.data);
+                if key.is_some_and(hears) || d.element(at).is_some_and(has_attr) {
+                    return false;
+                }
+            }
+            top != d.root() || ty == "load" || window(&d)
+        }
+    }
+}
+
 /// Envoltorio si el nodo puede tener oyentes (o un atributo `on*` para el tipo).
 fn node_value_if_needed(cx: &Cx, rt: &mut Runtime, n: NodeId, ty: &str) -> Res<Value> {
     if let Some(w) = cx.existing_wrapper(rt, n) {
@@ -914,7 +974,7 @@ pub fn dispatch_along(cx: &Cx, rt: &mut Runtime, path: &[Value], ev: Value, d: u
     DEPTH.with(|x| x.set(depth + 1));
     let r = (|| -> Res<bool> {
         let ty = with_event(cx, d, |e| e.ty.clone()).unwrap_or_else(|| "".into());
-        cx.slot_set(rt, ev, "target", path[0])?;
+        set_event_target(cx, rt, ev, path[0]);
         let mut tg = Vec::with_capacity(path.len());
         for v in path {
             tg.push((target_of(cx, rt, *v)?, *v));
@@ -940,7 +1000,7 @@ pub fn dispatch_along(cx: &Cx, rt: &mut Runtime, path: &[Value], ev: Value, d: u
             }
             invoke_listeners(cx, rt, t, v, ev, d, &ty, (false, if i == 0 { AT_TARGET } else { BUBBLING }, false))?;
         }
-        cx.slot_set(rt, ev, "currentTarget", Value::NULL)?;
+        set_current_target(cx, rt, ev, Value::NULL);
         let canceled = with_event(cx, d, |e| {
             e.dispatching = false;
             e.phase = NONE;
@@ -1001,10 +1061,22 @@ impl Drop for Held<'_> {
 fn dispatch_inner(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ev: Value, d: u64) -> Res<bool> {
     let ty = with_event(cx, d, |e| e.ty.clone()).unwrap_or_else(|| "".into());
     // El `load` de la ventana lleva el documento como objetivo.
-    let keep = target == Tgt::Window && &*ty == "load" && cx.slot_get(rt, ev, "target")?.is_object();
+    let keep = target == Tgt::Window && &*ty == "load" && target_of_event(cx, rt, ev).is_object();
     let shadow = matches!(target, Tgt::Node(_)) && cx.doc().has_shadow_trees();
     if shadow && with_event(cx, d, |e| e.trusted).unwrap_or(false) && crate::shadow::composed_type(&ty) {
         with_event(cx, d, |e| e.composed = true);
+    }
+    if !shadow && nobody_listens(cx, target, &ty) {
+        // Sin nada que llamar en la ruta no se arma: solo quedan `target` y las banderas.
+        if !keep {
+            set_event_target(cx, rt, ev, target_val);
+        }
+        let canceled = with_event(cx, d, |e| {
+            e.stop = false;
+            e.stop_immediate = false;
+            e.canceled
+        });
+        return Ok(!canceled.unwrap_or(false));
     }
     let composed = with_event(cx, d, |e| e.composed).unwrap_or(false);
     let (path, seen) = event_path(cx, rt, target, target_val, ev, &ty, composed)?;
@@ -1013,18 +1085,13 @@ fn dispatch_inner(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ev:
         return Ok(!with_event(cx, d, |e| e.canceled).unwrap_or(false));
     }
     if !keep {
-        cx.slot_set(rt, ev, "target", target_val)?;
+        set_event_target(cx, rt, ev, target_val);
     }
     let path = Rc::new(path);
     let seen = seen.map(Rc::new);
-    // Los envoltorios de los antepasados no tienen por que alcanzarse desde otro sitio mientras
-    // dure el despacho: se guardan en el evento. El del objetivo ya lo esta (`target`).
-    if path.len() > 1 {
-        let mut vals = Vec::with_capacity(path.len());
-        vals.extend(path.iter().map(|p| p.1).filter(|v| !v.is_undefined()));
-        let pv = array(rt, &vals)?;
-        cx.slot_set(rt, ev, "path", pv)?;
-    }
+    // Los envoltorios de la ruta no tienen por que alcanzarse desde otro sitio mientras dure el
+    // despacho (un oyente puede sacar nodos del documento, y con sombras `target` cambia).
+    let _rooted: Vec<rsm_js::Rooted> = if path.len() > 1 { path.iter().filter(|p| p.1.is_object()).map(|p| rt.root(p.1)).collect() } else { Vec::new() };
     // Mientras dure el despacho sus nodos no se liberan, tengan envoltorio o no.
     let _held = matches!(target, Tgt::Node(_)).then(|| Held::new(cx, path.clone()));
     // Lo mismo los `relatedTarget` redirigidos, que no tienen por que estar en la ruta.
@@ -1077,14 +1144,14 @@ fn dispatch_inner(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ev:
     }
     // Sin ningun oyente llamado, `currentTarget` no se ha tocado.
     if with_event(cx, d, |e| e.phase != NONE).unwrap_or(true) {
-        cx.slot_set(rt, ev, "currentTarget", Value::NULL)?;
+        set_current_target(cx, rt, ev, Value::NULL);
     }
     // Al acabar quedan los del ultimo punto en el que el objetivo cambia, salvo que esten dentro
     // de una sombra ("clear targets").
     if let Some(&last) = seen.as_ref().and_then(|s| s.iter().rev().find(|x| x.at_target)) {
         let inside = last.inside_shadow(&cx.doc());
         if inside {
-            cx.slot_set(rt, ev, "target", Value::NULL)?;
+            set_event_target(cx, rt, ev, Value::NULL);
             if last.related.is_some() {
                 cx.slot_set(rt, ev, "relatedTarget", Value::NULL)?;
             }
@@ -1107,7 +1174,7 @@ fn dispatch_inner(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ev:
 /// Deja en el evento el objetivo y el `relatedTarget` que se ven desde un punto.
 fn show(cx: &Cx, rt: &mut Runtime, ev: Value, seen: Seen) -> Res<()> {
     let target = cx.wrap(rt, seen.target)?;
-    cx.slot_set(rt, ev, "target", target)?;
+    set_event_target(cx, rt, ev, target);
     if let Some(r) = seen.related {
         let related = cx.wrap(rt, r)?;
         cx.slot_set(rt, ev, "relatedTarget", related)?;
@@ -1165,7 +1232,7 @@ fn invoke_listeners(cx: &Cx, rt: &mut Runtime, t: Tgt, tv: Value, ev: Value, d: 
         with_event(cx, d, |e| e.ty = old.into());
     }
     with_event(cx, d, |e| e.phase = phase);
-    cx.slot_set(rt, ev, "currentTarget", tv)?;
+    set_current_target(cx, rt, ev, tv);
     for l in list {
         if l.removed.get() {
             continue;
@@ -1802,7 +1869,7 @@ pub(crate) fn create_event(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostRe
             _ => {}
         }
     }
-    cx.new_obj(rt, c, ObjData::Event(Box::new(data)))
+    cx.new_event_obj(rt, c, ObjData::Event(Box::new(data)))
 }
 
 fn init_custom_event(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
@@ -1870,7 +1937,7 @@ fn mouse_offset(axis: u8) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult
     move |cx, rt, call| {
         let d = this_event(cx, rt, call)?;
         let c = with_event(cx, d, |e| e.num(if axis == 0 { "clientX" } else { "clientY" })).unwrap_or(0.0);
-        let t = cx.slot_get(rt, call.this, "target")?;
+        let t = target_of_event(cx, rt, call.this);
         let origin = match cx.node_of(rt, t) {
             Some(n) => cx.with_host(|h, doc| h.client_rects(doc, n)).first().map(|r| if axis == 0 { r.x } else { r.y }).unwrap_or(0.0),
             None => 0.0,
@@ -1898,9 +1965,9 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let t = with_event(cx, d, |e| e.ty.clone()).unwrap_or_else(|| "".into());
             sv(rt, &t)
         })
-        .getter("target", ev_js("target", true))
-        .getter("srcElement", ev_js("target", true))
-        .getter("currentTarget", ev_js("currentTarget", true))
+        .getter("target", target_getter(target_of_event))
+        .getter("srcElement", target_getter(target_of_event))
+        .getter("currentTarget", target_getter(current_target_of_event))
         .method("composedPath", 0, composed_path)
         .getter("eventPhase", |cx, rt, call| {
             let d = this_event(cx, rt, call)?;

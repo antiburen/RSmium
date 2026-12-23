@@ -303,3 +303,35 @@ fn ruta_de_un_objeto_que_no_es_nodo_y_current_target_sin_oyentes() {
         "#,
     );
 }
+
+#[test]
+fn sin_nada_que_llamar_quedan_el_objetivo_y_las_banderas() {
+    let (mut w, _) = window();
+    w.runtime().set_gc_stress(true);
+    check(
+        &mut w,
+        r#"
+        document.body.innerHTML = '<div id=a><p id=b><span id=c>x</span></p></div>';
+        const c = document.getElementById('c');
+        const e = new Event('click', { bubbles: true, cancelable: true });
+        eq(e.target, null); eq(e.currentTarget, null);
+        e.stopPropagation(); e.preventDefault();
+        eq(c.dispatchEvent(e), false);
+        eq(e.target, c); eq(e.srcElement, c); eq(e.currentTarget, null); eq(e.cancelBubble, false);
+        // El objetivo sigue vivo aunque solo lo sujete el evento.
+        (() => { const n = document.createElement('p'); n.title = 'suelto'; n.dispatchEvent(e); })();
+        for (let i = 0; i < 300; i++) ({ x: [i] });
+        eq(e.target.title, 'suelto');
+        // Un atributo en un antepasado cuenta como oyente.
+        globalThis.visto = [];
+        document.getElementById('a').setAttribute('onclick', 'visto.push(event.target.id)');
+        c.dispatchEvent(new Event('click', { bubbles: true }));
+        eq(visto.join(), 'c');
+        // Los de `<body>` para la ventana valen aunque el objetivo no este dentro.
+        visto = [];
+        document.body.setAttribute('onresize', 'visto.push("body")');
+        document.documentElement.dispatchEvent(new Event('resize', { bubbles: true }));
+        eq(visto.join(), 'body');
+        "#,
+    );
+}

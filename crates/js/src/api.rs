@@ -924,6 +924,21 @@ impl Runtime {
         self.heap.add_prop(ob, k, A_W, v);
         true
     }
+    /// Pone o cambia el almacen oculto `key` de `o`, sin ejecutar codigo; false si `o` no es un
+    /// objeto. Lo guardado vive mientras viva `o`, como una propiedad.
+    pub fn put_host_slot(&mut self, o: Value, key: Value, v: Value) -> bool {
+        let (Some(ob), V::Sym(k)) = (o.as_obj(), key.v()) else { return false };
+        let k = PropKey::Sym(k);
+        match self.heap.lookup(self.heap.obj(ob).shape, k) {
+            Some((slot, _)) => {
+                // Por `obj_mut`: es la barrera de escritura del recolector.
+                let Some(x) = self.heap.obj_mut(ob).slots.get_mut(slot as usize) else { return false };
+                *x = v;
+            }
+            None => self.heap.add_prop(ob, k, A_W, v),
+        }
+        true
+    }
     /// Objeto vacio `{}`.
     pub fn object(&mut self) -> Value {
         let v = Value::obj(self.new_object());

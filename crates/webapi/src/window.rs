@@ -661,7 +661,7 @@ impl Window {
             // `load` se despacha en la ventana con el documento como objetivo.
             let (ev, d) = crate::events::new_event(cx, rt, "Event", "load", false, false)?;
             crate::events::with_event(cx, d, |e| e.trusted = true);
-            cx.slot_set(rt, ev, "target", dv)?;
+            crate::events::set_event_target(cx, rt, ev, dv);
             crate::events::dispatch(cx, rt, crate::events::Tgt::Window, g, ev, d)?;
             crate::extras::on_load(cx, rt)?;
             let (ev, d) = crate::events::new_event(cx, rt, "PageTransitionEvent", "pageshow", false, false)?;

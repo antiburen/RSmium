@@ -288,6 +288,10 @@ impl State {
 #[doc(hidden)] // interno de rsm-webapi
 pub struct Helpers {
     pub slots: Rooted,
+    /// Nombres privados del `target` y el `currentTarget` de los eventos: cambian en cada
+    /// despacho y no pasan por el almacen privado.
+    pub target: Rooted,
+    pub current_target: Rooted,
     pub terminate: Value,
     pub trampoline: Rooted,
     pub misc: RefCell<FastMap<&'static str, Rooted>>,
@@ -503,6 +507,12 @@ impl Cx {
         self.stamp(rt, v)?;
         Ok(v)
     }
+    /// Evento nuevo sin almacen privado, que crea la primera ranura que se escriba: la mayoria
+    /// de los eventos no escriben ninguna.
+    pub(crate) fn new_event_obj(&self, rt: &mut Runtime, class: ClassId, d: ObjData) -> Res<Value> {
+        let data = self.insert_obj(d);
+        Ok(rt.new_host_object(class, data))
+    }
     /// Guarda el dato de un objeto nuevo. Antes suelta los datos puros de los que el recolector ya
     /// dio por muertos: una tarea larga que crea millones de eventos no los acumula hasta acabar.
     pub(crate) fn insert_obj(&self, d: ObjData) -> u64 {
@@ -535,6 +545,11 @@ impl Cx {
         let v = rt.new_host_object_for(call, class, data)?;
         self.stamp(rt, v)?;
         Ok(v)
+    }
+    /// Como `new_obj_for`, sin almacen privado (ver `new_event_obj`).
+    pub(crate) fn new_obj_for_bare(&self, rt: &mut Runtime, call: &rsm_js::CallInfo, class: ClassId, d: ObjData) -> Res<Value> {
+        let data = self.insert_obj(d);
+        rt.new_host_object_for(call, class, data)
     }
     /// Dato de un objeto del anfitrion creado en el realm de esta ventana. Los de otras ventanas
     /// del mismo runtime tienen sus propias tablas: aqui no son nada.
