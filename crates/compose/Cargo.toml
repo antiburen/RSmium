@@ -1,0 +1,15 @@
+[package]
+name = "rsm-compose"
+description = "Grabacion de la display list y composicion de fotogramas al desplazar, sin DOM ni scripts"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+rsm-gfx.workspace = true
+rsm-layout.workspace = true
+rsm-text.workspace = true
+
+[lints]
+workspace = true

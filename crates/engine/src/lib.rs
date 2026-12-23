@@ -26,10 +26,10 @@ mod editable;
 // Rasterizador del lienzo 2D con su ruta de siempre (`crate::canvas2d`).
 use rsm_canvas::canvas2d;
 mod clipboard;
-pub mod compose;
+pub use rsm_compose as compose;
 mod controls;
 mod cues;
-mod display;
+use rsm_compose::display;
 mod dom;
 mod fonts;
 mod form_memory;

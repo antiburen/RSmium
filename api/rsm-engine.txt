@@ -1,21 +1,4 @@
 # Interfaz publica de rsm-engine (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
-Composer:: fn animate(&mut self, now: Instant)
-Composer:: fn commit(&mut self, frame: Arc<Frame>, order: Option<ScrollOrder>, now: Instant)
-Composer:: fn compose(&mut self) -> Option<Composition>
-Composer:: fn dirty(&self) -> bool
-Composer:: fn forget(&mut self)
-Composer:: fn frames(&self) -> Vec<PlacedFrame>
-Composer:: fn gl_layers(&self) -> Vec<GlPlace>
-Composer:: fn gliding(&self) -> bool
-Composer:: fn order(&mut self, o: ScrollOrder, now: Instant)
-Composer:: fn position(&self) -> ((f32, f32), u32)
-Composer:: fn reset(&mut self)
-Composer:: fn size(&self) -> Option<(u32, u32)>
-Composer:: fn videos(&self) -> Vec<VideoLayer>
-Composer:: fn wheel(&mut self, x: i32, y: i32, by: (f32, f32), smooth: bool, now: Instant) -> bool
-Composer:: fn wheel_listener(&self, x: i32, y: i32) -> bool
-Frame:: fn memory(&self) -> usize
-Frame:: fn still(list: Arc<DisplayList>, width: u32, height: u32) -> Frame
 Page:: fn allow_autoplay(&mut self)
 Page:: fn autofill(&mut self, host: &mut dyn Host, field: u32, values: &[(crate::autofill::Role, String)]) -> usize
 Page:: fn before_unload(&mut self, host: &mut dyn Host) -> bool
@@ -182,38 +165,6 @@ clipboard: ClipboardOutcome::Ok(Clipboard)
 clipboard: enum ClipboardOutcome
 clipboard: struct Clipboard
 clipboard: struct ClipboardImage
-compose: Composition.damage: Vec<IRect>
-compose: Composition.frame: Arc<Frame>
-compose: Composition.moves: Vec<(u32, Point)>
-compose: Composition.origin: Point
-compose: Composition.scroll: Option<(i32, i32, IRect)>
-compose: Composition.skip: Vec<(u32, u32)>
-compose: Frame.height: u32
-compose: Frame.list: Arc<DisplayList>
-compose: Frame.width: u32
-compose: GlPlace.after: u8
-compose: GlPlace.area: IRect
-compose: GlPlace.backdrop: u32
-compose: GlPlace.ctx: u32
-compose: GlPlace.dest: IRect
-compose: PlacedFrame.clip: IRect
-compose: PlacedFrame.covers: Vec<IRect>
-compose: PlacedFrame.key: u32
-compose: PlacedFrame.rect: IRect
-compose: ScrollOrder.by: Option<(f32, f32)>
-compose: ScrollOrder.glide: Option<Duration>
-compose: ScrollOrder.serial: u32
-compose: ScrollOrder.to: (f32, f32)
-compose: VideoLayer.area: IRect
-compose: VideoLayer.dest: IRect
-compose: VideoLayer.player: u32
-compose: struct Composer
-compose: struct Composition
-compose: struct Frame
-compose: struct GlPlace
-compose: struct PlacedFrame
-compose: struct ScrollOrder
-compose: struct VideoLayer
 host: CacheMode::Default
 host: CacheMode::ForceCache
 host: CacheMode::NoCache
@@ -607,10 +558,7 @@ host: type Waker = Arc<dyn Fn() + Send + Sync>
 host: use crate::clipboard::{Clipboard, ClipboardImage, ClipboardOutcome}
 host: use rsm_webapi::{FrameSel, FrameTree, NamedBase, PageBudget, Permission, PopupFeatures, WindowOp, WindowRef, WindowState, WsNotice, validate_message}
 host: use rsm_webapi::{MseCodec, MseRequest}
-impl Composer
-impl Composition
 impl FieldInfo
-impl Frame
 impl Page
 impl ReferrerPolicy
 impl ResponseHead
@@ -627,7 +575,6 @@ limits: const MAX_CLIPBOARD_TEXT: usize
 limits: const MAX_DOCUMENT: usize
 limits: const MAX_FETCHES: usize
 limits: const MAX_FONT_BYTES: usize
-limits: const MAX_FRAMES: usize
 limits: const MAX_IMAGES: usize
 limits: const MAX_IMAGE_BYTES: usize
 limits: const MAX_IMPORT_DEPTH: usize
@@ -653,6 +600,7 @@ limits: const MAX_WEB_FONTS: usize
 limits: const MAX_WINDOW_NAME: usize
 limits: const UNLOAD_BUDGET: std::time::Duration
 limits: use rsm_anim::limits::MAX_ANIMATIONS
+limits: use rsm_compose::MAX_FRAMES
 limits: use rsm_editing::limits::{MAX_CARET_UNITS, MAX_COPY, MAX_FIELD, MAX_FORM_BODY, MAX_MATCHES, MAX_UNDO}
 limits: use rsm_svg::limits::{MAX_SVG_BYTES, MAX_SVG_ITEMS}
 media: MediaUpdate::AudioRing(Box<dyn SharedBytes + Send>)
@@ -663,7 +611,6 @@ media: MediaUpdate::Origin { opaque: bool }
 media: MediaUpdate::State(Update)
 media: enum MediaUpdate
 mod autofill
-mod compose
 mod host
 mod limits
 page: Commit.frame: Option<Arc<Frame>>
@@ -673,5 +620,6 @@ page: struct Page
 use compose::{GlPlace, VideoLayer}
 use media::MediaUpdate
 use page::{Commit, Page}
+use rsm_compose as compose
 use rsm_editing::form_memory::SavedControl
 use rsm_js::set_compile_thread_init
