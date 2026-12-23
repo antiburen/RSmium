@@ -11,6 +11,15 @@ GlLink:: fn probe_foreign_videos(&self, page: PageId, doc: DocumentId, until_fou
 GlLink:: fn supported(&self, page: PageId, doc: DocumentId) -> bool
 GlLink:: fn video_pixels(&self, page: PageId, doc: DocumentId, player: u32) -> Option<(u32, u32, Vec<u8>)>
 IpcFontSource:: fn new(count: u32, chan: Arc<Channel>, replies: Arc<FontReplies>) -> IpcFontSource
+compositor: Msg::AfterFrame(PageId, ToBrowser)
+compositor: Msg::Browser(ToRenderer)
+compositor: Msg::Commit { page: PageId, doc: DocumentId, frame: Option<Arc<Frame>>, order: Option<ScrollOrder> }
+compositor: Msg::WantTick(PageId)
+compositor: enum Msg
+compositor: fn route(m: &ToRenderer) -> Option<bool>
+compositor: fn spawn(chan: Arc<Channel>, main: wait::Sender<Wake>) -> std::io::Result<(Sender<Msg>, Positions)>
+compositor: struct Compositor
+compositor: type Positions = Arc<Mutex<HashMap<PageId, ((f32, f32), u32)>>>
 fonts: struct FontReplies
 fonts: struct IpcFontSource
 identity: ClientHints::Own
@@ -32,13 +41,13 @@ impl PageEngine for PdfView
 impl PdfView
 impl SharedBytes for Shm
 media: struct Shm(pub SharedMemory)
+mod compositor
 mod fonts
 mod identity
 mod media
 mod pdf_view
 mod provisional
 mod renderer
-mod renderer::compositor
 mod renderer::engine
 mod renderer::page
 mod renderer::webgl
@@ -61,15 +70,6 @@ renderer: enum Wake
 renderer: fn channel_limits() -> Limits
 renderer: fn child_main(factory: EngineFactory) -> !
 renderer: use crate::provisional
-renderer::compositor: Msg::AfterFrame(PageId, ToBrowser)
-renderer::compositor: Msg::Browser(ToRenderer)
-renderer::compositor: Msg::Commit { page: PageId, doc: DocumentId, frame: Option<Arc<Frame>>, order: Option<ScrollOrder> }
-renderer::compositor: Msg::WantTick(PageId)
-renderer::compositor: enum Msg
-renderer::compositor: fn route(m: &ToRenderer) -> Option<bool>
-renderer::compositor: fn spawn(chan: Arc<Channel>, main: wait::Sender<Wake>) -> std::io::Result<(Sender<Msg>, Positions)>
-renderer::compositor: struct Compositor
-renderer::compositor: type Positions = Arc<Mutex<HashMap<PageId, ((f32, f32), u32)>>>
 renderer::engine: CoordMsg::Broadcast(rsm_protocol::BroadcastOp)
 renderer::engine: CoordMsg::Gone
 renderer::engine: CoordMsg::Locks(rsm_protocol::LockOp)

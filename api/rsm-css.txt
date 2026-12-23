@@ -20,6 +20,7 @@ StyleEngine:: fn insert_sheet_before(&mut self, sheet: Rc<StyleSheet>, origin: O
 StyleEngine:: fn invalidate_all(&mut self)
 StyleEngine:: fn invalidate_subtree(&mut self, node: NodeId)
 StyleEngine:: fn keyframes(&self, name: &str) -> Option<Rc<KeyframesRule>>
+StyleEngine:: fn matched_pseudo_style(&self, node: NodeId, pseudo: PseudoElement) -> Option<Rc<ComputedStyle>>
 StyleEngine:: fn memory_usage(&self) -> (usize, usize)
 StyleEngine:: fn new(device: Device) -> Self
 StyleEngine:: fn node_inserted(&mut self, doc: &Document, node: NodeId)
