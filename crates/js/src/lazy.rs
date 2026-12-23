@@ -1,8 +1,10 @@
-//! Lo que no se crea hasta que se lee. Las dos clases de pendientes se guardan como accesores (una
+//! Lo que no se crea hasta que se lee. Las clases de pendientes se guardan como accesores (una
 //! celda), asi que ningun camino rapido las toma por un valor.
 //!
-//! - Accesores de las clases del anfitrion: una ventana declara miles y una pagina usa unos pocos.
-//!   La forma y los atributos son los finales desde el registro; la celda es `(codigo, EMPTY)`.
+//! - Accesores y metodos de las clases del anfitrion: una ventana declara miles y una pagina usa
+//!   unos pocos. La forma y el orden son los finales desde el registro; la celda es
+//!   `(codigo, EMPTY)` en un accesor y `(EMPTY, codigo)` en un metodo, que para el script es una
+//!   propiedad de datos.
 //! - Propiedades de datos ([`Runtime::define_lazy_property`]): para el script lo son desde el
 //!   principio; la celda es `(EMPTY, inicializador)`, y `(EMPTY, undefined)` mientras se ejecuta.
 
@@ -13,14 +15,15 @@ use crate::value::*;
 use crate::{CallInfo, HostResult, JsError};
 use std::rc::Rc;
 
-/// Accesores pendientes que caben en una clase: su indice va en los 16 bits bajos del codigo.
+/// Miembros pendientes que caben en una clase: su indice va en los 16 bits bajos del codigo.
 const MAX_PER_CLASS: usize = 1 << 16;
 
-/// Un accesor declarado y aun sin funciones.
-pub(crate) struct LazyAccessor {
+/// Un accesor o un metodo (en `get`) declarado y aun sin funciones.
+pub(crate) struct LazyMember {
     name: Box<str>,
     get: Option<HostFn>,
     set: Option<HostFn>,
+    arity: u32,
 }
 
 impl Runtime {
@@ -38,10 +41,51 @@ impl Runtime {
             return;
         }
         let Some(c) = self.class_mut(class) else { return };
-        c.lazy.push(LazyAccessor { name: name.into(), get, set });
+        c.lazy.push(LazyMember { name: name.into(), get, set, arity: 0 });
         let code = u64::from(class) << 16 | pending as u64;
         let cell = self.heap.alloc_cell(Value::number(code as f64), Value::EMPTY);
         self.heap.add_prop(proto, key, A_E | A_C | A_ACC, Value::cell(cell));
+    }
+
+    /// Publica en `obj` (el prototipo o el constructor de la clase `class`, ya registrada) el
+    /// metodo `name`, cuya funcion se crea la primera vez que se lee.
+    pub(crate) fn class_method(&mut self, class: u32, obj: ObjId, name: &str, arity: u32, f: HostFn) {
+        let key = self.key(name);
+        let shape = self.heap.obj(obj).shape;
+        let free = self.heap.lookup(shape, key).is_none() && matches!(key, PropKey::Str(_));
+        let pending = self.class_ref(class).map_or(MAX_PER_CLASS, |c| c.lazy.len());
+        // Un nombre repetido sustituye al anterior.
+        if !free || pending >= MAX_PER_CLASS {
+            let func = self.host_fn_object(name, arity, f, false);
+            self.def(obj, key, Value::obj(func), A_WEC);
+            return;
+        }
+        let Some(c) = self.class_mut(class) else { return };
+        c.lazy.push(LazyMember { name: name.into(), get: Some(f), set: None, arity });
+        let code = u64::from(class) << 16 | pending as u64;
+        let cell = self.heap.alloc_cell(Value::EMPTY, Value::number(code as f64));
+        self.heap.add_prop(obj, key, A_WEC | A_ACC, Value::cell(cell));
+    }
+
+    /// La funcion de un metodo pendiente, creada en el realm de su clase.
+    fn make_method(&mut self, code: f64) -> Value {
+        let code = code as u64;
+        let (class, i) = ((code >> 16) as u32, (code & 0xFFFF) as usize);
+        let back = self.enter_class_realm(class);
+        let member = self.class_mut(class).and_then(|c| c.lazy.get_mut(i));
+        let v = match member.and_then(|m| Some((m.get.take()?, std::mem::take(&mut m.name), m.arity))) {
+            Some((f, name, arity)) => Value::obj(self.host_fn_object(&name, arity, f, false)),
+            None => Value::UNDEFINED,
+        };
+        if let Some(r) = back {
+            let _ = self.switch_realm(r);
+        }
+        v
+    }
+
+    /// Si `key` es en `o` un metodo de clase aun sin funcion.
+    pub(crate) fn pending_method(&mut self, o: ObjId, key: PropKey) -> bool {
+        self.pending_data(o, key).is_some_and(|(cell, _)| self.heap.cells.items[cell.0 as usize].1.as_number().is_some())
     }
 
     /// Crea las funciones de un accesor pendiente, en el realm de su clase, y las deja en su celda.
@@ -98,7 +142,12 @@ impl Runtime {
         self.keep(obj);
         self.keep(init);
         let key = self.api_key(name);
-        let r = self.add_lazy_data(obj, key, A_W | if enumerable { A_E } else { 0 } | A_C, init);
+        let callable = init.as_obj().is_some_and(|o| self.heap.obj(o).flags & oflags::CALLABLE != 0);
+        let r = if callable {
+            self.add_lazy_data(obj, key, A_W | if enumerable { A_E } else { 0 } | A_C, init)
+        } else {
+            Err(self.type_err("define_lazy_function needs a function"))
+        };
         self.leave(r)
     }
 
@@ -122,6 +171,13 @@ impl Runtime {
         let CellData(_, init) = self.heap.cells.items[cell.0 as usize];
         if init.is_undefined() {
             return Ok(Value::UNDEFINED);
+        }
+        if let Some(code) = init.as_number() {
+            let Some((_, attrs)) = self.pending_data(o, key) else { return Ok(Value::UNDEFINED) };
+            self.keep(Value::obj(o));
+            let v = self.make_method(code);
+            self.replace_named(o, key, v, attrs & !A_ACC);
+            return Ok(self.keep(v));
         }
         self.keep(Value::obj(o));
         self.keep(Value::cell(cell));

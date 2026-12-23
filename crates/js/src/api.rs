@@ -240,7 +240,7 @@ pub(crate) struct HostClass {
     index_set: Option<IndexSet>,
     index_len: Option<IndexLen>,
     /// Los accesores de la clase aun sin funciones (ver `lazy`).
-    pub lazy: Vec<crate::lazy::LazyAccessor>,
+    pub lazy: Vec<crate::lazy::LazyMember>,
     pub finalizer: Option<Box<dyn FnMut(u64)>>,
     /// Realm donde se registro ([`crate::runtime::DEAD_REALM`] si ese realm se solto).
     pub realm: u16,
@@ -1581,11 +1581,6 @@ impl Runtime {
             self.heap.obj_mut(proto).proto = (Value::obj(pp)).into();
             self.heap.obj_mut(ctor).proto = (Value::obj(pc)).into();
         }
-        for (n, arity, f, is_static) in b.methods {
-            let func = self.host_fn_object(&n, arity, f, false);
-            let k = self.key(&n);
-            self.def(if is_static { ctor } else { proto }, k, Value::obj(func), A_WEC);
-        }
         let (g, k) = (self.global, self.key(&name));
         self.def(g, k, Value::obj(ctor), A_WC);
         let entry = HostClass {
@@ -1610,7 +1605,10 @@ impl Runtime {
             Some(slot) => *slot = entry,
             None => self.classes.push(entry),
         }
-        // Despues de guardar la clase: los accesores quedan pendientes en ella.
+        // Despues de guardar la clase: metodos y accesores quedan pendientes en ella.
+        for (n, arity, f, is_static) in b.methods {
+            self.class_method(id, if is_static { ctor } else { proto }, &n, arity, f);
+        }
         for (n, get, set) in b.accessors {
             self.class_accessor(id, proto, &n, get, set);
         }
