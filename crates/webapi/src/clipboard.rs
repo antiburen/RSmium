@@ -23,7 +23,8 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     native(cx, rt, natives, "check", 1, check)?;
     native(cx, rt, natives, "write", 4, write)?;
     native(cx, rt, natives, "read", 2, read)?;
-    let reply = call(cx, rt, init, Value::UNDEFINED, &[natives])?;
+    let [later, ran] = rsm_webapi_core::deferred::helpers(cx, rt);
+    let reply = call(cx, rt, init, Value::UNDEFINED, &[natives, later, ran])?;
     cx.set_misc(rt, "clipReply", reply);
     drop(keep);
     Ok(())

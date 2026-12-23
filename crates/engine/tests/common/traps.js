@@ -29,7 +29,8 @@ function trap(o, where, only) {
     }
   }
 }
-function spy() {
+// `late`: nombres que no se leen aqui, porque leerlos cargaria su guion antes de tiempo.
+function spy(late) {
   const iterators = [protoOf([][Symbol.iterator]()), protoOf(''[Symbol.iterator]()), protoOf(new Map().values()), protoOf(new Set().values())];
   const protos = [['Array', Array.prototype], ['String', String.prototype], ['Map', Map.prototype], ['Set', Set.prototype], ['WeakMap', WeakMap.prototype], ['WeakSet', WeakSet.prototype], ['Promise', Promise.prototype], ['RegExp', RegExp.prototype], ['Number', Number.prototype], ['Function', Function.prototype], ['ArrayIterator', iterators[0]], ['StringIterator', iterators[1]], ['MapIterator', iterators[2]], ['SetIterator', iterators[3]]];
   const dom = ('EventTarget Node Element HTMLElement HTMLDivElement HTMLSpanElement HTMLParagraphElement HTMLBRElement HTMLInputElement HTMLTextAreaElement HTMLTemplateElement CharacterData Text Document HTMLDocument DocumentFragment ShadowRoot AbstractRange Range StaticRange Selection NodeList HTMLCollection NamedNodeMap Attr Event UIEvent InputEvent CompositionEvent ClipboardEvent KeyboardEvent DataTransfer DataTransferItemList DataTransferItem MutationObserver MutationRecord CSSStyleDeclaration CSSStyleProperties DOMTokenList File Blob DOMParser ' +
@@ -37,7 +38,7 @@ function spy() {
     'Animation KeyframeEffect EventSource FontFace FontFaceSet SVGElement SVGGraphicsElement SVGSVGElement CSSStyleSheet Performance HTMLImageElement').split(' ');
   const globals = ['Array', 'Object', 'String', 'Number', 'Boolean', 'Symbol', 'Map', 'Set', 'WeakMap', 'WeakSet', 'Promise', 'RegExp', 'Error', 'TypeError', 'DOMException', 'Uint8Array', 'StaticRange', 'MutationObserver', 'DataTransfer', 'Event', 'InputEvent', 'CompositionEvent', 'Range', 'File', 'Blob', 'DOMParser', 'getComputedStyle', 'getSelection', 'queueMicrotask', 'setTimeout', 'structuredClone', 'Float32Array', 'Float64Array', 'Int32Array', 'Uint32Array', 'Uint8ClampedArray', 'TextDecoder', 'URL', 'AbortController', 'DOMMatrix', 'DOMPoint', 'DOMRect', 'Proxy', 'WeakRef', 'encodeURIComponent', 'unescape', 'parseInt', 'parseFloat', 'clearTimeout', 'requestAnimationFrame', 'fetch'];
   const statics = [['Array', Array], ['Object', Object], ['Reflect', Reflect], ['Promise', Promise], ['String', String], ['Number', Number], ['Math', Math], ['JSON', JSON]];
-  const present = dom.filter(n => typeof window[n] === 'function').map(n => [n, window[n].prototype]);
+  const present = dom.filter(n => !(late && late.indexOf(n) >= 0) && typeof window[n] === 'function').map(n => [n, window[n].prototype]);
   const polluted = ('then done next type t added removed changes marks host field editable user node offset data html text kind mode list items startContainer startOffset endContainer endOffset subtree childList bubbles cancelable composed detail view ' +
     '0 1 2 3 4 5 6 7 8 value result error name length source key primaryKey direction version oldVersion newVersion durability ports origin lastEventId port message id query readyState ' +
     'transaction db store index get set has delete push keys values entries open send close post request release channel ch n state rate time duration sampleRate numberOfChannels ' +
@@ -49,7 +50,7 @@ function spy() {
   for (let i = 0; i < protos.length; i++) trap(protos[i][1], protos[i][0]);
   for (let i = 0; i < present.length; i++) trap(present[i][1], present[i][0]);
   for (let i = 0; i < statics.length; i++) trap(statics[i][1], statics[i][0]);
-  trap(window, 'window', globals);
+  trap(window, 'window', late ? globals.filter(n => late.indexOf(n) < 0) : globals);
   for (let i = 0; i < polluted.length; i++) {
     const k = polluted[i];
     if (gopd(Object.prototype, k)) continue;

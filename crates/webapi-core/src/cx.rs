@@ -201,6 +201,8 @@ pub struct State {
     pub docs: FastMap<NodeId, crate::obj::DocInfo>,
     /// Documentos secundarios abiertos con `write`/`open`: lo escrito y los bytes ya analizados.
     pub written: FastMap<NodeId, (String, usize)>,
+    /// Guiones internos cuyo cuerpo ha corrido (ver `deferred.rs`).
+    pub ran: Vec<String>,
     /// Documento propietario de raices separadas que no son del principal.
     pub owner_doc: FastMap<NodeId, NodeId>,
 }
@@ -281,6 +283,7 @@ impl Cx {
                 node_extra: Default::default(),
                 docs: Default::default(),
                 written: Default::default(),
+                ran: Vec::new(),
                 owner_doc: Default::default(),
             }),
             fin: Rc::default(),

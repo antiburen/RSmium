@@ -38,6 +38,8 @@ pub mod cx;
 #[doc(hidden)]
 pub mod data;
 #[doc(hidden)]
+pub mod deferred;
+#[doc(hidden)]
 pub mod document;
 #[doc(hidden)]
 pub mod domcore;

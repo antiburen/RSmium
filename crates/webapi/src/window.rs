@@ -234,6 +234,11 @@ impl Window {
         })
         .ok_or("sin ejecutar")?
     }
+    /// Los guiones internos cuyo cuerpo ha corrido (para las pruebas).
+    #[doc(hidden)]
+    pub fn deferred_ran(&self) -> Vec<String> {
+        rsm_webapi_core::deferred::ran(&self.cx)
+    }
     /// El `Runtime` de la pagina.
     pub fn runtime(&mut self) -> &mut Runtime {
         &mut self.rt
@@ -1272,6 +1277,7 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     trusted_types: crate::trusted::trusted_types,
     compat_register: crate::compat::register,
     compat_install: crate::compat::install,
+    idl_apply: crate::idl::apply_to,
     webgl_context: crate::webgl::get_context,
     webgl_snapshot: crate::webgl::canvas_snapshot,
     webgl_is_global: crate::webgl::is_global,

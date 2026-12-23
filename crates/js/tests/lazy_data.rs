@@ -163,3 +163,32 @@ fn se_crea_en_su_realm_y_sobrevive_al_recolector() {
     assert_eq!(ev_in(&mut rt, "[Object.getPrototypeOf(otro.aqui) === otro.Object.prototype, otro.aqui === otro.aqui, perezosa.n].join()"), "true,true,1");
     assert_eq!(made.get(), 1);
 }
+
+#[test]
+fn una_funcion_como_inicializador_vive_con_la_propiedad() {
+    let mut rt = runtime();
+    let g = rt.global_object();
+    let init = rt.eval("var n = 0; (() => { let held = { a: 1 }; return () => { n++; return held; }; })()", "t").unwrap();
+    rt.define_lazy_function(g, "tarde", false, init).unwrap();
+    // Nada mas la referencia: el recolector no puede llevarsela.
+    rt.collect_garbage();
+    assert_eq!(ev_in(&mut rt, "['tarde' in globalThis, Object.keys(globalThis).includes('tarde'), n].join()"), "true,false,0");
+    rt.collect_garbage();
+    assert_eq!(ev_in(&mut rt, "[tarde.a, tarde === tarde, n].join()"), "1,true,1");
+}
+
+#[test]
+fn saber_si_es_enumerable_no_la_crea() {
+    // `lista` es enumerable: copiar o recorrer los valores si la lee; `perezosa`, que no lo es, no.
+    for (src, expected, made) in [
+        ("[perezosa_es(), lista_es()].join()", "false,true", 0),
+        ("Object.entries(globalThis).filter(e => e[0] === 'perezosa').length + ''", "0", 1),
+        ("Object.values(globalThis).includes(5) + ''", "true", 1),
+        ("var o = Object.assign({}, globalThis); [o.lista, 'perezosa' in o].join()", "5,false", 1),
+        ("var o = { ...globalThis }; [o.lista, 'perezosa' in o].join()", "5,false", 1),
+    ] {
+        let prelude = "var perezosa_es = () => Object.prototype.propertyIsEnumerable.call(globalThis, 'perezosa'),\
+                       lista_es = () => Object.prototype.propertyIsEnumerable.call(globalThis, 'lista');";
+        assert_eq!(run(&format!("{prelude}{src}")), (expected.into(), made), "{src}");
+    }
+}

@@ -102,6 +102,7 @@ areas: Areas.compat_install: fn(&Rc<Cx>, &mut Runtime, bool) -> Res<()>
 areas: Areas.compat_register: Register
 areas: Areas.credentials_register: Register
 areas: Areas.crypto_register: Register
+areas: Areas.idl_apply: fn(&Cx, &mut Runtime, Value) -> Res<()>
 areas: Areas.media_register: Register
 areas: Areas.mse_register: Register
 areas: Areas.permissions_register: Register
@@ -312,7 +313,7 @@ cx: Listener.ty: Rc<str>
 cx: Slab.items: Vec<Option<(u32, ObjData)>>, free: Vec<u32>, serial: u32,
 cx: State.keeper_root: FastMap<u64, NodeId>
 cx: State.keeper_serial: u32
-cx: State.listeners: FastMap<u64, Vec<Listener>>, pub listener_serial: u64, pub layer_entries: u32, pub node_extra: FastMap<NodeId, crate::obj::NodeExtra>, pub docs: FastMap<NodeId, crate::obj::DocInfo>, pub written: FastMap<NodeId, (String, usize)>, pub owner_doc: FastMap<NodeId, NodeId>,
+cx: State.listeners: FastMap<u64, Vec<Listener>>, pub listener_serial: u64, pub layer_entries: u32, pub node_extra: FastMap<NodeId, crate::obj::NodeExtra>, pub docs: FastMap<NodeId, crate::obj::DocInfo>, pub written: FastMap<NodeId, (String, usize)>, pub ran: Vec<String>, pub owner_doc: FastMap<NodeId, NodeId>,
 cx: State.objs: Slab
 cx: State.pending_free: Vec<NodeId>
 cx: State.pins: FastMap<NodeId, u32>
@@ -361,6 +362,8 @@ data: struct FormDataData
 data: struct ParamsData
 data: struct ReaderData
 data: struct UrlData
+deferred: fn helpers(cx: &Rc<Cx>, rt: &mut Runtime) -> [Value; 2]
+deferred: fn ran(cx: &Cx) -> Vec<String>
 document: fn body_of(d: &Document, doc: NodeId) -> Option<NodeId>
 document: fn is_html_document(cx: &Cx, d: &Document, n: NodeId) -> bool
 document: fn new_document(cx: &Cx, rt: &mut Runtime, info: DocInfo) -> Res<NodeId>
@@ -631,6 +634,7 @@ mod csp
 mod custom
 mod cx
 mod data
+mod deferred
 mod document
 mod domcore
 mod element

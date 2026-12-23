@@ -78,9 +78,7 @@ impl Runtime {
         let mut descs = Vec::new();
         for k in keys {
             self.keep_key(k);
-            if let Some(d) = self.get_own(p, k)?
-                && d.attrs & A_E != 0
-            {
+            if self.own_enumerable(p, k)? == Some(true) {
                 let v = self.get_o(p, k)?;
                 descs.push((k, self.to_desc(v)?));
             }
@@ -151,9 +149,7 @@ fn assign(rt: &mut Runtime, a: Args) -> Res<Value> {
             rt.keep_key(k);
         }
         for k in keys {
-            if let Some(d) = rt.get_own(from, k)?
-                && d.attrs & A_E != 0
-            {
+            if rt.own_enumerable(from, k)? == Some(true) {
                 let v = rt.get(from, k, Value::obj(from))?;
                 rt.put(to, k, v)?;
             }
@@ -203,8 +199,7 @@ fn keys_values_entries(rt: &mut Runtime, a: Args) -> Res<Value> {
         if matches!(k, PropKey::Sym(_)) {
             continue;
         }
-        let Some(d) = rt.get_own(o, k)? else { continue };
-        if d.attrs & A_E == 0 {
+        if rt.own_enumerable(o, k)? != Some(true) {
             continue;
         }
         let v = rt.get_o(o, k)?;
@@ -403,7 +398,7 @@ fn is_prototype_of(rt: &mut Runtime, a: Args) -> Res<Value> {
 fn property_is_enumerable(rt: &mut Runtime, a: Args) -> Res<Value> {
     let k = rt.to_key(rt.arg(&a, 0))?;
     let o = rt.to_object(a.this)?;
-    Ok(Value::boolean(rt.get_own(o, k)?.is_some_and(|d| d.attrs & A_E != 0)))
+    Ok(Value::boolean(rt.own_enumerable(o, k)? == Some(true)))
 }
 fn to_locale_string(rt: &mut Runtime, a: Args) -> Res<Value> {
     let f = rt.get_v(a.this, atom::TO_STRING)?;

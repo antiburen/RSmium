@@ -163,7 +163,8 @@ pub fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
         Ok(o)
     });
     let f = rt.eval(include_str!("svgdom.js"), "rsm:svgdom").map_err(|e| cx.jerr(e))?;
-    rt.call_raw(f, Value::UNDEFINED, &[viewport, anim_string])?;
+    let [later, ran] = rsm_webapi_core::deferred::helpers(cx, rt);
+    rt.call_raw(f, Value::UNDEFINED, &[viewport, anim_string, later, ran])?;
     Ok(())
 }
 

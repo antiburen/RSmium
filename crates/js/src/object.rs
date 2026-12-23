@@ -49,7 +49,7 @@ impl Runtime {
     /// En un typed array, una cadena numerica canonica que no es un indice valido
     /// ("1.5", "-0", "Infinity"...) se trata como indice fuera de rango.
     #[inline]
-    fn norm_key(&mut self, o: ObjId, key: PropKey) -> PropKey {
+    pub(crate) fn norm_key(&mut self, o: ObjId, key: PropKey) -> PropKey {
         if let PropKey::Str(s) = key
             && matches!(self.heap.obj(o).kind, Kind::Typed(_))
         {

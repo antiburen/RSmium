@@ -2,7 +2,7 @@
 //! corriente no enumera sus miembros) o con miembros puestos a mano, y el `length` que dice la
 //! IDL, que no sale solo de como esta escrita cada funcion.
 
-use rsm_js::Runtime;
+use rsm_js::{Runtime, Value};
 use rsm_webapi_core::cx::{Cx, Res};
 
 /// Interfaces cuyos miembros hay que dejar enumerables, configurables y con sus nombres.
@@ -118,6 +118,15 @@ const STATICS: &[(&str, &str)] = &[("DOMMatrixReadOnly", "fromMatrix:0"), ("DOMP
 /// Con todo instalado. No lee ningun nombre que se instale al usarlo: solo los que ya estan.
 pub(crate) fn apply(cx: &Cx, rt: &mut Runtime) -> Res<()> {
     let global = rt.global_object();
+    apply_to(cx, rt, global)?;
+    // `indexedDB` se instala al usarlo, pero su evento es una clase que ya existe.
+    let event = rt.class_constructor(cx.c().get("IDBVersionChangeEvent"));
+    rt.set_function_length(event, 1).map_err(|e| cx.jerr(e))
+}
+
+/// Las interfaces que `global` tiene como datos: la ventana, o las clases que acaba de crear un
+/// guion perezoso.
+pub(crate) fn apply_to(cx: &Cx, rt: &mut Runtime, global: Value) -> Res<()> {
     for name in SHAPED {
         if let Some(c) = rt.own_data_property(global, name) {
             rt.shape_interface(c).map_err(|e| cx.jerr(e))?;
@@ -144,7 +153,5 @@ pub(crate) fn apply(cx: &Cx, rt: &mut Runtime) -> Res<()> {
             }
         }
     }
-    // `indexedDB` se instala al usarlo, pero su evento es una clase que ya existe.
-    let event = rt.class_constructor(cx.c().get("IDBVersionChangeEvent"));
-    rt.set_function_length(event, 1).map_err(|e| cx.jerr(e))
+    Ok(())
 }

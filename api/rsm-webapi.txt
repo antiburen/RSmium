@@ -18,6 +18,7 @@ Window:: fn compose(&mut self, text: &str, done: bool)
 Window:: fn control_state(&self, node: NodeId) -> Option<ControlState>
 Window:: fn coord_event(&mut self, ctx: u32, ev: crate::host::CoordEvent)
 Window:: fn credentials_event(&mut self, ev: crate::credentials::CredentialsEvent)
+Window:: fn deferred_ran(&self) -> Vec<String>
 Window:: fn deliver_for_tests(&mut self, message: HeldMessage, claim_isolated: Option<bool>) -> Result<(), String>
 Window:: fn dispatch_event(&mut self, target: Option<NodeId>, event: crate::TrustedEvent) -> bool
 Window:: fn dispatch_queued(&mut self, target: Option<NodeId>, event: crate::TrustedEvent, queued: f64) -> bool

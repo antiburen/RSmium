@@ -1309,6 +1309,11 @@ fn share_import(cx: &Cx, rt: &mut Runtime, w: rsm_webapi_core::worker::WasmShare
         }
         None => return Err(bad(cx, rt)),
     };
+    // Recibido antes de que la pagina nombre `WebAssembly`: el guion corre ahora.
+    if st.borrow().share.is_none() {
+        let build = cx.misc(rt, "wasmBuild");
+        rsm_webapi_core::bind::call(cx, rt, build, Value::UNDEFINED, &[])?;
+    }
     let Some(f) = st.borrow().share.as_ref().map(|s| s[1].get(rt)) else { return Err(bad(cx, rt)) };
     let k = rt.string(kind).map_err(|e| cx.jerr(e))?;
     rt.call_raw(f, Value::UNDEFINED, &[k, Value::number(h as f64)])
@@ -1415,8 +1420,9 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, _reg: &mut crate::bind::Reg) -> R
     });
     rsm_webapi_core::worker::set_wasm_clone(rsm_webapi_core::worker::WasmClone { export: share_export, import: share_import });
     let setup = rt.eval(include_str!("wasm.js"), "rsm:wasm").map_err(|e| cx.jerr(e))?;
-    let ns = rt.call_raw(setup, Value::UNDEFINED, &[natives])?;
+    let [_, ran] = rsm_webapi_core::deferred::helpers(cx, rt);
+    let build = rt.call_raw(setup, Value::UNDEFINED, &[natives, ran])?;
+    cx.set_misc(rt, "wasmBuild", build);
     let g = rt.global_object();
-    rt.define_property(g, "WebAssembly", ns, false).map_err(|e| cx.jerr(e))?;
-    Ok(())
+    rt.define_lazy_function(g, "WebAssembly", false, build).map_err(|e| cx.jerr(e))
 }
