@@ -223,9 +223,14 @@ fn serve(t: &mut Test, server: &wptserve::Server, served: &mut Served) -> usize 
         if t.host.cancelled.contains(&id) {
             continue;
         }
-        let local = t.host.resources.get(req.url.split(['?', '#']).next().unwrap_or("")).cloned();
+        let key = req.url.split(['?', '#']).next().unwrap_or("");
+        let local = t.host.resources.get(key).cloned();
         let outcome = match local {
-            Some((ct, body)) => wptserve::Outcome::Response(head(&req.url, &ct), body),
+            Some((ct, body)) => {
+                let mut h = head(&req.url, &ct);
+                h.headers = t.host.resource_headers.get(key).cloned().unwrap_or_default();
+                wptserve::Outcome::Response(h, body)
+            }
             None => server.fetch(&t.host.doc_url, &req, t.host.csp_src.get(&id).map_or(&[][..], Vec::as_slice)),
         };
         match outcome {
@@ -275,6 +280,24 @@ fn serve(t: &mut Test, server: &wptserve::Server, served: &mut Served) -> usize 
     })
 }
 
+/// Las cabeceras que wptserve pone a lo que genera de un `.any.js`, `.window.js` o `.worker.js`: las
+/// de ese archivo (`.headers`, `__dir__.headers` y `?pipe=`).
+fn source_headers(server: &wptserve::Server, url: &str) -> Vec<(String, String)> {
+    let (path, query) = url.split_at(url.find('?').unwrap_or(url.len()));
+    let made = [
+        (".any.worker.html", ".any.js"),
+        (".any.worker.js", ".any.js"),
+        (".any.html", ".any.js"),
+        (".window.html", ".window.js"),
+        (".worker.html", ".worker.js"),
+    ];
+    let source = made.iter().find_map(|(made, js)| path.strip_suffix(made).map(|stem| format!("{stem}{js}{query}")));
+    let Some(Ok(u)) = source.map(|s| rsm_url::Url::parse(&s)) else { return Vec::new() };
+    let mut headers = server.respond(&wptserve::Request::get_url(&u)).headers;
+    headers.retain(|h| !h.0.eq_ignore_ascii_case("content-type"));
+    headers
+}
+
 fn run_one(root: &Path, url_path: &str, html: Option<&str>, extra: &[(String, String)]) -> (usize, usize, String) {
     BASE.set(rsm_sys::alloc::thread_bytes());
     CAPPED.set(0);
@@ -307,14 +330,18 @@ fn run_one(root: &Path, url_path: &str, html: Option<&str>, extra: &[(String, St
     let testdriver = [TESTDRIVER, wpt_credentials::TESTDRIVER].concat();
     t.resource(&format!("{origin}/resources/testdriver-vendor.js"), "text/javascript", &testdriver);
     for (p, body) in extra {
-        t.resource(&format!("{origin}{p}"), "text/javascript", body.as_bytes());
+        let url = format!("{origin}{p}");
+        t.resource(&url, "text/javascript", body.as_bytes());
+        t.host.resource_headers.insert(url.clone(), source_headers(&server, &url));
     }
     let url = format!("{origin}{url_path}");
     let (mut h, body) = match html {
         Some(page) => {
             // La pagina generada tambien se puede pedir por red (`fetch(location.href)`).
             t.resource(&url, "text/html; charset=utf-8", page.as_bytes());
-            (head(&url, "text/html; charset=utf-8"), page.as_bytes().to_vec())
+            let mut h = head(&url, "text/html; charset=utf-8");
+            h.headers = source_headers(&server, &url);
+            (h, page.as_bytes().to_vec())
         }
         None => {
             // La pagina misma, con su tipo, su `.headers` y su `.sub.`, como la serviria wptserve.
@@ -423,6 +450,7 @@ impl Tally {
 #[test]
 fn web_platform_tests() {
     let Ok(root) = std::env::var("RSM_WPT_DIR") else { return };
+    REAL_DIGEST.store(true, std::sync::atomic::Ordering::Relaxed);
     let root = PathBuf::from(root);
     let dirs = std::env::var("RSM_WPT_DIRS").unwrap_or_else(|_| "html/canvas/element,workers".into());
     let verbose = std::env::var("RSM_WPT_VERBOSE").is_ok();
