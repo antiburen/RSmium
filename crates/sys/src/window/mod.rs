@@ -663,6 +663,9 @@ pub fn send_to_loop(name: &str, data: &[u8], wait: Duration) -> io::Result<()> {
     let copy = gui::COPYDATASTRUCT { dwData: MESSAGE_MARK, cbData: data.len() as u32, lpData: data.as_ptr().cast() };
     let ms = u32::try_from(wait.as_millis()).unwrap_or(u32::MAX);
     let mut answer = 0;
+    // Con el otro ya dado por colgado, Windows falla sin decir por que: que no quede el error de
+    // antes, que suele ser el permiso que `AllowSetForegroundWindow` niega sin estar delante.
+    k32::SetLastError(0);
     // SAFETY: `copy` y `data` viven durante la llamada, que es sincrona; `answer` es escribible.
     let sent = unsafe { (u.SendMessageTimeoutW)(hwnd, WM_COPYDATA, 0, std::ptr::from_ref(&copy) as isize, SMTO_ABORTIFHUNG, ms, &mut answer) };
     if sent == 0 {
