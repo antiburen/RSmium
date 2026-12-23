@@ -27,8 +27,18 @@ pip: fn from_menu(cx: &Cx, n: NodeId)
 pip: fn notice(cx: &Cx, rt: &mut Runtime, n: NodeId, what: PipNotice) -> Res<()>
 pip: fn shadow_root(c: Cls) -> Cls
 pip: fn video(c: Cls) -> Cls
+session: SessionInfo.album: String
+session: SessionInfo.artist: String
+session: SessionInfo.next: bool
+session: SessionInfo.playing: Option<bool>
+session: SessionInfo.position: Option<(f64, f64, f64)>
+session: SessionInfo.previous: bool
+session: SessionInfo.seek: bool
+session: SessionInfo.title: String
+session: fn info(cx: &Cx, rt: &mut Runtime) -> Res<Option<SessionInfo>>
 session: fn navigator_session(cx: &Cx, rt: &mut Runtime, navigator: Value) -> HostResult
-session: fn run_action(cx: &Cx, rt: &mut Runtime, action: &str) -> bool
+session: fn run_action(cx: &Cx, rt: &mut Runtime, action: &str, seek_time: Option<f64>) -> bool
+session: struct SessionInfo
 texttracks: CueState.choices: Vec<TrackChoice>
 texttracks: CueState.next: Option<f64>
 texttracks: CueState.shown: Vec<ShownCue>

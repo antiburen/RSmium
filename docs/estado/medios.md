@@ -303,9 +303,17 @@ Pistas de texto, fotogramas, tono y sesión de medios:
 - `preservesPitch` (encendido por defecto): a otra velocidad el sonido se estira solapando trozos (WSOLA) en el mezclador
   del navegador. No hay `webkitPreservesPitch`, como en Chrome.
 - `navigator.mediaSession` guarda `metadata` (`MediaMetadata` con `artwork` y capítulos), `playbackState`,
-  `setPositionState` y las acciones, con las comprobaciones y los nombres que admite Chrome. Las teclas multimedia llegan
-  con la ventana enfocada: llaman a la acción puesta o, sin ninguna, paran y reanudan lo que sonaba. No hay integración con
-  los controles de medios de Windows (SMTC): ni panel, ni pantalla de bloqueo, ni teclas con la ventana en segundo plano.
+  `setPositionState` y las acciones, con las comprobaciones y los nombres que admite Chrome. Las teclas multimedia que
+  llegan con la ventana enfocada llaman a la acción puesta o, sin ninguna, paran y reanudan lo que sonaba.
+- Controles de medios de Windows (SMTC: volumen, pantalla de bloqueo, teclas con la ventana en segundo plano): los pone
+  solo el proceso del navegador (`rsm-sys`, `window/media_panel.rs`), de la pestaña que sonó la última. Enseñan título,
+  artista y álbum (acotados y sin caracteres de control; sin `metadata`, el título de la pestaña), si se reproduce, la
+  barra de tiempo y «siguiente»/«anterior» si la página los atiende. Lo pulsado llega a la página como acción de
+  `mediaSession` y, sin ella, actúa sobre el medio; como en Chrome, todo menos parar y pausar cuenta como gesto. Se
+  quitan al cerrar o silenciar la pestaña (salvo con su vídeo en la ventana flotante), al navegar o si muere su
+  proceso. Un sonido de 5 s o menos no los pide, ni WebAudio. En incógnito solo dicen que un sitio está reproduciendo.
+  Diferencias con Chrome: no se manda carátula (`artwork`), no hay avance/retroceso de 10 s y no se ocultan al bloquear
+  la pantalla. Las pruebas no tocan el panel real (anotan lo que iría).
 
 No soportado o pendiente:
 - DRM (EME): queda fuera.

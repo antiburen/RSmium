@@ -11,6 +11,8 @@ pub mod auth;
 pub mod clipboard;
 pub mod dialog;
 mod floating;
+mod media_panel;
+pub use media_panel::{PanelButton, PanelState};
 mod pointer_lock;
 mod types;
 
@@ -687,6 +689,8 @@ struct WinState {
     last_state: Cell<Option<SizeState>>,
     /// Forma que mantiene una ventana flotante al cambiar de tamano.
     aspect: Cell<Option<(u32, u32)>>,
+    /// El panel multimedia de Windows de esta ventana.
+    media: RefCell<media_panel::Panel>,
 }
 
 impl WinState {
@@ -1038,6 +1042,10 @@ fn handle(st: &WinState, u: &'static User32, hwnd: HWND, msg: u32, wp: usize, lp
         return Some(r);
     }
     match msg {
+        media_panel::WM_APP_MEDIA => {
+            media_panel::pressed(st, wp, lp);
+            Some(0)
+        }
         WM_CREATE => None,
         WM_NCCALCSIZE if main && wp != 0 => {
             // SAFETY: con wParam != 0, lParam apunta a NCCALCSIZE_PARAMS.
@@ -1832,6 +1840,7 @@ impl Window {
 impl Drop for Window {
     fn drop(&mut self) {
         self.st.unlock();
+        media_panel::close(&self.st.media);
         let h = self.st.hwnd.get();
         // SAFETY: si sigue existiendo, es nuestra ventana.
         unsafe {
@@ -1875,6 +1884,7 @@ fn new_state(el: &EventLoop, kind: Kind, frame: FrameOptions, min_size: (u32, u3
         redraw_requested: Cell::new(false),
         last_state: Cell::new(None),
         aspect: Cell::new(None),
+        media: Default::default(),
     })
 }
 

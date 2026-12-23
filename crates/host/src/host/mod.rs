@@ -20,6 +20,8 @@ use crate::graphics::{vsync, webgl};
 use crate::hang::{self, Silence};
 pub mod fonts;
 mod idb;
+mod media_panel;
+pub use media_panel::{MediaPanelSource, clean_shown};
 pub mod isolation;
 pub mod passkeys;
 mod storage_out;
@@ -623,6 +625,8 @@ pub(crate) struct PageState {
     console: VecDeque<String>,
     /// Lugar de la pagina en el arbol de marcos de su pestana.
     pub(crate) tree: frames::Node,
+    /// Lo que suena en el documento que lo dijo (ver [`Processes::media_panel`]).
+    media_panel: Option<(DocumentId, rsm_protocol::MediaPanelInfo)>,
     /// El documento anterior, para sus ultimas escrituras.
     pub(crate) retired: Option<storage_access::Retired>,
     /// Prioridad (`true`: segundo plano) que tenia su proceso al mandarle la pagina.
@@ -678,6 +682,8 @@ pub struct Processes {
     pub(crate) windows: crate::windows::Windows,
     next_surface: u32,
     next_edit: u32,
+    /// Las pestanas por la ultima vez que empezaron a sonar.
+    sounded: Vec<PageId>,
     last_memory_check: Instant,
     scheme: rsm_protocol::ColorScheme,
     /// Lo que el navegador decide sobre los scripts de las paginas.
@@ -778,6 +784,7 @@ impl Processes {
             windows: Default::default(),
             next_surface: 1,
             next_edit: 1,
+            sounded: Vec::new(),
             last_memory_check: Instant::now(),
             scheme: rsm_protocol::ColorScheme::Light,
             scripts: script_policy,
@@ -971,6 +978,7 @@ impl Processes {
                 navigation_kind: 0,
                 console: VecDeque::new(),
                 tree: frames::Node::default(),
+                media_panel: None,
                 retired: None,
                 background_at_create: None,
                 frozen: Frozen::No,
@@ -1982,6 +1990,7 @@ impl Processes {
             | B::Fullscreen { page, doc, .. }
             | B::PointerLock { page, doc, .. }
             | B::PictureInPicture { page, doc, .. }
+            | B::MediaPanel { page, doc, .. }
             | B::FrameFullscreen { page, doc, .. }
             | B::WsOpen { page, doc, .. }
             | B::WsSend { page, doc, .. }
@@ -2107,6 +2116,7 @@ impl Processes {
             B::Fullscreen { doc, request, on, .. } => return self.on_fullscreen(page, doc, request, on, out),
             B::FrameFullscreen { frame, on, .. } => return self.on_frame_fullscreen(page, frame, on),
             B::PointerLock { doc, request, on, unadjusted, .. } => return self.on_pointer_lock(page, doc, request, on, unadjusted, out),
+            B::MediaPanel { doc, ref panel, .. } => self.set_media_panel(page, doc, panel.clone()),
             B::PictureInPicture { doc, player, ask, width, height, .. } => {
                 return self.on_picture_in_picture((page, doc, player), ask, (width, height), out);
             }
@@ -2534,6 +2544,7 @@ impl Processes {
             | B::Fullscreen { .. }
             | B::PointerLock { .. }
             | B::PictureInPicture { .. }
+            | B::MediaPanel { .. }
             | B::FrameFullscreen { .. } => {}
             B::AutofillFocus { .. } | B::FormSubmitted { .. } => {}
         }

@@ -726,6 +726,20 @@ impl e::Host for Bridge<'_> {
     fn media_close(&mut self, player: u32) {
         self.0.media_close(player);
     }
+    fn media_panel(&mut self, panel: Option<e::MediaPanel>) {
+        self.0.media_panel(panel.map(|m| p::MediaPanelInfo {
+            title: m.title,
+            artist: m.artist,
+            album: m.album,
+            playing: m.playing,
+            next: m.next,
+            previous: m.previous,
+            seek: m.seek,
+            duration_ms: m.duration_ms,
+            position_ms: m.position_ms,
+            rate_milli: m.rate_milli,
+        }));
+    }
     fn fullscreen(&mut self, id: u32, on: bool) {
         self.0.fullscreen(id, on);
     }
@@ -1328,6 +1342,18 @@ impl PageEngine for Engine {
             p::MediaMenuAction::PictureInPicture => e::MediaMenuAction::PictureInPicture,
         };
         self.page.media_menu(&mut Bridge(host), action);
+    }
+    fn media_button(&mut self, host: &mut dyn EngineHost, button: p::MediaButton, position_ms: u64) {
+        let button = match button {
+            p::MediaButton::Play => e::MediaButton::Play,
+            p::MediaButton::Pause => e::MediaButton::Pause,
+            p::MediaButton::Stop => e::MediaButton::Stop,
+            p::MediaButton::Next => e::MediaButton::Next,
+            p::MediaButton::Previous => e::MediaButton::Previous,
+            p::MediaButton::SeekTo => e::MediaButton::SeekTo(position_ms),
+        };
+        self.page.media_button(&mut Bridge(host), button);
+        self.after(host);
     }
     fn pointer_lock_reply(&mut self, host: &mut dyn EngineHost, id: u32, result: u8) {
         self.page.pointer_lock_reply(&mut Bridge(host), id, result);

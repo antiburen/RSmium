@@ -20,6 +20,7 @@ pub use rsm_profile::downloads;
 mod download_flow;
 pub(crate) mod download_queue;
 pub mod identity;
+mod media_panel;
 pub mod omnibox;
 pub mod page_fullscreen;
 pub mod page_pip;

@@ -792,6 +792,7 @@ pub const ALL: &[(&str, &Text)] = &[
     ("CAPTIONS_OFF", CAPTIONS_OFF),
     ("CAPTIONS_UNKNOWN", CAPTIONS_UNKNOWN),
     ("PIP_TITLE", PIP_TITLE),
+    ("MEDIA_INCOGNITO", MEDIA_INCOGNITO),
     ("FULLSCREEN_EXIT", FULLSCREEN_EXIT),
     ("FULLSCREEN_POINTER_EXIT", FULLSCREEN_POINTER_EXIT),
     ("POINTER_EXIT", POINTER_EXIT),
@@ -875,6 +876,8 @@ pub const CAPTIONS_OFF: &Text = &Text::new("Desactivados", "Off");
 pub const CAPTIONS_UNKNOWN: &Text = &Text::new("Desconocido", "Unknown");
 /// Nombre de la ventana flotante de un video.
 pub const PIP_TITLE: &Text = &Text::new("Imagen en imagen", "Picture in picture");
+/// Lo que el panel multimedia de Windows dice de una ventana de incognito (como Chrome).
+pub const MEDIA_INCOGNITO: &Text = &Text::new("Un sitio web está reproduciendo elementos multimedia", "A site is playing media");
 pub const FULLSCREEN_EXIT: &Text = &Text::new("Pulsa Esc para salir", "Press Esc to exit full screen");
 /// A pantalla completa y con el puntero bloqueado a la vez.
 pub const FULLSCREEN_POINTER_EXIT: &Text = &Text::new("Pulsa Esc para salir y recuperar el ratón", "Press Esc to exit full screen and get your pointer back");

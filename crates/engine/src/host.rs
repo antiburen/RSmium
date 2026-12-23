@@ -305,6 +305,36 @@ pub struct ContextMedia {
     pub in_pip: bool,
 }
 
+/// Lo que suena en el documento, para los controles de multimedia del sistema.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MediaPanel {
+    /// Lo que la pagina pone en `mediaSession.metadata`; vacios si no pone nada.
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub playing: bool,
+    /// Hay «siguiente», «anterior» y se puede saltar.
+    pub next: bool,
+    pub previous: bool,
+    pub seek: bool,
+    /// Cero, sin duracion conocida (directo).
+    pub duration_ms: u64,
+    pub position_ms: u64,
+    pub rate_milli: u32,
+}
+
+/// Lo pulsado en esos controles (ver [`crate::Page::media_button`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaButton {
+    Play,
+    Pause,
+    Stop,
+    Next,
+    Previous,
+    /// Saltar a esos milisegundos.
+    SeekTo(u64),
+}
+
 /// Lo elegido en ese menu (ver [`crate::Page::media_menu`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaMenuAction {
@@ -596,6 +626,11 @@ pub trait Host {
     }
     fn media_close(&mut self, player: u32) {
         let _ = player;
+    }
+    /// Cambio lo que los controles de multimedia del sistema ensenan de este documento (`None`:
+    /// ya nada).
+    fn media_panel(&mut self, panel: Option<MediaPanel>) {
+        let _ = panel;
     }
     /// El documento pide la pantalla completa (`on`) o la deja. Con `id` distinto de cero se
     /// responde con [`crate::Page::fullscreen_reply`]; cero solo avisa de que la deja.

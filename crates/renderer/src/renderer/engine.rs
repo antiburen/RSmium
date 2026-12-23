@@ -241,6 +241,8 @@ pub trait EngineHost {
     fn media_open(&mut self, player: PlayerId, url: &str, cors: MediaCors, mime: &str, csp_src: Vec<Vec<String>>);
     fn media_command(&mut self, player: PlayerId, command: MediaCommand);
     fn media_close(&mut self, player: PlayerId);
+    /// Cambio lo que los controles de multimedia del sistema ensenan de este documento.
+    fn media_panel(&mut self, panel: Option<rsm_protocol::MediaPanelInfo>);
     /// Reproductor de un `MediaSource` de la pagina, y lo que este le pasa.
     fn media_open_mse(&mut self, player: PlayerId);
     /// Salida de un `AudioContext`, como reproductor `player`.
@@ -351,6 +353,8 @@ pub trait PageEngine {
     fn fullscreen_reply(&mut self, host: &mut dyn EngineHost, id: u32, on: bool) {}
     fn pointer_lock_reply(&mut self, host: &mut dyn EngineHost, id: u32, result: u8) {}
     fn media_menu(&mut self, host: &mut dyn EngineHost, action: MediaMenuAction) {}
+    /// Lo pulsado en los controles de multimedia del sistema.
+    fn media_button(&mut self, host: &mut dyn EngineHost, button: rsm_protocol::MediaButton, position_ms: u64) {}
     /// Lo que pasa con la ventana flotante del reproductor `player`.
     fn picture_in_picture(&mut self, host: &mut dyn EngineHost, player: PlayerId, event: rsm_protocol::PipEvent, width: u32, height: u32) {}
     /// El elemento del marco `frame` entra o sale de pantalla completa porque su documento lo

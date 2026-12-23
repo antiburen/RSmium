@@ -589,6 +589,9 @@ impl EngineHost for PageCtx {
     fn media_close(&mut self, player: PlayerId) {
         self.out.push(ToBrowser::MediaClose { page: self.id, player });
     }
+    fn media_panel(&mut self, panel: Option<rsm_protocol::MediaPanelInfo>) {
+        self.out.push(ToBrowser::MediaPanel { page: self.id, doc: self.doc, panel });
+    }
     fn media_open_mse(&mut self, player: PlayerId) {
         self.out.push(ToBrowser::MediaOpenMse { page: self.id, doc: self.doc, player });
     }
@@ -815,6 +818,7 @@ impl Process {
             | T::Stop { page }
             | T::Edit { page, .. }
             | T::MediaMenu { page, .. }
+            | T::MediaButton { page, .. }
             | T::ClipboardPixels { page, .. }
             | T::ClipboardReply { page, .. }
             | T::DialogReply { page, .. }
@@ -966,6 +970,7 @@ impl Process {
             T::Fullscreen { doc, request, on, .. } if doc == h.doc => e.fullscreen_reply(h, request, on),
             T::PointerLock { doc, request, result, .. } if doc == h.doc => e.pointer_lock_reply(h, request, result as u8),
             T::MediaMenu { action, .. } => e.media_menu(h, action),
+            T::MediaButton { button, position_ms, .. } => e.media_button(h, button, position_ms),
             T::PictureInPicture { doc, player, event, width, height, .. } if doc == h.doc => e.picture_in_picture(h, player, event, width, height),
             T::FrameFullscreen { doc, frame, on, .. } if doc == h.doc => {
                 e.frame_fullscreen(h, frame, on);

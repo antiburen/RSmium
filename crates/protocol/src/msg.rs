@@ -144,6 +144,8 @@ wire_enum! {
         PictureInPicture = 70 { page: PageId, doc: DocumentId, player: PlayerId, event: PipEvent, width: u32, height: u32 },
         /// Lo elegido en el menu contextual de un medio, para el marco que lo abrio.
         MediaMenu = 71 { page: PageId, action: MediaMenuAction },
+        /// Lo pulsado en los controles de multimedia del sistema, para el marco que los lleva.
+        MediaButton = 72 { page: PageId, button: MediaButton, position_ms: u64 },
         /// El marco `frame` del documento termino de cargar (bien o mal: no se dice cual).
         FrameLoaded = 61 { page: PageId, doc: DocumentId, frame: u32 },
         /// `postMessage` de otra ventana. `origin` lo pone el navegador: es el del documento
@@ -302,6 +304,8 @@ wire_enum! {
         /// `requestPictureInPicture` y lo que sigue, para el reproductor `player`; `width` y
         /// `height`, el tamano natural del video.
         PictureInPicture = 70 { page: PageId, doc: DocumentId, player: PlayerId, ask: PipAsk, width: u32, height: u32 },
+        /// Cambio lo que suena en el documento; `None`, ya nada.
+        MediaPanel = 72 { page: PageId, doc: DocumentId, panel: Option<MediaPanelInfo> },
         /// Carga `url` (o `srcdoc`) en el marco `frame` del documento, creandolo si no existia.
         FrameNavigate = 60 {
             page: PageId, doc: DocumentId, frame: u32, url: String, srcdoc: Option<String>, name: String,
@@ -655,6 +659,11 @@ impl ToBrowser {
                 check(*kind != DialogKind::BeforeUnload, "dialogo")?;
                 max_len(message, limits::MAX_DIALOG_TEXT, "dialogo")?;
                 max_len(default_text, limits::MAX_DIALOG_TEXT, "dialogo")
+            }
+            MediaPanel { panel: Some(p), .. } => {
+                // Hasta cuatro bytes por cada uno de los 512 caracteres que manda el renderer.
+                check([&p.title, &p.artist, &p.album].into_iter().all(|s| s.len() <= 2048), "panel de medios")?;
+                check(p.position_ms <= p.duration_ms, "panel de medios")
             }
             ContextMenu { info, .. } => {
                 info.link_url.as_ref().map_or(Ok(()), |u| check_url(u))?;

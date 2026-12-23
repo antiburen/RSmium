@@ -216,6 +216,7 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
         ToRenderer::Fullscreen { page: 1, doc: 2, request: 3, on: true },
         ToRenderer::PointerLock { page: 1, doc: 2, request: 3, result: PointerLockResult::Locked },
         ToRenderer::PictureInPicture { page: 1, doc: 2, player: 3, event: PipEvent::Entered, width: 4, height: 5 },
+        ToRenderer::MediaButton { page: 1, button: MediaButton::SeekTo, position_ms: 5_000 },
         ToRenderer::FrameFullscreen { page: 1, doc: 2, frame: 3, on: false },
         ToRenderer::FrameLoaded { page: 1, doc: 2, frame: 3 },
         ToRenderer::FrameMessage {
@@ -360,6 +361,23 @@ fn samples_to_browser() -> Vec<ToBrowser> {
         ToBrowser::Fullscreen { page: 1, doc: 2, request: 3, on: true },
         ToBrowser::PointerLock { page: 1, doc: 2, request: 3, on: true, unadjusted: false },
         ToBrowser::PictureInPicture { page: 1, doc: 2, player: 3, ask: PipAsk::Request, width: 4, height: 5 },
+        ToBrowser::MediaPanel { page: 1, doc: 2, panel: None },
+        ToBrowser::MediaPanel {
+            page: 1,
+            doc: 2,
+            panel: Some(MediaPanelInfo {
+                title: "t".into(),
+                artist: "a".into(),
+                album: "b".into(),
+                playing: true,
+                next: true,
+                previous: false,
+                seek: true,
+                duration_ms: 60_000,
+                position_ms: 1_000,
+                rate_milli: 1000,
+            }),
+        },
         ToBrowser::FrameFullscreen { page: 1, doc: 2, frame: 3, on: true },
         ToBrowser::FrameDetach { page: 1, doc: 2, frame: 3 },
         ToBrowser::FramePlacements {
