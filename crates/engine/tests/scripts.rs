@@ -160,7 +160,9 @@ fn timers_and_animation_frames() {
     // o los dos fotogramas cambien de orden.
     t.tick(1);
     let first = t.js("log.join()");
-    assert!(["micro,t0,raf true", "micro,t0,t50 true,raf true"].contains(&first.as_str()), "{first}");
+    // Tambien el segundo fotograma puede haber llegado ya (van a 15 ms reales uno de otro).
+    let no_t50 = first.replace(",t50 true", "");
+    assert!(["micro,t0,raf true", "micro,t0,raf true,raf2"].contains(&no_t50.as_str()), "{first}");
     t.tick(20);
     t.tick(40);
     let all = t.js("log.join()");
