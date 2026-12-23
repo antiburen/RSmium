@@ -44,6 +44,7 @@ Page:: fn find(&mut self, host: &mut dyn Host, find_id: u32, text: &str, forward
 Page:: fn forms_revision(&self) -> u64
 Page:: fn frame_boxes(&self) -> Vec<(u32, IRect)>
 Page:: fn frame_fullscreen(&mut self, host: &mut dyn Host, key: u32, on: bool)
+Page:: fn frame_kept(&mut self, host: &mut dyn Host, key: u32)
 Page:: fn frame_loaded(&mut self, host: &mut dyn Host, key: u32)
 Page:: fn frame_message(&mut self, host: &mut dyn Host, source: WindowRef, origin: &str, data: &[u8], ports: &[(u64, u64)])
 Page:: fn frame_tree(&mut self, tree: FrameTree)

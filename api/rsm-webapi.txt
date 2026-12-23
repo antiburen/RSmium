@@ -37,6 +37,7 @@ Window:: fn fetch_blocked(&mut self, id: crate::RequestId, blocked: &str)
 Window:: fn fetch_data(&mut self, id: crate::RequestId, data: &[u8])
 Window:: fn fetch_finished(&mut self, id: crate::RequestId, ok: bool)
 Window:: fn fetch_response(&mut self, id: crate::RequestId, head: &crate::ResponseHead)
+Window:: fn fetch_stopped(&mut self, id: crate::RequestId)
 Window:: fn finish_parsing(&mut self)
 Window:: fn finish_parsing_with(&mut self, last: Vec<rsm_html::Insertion>)
 Window:: fn fire_load(&mut self)
@@ -83,7 +84,6 @@ Window:: fn message_from(&mut self, source: crate::WindowRef, origin: &str, data
 Window:: fn module_scripts(&self) -> Vec<NodeId>
 Window:: fn navigating(&mut self, url: &str, source: NodeId, post: Option<Option<NodeId>>) -> bool
 Window:: fn navigation_body(&mut self, body: &crate::BodyTiming)
-Window:: fn navigation_stop(&mut self)
 Window:: fn new(host: Box<dyn Host>, options: WindowOptions) -> Result<Window, String>
 Window:: fn new_in(agent: &mut Agent, page: u32, host: Box<dyn Host>, o: WindowOptions, parser: Parser) -> Result<NewIn, String>
 Window:: fn next_wakeup(&self) -> Option<f64>
@@ -138,6 +138,8 @@ Window:: fn set_timezone(&mut self, changes: &[(i64, i32)])
 Window:: fn set_xml_extras(&mut self, list: Vec<rsm_html::XmlExtra>)
 Window:: fn share(&mut self, page: u32) -> Option<Agent>
 Window:: fn start_service_worker(&mut self, url: &str, module: bool, start: Vec<u8>)
+Window:: fn stop_document(&mut self)
+Window:: fn stop_loads(&mut self)
 Window:: fn storage_access_reply(&mut self, id: u32, granted: bool)
 Window:: fn sw_message(&mut self, ctx: u32, data: &[u8])
 Window:: fn swap_frame_tree(&mut self, path: &[(NodeId, u32)], tree: &mut crate::Tree) -> bool

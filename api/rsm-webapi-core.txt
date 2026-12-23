@@ -1005,6 +1005,7 @@ net: Inflight.url: String
 net: Inflight.xhr: Option<Rooted>
 net: NetState.beacons: std::collections::VecDeque<(RequestId, usize)>
 net: NetState.inflight: HashMap<RequestId, Inflight>
+net: NetState.stops: u32
 net: NetState.waiters: Vec<(Rooted, Rooted, u8)>
 net: RequestData.body: Body
 net: RequestData.cache: String
@@ -1052,6 +1053,7 @@ net: fn on_blocked(cx: &Cx, rt: &mut Runtime, id: RequestId, blocked: &str) -> R
 net: fn on_data(cx: &Cx, rt: &mut Runtime, id: RequestId, bytes: &[u8]) -> Res<()>
 net: fn on_finished(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) -> Res<()>
 net: fn on_response(cx: &Cx, rt: &mut Runtime, id: RequestId, head: &ResponseHead) -> Res<()>
+net: fn on_stopped(cx: &Cx, rt: &mut Runtime, id: RequestId) -> Res<bool>
 net: fn read_boxed(cx: &Cx, rt: &mut Runtime, resp: Value) -> HostResult
 net: struct HeadersData
 net: struct Inflight
@@ -1157,6 +1159,7 @@ observers: struct Target
 page: PageState.base_cache: Option<(u64, Url)>
 page: PageState.blob_urls: std::collections::HashMap<String, (String, std::rc::Rc<[u8]>)>
 page: PageState.charset: String
+page: PageState.completely_loaded: bool
 page: PageState.console_counts: std::collections::HashMap<String, u32>
 page: PageState.console_group: u32
 page: PageState.console_timers: std::collections::HashMap<String, f64>
@@ -1212,6 +1215,7 @@ page: fn base_url(cx: &Cx) -> Url
 page: fn consume_activation(cx: &Cx)
 page: fn doc_url(cx: &Cx) -> Url
 page: fn policy_url(cx: &Cx) -> Url
+page: fn replaces_entry(cx: &Cx) -> bool
 page: fn resolve(cx: &Cx, s: &str) -> Option<Url>
 page: fn resolve_utf8(cx: &Cx, s: &str) -> Option<Url>
 page: fn secure_context(cx: &Cx) -> bool
@@ -1245,6 +1249,7 @@ scripts: Pending.source: Option<String>
 scripts: Pending.url: String
 scripts: ScriptOutcome::Blocking
 scripts: ScriptOutcome::Continue
+scripts: ScriptState.aborted: bool
 scripts: ScriptState.async_set: Vec<Pending>
 scripts: ScriptState.blocking: Option<Pending>
 scripts: ScriptState.compiled: Compiled
@@ -1265,6 +1270,7 @@ scripts: ScriptState.write_depth: u32
 scripts: const MAX_SCRIPT_BYTES: usize
 scripts: enum Done
 scripts: enum ScriptOutcome
+scripts: fn abort_parser(cx: &Cx) -> bool
 scripts: fn blocking_ready(cx: &Cx) -> bool
 scripts: fn checkpoint(cx: &Cx, rt: &mut Runtime) -> Res<()>
 scripts: fn decode(bytes: &[u8], charset: Option<&str>, attr: Option<&str>) -> String

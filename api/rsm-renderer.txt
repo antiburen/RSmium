@@ -216,6 +216,7 @@ renderer::engine: PageEngine: fn fetch_response(&mut self, host: &mut dyn Engine
 renderer::engine: PageEngine: fn find(&mut self, host: &mut dyn EngineHost, find_id: u32, text: &str, forward: bool, match_case: bool, find_next: bool)
 renderer::engine: PageEngine: fn frame_context(&mut self, host: &mut dyn EngineHost, ctx: FrameContext)
 renderer::engine: PageEngine: fn frame_fullscreen(&mut self, host: &mut dyn EngineHost, frame: u32, on: bool)
+renderer::engine: PageEngine: fn frame_kept(&mut self, host: &mut dyn EngineHost, frame: u32)
 renderer::engine: PageEngine: fn frame_loaded(&mut self, host: &mut dyn EngineHost, frame: u32)
 renderer::engine: PageEngine: fn frame_message(&mut self, host: &mut dyn EngineHost, source: rsm_protocol::WindowRef, origin: &str, data: &[u8], ports: &[(u64, u64)])
 renderer::engine: PageEngine: fn frame_tree(&mut self, host: &mut dyn EngineHost, tree: rsm_engine::host::FrameTree)
