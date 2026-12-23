@@ -249,8 +249,6 @@ menú, o que la página se cuelgue o muera; soltarlo no cuenta con el renderer.
 No soportado (las API ausentes faltan de verdad, no son simulacros):
 - Trusted Types: el texto que el analizador deja en un `<script>` se da por bueno aunque un script le añada nodos
   antes de que se cierre.
-- CSP: una `<meta http-equiv>` insertada por un script no añade política (solo las que deja el analizador en `<head>`),
-  así que tampoco activa Trusted Types; Chrome sí la aplica.
 - Workers: anidados (`Worker` no existe dentro de un worker), `requestAnimationFrame` en workers y CSP propia del
   worker (hereda la de la página).
 - Canvas: WebGL, `bitmaprenderer` y WebGPU (`getContext` devuelve null), `captureStream`, regiones de pulsación,
