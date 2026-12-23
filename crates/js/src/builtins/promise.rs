@@ -100,6 +100,27 @@ impl Runtime {
         }
     }
 
+    /// `promise.then(ok, bad)` sin consultar `constructor` ni `Symbol.species`: la derivada es del
+    /// `Promise` de fabrica. Para el codigo del propio navegador, que no puede depender de lo que
+    /// la pagina ponga en `Promise.prototype` ni pagar por taparlo en cada llamada.
+    pub fn react(&mut self, promise: Value, on_ok: Value, on_err: Value) -> Result<Value, crate::JsError> {
+        self.enter();
+        for v in [promise, on_ok, on_err] {
+            self.keep(v);
+        }
+        let r = match self.is_promise(promise) {
+            Some(p) => {
+                let derived = self.new_promise();
+                let on_ok = if self.is_callable(on_ok) { on_ok } else { Value::UNDEFINED };
+                let on_err = if self.is_callable(on_err) { on_err } else { Value::UNDEFINED };
+                self.promise_then(p, Reaction { on_ok, on_err, cap: Cap::Promise(derived) });
+                Ok(Value::obj(derived))
+            }
+            None => Err(self.type_err("not a promise")),
+        };
+        self.leave(r)
+    }
+
     pub(crate) fn is_promise(&self, v: Value) -> Option<ObjId> {
         v.as_obj().filter(|&o| matches!(self.heap.obj(o).kind, Kind::Promise(_)))
     }

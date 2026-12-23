@@ -44,7 +44,6 @@ const VALUES: &[(&str, &str)] = &[
     ("TextEncoder", "TextEncoder"),
     ("FinalizationRegistry", "FinalizationRegistry"),
     ("register", "FinalizationRegistry.prototype.register"),
-    ("reflectDefine", "Reflect.defineProperty"),
     ("charCodeAt", "String.prototype.charCodeAt"),
     ("slice", "String.prototype.slice"),
     ("textDecode", "TextDecoder.prototype.decode"),

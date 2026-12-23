@@ -271,6 +271,33 @@ fn promesas_del_anfitrion() {
 }
 
 #[test]
+fn react_no_consulta_constructor_ni_species() {
+    let mut rt = runtime();
+    rt.eval(
+        "var mira = 0, r = '';
+         var p = Promise.resolve(1), mala = Promise.reject(2);
+         mala.catch(() => {});
+         Object.defineProperty(Promise.prototype, 'constructor', { get() { mira++; return Promise; } });
+         Object.defineProperty(Promise, Symbol.species, { get() { mira++; return Promise; } });
+         var ok = v => { r += 'ok' + v; return 3; }, no = e => { r += 'no' + e; };",
+        "r.js",
+    )
+    .unwrap();
+    let get = |rt: &mut Runtime, n: &str| {
+        let g = rt.global_object();
+        rt.get_property(g, n).unwrap()
+    };
+    let (p, mala, ok, no) = (get(&mut rt, "p"), get(&mut rt, "mala"), get(&mut rt, "ok"), get(&mut rt, "no"));
+    let derivada = rt.react(p, ok, no).unwrap();
+    rt.react(derivada, ok, no).unwrap();
+    rt.react(mala, Value::UNDEFINED, no).unwrap();
+    assert!(rt.react(Value::from(1), ok, no).is_err(), "solo promesas nativas");
+    rt.run_microtasks().unwrap();
+    assert_eq!(ev_in(&mut rt, "mira + ' ' + r"), "0 ok1no2ok3");
+    assert!(rt.take_unhandled_rejections().is_empty());
+}
+
+#[test]
 fn modulos_solo_analisis() {
     let mut rt = runtime();
     assert!(rt.check_syntax_of("import a from 'b'; export default a; await 1;", "m.js", true).is_ok());

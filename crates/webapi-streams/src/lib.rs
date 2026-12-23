@@ -141,6 +141,8 @@ fn load(cx: &Rc<cx::Cx>, rt: &mut Runtime) -> cx::Res<Value> {
         rt.define_property(native, name, f, true).map_err(|e| cx.jerr(e))
     };
     let shared = cx.clone();
+    add(rt, "react", Box::new(move |rt, call| rt.react(call.arg(0), call.arg(1), call.arg(2)).map_err(|e| shared.jerr(e))))?;
+    let shared = cx.clone();
     add(
         rt,
         "transfer",

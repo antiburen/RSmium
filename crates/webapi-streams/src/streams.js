@@ -22,7 +22,7 @@
   const then = I.then, define = Object.defineProperty, gopd = Object.getOwnPropertyDescriptor, proto = Object.getPrototypeOf;
   const create = Object.create, ownKeys = I.ownKeys, symAsync = Symbol.asyncIterator;
   const U8 = Uint8Array, AB = ArrayBuffer, DV = DataView;
-  const { reflectDefine, charCodeAt, slice, textDecode, textEncode, decoderEncoding, decoderFatal, decoderIgnoreBom, register } = I;
+  const { charCodeAt, slice, textDecode, textEncode, decoderEncoding, decoderFatal, decoderIgnoreBom, register } = I;
   const { MessageChannel: Channel, port1, port2, portPost, portClose, setOnMessage, eventData } = I;
   const { Response: Resp, resText, resArrayBuffer, resJson, resBlob, resBytes, resFormData } = I;
 
@@ -37,14 +37,8 @@
   const noop = () => {};
   const NONE = { __proto__: null, value: undefined, configurable: true };
   const THEN = { __proto__: null, value: then, configurable: true };
-  // `then` sin preguntar a la pagina: con un `constructor` propio mientras dura la llamada no se
-  // consultan `Promise.prototype` ni `Symbol.species` (las promesas visibles quedan como estaban).
-  const upon = (p, ok, bad) => {
-    if (gopd(p, 'constructor') !== undefined || !reflectDefine(p, 'constructor', NONE)) return apply(then, p, [ok, bad]);
-    const out = apply(then, p, [ok, bad]);
-    delete p.constructor;
-    return out;
-  };
+  // `then` sin preguntar a la pagina: lo hace el motor, sin mirar `constructor` ni `Symbol.species`.
+  const upon = native.react;
   // Para una promesa que la pagina no ve y con la que se cumple otra: tampoco se le pide su `then`.
   const sealed = p => { define(p, 'constructor', NONE); define(p, 'then', THEN); return p; };
   const resolved = v => new P(r => r(v));

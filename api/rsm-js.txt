@@ -111,6 +111,7 @@ Runtime:: fn on_settled(&mut self, promise: Value, f: impl Fn(&mut Runtime, Resu
 Runtime:: fn own_property_names(&mut self, obj: Value) -> Result<Vec<String>, JsError>
 Runtime:: fn poll_interrupt(&mut self) -> Result<(), Value>
 Runtime:: fn promise_state(&self, promise: Value) -> Option<Result<Value, Value>>
+Runtime:: fn react(&mut self, promise: Value, on_ok: Value, on_err: Value) -> Result<Value, crate::JsError>
 Runtime:: fn realm_global(&self, realm: RealmId) -> Option<Value>
 Runtime:: fn realm_is_alive(&self, realm: RealmId) -> bool
 Runtime:: fn realm_of(&self, v: Value) -> Option<RealmId>
