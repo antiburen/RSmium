@@ -4,6 +4,7 @@
 
 use crate::cx::{Cx, Res, Slab};
 use crate::obj::{NodeListData, ObjData};
+use crate::range::RangeData;
 use rsm_dom::{FastMap, NodeId};
 use rsm_js::{Runtime, Value};
 
@@ -136,23 +137,51 @@ impl Cx {
             return Ok(());
         }
         for d in crate::range::ranges(self) {
-            let (v, r) = {
-                let s = self.s.borrow();
-                let Some(ObjData::Range(r)) = s.objs.get(d) else { continue };
-                (s.holds.ranges.get(&d).copied(), **r)
-            };
-            let Some(v) = alive(rt, v, d) else { continue };
+            let Some((v, r)) = self.live_range(rt, d) else { continue };
             // Los extremos del arbol de luz ya salieron con el ajuste del rango: quedan los de
-            // sus raices de sombra y contenidos de plantilla.
-            let inside = {
-                let doc = self.doc();
-                doc.holds(top, r.start.0) || doc.holds(top, r.end.0)
-            };
-            if inside {
+            // sus raices de sombra y contenidos de plantilla. Y si sale el nodo por cuyo
+            // envoltorio sujetaba el arbol (una raiz que habia entrado en el), deja de sujetarlo.
+            let mut again = self.doc().holds(top, r.start.0) || self.doc().holds(top, r.end.0);
+            for key in ["ks", "ke"] {
+                let k = self.slot_get(rt, v, key)?;
+                again |= self.node_of(rt, k).is_some_and(|n| self.doc().holds(top, n));
+            }
+            if again {
                 crate::range::pin_ends(self, rt, v, r)?;
             }
         }
         Ok(())
+    }
+
+    /// Para `debug_assert`: los rangos con un extremo o un guardian dentro de `top` sujetan los arboles donde estan sus extremos.
+    pub(crate) fn ranges_kept(&self, rt: &mut Runtime, top: NodeId) -> bool {
+        let main = self.doc().root();
+        crate::range::ranges(self).into_iter().all(|d| {
+            let Some((v, r)) = self.live_range(rt, d) else { return true };
+            [("ks", r.start.0), ("ke", r.end.0)].into_iter().all(|(key, end)| {
+                let held = self.slot_get(rt, v, key).ok().and_then(|k| self.node_of(rt, k));
+                let near = self.doc().holds(top, end) || held.is_some_and(|h| self.doc().holds(top, h));
+                !near || held.map_or(main, |h| self.tree_root(h)) == self.tree_root(end)
+            })
+        })
+    }
+
+    /// Para `debug_assert`: ni un rango ni una lista vivos citan algo del subarbol de `root`. De cada lista, primero el dato: en `fresh` quedan muertas.
+    pub(crate) fn unreferenced(&self, rt: &Runtime, root: NodeId) -> bool {
+        let inside = |n: NodeId| self.doc().holds(root, n);
+        let ranged = crate::range::ranges(self).into_iter().any(|d| self.live_range(rt, d).is_some_and(|(_, r)| inside(r.start.0) || inside(r.end.0)));
+        let s = self.s.borrow();
+        let listed = s.holds.fresh.iter().copied().chain(s.holds.lists.iter().map(|(&d, &v)| (d, v))).any(|(d, v)| {
+            matches!(s.objs.get(d), Some(ObjData::NodeList(NodeListData::Static(items))) if items.iter().any(|&n| inside(n))) && alive(rt, Some(v), d).is_some()
+        });
+        !ranged && !listed
+    }
+
+    /// El rango vivo de dato `d`: su objeto y sus extremos.
+    fn live_range(&self, rt: &Runtime, d: u64) -> Option<(Value, RangeData)> {
+        let s = self.s.borrow();
+        let Some(ObjData::Range(r)) = s.objs.get(d) else { return None };
+        Some((alive(rt, s.holds.ranges.get(&d).copied(), d)?, **r))
     }
 }
 

@@ -240,10 +240,13 @@ fn un_rango_en_una_sombra_o_una_plantilla_sujeta_su_arbol() {
 /// crea, mueve, quita, suelta o sujeta al azar; todo nodo al que se vuelve tiene que ser el mismo
 /// objeto (su propiedad `uid`) y estar donde dice el modelo.
 const AZAR: &str = r#"
-var seed = 20240607;
+// `semilla` es la del principio, para repetir la tanda; `seed`, el estado del generador.
+var semilla = 20240607, seed = semilla;
 function rnd(n) { seed ^= seed << 13; seed >>>= 0; seed ^= seed >>> 17; seed ^= seed << 5; seed >>>= 0; return seed % n; }
-function fallo(m) { throw new Error(m + ' (semilla ' + seed + ')'); }
-var M = new Map(), next = 1, held = [], ranges = [], lists = [], marcas = new WeakMap();
+function fallo(m) { throw new Error(m + ' (semilla ' + semilla + ')'); }
+var M = new Map(), next = 1, held = [], ranges = [], lists = [], iters = [], marcas = new WeakMap();
+// Con `EXTRAS`, ademas viajes a la ventana de un marco e iteradores.
+var EXTRAS = false, marco = null, viajes = 0;
 // `owner`: la plantilla o el anfitrion de un contenido o de una raiz de sombra.
 function alta(tag, fresh) { const u = next++; M.set(u, { tag, kids: [], parent: null, owner: null, shadow: null, content: null, fresh: !!fresh }); return u; }
 const BODY = 0; M.set(BODY, { tag: 'body', kids: [], parent: null, owner: null, shadow: null, content: null, fresh: false });
@@ -288,6 +291,7 @@ function elige() {
         const x = lists[rnd(lists.length)];
         if (x.uids.length) { const i = rnd(x.uids.length); return paseo(mira(x.l[i], x.uids[i]), x.uids[i]); }
     }
+    if (iters.length && rnd(6) === 0) { const x = iters[rnd(iters.length)]; return paseo(mira(x.i.root, x.uid), x.uid); }
     if (!held.length || rnd(4) === 0) return paseo(mira(document.body, BODY), BODY);
     const h = held[rnd(held.length)];
     return paseo(mira(h.node, h.uid), h.uid);
@@ -306,7 +310,7 @@ function inserta(a, au, t, tu) {
     for (const x of movidos) { quita(x); k.splice(refu === null ? k.length : k.indexOf(refu), 0, x); M.get(x).parent = tu; }
 }
 function paso() {
-    const op = rnd(16);
+    const op = rnd(EXTRAS ? 19 : 16);
     if (op < 3) {
         const [n, u] = nuevo();
         if (rnd(3) === 0) sujeta(n, u);
@@ -326,7 +330,8 @@ function paso() {
         const l = a.querySelectorAll('*');
         if (l.length !== uids.length) fallo('lista de ' + au);
         uids.forEach((u, i) => mira(l[i], u));
-        if (rnd(2)) { lists.push({ l, uids }); if (lists.length > 6) lists.shift(); }
+        // La lista sujeta ademas el arbol en el que se pidio.
+        if (rnd(2)) { lists.push({ l, uids, de: raiz(au) }); if (lists.length > 6) lists.shift(); }
     } else if (op === 11) { const [a, au] = elige(); a.addEventListener('x', () => a.uid); a.onclick = () => a; }
     else if (op === 12) {
         const [a, au] = elige(), m = M.get(au);
@@ -343,7 +348,21 @@ function paso() {
             const s = alta('span', true), q = alta('section', true), t = alta('#text', true);
             M.get(s).kids.push(q); M.get(q).parent = s; m.kids.push(s, t); M.get(s).parent = au; M.get(t).parent = au;
         }
-    } else if (rnd(2)) { if (ranges.length) ranges.splice(rnd(ranges.length), 1); }
+    } else if (op === 16 || op === 17) {
+        const [a, au] = elige(), m = M.get(au);
+        let va = au !== BODY && m.tag !== '#shadow' && m.tag !== '#content';
+        // Lo que no se puede mover a otra ventana se queda donde esta.
+        if (va) try { marco.contentDocument.adoptNode(a); } catch (e) { if (e.name !== 'NotSupportedError') throw e; va = false; }
+        if (va) {
+            quita(au);
+            // Un fragmento se quedaria alli sin sus hijos.
+            if (op === 17 && m.tag !== '#frag') marco.contentDocument.body.appendChild(a);
+            document.adoptNode(a);
+            viajes++;
+            if (rnd(2)) sujeta(a, au);
+        }
+    } else if (op === 18) { const [a, au] = elige(); iters.push({ i: document.createNodeIterator(a), uid: au }); if (iters.length > 4) iters.shift(); }
+    else if (rnd(2)) { if (ranges.length) ranges.splice(rnd(ranges.length), 1); }
     else if (lists.length) lists.splice(rnd(lists.length), 1);
 }
 // Lo que ya nadie alcanza sale del modelo: no se puede volver a ello.
@@ -351,7 +370,8 @@ function poda() {
     const vivas = new Set([BODY]);
     for (const h of held) vivas.add(raiz(h.uid));
     for (const r of ranges) vivas.add(raiz(r.uid));
-    for (const x of lists) for (const u of x.uids) vivas.add(raiz(u));
+    for (const x of lists) { vivas.add(raiz(x.de)); for (const u of x.uids) vivas.add(raiz(u)); }
+    for (const x of iters) vivas.add(raiz(x.uid));
     const muertos = [];
     for (const u of M.keys()) if (!vivas.has(raiz(u))) muertos.push(u);
     for (const u of muertos) M.delete(u);
@@ -381,44 +401,167 @@ function verifica() {
     for (const h of held) una(h.node, h.uid);
     for (const r of ranges) una(r.r.startContainer, r.uid);
     for (const x of lists) x.uids.forEach((u, i) => una(x.l[i], u));
+    for (const x of iters) una(x.i.root, x.uid);
 }
 "#;
 
-/// Las tandas del modelo al azar, recogiendo entre ellas; al final, soltarlo todo lo libera.
-fn al_azar(tandas: u32, pasos: u32, estres: bool) {
+/// Las tandas del modelo al azar, recogiendo entre ellas; al final, soltarlo todo lo libera. Con
+/// `semilla`, ademas viajes entre ventanas e iteradores, y en cada tanda se mira que no quede
+/// ningun arbol que el modelo no alcance.
+fn al_azar(tandas: u32, pasos: u32, estres: bool, semilla: Option<u32>) {
     let (mut w, _) = window();
+    js(&mut w, "var f = document.createElement('iframe'); document.head.appendChild(f); f.contentDocument.body;");
     w.collect_garbage();
     let base = w.node_count();
     js(&mut w, AZAR);
+    if let Some(x) = semilla {
+        js(&mut w, &format!("semilla = seed = {x}; EXTRAS = true; marco = f;"));
+    }
+    // Sale en la salida de la prueba que falle, sea cual sea el fallo.
+    let cual = format!("semilla {}, {tandas} tandas de {pasos}, estres {estres}", js(&mut w, "semilla"));
+    println!("{cual}");
     // En estres ademas se recoge (y se verifica) en cada punto seguro, a mitad de las operaciones.
     w.runtime().set_gc_stress(estres);
     for tanda in 0..tandas {
         js(&mut w, &format!("pasos({pasos})"));
         w.collect_garbage();
+        if semilla.is_some() {
+            w.collect_garbage();
+            w.collect_garbage();
+            // El cuerpo ya esta en la base.
+            let de_mas = w.node_count() - base;
+            check(&mut w, &format!("assert({de_mas} <= M.size - 1, 'retenidos: {de_mas} y el modelo alcanza ' + (M.size - 1) + ' ({cual})')"));
+        }
         // No en todas: recorrerlo entero envuelve todos los nodos.
         if tanda % 7 == 6 {
             js(&mut w, "verifica()");
         }
     }
     js(&mut w, "verifica()");
-    js(&mut w, "held = []; ranges = []; lists = []; document.body.innerHTML = ''; M = null;");
+    if semilla.is_some() {
+        check(&mut w, "assert(viajes > 0, 'sin viajes')");
+    }
+    js(&mut w, "held = []; ranges = []; lists = []; iters = []; document.body.innerHTML = ''; M = null;");
     w.runtime().set_gc_stress(false);
     for _ in 0..3 {
         w.collect_garbage();
     }
     let (nodes, wraps) = (w.node_count(), w.wrapper_count());
-    assert!(nodes <= base + 4, "nodos: {nodes} (base {base})");
-    assert!(wraps < 20, "envoltorios vivos: {wraps}");
+    assert!(nodes <= base + 4, "nodos: {nodes} (base {base}); {cual}");
+    assert!(wraps < 20, "envoltorios vivos: {wraps}; {cual}");
 }
 
 #[test]
 fn mover_crear_y_recoger_al_azar_conserva_identidad() {
-    al_azar(120, 60, false);
+    al_azar(120, 60, false, None);
 }
 
 #[test]
 fn al_azar_con_el_recolector_en_cada_punto_seguro() {
-    al_azar(14, 20, true);
+    al_azar(14, 20, true, None);
+}
+
+#[test]
+fn al_azar_con_viajes_entre_ventanas_e_iteradores_no_retiene_de_mas() {
+    for semilla in [7, 99, 1234] {
+        al_azar(20, 50, false, Some(semilla));
+    }
+    al_azar(10, 20, true, Some(5));
+}
+
+#[test]
+fn un_rango_sigue_sujetando_su_arbol_cuando_sale_la_raiz_que_fijo() {
+    let (mut w, _) = window();
+    js(
+        &mut w,
+        r#"
+        // Los extremos se fijan con `k` como raiz; `k` entra en otro arbol y sale, solo o dentro
+        // de lo que sale, y los extremos se quedan en el arbol al que entro.
+        var r = document.createRange(), s = document.createRange();
+        (function () {
+            var t = document.createElement('div'); t.id = 't';
+            var k = document.createElement('p'); k.textContent = 'x';
+            r.setStart(k, 0); r.setEnd(k.firstChild, 1);
+            t.appendChild(k); k.remove();
+            var v = document.createElement('div'); v.id = 'v';
+            var medio = v.appendChild(document.createElement('section'));
+            var j = document.createElement('b');
+            s.setStart(j, 0); s.setEnd(j, 0);
+            medio.appendChild(j); medio.remove();
+        })();
+        "#,
+    );
+    for _ in 0..3 {
+        w.collect_garbage();
+    }
+    js(&mut w, "for (let i = 0; i < 50; i++) document.createElement('i');");
+    check(&mut w, "eq(r.startContainer.id, 't'); eq(r.endContainer.id, 't'); eq(s.startContainer.id, 'v'); eq(s.startContainer.childNodes.length, 0);");
+}
+
+#[test]
+fn los_registros_de_un_observador_sujetan_los_nodos_de_un_arbol_suelto() {
+    let (mut w, _) = window();
+    w.runtime().set_gc_stress(true);
+    js(
+        &mut w,
+        r#"
+        var registros;
+        (function () {
+            const d = document.createElement('div');
+            d.innerHTML = '<p><b>x</b></p>';
+            new MutationObserver(function (rs) { registros = rs; }).observe(d, { childList: true });
+            d.innerHTML = '';
+        })();
+        "#,
+    );
+    w.runtime().set_gc_stress(false);
+    // Entregados pero sin leer: ni el observado ni lo quitado tienen mas quien los sujete.
+    for _ in 0..3 {
+        w.collect_garbage();
+    }
+    check(
+        &mut w,
+        r#"
+        const r = registros[0];
+        eq(r.target.nodeName, 'DIV'); eq(r.target.childNodes.length, 0);
+        eq(r.removedNodes[0].nodeName, 'P'); eq(r.removedNodes[0].textContent, 'x'); eq(r.removedNodes[0].firstChild.parentNode, r.removedNodes[0]);
+        "#,
+    );
+}
+
+#[test]
+fn documentos_sueltos_iteradores_y_nodos_de_otra_ventana_sujetan_su_arbol() {
+    let (mut w, _) = window();
+    w.runtime().set_gc_stress(true);
+    js(
+        &mut w,
+        r#"
+        var hoja = (function () { const d = document.implementation.createHTMLDocument('x'); return d.body.appendChild(d.createElement('i')); })();
+        var leida = new DOMParser().parseFromString('<p><b>uno</b></p>', 'text/html').querySelector('b');
+        var raizXml = (function () { const d = new Document(); return d.appendChild(d.createElement('a')); })();
+        var it = (function () { const d = document.createElement('div'); d.innerHTML = '<p>1</p>'; return document.createNodeIterator(d.firstChild.firstChild); })();
+        var f = document.createElement('iframe'); document.head.appendChild(f);
+        var otro = f.contentDocument;
+        var ida = (function () { const c = document.createElement('div'); c.innerHTML = '<s><u>t</u></s>'; const u = c.querySelector('u'); u.marca = 5; otro.adoptNode(c); return u; })();
+        var vuelta = (function () { const c = document.createElement('em'); c.innerHTML = '<b></b>'; const b = c.firstChild; b.marca = 6; otro.adoptNode(c); document.adoptNode(c); return b; })();
+        hoja.marca = 1; leida.marca = 2; raizXml.marca = 3; it.root.marca = 4;
+        "#,
+    );
+    w.runtime().set_gc_stress(false);
+    for _ in 0..3 {
+        w.collect_garbage();
+    }
+    check(
+        &mut w,
+        r#"
+        eq(hoja.parentNode.nodeName, 'BODY'); eq(hoja.ownerDocument.title, 'x'); eq(hoja.ownerDocument.body.firstChild, hoja);
+        eq(leida.textContent, 'uno'); eq(leida.ownerDocument.querySelector('b'), leida); eq(leida.marca, 2);
+        eq(raizXml.ownerDocument.documentElement, raizXml); eq(raizXml.marca, 3);
+        eq(it.root.parentNode.parentNode.nodeName, 'DIV'); eq(it.root.marca, 4);
+        eq(ida.ownerDocument, otro); eq(ida.parentNode.parentNode.nodeName, 'DIV'); eq(ida.parentNode.parentNode.firstChild.firstChild, ida); eq(ida.marca, 5);
+        eq(vuelta.ownerDocument, document); eq(vuelta.parentNode.nodeName, 'EM'); eq(vuelta.parentNode.firstChild, vuelta); eq(vuelta.marca, 6);
+        "#,
+    );
 }
 
 /// Una sola tarea que crea cientos de miles de eventos: los datos de los muertos se sueltan

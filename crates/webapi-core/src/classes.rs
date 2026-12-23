@@ -157,8 +157,7 @@ pub(crate) fn class_for_node(cx: &Cx, d: &Document, n: NodeId) -> ClassId {
 /// Registra todas las clases. Devuelve el registro final.
 pub(crate) fn register_all(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<Classes> {
     let mut reg = Reg::default();
-    let fin = cx.fin.clone();
-    let keeper = Cls::new(cx, "RsmKeeper").finalizer(crate::cx::keeper_finalizer(fin)).plain(rt, &mut reg);
+    let keeper = Cls::new(cx, "RsmKeeper").plain(rt, &mut reg);
     let g = rt.global_object();
     let _ = rt.delete_property(g, "RsmKeeper");
     crate::exc::register(cx, rt, &mut reg)?;
