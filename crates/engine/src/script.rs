@@ -1111,7 +1111,8 @@ impl w::Host for Bridge {
         match q.history.last_mut() {
             Some(last) if update.replace || full => {
                 let (replace, scroll) = (last.replace, last.scroll || update.scroll);
-                *last = w::HistoryUpdate { replace, scroll, ..update };
+                let left_at = if update.replace { last.left_at } else { update.left_at };
+                *last = w::HistoryUpdate { replace, scroll, left_at, ..update };
             }
             _ => {
                 if !update.replace

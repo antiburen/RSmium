@@ -674,8 +674,17 @@ impl Doc {
                 self.tell_title(host, collapse(&t));
             }
             if Url::parse(&update.url).is_ok() {
+                // Donde quedo la que se deja, antes de que deje de ser la actual.
+                if let Some((x, y)) = update.left_at.filter(|_| self.restore_scroll.is_none()) {
+                    host.scroll_position(x, y);
+                }
                 host.same_document_navigation(update);
             }
+        }
+        // La nueva nace con lo de la anterior: se dice donde esta el documento ahora.
+        if q.history.iter().any(|u| u.left_at.is_some()) && self.restore_scroll.is_none() {
+            let (x, y) = self.view.root_scroll(self.dom.doc());
+            host.scroll_position(x, y);
         }
         self.console(host, q.console, q.console_dropped);
         if let Some(t) = &q.title {

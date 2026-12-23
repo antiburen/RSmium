@@ -224,7 +224,8 @@ pub fn commit(cx: &Cx, rt: &mut Runtime, c: Commit) -> Res<()> {
     }
     let g = rt.global_object();
     cx.slot_set(rt, g, "historyState", c.history_value)?;
-    cx.host().history_update(HistoryUpdate { url, replace, scroll: c.scroll, key, id, state: c.state, history_state: c.history_state });
+    let left_at = (!replace).then(|| cx.host().viewport()).map(|v| (v.scroll_x as f32, v.scroll_y as f32));
+    cx.host().history_update(HistoryUpdate { url, replace, scroll: c.scroll, key, id, state: c.state, history_state: c.history_state, left_at });
     crate::changed(cx, rt, c.kind)?;
     Ok(())
 }
@@ -245,6 +246,7 @@ pub fn update_state(cx: &Cx, state: Vec<u8>) {
             id: slot.entry.id.clone(),
             state,
             history_state: slot.history_state.clone(),
+            left_at: None,
         }
     };
     cx.host().history_update(update);

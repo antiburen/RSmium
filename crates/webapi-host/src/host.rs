@@ -701,7 +701,7 @@ pub enum FrameSel {
 }
 
 /// Cambio de la entrada actual del historial sin cambiar de documento.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct HistoryUpdate {
     pub url: String,
     /// Sustituye la entrada actual (si no, añade una).
@@ -714,6 +714,9 @@ pub struct HistoryUpdate {
     /// Estado de la Navigation API y `history.state`, serializados.
     pub state: Vec<u8>,
     pub history_state: Vec<u8>,
+    /// Al anadir una entrada desde la pagina, donde estaba desplazada en ese momento: es de la que se
+    /// deja, aunque el script siga desplazando antes de que el motor lo atienda.
+    pub left_at: Option<(f32, f32)>,
 }
 
 /// Peticion de la Navigation API al historial.

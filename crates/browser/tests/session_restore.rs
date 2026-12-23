@@ -915,3 +915,26 @@ fn reloading_or_duplicating_the_answer_to_a_form_does_not_send_it_again() {
     assert_eq!(b.take_asked(), ["POST enviado", "enviado", "enviado"]);
     b.remove();
 }
+
+/// La entrada que se deja guarda donde estaba al anadir la otra, aunque el script siga desplazando despues.
+#[test]
+fn an_entry_left_by_push_state_keeps_where_it_was_at_that_moment() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let b = Browser::new("dejada");
+    b.run(
+        &[
+            format!("navegar http://127.0.0.1:{}/doc\nesperar_carga\nesperar_titulo d_1_a_-_0 180\n", b.port),
+            // Dos cambios de entrada y tres desplazamientos en el mismo guion, sin dejar que se anote nada en medio.
+            "clic 200 300\njs scrollTo(0, 100); history.pushState({ p: 2 }, '', '/doc/b'); scrollTo(0, 200); history.pushState({ p: 3 }, '', '/doc/c'); scrollTo(0, 300)\n".into(),
+            "esperar_titulo d_1_c_3_300 180\nesperar_desplazamiento 300 180\n".into(),
+            "tecla alt+left\nesperar_titulo d_1_b_2_200 180\ntecla alt+left\nesperar_titulo d_1_a_-_100 180\n".into(),
+            "tecla alt+right\nesperar_titulo d_1_b_2_200 180\n".into(),
+            // La copia lo sabe por el navegador, no por el documento.
+            "orden duplicar\nesperar_titulo d_2_b_2_200 180\ntecla alt+left\nesperar_titulo d_2_a_-_100 180\nsalir\n".into(),
+        ]
+        .concat(),
+    );
+    b.remove();
+}

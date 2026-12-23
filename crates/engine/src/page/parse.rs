@@ -351,7 +351,7 @@ impl Doc {
         if !update.replace {
             if self.entry_scroll.len() < MAX_ENTRY_SCROLLS {
                 let doc = self.dom.doc();
-                self.entry_scroll.insert(self.entry, self.view.root_scroll(doc));
+                self.entry_scroll.insert(self.entry, update.left_at.unwrap_or_else(|| self.view.root_scroll(doc)));
             }
             self.entry = self.entry.saturating_add(1);
             // Las entradas siguientes dejan de existir.
