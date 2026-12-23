@@ -7,6 +7,7 @@ use crate::exc::dom_err;
 use crate::node::{arg_node, this_node};
 use rsm_dom::{Atom, Document, Namespace, NodeData, NodeId};
 use rsm_js::{CallInfo, HostResult, Runtime, Value};
+use std::borrow::Cow;
 use std::rc::Rc;
 
 pub const HTML_NS: &str = "http://www.w3.org/1999/xhtml";
@@ -72,27 +73,30 @@ pub fn this_element(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<NodeId> {
 }
 
 /// Nombre de atributo a buscar: en minusculas para elementos HTML de documentos HTML.
-fn attr_lookup_name(cx: &Cx, n: NodeId, name: &str) -> String {
+pub(crate) fn attr_lookup_name<'a>(cx: &Cx, n: NodeId, name: &'a str) -> Cow<'a, str> {
     let d = cx.doc();
-    if is_html_element(cx, &d, n) && crate::document::is_html_document(cx, &d, n) { name.to_ascii_lowercase() } else { name.to_string() }
+    let lower = name.bytes().any(|b| b.is_ascii_uppercase()) && is_html_element(cx, &d, n) && crate::document::is_html_document(cx, &d, n);
+    if lower { name.to_ascii_lowercase().into() } else { name.into() }
+}
+
+/// Texto de un argumento `DOMString`; el ASCII corto, sin reservar memoria.
+fn arg_text<'b>(cx: &Cx, rt: &mut Runtime, v: Value, buf: &'b mut [u8; 64]) -> Res<Cow<'b, str>> {
+    Ok(if let Some(s) = rt.short_ascii(v, buf) { s.into() } else { to_str(cx, rt, v)?.into() })
 }
 
 /// Primer atributo con ese nombre cualificado: (espacio, prefijo, local, valor).
-pub(crate) fn find_attr(d: &Document, n: NodeId, qname: &str) -> Option<(Option<Atom>, Option<Atom>, Atom, String)> {
+pub(crate) fn find_attr<'d>(d: &'d Document, n: NodeId, qname: &str) -> Option<&'d rsm_dom::Attribute> {
     let e = d.element(n)?;
-    e.attributes
-        .iter()
-        .find(|a| match a.prefix {
-            Some(p) => {
-                let ps = p.as_str();
-                qname.len() == ps.len() + 1 + a.name.as_str().len()
-                    && qname.starts_with(&*ps)
-                    && qname[ps.len()..].starts_with(':')
-                    && qname[ps.len() + 1..] == *a.name.as_str()
-            }
-            None => a.name == *qname,
-        })
-        .map(|a| (a.namespace, a.prefix, a.name, a.value.to_string()))
+    e.attributes.iter().find(|a| match a.prefix {
+        Some(p) => {
+            let ps = p.as_str();
+            qname.len() == ps.len() + 1 + a.name.as_str().len()
+                && qname.starts_with(&*ps)
+                && qname[ps.len()..].starts_with(':')
+                && qname[ps.len() + 1..] == *a.name.as_str()
+        }
+        None => a.name == *qname,
+    })
 }
 
 /// Nombre valido de atributo o elemento creado por el script.
@@ -136,11 +140,12 @@ pub(crate) fn validate_and_extract(cx: &Cx, rt: &mut Runtime, ns: Option<String>
 fn get_attribute(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let n = this_element(cx, rt, call)?;
     need(cx, rt, call, 1, "getAttribute")?;
-    let name = arg_str(cx, rt, call, 0)?;
+    let mut buf = [0; 64];
+    let name = arg_text(cx, rt, call.arg(0), &mut buf)?;
     let name = attr_lookup_name(cx, n, &name);
-    let v = find_attr(&cx.doc(), n, &name).map(|x| x.3);
-    match v {
-        Some(s) => sv(rt, &s),
+    let d = cx.doc();
+    match find_attr(&d, n, &name) {
+        Some(a) => sv(rt, &a.value),
         None => Ok(Value::NULL),
     }
 }
@@ -151,9 +156,9 @@ pub(crate) fn set_attribute_qualified(cx: &Cx, rt: &mut Runtime, n: NodeId, name
         return Err(dom_err(cx, rt, "InvalidCharacterError", &format!("'{}' is not a valid attribute name.", name.chars().take(100).collect::<String>())));
     }
     let name = attr_lookup_name(cx, n, name);
-    let existing = find_attr(&cx.doc(), n, &name);
+    let existing = find_attr(&cx.doc(), n, &name).map(|a| (a.namespace, a.prefix, a.name));
     match existing {
-        Some((ns, prefix, local, _)) => domcore::set_attribute(cx, rt, n, ns, prefix, &local.as_str(), value),
+        Some((ns, prefix, local)) => domcore::set_attribute(cx, rt, n, ns, prefix, &local.as_str(), value),
         None => domcore::set_attribute(cx, rt, n, None, None, &name, value),
     }
 }
@@ -161,8 +166,9 @@ pub(crate) fn set_attribute_qualified(cx: &Cx, rt: &mut Runtime, n: NodeId, name
 fn set_attribute(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let n = this_element(cx, rt, call)?;
     need(cx, rt, call, 2, "setAttribute")?;
-    let name = arg_str(cx, rt, call, 0)?;
-    let value = arg_str(cx, rt, call, 1)?;
+    let (mut n_buf, mut v_buf) = ([0; 64], [0; 64]);
+    let name = arg_text(cx, rt, call.arg(0), &mut n_buf)?;
+    let value = arg_text(cx, rt, call.arg(1), &mut v_buf)?;
     crate::scripts::check_trusted_attr(cx, rt, n, &name)?;
     set_attribute_qualified(cx, rt, n, &name, &value)?;
     UNDEF
@@ -185,8 +191,8 @@ fn remove_attribute(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     need(cx, rt, call, 1, "removeAttribute")?;
     let name = arg_str(cx, rt, call, 0)?;
     let name = attr_lookup_name(cx, n, &name);
-    let found = find_attr(&cx.doc(), n, &name);
-    if let Some((ns, _, local, _)) = found {
+    let found = find_attr(&cx.doc(), n, &name).map(|a| (a.namespace, a.name));
+    if let Some((ns, local)) = found {
         domcore::remove_attribute(cx, rt, n, ns, &local.as_str())?;
     }
     UNDEF
@@ -246,14 +252,14 @@ fn toggle_attribute(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     }
     let force = if call.arg(1).is_undefined() { None } else { Some(to_bool(rt, call.arg(1))) };
     let name = attr_lookup_name(cx, n, &name);
-    let existing = find_attr(&cx.doc(), n, &name);
+    let existing = find_attr(&cx.doc(), n, &name).map(|a| (a.namespace, a.name));
     match existing {
         None if force != Some(false) => {
             domcore::set_attribute(cx, rt, n, None, None, &name, "")?;
             boolean(true)
         }
         None => boolean(false),
-        Some((ns, _, local, _)) if force != Some(true) => {
+        Some((ns, local)) if force != Some(true) => {
             domcore::remove_attribute(cx, rt, n, ns, &local.as_str())?;
             boolean(false)
         }

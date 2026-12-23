@@ -1646,7 +1646,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<Hash
     let found = |cx: &Cx, n: NodeId, attr: &str| {
         let d = cx.doc();
         let xlink = || (attr == "href").then(|| find_attr(&d, n, "xlink:href")).flatten();
-        find_attr(&d, n, attr).or_else(xlink)
+        find_attr(&d, n, attr).or_else(xlink).map(|a| (a.namespace, a.prefix, a.name, a.value.to_string()))
     };
     let read = move |cx: &Cx, rt: &mut Runtime, call: &CallInfo| {
         let (n, attr) = anim(cx, rt, call)?;

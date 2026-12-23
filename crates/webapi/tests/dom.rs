@@ -764,3 +764,34 @@ fn with_lang<R>(lang: rsm_strings::Lang, f: impl FnOnce() -> R) -> R {
     rsm_strings::set_lang(lang);
     f()
 }
+
+/// Nombres y valores ASCII cortos, largos, fuera de ASCII y que no son cadenas: el mismo resultado
+/// por cualquiera de los caminos.
+#[test]
+fn atributos_con_textos_de_toda_clase() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const e = document.createElement('div');
+        const largo = 'x'.repeat(200), nombre = 'data-' + 'n'.repeat(100);
+        for (const v of ['', 'a', largo, 'ñandú', '€ 😀', 'a\0b', 7, null, undefined, { toString() { return 'obj'; } }]) {
+            e.setAttribute('data-v', v);
+            const want = String(v);
+            eq(e.getAttribute('data-v'), want); eq(e.getAttribute('DATA-V'), want); eq(e.getAttribute({ toString() { return 'data-v'; } }), want);
+        }
+        e.setAttribute(nombre.toUpperCase(), largo); eq(e.getAttribute(nombre), largo); eq(e.hasAttribute(nombre.toUpperCase()), true);
+        // Solo las mayusculas ASCII se pasan a minusculas.
+        e.setAttribute('DATA-Ñ', '1'); eq(e.getAttributeNames().includes('data-Ñ'), true); eq(e.getAttribute('data-Ñ'), '1'); eq(e.getAttribute('data-ñ'), null);
+        const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        s.setAttribute('viewBox', '0 0 1 1'); eq(s.getAttribute('viewBox'), '0 0 1 1'); eq(s.getAttribute('viewbox'), null);
+        let t = null; try { e.setAttribute('data-v', Symbol()); } catch (x) { t = x; } eq(t instanceof TypeError, true);
+        t = null; try { e.getAttribute(Symbol.iterator); } catch (x) { t = x; } eq(t instanceof TypeError, true);
+        t = null; try { e.setAttribute('a b', '1'); } catch (x) { t = x; } eq(t.name, 'InvalidCharacterError');
+        // El valor anterior llega a los observadores.
+        const o = new MutationObserver(() => {}); o.observe(e, { attributeOldValue: true });
+        e.setAttribute('data-o', '1'); e.setAttribute('data-o', '2'); e.setAttribute('data-o', '2'); e.removeAttribute('data-o');
+        eq(o.takeRecords().map(r => String(r.oldValue)).join(), 'null,1,2,2');
+        "#,
+    );
+}
