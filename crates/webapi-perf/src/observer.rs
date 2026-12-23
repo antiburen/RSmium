@@ -121,7 +121,7 @@ fn deliver(cx: &Cx, rt: &mut Runtime) -> Res<()> {
         }
         let empty = rt.array(&[])?;
         cx.slot_set(rt, o, "buffer", empty)?;
-        let entries = list_from(cx, rt, buf, 1 << 16)?;
+        let entries = own_list(cx, rt, buf)?;
         let entries = sorted(cx, rt, entries)?;
         let entries = rt.array(&entries)?;
         let entries = entry_list(cx, rt, entries)?;
@@ -162,7 +162,7 @@ fn list_filter(cx: &Cx, rt: &mut Runtime, c: &CallInfo, by_name: bool, by_type: 
     } else {
         None
     };
-    let items = list_from(cx, rt, arr, 1 << 16)?;
+    let items = own_list(cx, rt, arr)?;
     let mut out = Vec::new();
     for e in items {
         let en = cx.slot_get(rt, e, "name")?;
@@ -178,9 +178,14 @@ fn list_filter(cx: &Cx, rt: &mut Runtime, c: &CallInfo, by_name: bool, by_type: 
     Ok(rt.array(&out)?)
 }
 
+/// El mensaje de Chrome al llamar a un constructor sin `new`.
+pub(crate) fn needs_new(class: &str) -> String {
+    format!("Failed to construct '{class}': Please use the 'new' operator, this DOM object constructor cannot be called as a function.")
+}
+
 fn observer_ctor(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> HostResult {
     if c.new_target.is_none() {
-        return Err(cx.type_error(rt, "Failed to construct 'PerformanceObserver': Please use the 'new' operator."));
+        return Err(cx.type_error(rt, &needs_new("PerformanceObserver")));
     }
     if c.args.is_empty() {
         return Err(cx.type_error(rt, "Failed to construct 'PerformanceObserver': 1 argument required, but only 0 present."));
@@ -204,7 +209,7 @@ fn past(cx: &Cx, rt: &mut Runtime, ty: &str) -> Res<Vec<Value>> {
     }
     let mut out = Vec::new();
     let all = crate::timeline::all_entries(cx, rt)?;
-    for e in list_from(cx, rt, all, 1 << 16)? {
+    for e in own_list(cx, rt, all)? {
         let et = cx.slot_get(rt, e, "entryType")?;
         if to_str(cx, rt, et)? == ty {
             out.push(e);
@@ -327,11 +332,10 @@ pub fn for_worker(cx: &Cx, rt: &mut Runtime) -> Res<()> {
 
 /// Las dos clases del observador.
 pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
-    let po_id = Cls::new(cx, "PerformanceObserver")
-        .ctor(observer_ctor)
-        .method("disconnect", 0, disconnect)
-        .method("observe", 0, observe)
-        .method("takeRecords", 0, |cx, rt, c| {
+    let mut po = Cls::new(cx, "PerformanceObserver").ctor(observer_ctor).method("disconnect", 0, disconnect).method("observe", 0, observe).method(
+        "takeRecords",
+        0,
+        |cx, rt, c| {
             let buf = cx.slot_get(rt, c.this, "buffer")?;
             if !buf.is_object() {
                 return Err(cx.type_error(rt, "Illegal invocation"));
@@ -339,8 +343,10 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let b = rt.array(&[])?;
             cx.slot_set(rt, c.this, "buffer", b)?;
             Ok(buf)
-        })
-        .obj(rt, reg);
+        },
+    );
+    po.b = po.b.constructor_length(1);
+    let po_id = po.obj(rt, reg);
     let po = rt.class_constructor(po_id);
     supported_types(cx, rt, po, ENTRY_TYPES)?;
     Cls::new(cx, "PerformanceObserverEntryList")

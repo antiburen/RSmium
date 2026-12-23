@@ -51,6 +51,8 @@ fn n(x: f64) -> Item {
 
 const A: Client = Client { host: 1, page: 1, doc: 1, ctx: 0 };
 const B: Client = Client { host: 2, page: 2, doc: 1, ctx: 0 };
+/// Otra pagina en el renderer de `A`.
+const A2: Client = Client { host: 1, page: 3, doc: 1, ctx: 0 };
 
 fn origin() -> (String, String) {
     ("https://a.test".into(), "https://a.test".into())
@@ -91,7 +93,11 @@ fn code(m: &[Item]) -> u32 {
 
 /// Abre `db` en version `v` con una actualizacion que crea el almacen 1 (`keyPath` `id`).
 fn open_with_store(t: &mut T, c: Client, conn: u32, txn: u32) {
-    t.send(c, vec![n(OPEN as f64), n(1.0), Item::str("db"), n(1.0), n(conn as f64), n(txn as f64)]);
+    open_named(t, c, "db", conn, txn);
+}
+
+fn open_named(t: &mut T, c: Client, name: &str, conn: u32, txn: u32) {
+    t.send(c, vec![n(OPEN as f64), n(1.0), Item::str(name), n(1.0), n(conn as f64), n(txn as f64)]);
     let r = t.recv(c);
     assert_eq!(code(&r[0]), R_UPGRADE, "{r:?}");
     t.send(c, vec![n(CREATE_STORE as f64), n(txn as f64), n(1.0), Item::str("s"), Item::str("id"), Item::Bool(false)]);
@@ -401,5 +407,41 @@ fn una_lectura_no_retiene_demasiado_detras() {
     big(&mut t, 18);
     let got = t.recv(A);
     assert_eq!(got.iter().map(|m| m[1].u32().unwrap()).collect::<Vec<_>>(), (10..=18).collect::<Vec<_>>());
+    assert!(!t.b.resumable());
+}
+
+/// El tope de lo retenido es del renderer, no de cada transaccion: varias a la vez no lo multiplican.
+#[test]
+fn lo_retenido_tiene_un_tope_por_renderer() {
+    let mut t = T::new();
+    for (c, name) in [(A, "db"), (A2, "otra")] {
+        open_named(&mut t, c, name, 1, 1);
+        t.send(c, vec![n(BEGIN as f64), n(1.0), n(2.0), n(1.0), Item::List(vec![n(1.0)])]);
+        put(&mut t, c, 2, 3, val(&[("id", n(1.0))]));
+        t.send(c, vec![n(COMMIT as f64), n(2.0)]);
+        t.recv(c);
+    }
+    t.b.set_output_limit(2500);
+    t.b.set_backlog(A.host, 4000);
+    for c in [A, A2] {
+        t.send(c, vec![n(BEGIN as f64), n(1.0), n(3.0), n(1.0), Item::List(vec![n(1.0)])]);
+        t.send(c, vec![n(GET as f64), n(3.0), n(10.0), n(1.0), n(-1.0), Range::only(Key::Number(1.0)).to_item(), n(0.0)]);
+    }
+    let big = |t: &mut T, c: Client, req: u32| {
+        let v = val(&[("id", n(f64::from(req))), ("pad", Item::Bytes(vec![7; 8 << 20]))]);
+        t.send(c, vec![n(PUT as f64), n(3.0), n(f64::from(req)), n(1.0), Item::Null, v, Item::Bool(false)]);
+    };
+    for req in 11..15 {
+        big(&mut t, A, req);
+    }
+    for req in 11..14 {
+        big(&mut t, A2, req);
+    }
+    assert!(!t.b.has_out(), "56 MiB detras entre las dos: las lecturas aun esperan");
+    big(&mut t, A2, 14);
+    // La que recibe el ultimo trozo sigue (su lectura, y con ella lo que esperaba detras); la
+    // otra, con el renderer ya por debajo del tope, no.
+    assert_eq!(t.recv(A2).iter().map(|m| m[1].u32().unwrap()).collect::<Vec<_>>(), [10, 11, 12, 13, 14]);
+    assert!(t.recv(A).is_empty());
     assert!(!t.b.resumable());
 }

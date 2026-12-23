@@ -727,3 +727,117 @@ fn csp_shadow_verdicts_follow_a_late_meta() {
     t.tick(10).paint();
     assert_ne!(width(&mut t, "h2"), "23px", "{:?}", t.errors());
 }
+
+/// `<link rel=stylesheet>` en un arbol de sombra (de `attachShadow` y declarativo): la hoja vale
+/// dentro de su arbol y solo ahi, avisa con `load`, se lee por `link.sheet`, no es del documento
+/// y deja de aplicarse al quitar el enlace.
+#[test]
+fn shadow_tree_stylesheet_links() {
+    for scripted in [false, true] {
+        let mut t = if scripted { Test::scripted() } else { Test::new() };
+        t.resource("https://example.test/dir/a.css", "text/css", "p{width:7px;height:7px}");
+        t.load(
+            "<!DOCTYPE html><style>p{display:block;margin:0;width:3px;height:3px}</style>\
+             <div id=h><template shadowrootmode=open><style>p{display:block;margin:0}</style><link rel=stylesheet href=a.css><p id=in>x</p></template></div>\
+             <p id=out>y</p>",
+        );
+        t.tick(10).paint();
+        assert_eq!(t.urls(), ["https://example.test/dir/a.css"], "scripted {scripted}");
+        assert_eq!(t.rect("out")[2..], [3.0, 3.0], "scripted {scripted}");
+        if scripted {
+            assert_eq!(t.js("const r = h.shadowRoot.getElementById('in').getBoundingClientRect(); r.width + ',' + r.height"), "7,7");
+        }
+    }
+    let mut t = Test::scripted();
+    t.resource("https://example.test/dir/a.css", "text/css", "p{display:block;margin:0;width:7px;height:7px}");
+    t.load(
+        "<!DOCTYPE html><div id=h></div><div id=k></div><p id=out>y</p><script>
+         const size = r => { const b = r.querySelector('p').getBoundingClientRect(); return b.width + ',' + b.height };
+         for (const d of [h, k]) {
+             const root = d.attachShadow({ mode: 'open' });
+             root.innerHTML = '<p>x</p>';
+             const l = document.createElement('link');
+             l.rel = 'stylesheet';
+             l.href = 'a.css';
+             l.onload = () => console.log(d.id + ' ' + size(root));
+             root.prepend(l);
+         }
+         </script>",
+    );
+    t.tick(10).paint();
+    t.tick(10).paint();
+    assert_eq!(t.logs(), ["h 7,7", "k 7,7"]);
+    let link = "h.shadowRoot.querySelector('link')";
+    assert_eq!(t.js(&format!("{link}.sheet.cssRules.length + ' ' + document.styleSheets.length")), "1 0");
+    // Cambiar la hoja de un enlace no cambia la del otro, aunque sean el mismo archivo.
+    t.js(&format!("{link}.sheet.insertRule('p{{width:9px}}', 1)"));
+    assert_eq!(t.js("size(h.shadowRoot) + ';' + size(k.shadowRoot)"), "9,7;7,7");
+    t.js(&format!("{link}.remove()"));
+    t.tick(10).paint();
+    assert_ne!(t.js("size(h.shadowRoot)"), "9,7");
+    assert_eq!(t.js("size(k.shadowRoot)"), "7,7");
+}
+
+/// Una hoja cuyo `media` no vale para la pantalla se descarga y avisa con `load` sin aplicarse, y
+/// cambiar su `media` la aplica sin volver a pedirla ni avisar otra vez (la carga de CSS sin
+/// bloqueo `media=print onload="this.media='all'"`).
+#[test]
+fn stylesheets_for_other_media_load_and_switch() {
+    let mut t = Test::scripted();
+    t.resource("https://example.test/dir/a.css", "text/css", "#p{width:7px}");
+    t.resource("https://example.test/dir/b.css", "text/css", "#p{height:9px}");
+    t.load(
+        "<!DOCTYPE html><style>#p{display:block;width:3px;height:3px}</style>\
+         <script>var n = 0</script>\
+         <link rel=stylesheet href=a.css media=print onload=\"n++; this.media = 'all'\">\
+         <link id=b rel=stylesheet href=b.css media='(min-width: 5000px)' onload=\"console.log('b')\">\
+         <p id=p>x</p>",
+    );
+    for _ in 0..3 {
+        t.tick(10).paint();
+    }
+    assert_eq!(t.rect("p")[2..], [7.0, 3.0]);
+    assert_eq!(t.js("n + ' ' + document.styleSheets.length"), "1 3");
+    assert_eq!(t.logs(), ["b"]);
+    t.js("b.media = 'screen'");
+    t.tick(10).paint();
+    assert_eq!(t.rect("p")[2..], [7.0, 9.0]);
+    assert_eq!(t.urls(), ["https://example.test/dir/a.css", "https://example.test/dir/b.css"]);
+    assert_eq!(t.logs(), ["b"]);
+}
+
+/// Un componente llena su arbol de sombra antes de conectarse: al conectar el anfitrion, sus
+/// `<style>`, `<link>`, `<img>` y `<script>` (tambien los de sombras anidadas) se activan.
+#[test]
+fn shadow_trees_filled_before_connecting() {
+    let mut t = Test::scripted();
+    t.resource("https://example.test/dir/a.css", "text/css", "p{height:7px}");
+    t.resource("https://example.test/dir/i.png", "image/png", "no es una imagen");
+    t.load(
+        "<!DOCTYPE html><body><script>
+         const h = document.createElement('div');
+         const root = h.attachShadow({ mode: 'open' });
+         root.innerHTML = '<style>p{display:block;margin:0;width:7px}</style><link rel=stylesheet href=a.css><img src=i.png><p>x</p><div></div>';
+         const inner = root.querySelector('div').attachShadow({ mode: 'open' });
+         inner.innerHTML = '<style>p{display:block;margin:0;width:5px;height:5px}</style><p>y</p>';
+         const s = document.createElement('script');
+         s.textContent = 'console.log(\"ran\")';
+         inner.append(s);
+         const style = root.querySelector('style');
+         console.log(style.sheet === null);
+         document.body.append(h);
+         style.sheet.insertRule('p{color:red}', 1);
+         inner.querySelector('style').sheet.insertRule('p{color:red}', 1);
+         </script>",
+    );
+    t.tick(10).paint();
+    t.tick(10).paint();
+    assert_eq!(t.logs(), ["true", "ran"]);
+    let mut urls = t.urls();
+    urls.sort();
+    assert_eq!(urls, ["https://example.test/dir/a.css", "https://example.test/dir/i.png"]);
+    assert_eq!(
+        t.js("const size = r => { const b = r.querySelector('p').getBoundingClientRect(); return b.width + ',' + b.height }; size(root) + ';' + size(inner)"),
+        "7,7;5,5"
+    );
+}

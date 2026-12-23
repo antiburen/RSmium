@@ -7,27 +7,29 @@
   'use strict';
   const g = globalThis, H = g.RsmAnimHost;
   delete g.RsmAnimHost;
-  const hostSet = H.set, hostFrame = H.frameTime, apply = Reflect.apply, TE = TypeError, P = Promise, DE = g.DOMException;
+  const hostSet = H.set, hostFrame = H.frameTime, hostTask = H.task, apply = Reflect.apply, TE = TypeError, P = Promise, DE = g.DOMException;
   // Los globales de la ventana aun no existen al cargar esto: se toman al usarlos por primera vez.
   const W = {};
   const win = k => W[k] || (W[k] = g[k]);
   const perfNow = g.Performance.prototype.now;
-  // Tiempo de la linea de tiempo del documento: el del fotograma de animacion en curso y, fuera
-  // de el, uno fijo hasta el siguiente punto de microtareas. Leido en directo, dos lecturas del
-  // mismo script podian caer en saltos distintos del reloj (0,1 ms) y las comparaciones exactas
-  // de los tiempos de inicio y actual salian unas veces si y otras no.
-  let held = null;
+  // Tiempo de la linea de tiempo del documento. Como en los navegadores, no cambia dentro de una
+  // tarea ni entre tareas seguidas: avanza con cada fotograma de animacion y, si no hay ninguno, en
+  // la primera tarea que llega cuando ya paso lo que dura uno. Las comparaciones exactas de tiempos
+  // (`timelineTime` de un evento contra `document.timeline.currentTime`) cuentan con ello.
+  const FRAME_MS = 1000 / 60;
+  let held = null, heldTask = 0;
   const now = () => {
-    const f = apply(hostFrame, H, []);
-    if (f !== null) return f;
-    if (held === null) {
-      held = apply(perfNow, win('performance'), []);
-      qM(() => { held = null; });
+    const f = apply(hostFrame, H, []), task = apply(hostTask, H, []);
+    if (f !== null) { held = f; heldTask = task; return f; }
+    if (held === null || task !== heldTask) {
+      const t = apply(perfNow, win('performance'), []);
+      if (held === null || t - held >= FRAME_MS) held = t;
+      heldTask = task;
     }
     return held;
   };
   const sT = (f, ms) => apply(win('setTimeout'), g, [f, ms]), cT = id => apply(win('clearTimeout'), g, [id]), qM = f => apply(win('queueMicrotask'), g, [f]);
-  const def = (o, k, v) => Object.defineProperty(o, k, { value: v, writable: true, configurable: true, enumerable: false });
+  const def = (o, k, v) => Object.defineProperty(o, k, { __proto__: null, value: v, writable: true, configurable: true, enumerable: typeof k === 'number' });
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
   // Elemento suelto donde componer un `style` antes de escribirlo.
   const createElementNS = g.Document.prototype.createElementNS;
@@ -146,6 +148,8 @@
 
   // ---- KeyframeEffect ----
   const E = new WeakMap();
+  Object.defineProperty(E, 'get', { __proto__: null, value: E.get });
+  Object.defineProperty(E, 'set', { __proto__: null, value: E.set });
   const ef = o => { const s = E.get(o); if (!s) throw new TE('Illegal invocation'); return s; };
   const props = s => { const out = new Set(); for (const f of s.frames) for (const k of f.props.keys()) out.add(k); return out; };
   class AnimationEffect {
@@ -224,8 +228,15 @@
   def(timeline, '__origin', 0);
 
   // ---- Animation ----
-  const A = new WeakMap();
-  const live = new Set();
+  // `live` tiene todas las animaciones, tambien las de las sombras cerradas: ni ella ni los estados
+  // se recorren o se leen con nada que la pagina pueda cambiar. Sus metodos son propiedades propias
+  // con los originales, y las listas, sin prototipo y con bucles por indice.
+  const own = (c, names) => { for (let i = 0; i < names.length; i++) Object.defineProperty(c, names[i], { __proto__: null, value: c[names[i]] }); return c; };
+  const bare = () => Object.setPrototypeOf([], null);
+  const A = own(new WeakMap(), ['get', 'set']);
+  const live = own(new Set(), ['has', 'add', 'delete', 'forEach']);
+  Object.defineProperty(live, 'size', { __proto__: null, get: Object.getOwnPropertyDescriptor(Set.prototype, 'size').get.bind(live) });
+  const all = () => { const out = bare(); live.forEach(o => { out[out.length] = o; }); return out; };
   let seq = 0;
   const st = o => { const s = A.get(o); if (!s) throw new TE('Illegal invocation'); return s; };
   const effEnd = s => s.effect ? endTime(E.get(s.effect).timing) : 0;
@@ -253,24 +264,28 @@
   // Los eventos esperan al paso "actualizar animaciones y enviar eventos" del siguiente
   // fotograma, que corre antes que los `requestAnimationFrame` (antes iban en un temporizador y,
   // segun quien llegara antes, salian antes o despues del fotograma).
-  const pending = [];
+  let pending = bare();
   const raf = f => apply(win('requestAnimationFrame'), g, [f]);
   const noop = () => {};
   apply(H.onFrame, H, [() => {
-    const list = pending.splice(0);
-    for (const [s, ev] of list) s.self.dispatchEvent(ev);
+    const due = pending;
+    pending = bare();
+    for (let i = 0; i < due.length; i += 2) apply(dispatch, due[i], [due[i + 1]]);
   }]);
   const fire = (s, type) => {
     const ev = new AnimationPlaybackEvent(type, { currentTime: currentTime(s), timelineTime: now() });
-    if (pending.push([s, ev]) === 1) raf(noop);
+    pending[pending.length] = s.self;
+    pending[pending.length] = ev;
+    if (pending.length === 2) raf(noop);
   };
   // Los que ya acabaron y rellenan, si otro posterior del mismo elemento tapa todas sus propiedades.
   const replaced = s => {
     const e = s.effect && E.get(s.effect);
     if (!e || !e.target) return;
     const mine = props(e);
-    for (const o of [...live]) {
-      const x = A.get(o);
+    const others = all();
+    for (let i = 0; i < others.length; i++) {
+      const o = others[i], x = A.get(o);
       if (x === s || x.n > s.n || x.replace !== 'active' || playState(x) !== 'finished') continue;
       const xe = x.effect && E.get(x.effect);
       if (!xe || xe.target !== e.target) continue;
@@ -328,7 +343,10 @@
   };
   const track = o => {
     if (live.has(o)) return;
-    if (live.size >= MAX_LIVE) for (const x of live) { if (playState(A.get(x)) === 'finished') { live.delete(x); sync(x, true); } if (live.size < MAX_LIVE) break; }
+    if (live.size >= MAX_LIVE) {
+      const old = all();
+      for (let i = 0; i < old.length && live.size >= MAX_LIVE; i++) if (playState(A.get(old[i])) === 'finished') { live.delete(old[i]); sync(old[i], true); }
+    }
     if (live.size < MAX_LIVE) live.add(o);
   };
   const setCurrent = (s, v) => {
@@ -487,7 +505,20 @@
     const f = fill(E.get(s.effect).timing);
     return f === 'forwards' || f === 'both';
   };
-  const list = keep => [...live].filter(o => { const s = A.get(o); return s.effect && E.get(s.effect).target && relevant(s) && keep(E.get(s.effect).target); }).sort((a, b) => A.get(a).n - A.get(b).n);
+  // Las que pasan `keep`, en el orden en que se crearon, en un array nuevo para la pagina.
+  const list = keep => {
+    const each = all(), out = [];
+    let n = 0;
+    for (let i = 0; i < each.length; i++) {
+      const o = each[i], s = A.get(o);
+      if (!(s.effect && E.get(s.effect).target && relevant(s) && keep(E.get(s.effect).target))) continue;
+      let at = n++;
+      for (; at > 0 && A.get(out[at - 1]).n > s.n; at--) def(out, at, out[at - 1]);
+      def(out, at, o);
+    }
+    return out;
+  };
+  const dispatch = g.EventTarget.prototype.dispatchEvent;
   const EP = g.Element.prototype, contains = g.Node.prototype.contains, rootNode = g.Node.prototype.getRootNode;
   def(EP, 'animate', function animate(keyframes, options) {
     if (!(this instanceof g.Element)) throw new TE('Illegal invocation');

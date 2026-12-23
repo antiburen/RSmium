@@ -97,6 +97,7 @@ pub struct ClassBuilder {
     name: String,
     parent: Option<ClassId>,
     ctor: Option<HostFn>,
+    ctor_length: u32,
     methods: Vec<(String, u32, HostFn, bool)>,
     accessors: Vec<(String, Option<HostFn>, Option<HostFn>)>,
     named_get: Option<NamedGet>,
@@ -131,6 +132,11 @@ impl ClassBuilder {
     /// Funcion que atiende `new Clase(...)`. Sin ella, construir lanza TypeError.
     pub fn constructor(mut self, f: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Self {
         self.ctor = Some(Rc::new(f));
+        self
+    }
+    /// El `length` del constructor: los argumentos que exige.
+    pub fn constructor_length(mut self, length: u32) -> Self {
+        self.ctor_length = length;
         self
     }
     /// Metodo de instancia (en el prototipo). Es enumerable, como en WebIDL.
@@ -226,6 +232,8 @@ pub(crate) struct HostClass {
     index_get: Option<IndexGet>,
     index_set: Option<IndexSet>,
     index_len: Option<IndexLen>,
+    /// Los accesores de la clase aun sin funciones (ver `lazy`).
+    pub lazy: Vec<crate::lazy::LazyAccessor>,
     pub finalizer: Option<Box<dyn FnMut(u64)>>,
     /// Realm donde se registro ([`crate::runtime::DEAD_REALM`] si ese realm se solto).
     pub realm: u16,
@@ -262,6 +270,7 @@ impl HostClass {
         self.index_get = None;
         self.index_set = None;
         self.index_len = None;
+        self.lazy = Vec::new();
     }
 }
 
@@ -450,7 +459,7 @@ impl Drop for Runtime {
     fn drop(&mut self) {
         let classes = &mut self.classes;
         for (i, o) in self.heap.objs.items.iter().enumerate() {
-            if let Kind::Host(class, data, _) = o.kind
+            if let Kind::Host(class, data, ..) = o.kind
                 && self.heap.objs.is_live(i as u32)
                 && let Some(f) = classes
                     .get_mut((class & CLASS_INDEX_MASK) as usize)
@@ -1454,7 +1463,7 @@ impl Runtime {
     }
 
     // ---- funciones y clases del anfitrion ----
-    fn host_fn_object(&mut self, name: &str, arity: u32, f: HostFn, ctor: bool) -> ObjId {
+    pub(crate) fn host_fn_object(&mut self, name: &str, arity: u32, f: HostFn, ctor: bool) -> ObjId {
         let i = match self.free_host_fns.pop() {
             Some(i) => {
                 self.host_fns[i as usize] = Some(f);
@@ -1529,9 +1538,12 @@ impl Runtime {
         let name = b.name.clone();
         let ctor_fn: HostFn = match b.ctor {
             Some(f) => f,
-            None => Rc::new(|rt: &mut Runtime, _: &CallInfo| Err(rt.type_err("Illegal constructor"))),
+            None => {
+                let refused = format!("Failed to construct '{name}': Illegal constructor");
+                Rc::new(move |rt: &mut Runtime, call: &CallInfo| Err(rt.type_err(if call.new_target.is_some() { &refused } else { "Illegal constructor" })))
+            }
         };
-        let ctor = self.host_fn_object(&name, 0, ctor_fn, true);
+        let ctor = self.host_fn_object(&name, b.ctor_length, ctor_fn, true);
         self.heap.add_prop(ctor, atom::PROTOTYPE, 0, Value::obj(proto));
         self.def(proto, atom::CONSTRUCTOR, Value::obj(ctor), A_WC);
         self.tag(proto, &name);
@@ -1543,18 +1555,6 @@ impl Runtime {
             let func = self.host_fn_object(&n, arity, f, false);
             let k = self.key(&n);
             self.def(if is_static { ctor } else { proto }, k, Value::obj(func), A_WEC);
-        }
-        for (n, get, set) in b.accessors {
-            let g = match get {
-                Some(f) => Value::obj(self.host_fn_object(&format!("get {n}"), 0, f, false)),
-                None => Value::UNDEFINED,
-            };
-            let s = match set {
-                Some(f) => Value::obj(self.host_fn_object(&format!("set {n}"), 1, f, false)),
-                None => Value::UNDEFINED,
-            };
-            let k = self.key(&n);
-            let _ = self.define(proto, k, Desc::accessor(g, s, A_E | A_C));
         }
         let (g, k) = (self.global, self.key(&name));
         self.def(g, k, Value::obj(ctor), A_WC);
@@ -1568,6 +1568,7 @@ impl Runtime {
             index_get: b.index_get,
             index_set: b.index_set,
             index_len: b.index_len,
+            lazy: Vec::new(),
             finalizer: b.finalizer,
             realm: self.heap.realm,
             movable: b.movable,
@@ -1579,11 +1580,15 @@ impl Runtime {
             Some(slot) => *slot = entry,
             None => self.classes.push(entry),
         }
+        // Despues de guardar la clase: los accesores quedan pendientes en ella.
+        for (n, get, set) in b.accessors {
+            self.class_accessor(id, proto, &n, get, set);
+        }
         ClassId(id)
     }
     /// Los ganchos de una clase (propiedades con nombre e indices) corren en el realm de la
     /// clase, como sus metodos: lo que creen es de ese realm y no del de quien pregunta.
-    fn enter_class_realm(&mut self, class: u32) -> Option<u16> {
+    pub(crate) fn enter_class_realm(&mut self, class: u32) -> Option<u16> {
         let r = self.class_ref(class)?.realm;
         if r == crate::runtime::DEAD_REALM || r == self.heap.realm || !matches!(self.realms.get(r as usize), Some(crate::runtime::RealmSlot::Parked(_))) {
             return None;
@@ -1648,7 +1653,7 @@ impl Runtime {
     /// Clase y dato opaco de un objeto del anfitrion.
     pub fn host_data(&self, v: Value) -> Option<(ClassId, u64)> {
         match self.heap.obj(v.as_obj()?).kind {
-            Kind::Host(c, d, _) if self.class_ref(c).is_some() => Some((ClassId(c), d)),
+            Kind::Host(c, d, ..) if self.class_ref(c).is_some() => Some((ClassId(c), d)),
             _ => None,
         }
     }
@@ -1691,6 +1696,8 @@ impl Runtime {
         }
         let ob = self.heap.obj_mut(o);
         ob.kind = Kind::Host(class.0, data, extra);
+        // El enlace no pasa: retendria el realm de origen.
+        ob.len = 0;
         ob.realm = realm.0;
         true
     }
@@ -1698,7 +1705,7 @@ impl Runtime {
     pub fn set_host_data(&mut self, v: Value, data: u64) -> bool {
         let Some(o) = v.as_obj() else { return false };
         match &mut self.heap.obj_mut(o).kind {
-            Kind::Host(_, d, _) => {
+            Kind::Host(_, d, ..) => {
                 *d = data;
                 true
             }

@@ -514,7 +514,7 @@ impl<'a> Painter<'a> {
         if moved {
             self.transforms += 1;
             let p = self.l.geo().placed[i as usize];
-            let at = self.l.offset(i);
+            let at = self.l.offset(self.l.geo(), i);
             let up = if p.parent == NONE { (0.0, 0.0) } else { self.origin[p.parent as usize] };
             let m = Affine::translate(up.0 + at.0, up.1 + at.1).then_outer(transform_of(&st, Rect::new(0.0, 0.0, w, h)));
             self.push(PaintKind::PushTransform(m), Rect::default(), bx, i);
@@ -570,7 +570,7 @@ impl<'a> Painter<'a> {
         let a = if flags & frag_flag::FIXED != 0 {
             Anchor::Fixed
         } else {
-            let (rule, _, root) = self.l.sticky_rule(i)?;
+            let (rule, _, root) = self.l.sticky_rule(self.l.geo(), i)?;
             if !root {
                 return None;
             }
@@ -791,7 +791,7 @@ impl Layout {
                 origin.push((0.0, 0.0));
                 continue;
             }
-            let (up, d): ((f32, f32), _) = (origin[p.parent as usize], self.offset(i as u32));
+            let (up, d): ((f32, f32), _) = (origin[p.parent as usize], self.offset(g, i as u32));
             origin.push((up.0 + d.0, up.1 + d.1));
         }
         let mut order = vec![0; self.tree.boxes.len()];

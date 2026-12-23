@@ -255,6 +255,12 @@ pub enum WindowEvent {
         mods: Modifiers,
     },
     MouseLeave,
+    /// Con el puntero bloqueado ([`super::Window::lock_pointer`]): cuanto se movio, en pixeles.
+    MouseMotion {
+        dx: i32,
+        dy: i32,
+        mods: Modifiers,
+    },
     MouseDown {
         button: MouseButton,
         x: i32,

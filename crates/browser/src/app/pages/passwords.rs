@@ -2,10 +2,10 @@
 //! (`rsm://ajustes/direcciones`).
 
 use super::super::Shared;
-use super::super::autofill::{EditTarget, PwAction};
 use super::super::cmd::PageAction;
 use super::super::window::{BrowserWindow, Focus, Hit};
 use super::{Pg, column, page_title};
+use crate::autofill_ui::{EditTarget, PwAction};
 use crate::passwords::store::{PREF_ADDRESSES, PREF_INCOGNITO, PREF_OFFER_SAVE, display_origin};
 use crate::strings as s;
 use crate::ui::{Align, Icon, origin};

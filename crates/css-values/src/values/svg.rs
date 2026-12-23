@@ -487,3 +487,26 @@ impl CssValue for PathData {
         Some(Self::Path(a.iter().zip(&*b).map(mix).collect()))
     }
 }
+
+/// `marker-start`, `marker-mid` y `marker-end`: el `<marker>` que se pone en los vertices.
+#[derive(Clone, PartialEq, Debug)]
+pub enum MarkerRef {
+    None,
+    Url(UrlRef),
+}
+
+impl CssValue for MarkerRef {
+    fn parse(p: &mut Parser, cx: &Ctx) -> Option<Self> {
+        if p.keyword("none") {
+            return Some(Self::None);
+        }
+        UrlRef::parse(p, cx).map(Self::Url)
+    }
+
+    fn write(&self, out: &mut String) {
+        match self {
+            Self::None => out.push_str("none"),
+            Self::Url(u) => u.write(out),
+        }
+    }
+}

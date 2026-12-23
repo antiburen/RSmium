@@ -41,9 +41,9 @@ impl ComputedStyle {
     /// color, que es lo que devuelve `getComputedStyle`. Los tamanos y margenes usados los
     /// conoce el layout, no este crate.
     /// Bit de una propiedad de SVG en `svg_declared`; 0 para las demas.
-    pub fn svg_bit(id: LonghandId) -> u32 {
+    pub fn svg_bit(id: LonghandId) -> u64 {
         let n = (id as u32).wrapping_sub(LonghandId::fill as u32);
-        if n < 32 && id <= LonghandId::svg_y { 1 << n } else { 0 }
+        if n < 64 && id <= LonghandId::svg_y { 1 << n } else { 0 }
     }
 
     /// La cascada dio a este elemento la propiedad de SVG `id`.
@@ -97,3 +97,6 @@ impl ComputedStyle {
         }
     }
 }
+
+// Cada propiedad de SVG necesita su bit en `svg_declared`.
+const _: () = assert!((LonghandId::svg_y as u32 - LonghandId::fill as u32) < 64);

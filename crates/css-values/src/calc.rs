@@ -472,7 +472,7 @@ fn operand(p: &mut Parser, cx: &Ctx) -> Option<Numeric> {
 }
 
 pub fn is_math_function(name: &str) -> bool {
-    const NAMES: [&str; 23] = [
+    const NAMES: [&str; 22] = [
         "calc",
         "min",
         "max",
@@ -495,7 +495,6 @@ pub fn is_math_function(name: &str) -> bool {
         "log",
         "exp",
         "-webkit-calc",
-        "-moz-calc",
     ];
     NAMES.iter().any(|n| name.eq_ignore_ascii_case(n))
 }
@@ -534,7 +533,7 @@ fn math_function(name: &str, mut p: Parser, cx: &Ctx) -> Option<Numeric> {
     let one = |args: &[Numeric]| if args.len() == 1 { args[0].constant() } else { None };
     let plain = |args: &[Numeric]| args.iter().all(|a| a.unit == Unit::Number);
     let op = match &*name {
-        "calc" | "-webkit-calc" | "-moz-calc" => {
+        "calc" | "-webkit-calc" => {
             return (args.len() == 1).then(|| args.remove(0));
         }
         "min" => MathFn::Min,

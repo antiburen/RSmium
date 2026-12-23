@@ -215,6 +215,7 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | webapi-idb | idb, js, webapi-host, webapi-core | IndexedDB for scripts (`idb.js`) |
 | webapi-media | dom, js, media, webapi-host, webapi-core | `HTMLMediaElement`, text tracks and Media Source Extensions |
 | webapi-crypto | crypto, js, webapi-core | WebCrypto (`crypto.subtle`, `CryptoKey`) |
+| webapi-streams | codec, js, webapi-core | Streams (byte streams and BYOB, pipes, transfer), `TextEncoder`/`DecoderStream`, `CompressionStream` (`streams.js`) |
 | webapi-perf | js, webapi-host, webapi-core | performance timeline: `performance`, `PerformanceObserver` and its entries (navigation, resource, paint, layout shift, long task, user input) |
 | webapi-cssom | css, dom, js, webapi-host, webapi-core | CSSOM: `element.style`, `getComputedStyle`, `CSS`, sheets, rules and `MediaList` |
 | webapi-fonts | js, webapi-host, webapi-core | `document.fonts` (`FontFaceSet`) and `FontFace` |
@@ -350,7 +351,8 @@ To keep that from collapsing:
 
 ## Testing at scale
 - **Levels:** `humo` (smoke: build everything and run `pruebas/humo.txt`), `afectado` (affected: touched crates and their dependents),
-  `completo` (full: the whole workspace) and `nocturno` (nightly: full, plus external suites with their minimums and budgets).
+  `completo` (full: the whole workspace), `estres` (stress: `rsm-js` with the collector at every safepoint) and
+  `nocturno` (nightly: full, plus external suites with their minimums, budgets and, as a parallel job, `estres`).
 - **Our own runner:** `probar afectado|completo` builds with cargo and runs the test binaries in
   parallel (`--paralelo N`, by default a quarter of the cores, up to 4). Order: what failed recently,
   the touched crates, and the rest from longest to shortest according to the history, so that the work finishes

@@ -230,7 +230,7 @@ impl Window {
             cx.page.borrow_mut().cross_origin_isolated = real;
             let (v, _) = r.map_err(|e| error_text(rt, e))?;
             let g = rt.global_object();
-            rt.set_property(g, "got", v).map_err(|e| e.to_string())
+            rt.define_property(g, "got", v, true).map_err(|e| e.to_string())
         })
         .ok_or("sin ejecutar")?
     }
@@ -566,6 +566,11 @@ impl Window {
     }
 
     // ---- bucle de eventos ----
+
+    /// Algun worker del documento (o de sus documentos en blanco) aun tiene trabajo.
+    pub fn workers_busy(&self) -> bool {
+        crate::worker::busy(&self.cx) || crate::blank::descendants(&self.cx).iter().any(|c| crate::worker::busy(&c.cx))
+    }
 
     /// Proximo instante (reloj de [`Host::now`]) en el que hay trabajo: 0 si hay
     /// tareas ya listas, `None` si no hay nada pendiente.
@@ -970,6 +975,12 @@ impl Window {
         });
     }
 
+    /// Respuesta del navegador a la peticion `id` de bloquear el puntero (`result` es el
+    /// `PointerLockResult` del protocolo) o, con `id` cero, lo solto.
+    pub fn pointer_lock_reply(&mut self, id: u32, result: u8) {
+        self.run(move |cx, _| crate::pointerlock::reply(cx, id, result));
+    }
+
     /// El elemento del marco `node` entra o sale de pantalla completa porque su documento lo
     /// pide, con el permiso del navegador.
     pub fn frame_fullscreen(&mut self, node: NodeId, on: bool) {
@@ -985,10 +996,35 @@ impl Window {
         });
     }
 
+    /// «Bucle» del menu contextual del medio `node`: pone o quita el atributo, a la vista de la
+    /// pagina.
+    pub fn media_toggle_loop(&mut self, node: NodeId) {
+        self.run(move |cx, rt| {
+            let looping = cx.doc().element(node).is_some_and(|e| e.attr("loop").is_some());
+            if looping {
+                let _ = rsm_webapi_core::domcore::remove_attribute(cx, rt, node, None, "loop");
+            } else {
+                let _ = rsm_webapi_core::domcore::set_attribute(cx, rt, node, None, None, "loop", "");
+            }
+        });
+    }
+
+    /// «Imagen en imagen» del menu contextual del video `node`.
+    pub fn picture_in_picture_menu(&mut self, node: NodeId) {
+        self.run(move |cx, _| rsm_webapi_media::pip::from_menu(cx, node));
+    }
+
     /// Repasa las pistas de texto de `node` (posicion `time`, `None` sin datos; `playing`: se
     /// llego reproduciendo): sus eventos, sus archivos y lo que se ve.
     pub fn update_text_tracks(&mut self, node: NodeId, time: Option<f64>, playing: bool) -> crate::CueState {
         self.run(move |cx, rt| rsm_webapi_media::texttracks::update(cx, rt, node, time, playing).unwrap_or_default()).unwrap_or_default()
+    }
+
+    /// El usuario eligio en los controles de `node` una pista de subtitulos, o ninguna.
+    pub fn choose_text_track(&mut self, node: NodeId, index: Option<usize>) {
+        self.run(move |cx, rt| {
+            let _ = rsm_webapi_media::texttracks::choose(cx, rt, node, index);
+        });
     }
 
     /// Acaba de salir un fotograma de `node` para sus `requestVideoFrameCallback`.
@@ -1001,6 +1037,13 @@ impl Window {
     /// El usuario pide `action` con una tecla multimedia. `false` si la pagina no la atiende.
     pub fn media_session_action(&mut self, action: &'static str) -> bool {
         self.run(move |cx, rt| rsm_webapi_media::session::run_action(cx, rt, action)).unwrap_or(false)
+    }
+
+    /// Lo que pasa con la ventana flotante del video `node`.
+    pub fn picture_in_picture_notice(&mut self, node: NodeId, notice: crate::PipNotice) {
+        self.run(move |cx, rt| {
+            let _ = rsm_webapi_media::pip::notice(cx, rt, node, notice);
+        });
     }
 
     pub fn media_notice(&mut self, node: NodeId, notice: crate::MediaNotice) {
@@ -1229,8 +1272,11 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     cache_relay: rsm_webapi_cache::relay_up,
     cache_relay_gone: rsm_webapi_cache::relay_gone,
     media_element: crate::media::element,
-    media_video: crate::media::video,
+    media_video: |c| rsm_webapi_media::pip::video(crate::media::video(c)),
+    media_document: rsm_webapi_media::pip::document,
+    media_shadow_root: rsm_webapi_media::pip::shadow_root,
     media_track_element: rsm_webapi_media::texttracks::track_element,
+    media_track_inserted: rsm_webapi_media::texttracks::track_inserted,
     media_session: rsm_webapi_media::session::navigator_session,
     media_audio_ctor: crate::media::audio_ctor,
     is_media_source: crate::mse::is_media_source,
@@ -1249,6 +1295,7 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     perf_register: rsm_webapi_perf::timeline::register,
     perf_register_observers: rsm_webapi_perf::register_observers,
     perf_install: rsm_webapi_perf::install,
+    streams_install: rsm_webapi_streams::install,
     perf_request: rsm_webapi_perf::resource::request,
     csp_violation: crate::violation::fire,
     fonts_install: rsm_webapi_fonts::install,

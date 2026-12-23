@@ -114,9 +114,9 @@ fn imports_base_and_data_urls() {
     );
     assert_eq!(t.style("p", "color"), "rgb(255, 0, 0)");
     assert_eq!(t.style("r", "color"), "rgb(1, 2, 3)");
-    // Ni la hoja de impresion ni el @import de impresion se piden; las URL de una hoja
-    // son relativas a ella, y las `data:` no salen de la maquina.
-    assert_eq!(t.urls(), ["https://cdn.test/css/a.css", "https://cdn.test/css/b.css", "https://cdn.test/img/x.png"]);
+    // El @import de impresion no se pide (la hoja enlazada de impresion si, como en Chrome); las
+    // URL de una hoja son relativas a ella, y las `data:` no salen de la maquina.
+    assert_eq!(t.urls(), ["https://cdn.test/css/a.css", "https://cdn.test/css/print.css", "https://cdn.test/css/b.css", "https://cdn.test/img/x.png"]);
     let list = t.paint();
     assert!(has_fill(&list, GREEN) && images(&list) > 0);
 }

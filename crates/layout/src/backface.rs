@@ -107,7 +107,7 @@ impl Layout {
                     m = multiply(&m, &around(&lens, at.0, at.1));
                 }
             }
-            let at = self.offset(i as u32);
+            let at = self.offset(g, i as u32);
             m = multiply(&m, &translate(at.0, at.1));
             let e = &st.effects;
             let transformed = has_transform(st) || e.transform_style == TransformStyle::Preserve3d;

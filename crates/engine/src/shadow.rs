@@ -1,5 +1,5 @@
-//! Hojas de los arboles de sombra: los `<style>` de cada arbol y las hojas adoptadas
-//! (`adoptedStyleSheets`) se entregan al motor de estilos por raiz.
+//! Hojas de los arboles de sombra: los `<style>` y `<link rel=stylesheet>` de cada arbol y las
+//! hojas adoptadas (`adoptedStyleSheets`) se entregan al motor de estilos por raiz.
 
 use rsm_css::{ParseOptions, StyleSheet};
 use rsm_dom::{Document, Namespace, NodeId};
@@ -29,23 +29,32 @@ pub(crate) fn adopted(doc: &Document, root: NodeId) -> Vec<Rc<StyleSheet>> {
 
 impl ShadowSheets {
     /// Hojas de cada raiz si el documento cambio desde la ultima vez. `None` si no hay nada que hacer.
+    /// `linked`: la hoja ya cargada de cada `<link>` de un arbol de sombra.
     /// `allowed`: si la CSP deja aplicar un `<style>` (por su nonce y su texto).
-    pub fn collect(&mut self, doc: &Document, base: &str, allowed: &mut dyn FnMut(&str, &str) -> bool) -> Option<(Vec<RootSheets>, Vec<Rc<StyleSheet>>)> {
+    pub fn collect(
+        &mut self,
+        doc: &Document,
+        base: &str,
+        linked: &HashMap<NodeId, Rc<StyleSheet>>,
+        allowed: &mut dyn FnMut(&str, &str) -> bool,
+    ) -> Option<(Vec<RootSheets>, Vec<Rc<StyleSheet>>)> {
         let any = doc.has_shadow_trees() || doc.adopted_version() > 0;
         if !any && !self.had_any {
             return None;
         }
         self.had_any = any;
-        if doc.version() == self.version {
+        if doc.shadow_sheets_version() == self.version {
             return None;
         }
-        self.version = doc.version();
+        self.version = doc.shadow_sheets_version();
         let quirks = doc.quirks_mode == rsm_dom::QuirksMode::Quirks;
         let mut out = Vec::new();
         for root in doc.shadow_roots().collect::<Vec<_>>() {
             let mut sheets = Vec::new();
             for n in doc.descendants(root) {
                 let Some(e) = doc.element(n) else { continue };
+                // En orden de arbol, como los `<style>`: decide la cascada entre ellas.
+                sheets.extend(linked.get(&n).cloned());
                 if e.namespace != Namespace::Html || !e.is_html("style") {
                     continue;
                 }

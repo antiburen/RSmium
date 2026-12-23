@@ -3,7 +3,7 @@
 
 use crate::calc::{LengthPercentage, Range, Unit, parse_angle, parse_integer, parse_length, parse_lp, parse_number, parse_numeric, parse_time};
 use crate::color::Color;
-use crate::context::{Ctx, ElementCx};
+use crate::context::{Ctx, ElementCx, ResolveUrl};
 use crate::custom::CustomMap;
 use crate::limits::MAX_VAR_BYTES;
 use crate::parser::Parser;
@@ -161,7 +161,12 @@ impl Item {
             })?,
             Kind::Color => Self::Color(Color::parse(p, cx)?),
             Kind::Image | Kind::Url => p.attempt(|p| {
-                let image = Image::parse(p, cx)?;
+                let mut image = Image::parse(p, cx)?;
+                if let (Image::Url(u), Some(resolve)) = (&mut image, cx.resolve)
+                    && let Some(absolute) = Some(&*u.url).filter(|s| !s.is_empty()).and_then(|s| resolve(s, u.base.as_deref()))
+                {
+                    u.url = absolute.into();
+                }
                 let url = matches!(image, Image::Url(_));
                 if image == Image::None || (*kind == Kind::Url && !url) {
                     return None;
@@ -274,14 +279,6 @@ impl Syntax {
         self.write(&v)
     }
 
-    /// Como [`Self::compute`], para un elemento. El segundo dato dice si el valor salio de sus
-    /// datos (fuente, ventana...).
-    pub fn compute_for(&self, text: &str, base: Option<&Rc<str>>, element: &ElementCx) -> (Option<Rc<str>>, bool) {
-        let cx = Ctx::computed(element, false, base);
-        let v = self.compute(text, &cx);
-        (v, cx.take_dependent())
-    }
-
     /// Entre dos valores computados. `None` si solo admiten animacion discreta.
     pub fn interpolate(&self, a: &str, b: &str, t: f32) -> Option<Rc<str>> {
         if self.is_universal() {
@@ -315,6 +312,7 @@ pub struct Registration {
     pub initial: Option<Rc<str>>,
     /// El inicial ya computado.
     pub computed_initial: Option<Rc<str>>,
+    base: Option<Rc<str>>,
 }
 
 /// Por que no se puede registrar.
@@ -344,7 +342,17 @@ impl Registration {
                 Some(syntax.compute(v, &cx).ok_or(RegisterError::Initial)?)
             }
         };
-        Ok(Self { name: name.into(), syntax, inherits, initial, computed_initial })
+        Ok(Self { name: name.into(), syntax, inherits, initial, computed_initial, base: base.cloned() })
+    }
+}
+
+/// Como hacer absolutas las URL de los valores registrados; lo pone quien conoce la del documento.
+#[derive(Clone)]
+pub struct UrlResolver(pub Rc<ResolveUrl>);
+
+impl std::fmt::Debug for UrlResolver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("UrlResolver")
     }
 }
 
@@ -354,6 +362,7 @@ pub struct Registry {
     map: HashMap<Rc<str>, Rc<Registration>>,
     /// Los valores iniciales: el mapa del que parte la herencia.
     base: Rc<CustomMap>,
+    resolver: Option<UrlResolver>,
 }
 
 impl PartialEq for Registry {
@@ -364,14 +373,37 @@ impl PartialEq for Registry {
 
 impl Registry {
     /// Las registradas mas tarde sustituyen a las anteriores del mismo nombre.
-    pub fn new(registrations: impl IntoIterator<Item = Rc<Registration>>) -> Self {
+    pub fn new(registrations: impl IntoIterator<Item = Rc<Registration>>, resolver: Option<UrlResolver>) -> Self {
         let map: HashMap<Rc<str>, Rc<Registration>> = registrations.into_iter().map(|r| (r.name.clone(), r)).collect();
         if map.is_empty() {
             return Self::default();
         }
+        let mut map = map;
+        // El inicial se computo sin conocer la URL del documento.
+        if let Some(UrlResolver(resolve)) = &resolver {
+            for r in map.values_mut() {
+                let Some(initial) = r.initial.clone().filter(|_| !r.syntax.is_universal()) else { continue };
+                let mut cx = Ctx::parse_time(false, r.base.as_ref());
+                cx.resolve = Some(&**resolve);
+                let computed = r.syntax.compute(&initial, &cx);
+                if computed != r.computed_initial {
+                    *r = Rc::new(Registration { computed_initial: computed, ..(**r).clone() });
+                }
+            }
+        }
         let initial = map.values().filter_map(|r| Some((r.name.clone(), Some(r.computed_initial.clone()?)))).collect::<HashMap<_, _>>();
         let base = Rc::new(CustomMap::root(initial));
-        Self { map, base }
+        Self { map, base, resolver }
+    }
+
+    /// El valor computado de `text` (ya sin `var()`, escrito en la hoja `base`) para un elemento;
+    /// `None` si no sigue la sintaxis. El segundo dato dice si salio de los datos del elemento
+    /// (fuente, ventana...).
+    pub fn compute(&self, registration: &Registration, text: &str, base: Option<&Rc<str>>, element: &ElementCx) -> (Option<Rc<str>>, bool) {
+        let mut cx = Ctx::computed(element, false, base);
+        cx.resolve = self.resolver.as_ref().map(|r| &*r.0);
+        let v = registration.syntax.compute(text, &cx);
+        (v, cx.take_dependent())
     }
 
     pub fn is_empty(&self) -> bool {

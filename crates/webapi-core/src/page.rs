@@ -44,6 +44,7 @@ pub struct PageState {
     /// `crossOriginIsolated` (lo decide el navegador).
     pub cross_origin_isolated: bool,
     pub cookies_allowed: bool,
+    pub data_blocked: bool,
     pub window_name: String,
     pub console_group: u32,
     pub console_counts: std::collections::HashMap<String, u32>,
@@ -64,6 +65,8 @@ pub struct PageState {
     pub storage_access: (u32, std::collections::HashMap<u32, rsm_js::Rooted>),
     /// Pantalla completa: la capa superior y lo que espera al navegador.
     pub fullscreen: crate::fullscreen::FullscreenState,
+    /// Bloqueo del puntero.
+    pub pointer_lock: crate::pointerlock::PointerLockState,
 }
 
 impl PageState {
@@ -93,6 +96,7 @@ impl PageState {
             navigation: Default::default(),
             cross_origin_isolated: false,
             cookies_allowed: true,
+            data_blocked: false,
             window_name: String::new(),
             console_group: 0,
             console_counts: Default::default(),
@@ -108,6 +112,7 @@ impl PageState {
             frame: Default::default(),
             storage_access: Default::default(),
             fullscreen: Default::default(),
+            pointer_lock: Default::default(),
         }
     }
 
@@ -127,7 +132,7 @@ pub fn transient_activation(cx: &Cx) -> bool {
 }
 
 /// Consume la activacion transitoria (`window.open`): la persistente sigue.
-#[doc(hidden)] // para rsm-webapi-frames
+#[doc(hidden)] // interno de rsm-webapi
 pub fn consume_activation(cx: &Cx) {
     let mut pg = cx.page.borrow_mut();
     pg.user_activation = false;
