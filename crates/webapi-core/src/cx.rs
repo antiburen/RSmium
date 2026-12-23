@@ -243,6 +243,8 @@ pub struct Cx {
     pub realm: Cell<Option<rsm_js::RealmId>>,
     /// Documentos iniciales `about:blank` de sus marcos y, si esta ventana es uno, quien la contiene.
     pub blank: crate::blank::Blank,
+    /// Estado de las otras ventanas que ve esta; lo maneja `rsm-webapi-frames`.
+    pub frames: RefCell<Option<Box<dyn std::any::Any>>>,
     pub idb: crate::areas::IdbState,
     /// Estado de WebCrypto (operaciones en otros hilos); lo maneja `rsm-webapi-crypto`.
     pub crypto: RefCell<Option<Box<dyn std::any::Any>>>,
@@ -298,6 +300,7 @@ impl Cx {
             cache: std::cell::OnceCell::new(),
             audio: std::cell::OnceCell::new(),
             coord: RefCell::new(None),
+            frames: RefCell::new(None),
             credentials: RefCell::new(None),
         }
     }

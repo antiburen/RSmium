@@ -66,6 +66,9 @@ pub struct ScriptState {
     pub parsing: bool,
     pub dcl_fired: bool,
     pub write_depth: u32,
+    /// El documento escrito es el de una URL `javascript:`: el `load` de su elemento lo da quien
+    /// cargo el marco, no el cierre del documento.
+    pub no_frame_load: bool,
 }
 
 impl ScriptState {
@@ -650,7 +653,8 @@ fn run_pending(cx: &Cx, rt: &mut Runtime, p: Pending) -> Res<()> {
 }
 
 /// Punto de control de microtareas entre dos scripts de una misma tarea.
-pub(crate) fn checkpoint(cx: &Cx, rt: &mut Runtime) -> Res<()> {
+#[doc(hidden)] // para rsm-webapi-fullscreen
+pub fn checkpoint(cx: &Cx, rt: &mut Runtime) -> Res<()> {
     match rt.run_microtasks() {
         Ok(()) => Ok(()),
         Err(e) => {
@@ -740,13 +744,12 @@ fn write(cx: &Cx, rt: &mut Runtime, call: &CallInfo, newline: bool) -> HostResul
     if cx.page.borrow().scripts.write_depth > 32 {
         return UNDEF;
     }
-    let ok = {
-        let mut slot = cx.doc.borrow_mut();
-        match &mut *slot {
-            crate::cx::DocSlot::Parsing(p) => p.write(&text),
-            crate::cx::DocSlot::Owned(_) => false,
-        }
+    let put = |cx: &Cx| match &mut *cx.doc.borrow_mut() {
+        crate::cx::DocSlot::Parsing(p) => p.write(&text),
+        crate::cx::DocSlot::Owned(_) => false,
     };
+    // Sin punto de insercion, `write` abre el documento (si se puede) y escribe en el nuevo.
+    let ok = put(cx) || (crate::areas::areas().document_open)(cx, rt)? && put(cx);
     if !ok {
         // Sin punto de insercion (documento ya cargado o script asincrono): se ignora.
         cx.console(ConsoleLevel::Warn, "document.write() outside of the parser is ignored.");
@@ -761,7 +764,8 @@ fn write(cx: &Cx, rt: &mut Runtime, call: &CallInfo, newline: bool) -> HostResul
     r?;
     UNDEF
 }
-fn pump_written(cx: &Cx, rt: &mut Runtime) -> Res<()> {
+#[doc(hidden)] // para rsm-webapi-frames
+pub fn pump_written(cx: &Cx, rt: &mut Runtime) -> Res<()> {
     loop {
         if has_blocking(cx) {
             return Ok(());
@@ -800,13 +804,24 @@ pub(crate) fn document_writeln(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Ho
     write(cx, rt, call, true)
 }
 pub(crate) fn document_open(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
-    crate::node::this_node(cx, rt, call)?;
-    // `document.open()` durante el analisis no hace nada; despues no se admite.
+    // Durante el analisis no hace nada; despues, solo en el documento en blanco de un marco.
+    if crate::node::this_node(cx, rt, call)? == cx.doc().root() {
+        (crate::areas::areas().document_open)(cx, rt)?;
+    }
     Ok(call.this)
 }
 pub(crate) fn document_close(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
-    crate::node::this_node(cx, rt, call)?;
+    if crate::node::this_node(cx, rt, call)? == cx.doc().root() {
+        (crate::areas::areas().document_close)(cx, rt)?;
+    }
     UNDEF
+}
+
+/// Si la CSP deja ejecutar una URL `javascript:` (HTML, navegacion): como codigo en linea y como
+/// atributo, asi que un hash solo vale con `'unsafe-hashes'` y un `nonce` no vale.
+#[doc(hidden)] // para rsm-webapi-frames
+pub fn javascript_url_allowed(cx: &Cx, url: &str) -> bool {
+    csp_inline(cx, Kind::Element, "", url) && csp_inline(cx, Kind::Attribute, "", url)
 }
 pub(crate) fn current_script(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let doc = crate::node::this_node(cx, rt, call)?;

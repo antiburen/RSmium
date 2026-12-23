@@ -127,7 +127,8 @@ pub fn transient_activation(cx: &Cx) -> bool {
 }
 
 /// Consume la activacion transitoria (`window.open`): la persistente sigue.
-pub(crate) fn consume_activation(cx: &Cx) {
+#[doc(hidden)] // para rsm-webapi-frames
+pub fn consume_activation(cx: &Cx) {
     let mut pg = cx.page.borrow_mut();
     pg.user_activation = false;
     pg.last_activation = None;

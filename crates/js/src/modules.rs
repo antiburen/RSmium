@@ -152,8 +152,17 @@ pub(crate) struct Modules {
     busy: bool,
     /// Espacios de nombres creados cuyas exportaciones faltan por resolver.
     unfilled: Vec<u32>,
-    meta_hook: Option<MetaHook>,
-    import_hook: Option<ImportHook>,
+    /// Enganches del anfitrion por realm: con varios documentos en un runtime, cada uno atiende
+    /// los de su codigo.
+    hooks: Vec<(u16, Hooks)>,
+    /// Los primeros que se pusieron y su realm, para los realms sin los suyos.
+    first: Option<(u16, Hooks)>,
+}
+
+#[derive(Default, Clone)]
+struct Hooks {
+    meta: Option<MetaHook>,
+    import: Option<ImportHook>,
 }
 
 fn key_val(k: PropKey) -> Value {
@@ -165,6 +174,29 @@ fn key_val(k: PropKey) -> Value {
 }
 
 impl Modules {
+    fn hooks_of(&self, realm: u16) -> Hooks {
+        let own = self.hooks.iter().find(|h| h.0 == realm).map(|h| h.1.clone()).unwrap_or_default();
+        let first = self.first.as_ref().map(|f| f.1.clone()).unwrap_or_default();
+        Hooks { meta: own.meta.or(first.meta), import: own.import.or(first.import) }
+    }
+    fn set_hooks(&mut self, realm: u16, f: impl Fn(&mut Hooks)) {
+        let first = self.first.get_or_insert_with(|| (realm, Hooks::default()));
+        if first.0 == realm {
+            f(&mut first.1);
+        }
+        if !self.hooks.iter().any(|h| h.0 == realm) {
+            self.hooks.push((realm, Hooks::default()));
+        }
+        for h in self.hooks.iter_mut().filter(|h| h.0 == realm) {
+            f(&mut h.1);
+        }
+    }
+    /// El realm se solto: sus enganches (y lo que guarden) con el.
+    pub(crate) fn forget_realm(&mut self, realm: u16) {
+        self.hooks.retain(|h| h.0 != realm);
+        self.first.take_if(|f| f.0 == realm);
+    }
+
     pub(crate) fn mark(&self, heap: &mut Heap) {
         for m in &self.list {
             for v in m.cells.iter().chain(&m.error).chain(&m.namespace) {
@@ -713,7 +745,7 @@ impl Runtime {
         }
         let o = self.new_obj_proto(Value::NULL, Kind::Plain);
         self.modules.list[m as usize].meta = Some(o);
-        if let Some(h) = self.modules.meta_hook.clone() {
+        if let Some(h) = self.modules.hooks_of(self.heap.realm).meta {
             h(self, ModuleId(m), Value::obj(o));
         }
         Ok(Value::obj(o))
@@ -754,7 +786,8 @@ impl Runtime {
     pub(crate) fn import_call(&mut self, spec: Value, options: Value, source: &Source) -> Res<Value> {
         let p = self.new_promise();
         let promise = Value::obj(p);
-        match (self.import_args(spec, options), self.modules.import_hook.clone()) {
+        let hook = self.modules.hooks_of(self.heap.realm).import;
+        match (self.import_args(spec, options), hook) {
             (Ok((specifier, module_type)), Some(h)) => {
                 let referrer = source.referrer.as_deref().unwrap_or(&source.name).to_string();
                 h(self, DynamicImport { specifier, module_type, referrer, module: source.module.map(ModuleId), promise });
@@ -867,14 +900,18 @@ impl Runtime {
         self.leave(r)
     }
     /// Se llama la primera vez que un modulo usa `import.meta`, con el objeto vacio que
-    /// debe completar.
+    /// debe completar. Vale para el codigo del realm activo (y, si es el primero que se pone,
+    /// para los realms sin el suyo).
     pub fn set_import_meta_hook(&mut self, f: impl Fn(&mut Runtime, ModuleId, Value) + 'static) {
-        self.modules.meta_hook = Some(Rc::new(f));
+        let f: MetaHook = Rc::new(f);
+        self.modules.set_hooks(self.heap.realm, |h| h.meta = Some(f.clone()));
     }
     /// Atiende `import()`. Se llama mientras el script se ejecuta: debe limitarse a anotar
-    /// la peticion. Sin el, `import()` rechaza su promesa.
+    /// la peticion. Sin el, `import()` rechaza su promesa. Vale como
+    /// [`Runtime::set_import_meta_hook`].
     pub fn set_dynamic_import_hook(&mut self, f: impl Fn(&mut Runtime, DynamicImport) + 'static) {
-        self.modules.import_hook = Some(Rc::new(f));
+        let f: ImportHook = Rc::new(f);
+        self.modules.set_hooks(self.heap.realm, |h| h.import = Some(f.clone()));
     }
     /// Termina un `import()`: con un modulo cuyas dependencias estan conectadas, lo enlaza, lo
     /// evalua y cumple la promesa con su espacio de nombres; con un error, la rechaza.

@@ -267,7 +267,7 @@ fn vp(f: fn(&crate::host::Viewport, &crate::host::ScrollMetrics) -> f64) -> impl
 pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
     let wp = Cls::new(cx, "WindowProperties")
         .named_getter(|cx, rt, _, name| match named_element(cx, name) {
-            Some((n, true)) => crate::frames::content_window(cx, rt, n).map(Some),
+            Some((n, true)) => (crate::areas::areas().content_window)(cx, rt, n).map(Some),
             Some((n, false)) => cx.wrap(rt, n).map(Some),
             None => Ok(None),
         })

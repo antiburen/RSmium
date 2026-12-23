@@ -29,6 +29,8 @@ rsm-webapi-fonts.workspace = true
 rsm-webapi-audio.workspace = true
 rsm-sys.workspace = true
 rsm-webapi-svg.workspace = true
+rsm-webapi-frames.workspace = true
+rsm-webapi-fullscreen.workspace = true
 rsm-webapi-dom.workspace = true
 
 [dev-dependencies]
