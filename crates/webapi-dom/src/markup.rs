@@ -445,6 +445,17 @@ fn import_document(cx: &Cx, src: &Document, info: DocInfo) -> NodeId {
     doc
 }
 
+/// Un documento HTML nuevo a partir de `text`; con `shadows`, admite raices de sombra declarativas.
+pub(crate) fn parse_html(cx: &Cx, text: &str, url: String, shadows: bool) -> NodeId {
+    let options = rsm_html::ParserOptions { scripting: false, declarative_shadow: shadows, ..Default::default() };
+    let src = rsm_html::parse_document(text, options);
+    let quirks = src.quirks_mode == rsm_dom::QuirksMode::Quirks;
+    let doc = import_document(cx, &src, DocInfo { html: true, content_type: "text/html".into(), url: url.into(), quirks });
+    // Los scripts de estos documentos nunca se ejecutan.
+    rsm_webapi_core::element::mark_scripts_started(cx, doc);
+    doc
+}
+
 fn parse_from_string(cx: &Cx, rt: &mut Runtime, text: &str, ty: &str) -> Res<NodeId> {
     if text.len() > rsm_webapi_core::limits::MAX_MARKUP_BYTES {
         return Err(dom_err(cx, rt, "QuotaExceededError", "Markup too large."));
@@ -452,14 +463,7 @@ fn parse_from_string(cx: &Cx, rt: &mut Runtime, text: &str, ty: &str) -> Res<Nod
     domcore::check_capacity(cx, rt, text.len() / 2 + 8)?;
     let url = cx.page.borrow().url.as_str().to_string();
     match ty {
-        "text/html" => {
-            let src = rsm_html::parse_document(text, rsm_html::ParserOptions { scripting: false, ..Default::default() });
-            let quirks = src.quirks_mode == rsm_dom::QuirksMode::Quirks;
-            let doc = import_document(cx, &src, DocInfo { html: true, content_type: "text/html".into(), url: url.into(), quirks });
-            // Los scripts de un documento de DOMParser nunca se ejecutan.
-            rsm_webapi_core::element::mark_scripts_started(cx, doc);
-            Ok(doc)
-        }
+        "text/html" => Ok(parse_html(cx, text, url, false)),
         "text/xml" | "application/xml" | "application/xhtml+xml" | "image/svg+xml" => {
             let doc = rsm_webapi_core::document::new_document(cx, rt, DocInfo { html: false, content_type: ty.into(), url: url.into(), quirks: false })?;
             let r = {

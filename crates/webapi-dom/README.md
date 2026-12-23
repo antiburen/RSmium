@@ -5,4 +5,9 @@ DOM suelto para scripts, separado de `rsm-webapi-core` (que lo llama por la tabl
 | Modulo | Que |
 |---|---|
 | `traversal` | `TreeWalker`, `NodeIterator`, `NodeFilter` y el ajuste de los iteradores al quitar nodos |
+| `aria` | reflejo de ARIA en `Element` y `ElementInternals` (cadenas y referencias a elementos) |
+| `pointer` | captura del puntero (`setPointerCapture`) |
+| `uievents` | miembros antiguos de los eventos de usuario, interfaces tactiles, `InputDeviceCapabilities` |
 | `markup` | serializacion HTML y XML (`innerHTML`, `outerHTML`), analizador XML, `DOMParser`, `XMLSerializer` |
+| `loose` | `moveBefore`, `getHTML`, `setHTMLUnsafe`, `parseHTMLUnsafe`, `caretPositionFromPoint`, `Selection.modify`, `scrollIntoViewIfNeeded` y miembros antiguos |
+| `xpath` | XPath 1.0 propio (`XPathEvaluator`, `XPathExpression`, `XPathResult`), con limites de tamano, profundidad, nodos y tiempo |

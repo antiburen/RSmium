@@ -78,7 +78,7 @@ crate rsm-webapi-credentials 5 rsm-codec rsm-js rsm-webapi-host rsm-webapi-core
 crate rsm-webapi-fonts 5 rsm-js rsm-webapi-host rsm-webapi-core
 crate rsm-webapi-audio 5 rsm-js rsm-webaudio rsm-media rsm-codecs rsm-webapi-host rsm-webapi-core
 crate rsm-webapi-svg 5 rsm-dom rsm-js rsm-webapi-host rsm-webapi-core
-crate rsm-webapi-dom 5 rsm-dom rsm-html rsm-js rsm-webapi-core
+crate rsm-webapi-dom 5 rsm-dom rsm-html rsm-js rsm-js-base rsm-webapi-core
 crate rsm-webapi-frames 5 rsm-dom rsm-html rsm-js rsm-url rsm-webapi-host rsm-webapi-core
 crate rsm-webapi-fullscreen 5 rsm-dom rsm-js rsm-webapi-core
 

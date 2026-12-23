@@ -1014,7 +1014,7 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
         });
     let ms_id = crate::events::handler_props(ms, &["sourceopen", "sourceended", "sourceclose"]).obj(rt, reg);
     let ctor = rt.class_constructor(ms_id);
-    rt.define_property(ctor, "canConstructInDedicatedWorker", Value::FALSE, false).map_err(|e| e.value)?;
+    rt.define_getter(ctor, "canConstructInDedicatedWorker", |_, _| Ok(Value::FALSE)).map_err(|e| e.value)?;
 
     let list = Cls::new(cx, "SourceBufferList").parent(reg.get("EventTarget")).getter("length", |cx, rt, call| {
         let source = match cx.obj_data(rt, call.this).and_then(|d| cx.s.borrow().objs.get(d).map(|o| o.area::<SbListData>().map(|l| l.source))) {

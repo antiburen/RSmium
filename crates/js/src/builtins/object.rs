@@ -242,9 +242,13 @@ fn test_integrity(rt: &mut Runtime, a: Args) -> Res<Value> {
     }
     for k in rt.own_keys(o)? {
         rt.keep_key(k);
-        if let Some(d) = rt.get_own(o, k)?
-            && (d.attrs & A_C != 0 || (which == 0 && !d.is_accessor() && d.attrs & A_W != 0))
-        {
+        // Una propiedad de datos pendiente se juzga por sus atributos, sin crearla.
+        let open = if let Some((_, a)) = rt.pending_data(o, k) {
+            a & A_C != 0 || (which == 0 && a & A_W != 0)
+        } else {
+            rt.get_own(o, k)?.is_some_and(|d| d.attrs & A_C != 0 || (which == 0 && !d.is_accessor() && d.attrs & A_W != 0))
+        };
+        if open {
             return Ok(Value::FALSE);
         }
     }

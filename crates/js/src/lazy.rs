@@ -1,12 +1,17 @@
-//! Accesores de las clases del anfitrion que no crean sus funciones hasta que se leen. Una ventana
-//! declara miles y una pagina usa unos pocos. La forma y los atributos de la propiedad son los
-//! finales desde el registro; hasta la primera lectura, su celda solo dice de que accesor se trata
-//! (`(codigo, EMPTY)`), y todo el que lee un accesor pasa por [`Runtime::own`].
+//! Lo que no se crea hasta que se lee. Las dos clases de pendientes se guardan como accesores (una
+//! celda), asi que ningun camino rapido las toma por un valor.
+//!
+//! - Accesores de las clases del anfitrion: una ventana declara miles y una pagina usa unos pocos.
+//!   La forma y los atributos son los finales desde el registro; la celda es `(codigo, EMPTY)`.
+//! - Propiedades de datos ([`Runtime::define_lazy_property`]): para el script lo son desde el
+//!   principio; la celda es `(EMPTY, inicializador)`, y `(EMPTY, undefined)` mientras se ejecuta.
 
 use crate::heap::*;
-use crate::object::Desc;
+use crate::object::{Desc, H_C, H_E, H_VALUE, H_W};
 use crate::runtime::*;
 use crate::value::*;
+use crate::{CallInfo, HostResult, JsError};
+use std::rc::Rc;
 
 /// Accesores pendientes que caben en una clase: su indice va en los 16 bits bajos del codigo.
 const MAX_PER_CLASS: usize = 1 << 16;
@@ -62,5 +67,109 @@ impl Runtime {
         self.heap.remember(g);
         self.heap.remember(s);
         (g, s)
+    }
+
+    /// Publica en `obj` la propiedad de datos `name`, escribible y configurable, cuyo valor da
+    /// `init` (con `this` = `obj`) la primera vez que se lee: `obj.name` o su descriptor. Saber
+    /// que esta (`in`, las claves), borrarla, asignarla o congelarla no llama a `init`. Si `init`
+    /// lanza, la propiedad sigue pendiente; si se lee a si misma, da `undefined`. `init` puede
+    /// definir ella la propiedad (un modulo que instala varias a la vez), y entonces manda eso.
+    /// Se ejecuta en el realm que este activo ahora.
+    pub fn define_lazy_property(
+        &mut self,
+        obj: Value,
+        name: &str,
+        enumerable: bool,
+        init: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static,
+    ) -> Result<(), JsError> {
+        self.enter();
+        self.keep(obj);
+        let key = self.api_key(name);
+        let r = self.add_lazy_data(obj, key, A_W | if enumerable { A_E } else { 0 } | A_C, Rc::new(init));
+        self.leave(r)
+    }
+
+    fn add_lazy_data(&mut self, obj: Value, key: PropKey, attrs: u8, init: HostFn) -> Res<()> {
+        let Some(o) = obj.as_obj().filter(|&o| !matches!(self.heap.obj(o).kind, Kind::Proxy(..) | Kind::Namespace(_))) else {
+            return Err(self.type_err("define_lazy_property called on non-object"));
+        };
+        // Se declara como `undefined` (con las comprobaciones de siempre) y despues se cambia.
+        self.define_or_throw(o, key, Desc::data(Value::UNDEFINED, attrs))?;
+        let f = Value::obj(self.host_fn_object("", 0, init, false));
+        self.keep(f);
+        let cell = self.heap.alloc_cell(Value::EMPTY, f);
+        if !self.replace_named(o, key, Value::cell(cell), attrs | A_ACC) {
+            return Err(self.type_err("define_lazy_property needs a named property"));
+        }
+        Ok(())
+    }
+
+    /// El valor de la propiedad de datos pendiente `key` de `o`, que desde ahora es una corriente.
+    #[inline(never)]
+    pub(crate) fn materialize_data(&mut self, o: ObjId, key: PropKey) -> Res<Value> {
+        let Some((cell, _)) = self.pending_data(o, key) else { return Ok(Value::UNDEFINED) };
+        let CellData(_, init) = self.heap.cells.items[cell.0 as usize];
+        if init.is_undefined() {
+            return Ok(Value::UNDEFINED);
+        }
+        self.keep(Value::obj(o));
+        self.keep(Value::cell(cell));
+        self.keep(init);
+        self.heap.cells.items[cell.0 as usize].1 = Value::UNDEFINED;
+        let r = self.call(init, Value::obj(o), &[]);
+        // El inicializador pudo definir o borrar la propiedad: entonces manda lo que haya.
+        let attrs = self.pending_data(o, key).filter(|p| p.0 == cell).map(|p| p.1);
+        match (r, attrs) {
+            (Ok(v), Some(attrs)) => {
+                self.replace_named(o, key, v, attrs & !A_ACC);
+                Ok(v)
+            }
+            (Ok(_), None) => self.get(o, key, Value::obj(o)),
+            (Err(e), attrs) => {
+                if attrs.is_some() {
+                    self.heap.cells.items[cell.0 as usize].1 = init;
+                    self.heap.remember(init);
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// La celda y los atributos de `key` si es en `o` una propiedad de datos aun sin valor.
+    pub(crate) fn pending_data(&mut self, o: ObjId, key: PropKey) -> Option<(CellId, u8)> {
+        let shape = self.heap.obj(o).shape;
+        let (slot, attrs) = self.heap.lookup(shape, key)?;
+        if attrs & A_ACC == 0 {
+            return None;
+        }
+        let cell = self.heap.obj(o).slots[slot as usize].as_cell()?;
+        self.heap.cells.items[cell.0 as usize].0.is_empty().then_some((cell, attrs))
+    }
+
+    /// [[DefineOwnProperty]] sobre una pendiente con los atributos `cur`. Cambiar solo atributos
+    /// (congelar, sellar) la deja pendiente; dar un valor o un accesor la sustituye.
+    pub(crate) fn define_pending(&mut self, o: ObjId, key: PropKey, cur: u8, d: Desc) -> Res<bool> {
+        let given = |h: u8| d.has & h != 0;
+        if !d.is_accessor() && !given(H_VALUE) {
+            let changes = |h: u8, a: u8| given(h) && d.attrs & a != cur & a;
+            if cur & A_C == 0 && (given(H_C) && d.attrs & A_C != 0 || changes(H_E, A_E) || cur & A_W == 0 && changes(H_W, A_W)) {
+                return Ok(false);
+            }
+            let mut attrs = cur;
+            for (h, a) in [(H_W, A_W), (H_E, A_E), (H_C, A_C)] {
+                if given(h) {
+                    attrs = attrs & !a | d.attrs & a;
+                }
+            }
+            self.heap.set_attrs(o, key, attrs | A_ACC);
+            return Ok(true);
+        }
+        if cur & A_C == 0 {
+            // Comparar el valor que se da con el que tiene exige crearlo.
+            self.materialize_data(o, key)?;
+        } else {
+            self.replace_named(o, key, Value::UNDEFINED, cur & !A_ACC);
+        }
+        self.define(o, key, d)
     }
 }

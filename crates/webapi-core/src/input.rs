@@ -103,7 +103,8 @@ fn mouse_fields(e: &mut events::EventData, m: &MouseData) {
     e.set_num("screenY", m.screen_y);
     e.set_num("movementX", m.movement_x);
     e.set_num("movementY", m.movement_y);
-    e.set_num("button", m.button as f64);
+    // -1 (ningun boton) solo lo ve `PointerEvent`.
+    e.set_num("button", m.button.max(0) as f64);
     e.set_num("buttons", m.buttons as f64);
     e.set_num("detail", m.detail as f64);
     e.set_num("which", (m.button + 1).max(0) as f64);
@@ -118,7 +119,7 @@ fn mods(e: &mut events::EventData, m: &Modifiers) {
 
 fn mouse_flags(kind: &str) -> (bool, bool) {
     match kind {
-        "mouseenter" | "mouseleave" | "pointerenter" | "pointerleave" | "gotpointercapture" | "lostpointercapture" => (false, false),
+        "mouseenter" | "mouseleave" | "pointerenter" | "pointerleave" => (false, false),
         "mousemove" | "mousedown" | "mouseup" | "click" | "dblclick" | "auxclick" | "contextmenu" | "mouseover" | "mouseout" | "pointerdown" | "pointerup"
         | "pointermove" | "pointerover" | "pointerout" => (true, kind != "pointercancel"),
         _ => (true, false),
@@ -170,6 +171,8 @@ pub fn dispatch_trusted(cx: &Cx, rt: &mut Runtime, target: Option<NodeId>, ev: &
             TrustedEvent::Mouse { data, .. } => mouse_fields(e, data),
             TrustedEvent::Pointer { data, pointer_id, pointer_type, width, height, pressure, is_primary, .. } => {
                 mouse_fields(e, data);
+                e.set_num("button", data.button as f64);
+                e.set_num("altitudeAngle", std::f64::consts::FRAC_PI_2);
                 e.set_num("pointerId", *pointer_id as f64);
                 e.set_str("pointerType", Some(pointer_type.as_str().into()));
                 e.set_num("width", *width);
@@ -183,8 +186,8 @@ pub fn dispatch_trusted(cx: &Cx, rt: &mut Runtime, target: Option<NodeId>, ev: &
                 e.set_num("deltaY", *delta_y);
                 e.set_num("deltaZ", *delta_z);
                 e.set_num("deltaMode", *delta_mode as f64);
-                // Los de antes: 120 por muesca, con el signo al reves (Chrome: 100 de delta).
-                let (x, y) = (-delta_x * 1.2, -delta_y * 1.2);
+                // Los de antes: 120 por cada 100 px, al reves y sin decimales (`long`), como Chrome.
+                let (x, y) = ((-delta_x * 120.0 / 100.0).trunc() + 0.0, (-delta_y * 120.0 / 100.0).trunc() + 0.0);
                 e.set_num("wheelDeltaX", x);
                 e.set_num("wheelDeltaY", y);
                 e.set_num("wheelDelta", events::wheel_delta(x, y));
@@ -224,6 +227,13 @@ pub fn dispatch_trusted(cx: &Cx, rt: &mut Runtime, target: Option<NodeId>, ev: &
     }
     let rv = cx.wrap_opt(rt, related)?;
     cx.slot_set(rt, v, "relatedTarget", rv)?;
+    // Como en Chrome, los del raton, el teclado y las pulsaciones, no los de puntero ni la rueda.
+    if class == "MouseEvent" || class == "KeyboardEvent" || matches!(&*ty, "click" | "auxclick" | "contextmenu") {
+        let mouse = cx.misc(rt, "inputCapabilities");
+        if mouse.is_object() {
+            cx.slot_set(rt, v, "sourceCapabilities", mouse)?;
+        }
+    }
     // Pulsar fuera de los popovers `auto` abiertos los cierra (cierre ligero).
     if ty == "pointerdown" || (ty == "mousedown" && !cx.page.borrow().popovers.is_empty()) {
         crate::popover::light_dismiss(

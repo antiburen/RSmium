@@ -41,6 +41,8 @@ pub(crate) enum Own {
     None,
     Data(Value, u8),
     Acc(Value, Value, u8),
+    /// Propiedad de datos cuyo valor aun no se ha creado (ver `lazy`), con sus atributos.
+    Pending(u8),
 }
 
 impl Runtime {
@@ -143,6 +145,9 @@ impl Runtime {
         if attrs & A_ACC != 0 {
             let Some(c) = v.as_cell() else { return Own::None };
             let CellData(mut g, mut s) = self.heap.cells.items[c.0 as usize];
+            if g.is_empty() {
+                return Own::Pending(attrs & !A_ACC);
+            }
             if s.is_empty() {
                 // Accesor de una clase del anfitrion leido por primera vez.
                 (g, s) = self.materialize_accessor(c, g);
@@ -242,6 +247,7 @@ impl Runtime {
                     }
                     return self.call(g, receiver, &[]);
                 }
+                Own::Pending(_) => return self.materialize_data(cur, key),
                 Own::None => {}
             }
             match self.heap.obj(cur).proto.as_obj() {
@@ -467,6 +473,17 @@ impl Runtime {
                     self.call(s, receiver, &[v])?;
                     return Ok(true);
                 }
+                Own::Pending(attrs) => {
+                    if attrs & A_W == 0 {
+                        return Ok(false);
+                    }
+                    if receiver == Value::obj(cur) {
+                        // Asignarla antes de leerla no la crea.
+                        self.replace_named(cur, key, v, attrs);
+                        return Ok(true);
+                    }
+                    break;
+                }
                 Own::None => {}
             }
             match self.heap.obj(cur).proto.as_obj() {
@@ -490,7 +507,8 @@ impl Runtime {
         if r != cur {
             match self.own(r, key) {
                 Own::Data(_, a) => return if a & A_W == 0 { Ok(false) } else { self.write_own(r, key, v) },
-                Own::Acc(..) => return Ok(false),
+                Own::Pending(a) if a & A_W != 0 => return Ok(self.replace_named(r, key, v, a)),
+                Own::Acc(..) | Own::Pending(_) => return Ok(false),
                 Own::None => {}
             }
         }
@@ -585,6 +603,16 @@ impl Runtime {
             Own::Data(v, _) if v.is_empty() && matches!(self.heap.obj(o).kind, Kind::Namespace(_)) => return Err(self.uninit_err(key)),
             Own::Data(v, a) => Some(Desc::data(v, a)),
             Own::Acc(g, s, a) => Some(Desc::accessor(g, s, a)),
+            Own::Pending(a) => {
+                let v = self.materialize_data(o, key)?;
+                // Sigue pendiente solo si el inicializador se lee a si mismo.
+                match self.own(o, key) {
+                    Own::Data(v, a) => Some(Desc::data(v, a)),
+                    Own::Acc(g, s, a) => Some(Desc::accessor(g, s, a)),
+                    Own::Pending(_) => Some(Desc::data(v, a)),
+                    Own::None => None,
+                }
+            }
         })
     }
 
@@ -675,6 +703,7 @@ impl Runtime {
             }
             Own::Data(_, a) => (a, false),
             Own::Acc(_, _, a) => (a, true),
+            Own::Pending(a) => return self.define_pending(o, key, a, d),
         };
         // Propiedades virtuales de cadenas: no se pueden redefinir.
         if let Kind::Prim(p) = self.heap.obj(o).kind
@@ -788,11 +817,15 @@ impl Runtime {
         {
             self.sparsify(o);
         }
+        self.replace_named(o, key, v, attrs);
+    }
+    /// Como `replace_own` para una propiedad que ya esta en la forma; dice si estaba.
+    pub(crate) fn replace_named(&mut self, o: ObjId, key: PropKey, v: Value, attrs: u8) -> bool {
         let shape = self.heap.obj(o).shape;
-        if let Some((slot, _)) = self.heap.lookup(shape, key) {
-            self.heap.set_attrs(o, key, attrs);
-            self.heap.obj_mut(o).slots[slot as usize] = v;
-        }
+        let Some((slot, _)) = self.heap.lookup(shape, key) else { return false };
+        self.heap.set_attrs(o, key, attrs);
+        self.heap.obj_mut(o).slots[slot as usize] = v;
+        true
     }
 
     /// DefinePropertyOrThrow.
@@ -862,7 +895,7 @@ impl Runtime {
         }
         match self.own(o, key) {
             Own::None => Ok(true),
-            Own::Data(_, a) | Own::Acc(_, _, a) => {
+            Own::Data(_, a) | Own::Acc(_, _, a) | Own::Pending(a) => {
                 if a & A_C == 0 {
                     return Ok(false);
                 }
@@ -976,7 +1009,11 @@ impl Runtime {
                 continue;
             }
             self.keep_key(k);
-            if let Some(d) = self.get_own(o, k)?
+            if let Some((_, a)) = self.pending_data(o, k) {
+                if a & A_E != 0 {
+                    out.push(k);
+                }
+            } else if let Some(d) = self.get_own(o, k)?
                 && d.attrs & A_E != 0
             {
                 out.push(k);

@@ -1018,8 +1018,11 @@ fn script_heap_is_collected_when_the_page_settles() {
         t.tick(1000);
     }
     assert_eq!(t.js("typeof r.deref() + '|' + vivo.length + '|' + vivo[89999].i"), "undefined|90000|89999");
+    // Con la pagina ya cargada: asi no la alcanza la primera recogida normal del arranque, que llega
+    // antes o despues segun lo que ocupe la ventana.
     let mut t = Test::scripted();
-    t.load("<!DOCTYPE html><script>var r = new WeakRef({ a: 1 });</script>");
+    t.load("<!DOCTYPE html>");
+    t.js("var r = new WeakRef({ a: 1 }); ''");
     for _ in 0..8 {
         t.tick(1000);
     }

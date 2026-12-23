@@ -323,14 +323,10 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             UNDEF
         },
     )
-    .accessor(
-        "chapterInfo",
-        |cx, rt, call| {
-            metadata(cx, rt, call.this, |_| ())?;
-            cx.slot_get(rt, call.this, "chapterInfo")
-        },
-        |_, _, _| UNDEF,
-    )
+    .getter("chapterInfo", |cx, rt, call| {
+        metadata(cx, rt, call.this, |_| ())?;
+        cx.slot_get(rt, call.this, "chapterInfo")
+    })
     .obj(rt, reg);
 
     Cls::new(cx, "MediaSession")

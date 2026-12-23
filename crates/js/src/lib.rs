@@ -196,6 +196,7 @@ mod eval;
 mod fast;
 mod heap;
 mod host_links;
+mod idl;
 mod interp;
 mod intl;
 mod lazy;

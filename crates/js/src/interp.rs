@@ -2019,7 +2019,8 @@ impl Runtime {
                 }
                 self.call(g, o, &[])
             }
-            Own::None => {
+            // Los nombres privados no son nunca propiedades pendientes.
+            Own::None | Own::Pending(_) => {
                 let n = self.priv_name(key);
                 Err(self.type_err(&format!("Cannot read private member {n} from an object whose class did not declare it")))
             }
@@ -2049,7 +2050,7 @@ impl Runtime {
                 self.call(st, o, &[v])?;
                 Ok(())
             }
-            Own::None => Err(self.type_err(&format!("Cannot write private member {n} to an object whose class did not declare it"))),
+            Own::None | Own::Pending(_) => Err(self.type_err(&format!("Cannot write private member {n} to an object whose class did not declare it"))),
         }
     }
 
@@ -2139,7 +2140,7 @@ impl Runtime {
                     let (g, st) = match existing {
                         Own::Acc(g, st, _) => (g, st),
                         Own::Data(..) => return Err(self.type_err("Cannot initialize private methods of class twice on the same object")),
-                        Own::None => (Value::UNDEFINED, Value::UNDEFINED),
+                        Own::None | Own::Pending(_) => (Value::UNDEFINED, Value::UNDEFINED),
                     };
                     if (fl & DP_GET != 0 && !g.is_undefined()) || (fl & DP_SET != 0 && !st.is_undefined()) {
                         return Err(self.type_err("Cannot initialize private methods of class twice on the same object"));

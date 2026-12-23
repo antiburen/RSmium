@@ -173,6 +173,7 @@ impl Doc {
                 }
             });
         }
+        let mut target = target;
         let pointer = match &event {
             DomEvent::Mouse { kind: "mousedown", x, y, button, clicks } => {
                 Some(DomEvent::Mouse { kind: "pointerdown", x: *x, y: *y, button: *button, clicks: *clicks })
@@ -185,14 +186,35 @@ impl Doc {
             }
             _ => None,
         };
+        let mut released = None;
         if let Some(p) = pointer {
             let ev = script::moved(script::trusted(&p, mods, left), self.input.movement);
+            // Quien tenga la captura del puntero recibe este y los del raton.
+            target = self.capture(ev.clone(), false).unwrap_or(target);
+            if matches!(p, DomEvent::Mouse { kind: "pointerup", .. }) {
+                released = Some(ev.clone());
+            }
             self.js(move |w| w.dispatch_event(Some(target), ev));
         }
         let click = matches!(event, DomEvent::Mouse { kind: "click", .. });
         let ev = script::moved(script::trusted(&event, mods, left), self.input.movement);
         let go = self.js(move |w| w.dispatch_event(Some(target), ev)).unwrap_or(true);
+        // Tras `pointerup` la captura se suelta sola; el clic va a quien la tenia.
+        if let Some(ev) = released {
+            self.input.click_captured = self.input.captured;
+            self.capture(ev, true);
+        }
         go && !click
+    }
+
+    /// Aplica la captura del puntero que pidio la pagina antes de un evento de puntero (ver
+    /// `Window::pointer_capture`) y devuelve quien la tiene.
+    pub(crate) fn capture(&mut self, event: w::TrustedEvent, release: bool) -> Option<NodeId> {
+        if !self.dom.scripted() {
+            return None;
+        }
+        self.input.captured = self.js(move |w| w.pointer_capture(event, release)).flatten();
+        self.input.captured
     }
 
     /// Avisa a los scripts de que el raton paso de un elemento a otro.
@@ -208,16 +230,21 @@ impl Doc {
                 n.into_iter().flat_map(|n| std::iter::once(n).chain(doc.ancestors(n))).filter(|n| doc.element(*n).is_some()).take(64).collect()
             };
             let (was, now) = (chain(self, old), chain(self, new));
-            if let Some(o) = old.filter(|o| self.dom.doc().is_connected(*o)) {
-                self.dispatch(o, DomEvent::Hover { kind: "mouseout", x, y, related: new });
-                for n in was.iter().filter(|n| !now.contains(n)) {
-                    self.dispatch(*n, DomEvent::Hover { kind: "mouseleave", x, y, related: new });
+            // Como en Chrome, primero todos los de puntero y despues los del raton.
+            for [out, leave, over, enter] in
+                [["pointerout", "pointerleave", "pointerover", "pointerenter"], ["mouseout", "mouseleave", "mouseover", "mouseenter"]]
+            {
+                if let Some(o) = old.filter(|o| self.dom.doc().is_connected(*o)) {
+                    self.dispatch(o, DomEvent::Hover { kind: out, x, y, related: new });
+                    for n in was.iter().filter(|n| !now.contains(n)) {
+                        self.dispatch(*n, DomEvent::Hover { kind: leave, x, y, related: new });
+                    }
                 }
-            }
-            if let Some(n) = new {
-                self.dispatch(n, DomEvent::Hover { kind: "mouseover", x, y, related: old });
-                for n in now.iter().rev().filter(|n| !was.contains(n)) {
-                    self.dispatch(*n, DomEvent::Hover { kind: "mouseenter", x, y, related: old });
+                if let Some(n) = new {
+                    self.dispatch(n, DomEvent::Hover { kind: over, x, y, related: old });
+                    for n in now.iter().rev().filter(|n| !was.contains(n)) {
+                        self.dispatch(*n, DomEvent::Hover { kind: enter, x, y, related: old });
+                    }
                 }
             }
         }

@@ -79,6 +79,7 @@ Window:: fn perf_presented(&mut self)
 Window:: fn permission_reply(&mut self, id: u32, granted: Option<bool>)
 Window:: fn picture_in_picture_menu(&mut self, node: NodeId)
 Window:: fn picture_in_picture_notice(&mut self, node: NodeId, notice: crate::PipNotice)
+Window:: fn pointer_capture(&mut self, event: crate::TrustedEvent, release: bool) -> Option<NodeId>
 Window:: fn pointer_lock_reply(&mut self, id: u32, result: u8)
 Window:: fn port_message(&mut self, port: u64, data: &[u8], ports: &[(u64, u64)])
 Window:: fn preload_module(&mut self, link: NodeId)

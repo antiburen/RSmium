@@ -32,8 +32,8 @@ pub fn constants(rt: &mut Runtime, class: ClassId, list: &[(&str, u16)]) -> Res<
     let ctor = rt.class_constructor(class);
     let proto = rt.class_prototype(class);
     for &(n, v) in list {
-        rt.define_property(ctor, n, Value::number(v as f64), true).map_err(|e| e.value)?;
-        rt.define_property(proto, n, Value::number(v as f64), true).map_err(|e| e.value)?;
+        rt.define_constant(ctor, n, Value::number(v as f64)).map_err(|e| e.value)?;
+        rt.define_constant(proto, n, Value::number(v as f64)).map_err(|e| e.value)?;
     }
     Ok(())
 }
@@ -177,6 +177,7 @@ pub(crate) fn register_all(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<Classes> {
     crate::geometry::register(cx, rt, &mut reg)?;
     (crate::areas::areas().cssom_register)(cx, rt, &mut reg)?;
     (crate::areas::areas().markup_register)(cx, rt, &mut reg)?;
+    (crate::areas::areas().dom_register)(cx, rt, &mut reg)?;
     crate::eventloop::register(cx, rt, &mut reg)?;
     crate::observers::register(cx, rt, &mut reg)?;
     crate::data::register(cx, rt, &mut reg)?;
