@@ -45,6 +45,11 @@ blank document of a frame is another realm of its container's runtime (created b
 realms is `rsm-webapi-core/blank.rs`), and each window only
 recognizes as its own the objects of its realm.
 
+The browser also gives each document an agent (`ScriptContext::agent`): documents of one tab with the same exact origin, the
+same `crossOriginIsolated` and the same process share it, and opaque origins share with nobody. `FrameTree` names, with their
+pages, the windows of a document's own agent; a renderer has no message to ask for one. The renderer does not use it yet to
+share a runtime.
+
 The browser sets each document's origin, its top-level site and its isolation, and applies the embedding policy
 (`host/embed.rs`) before delivering anything. A renderer names another window with a relative reference that the browser
 resolves; the browser sets the origin of a message itself. Speaking on behalf of another page gets the renderer killed.

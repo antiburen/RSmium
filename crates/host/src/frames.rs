@@ -97,10 +97,15 @@ struct TreeView {
     top: Vec<String>,
     parent: Vec<String>,
     children: Vec<(u32, Vec<String>)>,
-    same_top: bool,
-    same_parent: bool,
-    same_children: Vec<u32>,
+    same_top: Option<PageId>,
+    same_parent: Option<(PageId, u32)>,
+    same_siblings: Vec<(u32, PageId)>,
+    same_children: Vec<(u32, PageId)>,
 }
+
+/// Paginas del mismo agente que un documento: la superior, la que lo contiene, sus hermanas y
+/// las de sus marcos (ver [`Processes::frame_relatives`]).
+pub type FrameRelatives = (Option<PageId>, Option<PageId>, Vec<PageId>, Vec<PageId>);
 
 /// Lo que una pagina sabe del arbol: su lugar y sus marcos.
 #[derive(Default)]
@@ -109,6 +114,8 @@ pub(crate) struct Node {
     pub link: Option<FrameId>,
     /// Marcos de su documento.
     pub children: Vec<FrameId>,
+    /// Agente de su documento (ver `Processes::agent_for`).
+    agent: u64,
     /// Lo ultimo que se le dijo de los marcos de las ventanas ajenas, y para que documento.
     sent_tree: Option<(DocumentId, TreeView)>,
     /// Donde los muestra, segun su compositor.
@@ -452,6 +459,7 @@ impl Processes {
             }
         }
         self.forget_page(top, page);
+        self.sync_frame_trees(top);
         // Solo si se esperaba su carga: un marco ya cargado no vuelve a disparar `load`.
         self.notify_loaded(id);
         if let Some(t) = self.pages.get_mut(&top) {
@@ -464,7 +472,6 @@ impl Processes {
             };
             push_console(t, msg);
         }
-        self.sync_frame_trees(top);
         self.recompose_all(top, out);
         true
     }
@@ -594,7 +601,7 @@ impl Processes {
     /// Los documentos cuyo contenido llega con la peticion (`srcdoc` y `blob:`): del origen y con
     /// la politica de quien los contiene.
     fn load_written(&mut self, id: FrameId, url: Url, text: String) {
-        let Some((parent, policy)) = self.frames.get(&id).map(|f| (f.parent, f.referrer_policy)) else { return };
+        let Some((parent, top, policy)) = self.frames.get(&id).map(|f| (f.parent, f.top, f.referrer_policy)) else { return };
         let Some(pp) = self.pages.get(&parent) else { return };
         let Some(pctx) = pp.ctx.as_ref() else { return };
         // La politica de quien lo escribio rige tambien para el: si no, un `srcdoc` inyectado
@@ -623,6 +630,7 @@ impl Processes {
         // Ve de quien lo escribio lo que veria otra direccion: su origen, salvo otra politica.
         let referrer = self.referrer_source(parent).and_then(|u| rsm_net::compute_referrer(Some(&u), &ctx.url, broker::referrer_policy(policy)));
         let Some((page, doc)) = self.commit_frame(id, ctx, &headers, (head, referrer), (crate::timing::no_timing(), 0), csp, true) else {
+            self.sync_frame_trees(top);
             return self.notify_loaded(id);
         };
         self.document_data(page, doc, text.as_bytes());
@@ -848,6 +856,8 @@ impl Processes {
         p.pending_edits.clear();
         p.tree.csp = csp;
         p.ctx = Some(ctx);
+        let agent = self.agent_for(top, page);
+        self.set_agent(page, agent);
         let p = self.pages.get(&page)?;
         let mut context = self.scripts.context(page, doc, p.ctx.as_ref()?, &p.net, referrer.unwrap_or_default(), 1);
         // Donde las cookies de terceros estan bloqueadas, el documento solo ve y escribe las
@@ -860,7 +870,10 @@ impl Processes {
             seen = Some(p.net.client.cookies().cookie_header(&cc).unwrap_or_default()).filter(|c| c.len() <= limits::MAX_COOKIE_STRING);
         }
         let opaque = p.ctx.as_ref().is_some_and(|c| c.origin.is_opaque());
-        if let ToRenderer::ScriptContext { enabled: e, cookies_allowed, cookies, time_origin_ms, navigation: timing, redirects: hops, .. } = &mut context {
+        if let ToRenderer::ScriptContext { enabled: e, cookies_allowed, cookies, time_origin_ms, navigation: timing, redirects: hops, agent: a, .. } =
+            &mut context
+        {
+            *a = agent;
             *hops = redirects;
             *time_origin_ms -= navigation.marks.last().map_or(0, |m| i64::from(*m / 10));
             *timing = navigation;
@@ -875,6 +888,46 @@ impl Processes {
         let sent = self.send_page(page, ToRenderer::LoadDocument { page, doc, response, secure_context: secure });
         self.sync_frame_trees(top);
         sent.then_some((page, doc))
+    }
+
+    // ---- agentes ----
+
+    /// Agente del documento que `page` acaba de estrenar en la pestana `top`: el de otro documento
+    /// vivo de ella con su mismo origen exacto, su mismo `crossOriginIsolated` y en su mismo
+    /// proceso, o uno nuevo (su numero de documento). Un origen opaco no comparte con nadie. Solo
+    /// cuenta lo que el navegador sabe: el renderer no interviene.
+    fn agent_for(&self, top: PageId, page: PageId) -> u64 {
+        let Some(p) = self.pages.get(&page) else { return 0 };
+        let Some(ctx) = p.ctx.as_ref().filter(|c| !c.origin.is_opaque()) else { return p.doc };
+        let isolated = |c: &DocContext| c.isolation.capability(&c.policy);
+        std::iter::once(top)
+            .chain(self.frames.values().filter(|f| f.top == top).filter_map(|f| f.page))
+            .filter(|other| *other != page)
+            .find_map(|other| {
+                let q = self.pages.get(&other)?;
+                let c = q.ctx.as_ref()?;
+                let same = q.host == p.host && c.origin.same_origin(&ctx.origin) && isolated(c) == isolated(ctx);
+                same.then_some(q.tree.agent)
+            })
+            .unwrap_or(p.doc)
+    }
+
+    pub(crate) fn set_agent(&mut self, page: PageId, agent: u64) {
+        if let Some(p) = self.pages.get_mut(&page) {
+            p.tree.agent = agent;
+        }
+    }
+
+    /// Agente del documento de `page` (diagnostico y pruebas).
+    pub fn agent_of(&self, page: PageId) -> Option<u64> {
+        self.pages.get(&page).filter(|p| p.ctx.is_some()).map(|p| p.tree.agent)
+    }
+
+    /// Paginas del mismo agente que se le han dicho a `page` (diagnostico y pruebas).
+    pub fn frame_relatives(&self, page: PageId) -> FrameRelatives {
+        let Some((_, v)) = self.pages.get(&page).and_then(|p| p.tree.sent_tree.as_ref()) else { return Default::default() };
+        let pages = |list: &[(u32, PageId)]| list.iter().map(|x| x.1).collect();
+        (v.same_top, v.same_parent.map(|x| x.0), pages(&v.same_siblings), pages(&v.same_children))
     }
 
     /// Dice a cada pagina de la pestana `top` cuantos marcos tienen las ventanas ajenas que
@@ -893,9 +946,10 @@ impl Processes {
             if unchanged {
                 continue;
             }
-            let TreeView { self_index, top, parent, children, same_top, same_parent, same_children } = view.clone();
+            let TreeView { self_index, top, parent, children, same_top, same_parent, same_siblings, same_children } = view.clone();
+            let message = ToRenderer::FrameTree { page, doc, self_index, top, parent, children, same_top, same_parent, same_siblings, same_children };
             // Lo que no sale no se da por dicho: se repite en el siguiente cambio.
-            if self.send_page(page, ToRenderer::FrameTree { page, doc, self_index, top, parent, children, same_top, same_parent, same_children })
+            if self.send_page(page, message)
                 && let Some(p) = self.pages.get_mut(&page)
             {
                 p.tree.sent_tree = Some((doc, view));
@@ -906,18 +960,20 @@ impl Processes {
     fn tree_view(&self, top: PageId, page: PageId) -> TreeView {
         let kids = |p: PageId| self.pages.get(&p).map_or(&[][..], |p| p.tree.children.as_slice());
         let names = |p: PageId| -> Vec<String> { kids(p).iter().map(|c| self.frames.get(c).map_or_else(String::new, |f| f.name.clone())).collect() };
-        let origin = |p: PageId| self.pages.get(&p).and_then(|p| p.ctx.as_ref()).map(|c| &c.origin);
-        let same = |p: PageId| origin(page).zip(origin(p)).is_some_and(|(a, b)| a.same_origin(b));
+        let own = self.agent_of(page);
+        let same = |p: PageId| p != page && own.is_some() && self.agent_of(p) == own;
         let mut view = TreeView::default();
         if let Some((id, f)) = self.frame_of(page) {
-            view.same_top = same(top);
-            view.same_parent = same(f.parent);
+            view.same_top = same(top).then_some(top);
+            view.same_parent = same(f.parent).then_some((f.parent, f.key));
             view.top = names(top);
             view.parent = names(f.parent);
             view.self_index = kids(f.parent).iter().position(|c| *c == id).unwrap_or(0) as u32;
+            view.same_siblings =
+                kids(f.parent).iter().enumerate().filter_map(|(i, c)| Some((i as u32, self.frames.get(c)?.page.filter(|p| same(*p))?))).collect();
         }
         view.children = kids(page).iter().filter_map(|c| self.frames.get(c)).map(|f| (f.key, f.page.map_or_else(Vec::new, names))).collect();
-        view.same_children = kids(page).iter().filter_map(|c| self.frames.get(c)).filter(|f| f.page.is_some_and(same)).map(|f| f.key).collect();
+        view.same_children = kids(page).iter().filter_map(|c| self.frames.get(c)).filter_map(|f| Some((f.key, f.page.filter(|p| same(*p))?))).collect();
         view
     }
 

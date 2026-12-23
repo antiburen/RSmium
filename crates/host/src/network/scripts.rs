@@ -263,6 +263,8 @@ impl ScriptPolicy {
             clipboard_read: None,
             cross_origin_isolated: ctx.isolation.capability(&ctx.policy),
             features: ctx.features() | if self.passkeys { rsm_protocol::frame_features::CREDENTIALS } else { 0 },
+            // Lo pone quien conoce el arbol de la pestana (`Processes::set_agent`).
+            agent: 0,
         }
     }
 }

@@ -1183,6 +1183,14 @@ fn hostile_main() -> ! {
         let hidden = matches!(scenario.as_str(), "hambre" | "hambre_arranque" | "parpadeo");
         let clip = if hidden { Rect::new(0, 0, 0, 0) } else { Rect::new(10, 10, 100, 100) };
         send(&ToBrowser::FramePlacements { page, frames: vec![FramePlacement { frame: 7, rect: Rect::new(10, 10, 100, 100), clip, covers: vec![] }] });
+        if scenario == "agente" {
+            // Todo lo que puede pedir de sus marcos la pagina de arriba: un `blob:` del otro origen,
+            // `about:blank` y un `srcdoc` suyo con la URL del otro.
+            let origin = Url::parse(&target).unwrap().origin().serialize();
+            send(&navigate_child(page, doc, 8, format!("blob:{origin}/0000"), Some("<p>blob</p>")));
+            send(&navigate_child(page, doc, 9, "about:blank".into(), None));
+            send(&navigate_child(page, doc, 10, target.clone(), Some("<p>escrito arriba</p>")));
+        }
     } else {
         // La pagina que lo contiene es la 1: la primera que creo el navegador.
         match scenario.as_str() {
@@ -1305,6 +1313,19 @@ fn hostile_main() -> ! {
             }
             "csp_form_top" => {
                 send(&form_to("_top", "http://127.0.0.3/directo".into(), false));
+            }
+            // El renderer de un marco de otro origen intenta acabar con un documento en el agente
+            // de la pestana: con un `blob:` de ella, `about:`, `srcdoc` y `data:`.
+            "agente" => {
+                let top = std::env::var("RSM_ARRIBA").unwrap_or_default();
+                let origin = Url::parse(&top).unwrap().origin().serialize();
+                send(&navigate_child(page, doc, 21, "about:srcdoc".into(), Some("<p>escrito en el marco</p>")));
+                send(&navigate_child(page, doc, 22, format!("blob:{origin}/0000"), Some("<p>suplantado</p>")));
+                send(&navigate_child(page, doc, 23, "about:srcdoc".into(), None));
+                // Un documento de la red del origen de la pestana si es de su agente, pero lo sirve
+                // ella y va en su proceso.
+                send(&navigate_child(page, doc, 24, format!("{top}/nieto"), None));
+                send(&navigate_child(page, doc, 25, "data:text/html,<p>datos</p>".into(), None));
             }
             "caida" => std::process::exit(9),
             "lento" => {
@@ -1458,6 +1479,24 @@ fn hostile_main() -> ! {
     std::process::exit(0)
 }
 
+/// Peticion de un renderer hostil de cargar `url` (o `srcdoc`) en un marco suyo nuevo.
+fn navigate_child(page: u32, doc: u64, frame: u32, url: String, srcdoc: Option<&str>) -> ToBrowser {
+    ToBrowser::FrameNavigate {
+        page,
+        doc,
+        frame,
+        url,
+        srcdoc: srcdoc.map(str::to_string),
+        name: String::new(),
+        sandbox: 0,
+        referrer_policy: ReferrerPolicy::Default,
+        replace: true,
+        look: Default::default(),
+        allow: String::new(),
+        allowfullscreen: false,
+    }
+}
+
 /// Pestana en 127.0.0.1 con un marco de 127.0.0.2, los dos en renderers hostiles.
 fn hostile(scenario: &str) -> (Processes, u32, Site, Site) {
     hostile_in(scenario, &net(), |_| {})
@@ -1469,7 +1508,7 @@ fn hostile_in(scenario: &str, net: &NetContext, setup: impl FnOnce(&Site)) -> (P
     a.page("/", "pestana");
     b.page("/marco", "marco");
     setup(&b);
-    let env = vec![("RSM_HOSTIL".into(), scenario.into()), ("RSM_MARCO".into(), b.url("/marco").into())];
+    let env = vec![("RSM_HOSTIL".into(), scenario.into()), ("RSM_MARCO".into(), b.url("/marco").into()), ("RSM_ARRIBA".into(), a.base.clone().into())];
     let mut p = processes("hostile_child_entry", env);
     let page = load(&mut p, net, &a.url("/"));
     assert_eq!(page, 1);
@@ -2340,4 +2379,196 @@ fn blob_frames_follow_frame_src() {
         wait_title(&mut p, &mut seen, want);
         assert_eq!(p.frame_pages(1).len(), usize::from(path == "/si"), "{path}: {:#?}", p.console(1));
     }
+}
+
+// ---- agentes: quien puede compartir entorno JavaScript lo decide el navegador ----
+
+/// Pagina del marco cuya URL acaba en `path`, a profundidad `depth`.
+fn frame_at(p: &Processes, page: u32, depth: u8, path: &str) -> u32 {
+    let frames = p.frame_pages(page);
+    let found: Vec<u32> = frames.iter().filter(|f| f.1 == depth && f.2.ends_with(path)).map(|f| f.0).collect();
+    assert_eq!(found.len(), 1, "{depth} {path}: {frames:?}");
+    found[0]
+}
+
+/// Que se consigue mirando en otra ventana: `nada` (nulo), el error o `VISTO`.
+const PROBE: &str = "const mira = f => { try { const v = f(); return v === null || v === undefined ? 'nada' : 'VISTO'; } catch (e) { return e.name; } };";
+
+/// Dos `Site` en la misma IP son dos origenes en el mismo proceso: A contiene a B, que contiene a
+/// otro A, y ningun documento alcanza al de otro origen. El navegador da un agente a A y otro a B,
+/// y solo nombra a cada documento las paginas del suyo.
+#[test]
+fn documents_of_other_origins_in_one_process_are_other_agents() {
+    let (a, b) = (Site::start("127.0.0.1"), Site::start("127.0.0.1"));
+    a.page(
+        "/nieto",
+        &format!(
+            "<!DOCTYPE html><script>var secreto = 'del nieto'; {PROBE}
+            top.postMessage('nieto: ' + [mira(() => parent.secreto), mira(() => parent.document), mira(() => frameElement)], '*')</script>"
+        ),
+    );
+    a.page("/hermano", "<!DOCTYPE html><script>var secreto = 'del hermano';</script>");
+    a.page("/hermana", "<!DOCTYPE html><script>var secreto = 'de la hermana';</script>");
+    b.page(
+        "/hijo",
+        &format!(
+            "<!DOCTYPE html><body><script>var secreto = 'de b'; {PROBE}
+            function habla() {{
+              const n = document.getElementById('n');
+              top.postMessage('B: ' + [mira(() => parent.secreto), mira(() => parent.document), mira(() => top.secreto),
+                mira(() => parent.frames[1].secreto), mira(() => frames[0].secreto), mira(() => n.contentDocument), mira(() => frameElement)], '*');
+            }}
+            </script><iframe id=n src='{}' onload='habla()'></iframe>",
+            a.url("/nieto")
+        ),
+    );
+    a.page(
+        "/",
+        &format!(
+            "<!DOCTYPE html><title>espera</title><script>var secreto = 'de a'; {PROBE}
+            const dichos = []; let cargas = 0;
+            function pinta() {{
+              if (cargas === 3 && dichos.length === 2) {{
+                const f = document.getElementById('b');
+                const suyo = [mira(() => f.contentDocument), mira(() => f.contentWindow.secreto), mira(() => f.contentWindow.document), mira(() => frames[0].secreto)];
+                document.title = ['A: ' + suyo, ...dichos.sort()].join(' | ');
+              }}
+            }}
+            onmessage = e => {{ dichos.push(e.data); pinta(); }};
+            </script>
+            <iframe id=b src='{}' onload='cargas++; pinta()'></iframe>
+            <iframe src='/hermano' onload='cargas++; pinta()'></iframe>
+            <iframe src='/hermana' onload='cargas++; pinta()'></iframe>",
+            b.url("/hijo")
+        ),
+    );
+    let net = net();
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    let page = load(&mut p, &net, &a.url("/"));
+    pump_progress(&mut p, &mut seen, page, Duration::from_secs(40), |_, s| s.title().starts_with("A: "));
+    assert_eq!(
+        seen.title(),
+        "A: nada,SecurityError,SecurityError,SecurityError | B: SecurityError,SecurityError,SecurityError,SecurityError,SecurityError,nada,nada | nieto: SecurityError,SecurityError,nada",
+        "{:#?}",
+        p.console(page)
+    );
+    let (hijo, nieto) = (frame_at(&p, page, 1, "/hijo"), frame_at(&p, page, 2, "/nieto"));
+    let (h1, h2) = (frame_at(&p, page, 1, "/hermano"), frame_at(&p, page, 1, "/hermana"));
+    for f in [hijo, nieto, h1, h2] {
+        assert_eq!(p.page_pid(f), p.page_pid(page), "todos en el mismo proceso");
+    }
+    let agent = p.agent_of(page).unwrap();
+    for f in [nieto, h1, h2] {
+        assert_eq!(p.agent_of(f), Some(agent));
+    }
+    assert_ne!(p.agent_of(hijo), Some(agent));
+    assert_eq!(p.frame_relatives(page), (None, None, vec![], vec![h1, h2]));
+    assert_eq!(p.frame_relatives(hijo), (None, None, vec![], vec![]));
+    assert_eq!(p.frame_relatives(nieto), (Some(page), None, vec![], vec![]));
+    assert_eq!(p.frame_relatives(h1), (Some(page), Some(page), vec![h2], vec![]));
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Los origenes opacos (`sandbox` sin `allow-same-origin`, `data:` y lo que se escribe en uno) no
+/// comparten agente con nadie, ni un documento aislado (`crossOriginIsolated`) con uno del mismo
+/// origen que no lo esta.
+#[test]
+fn opaque_and_differently_isolated_documents_are_other_agents() {
+    let a = Site::start("127.0.0.1");
+    const ISOLATE: &str = "Cross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Embedder-Policy: require-corp\r\n";
+    let say = "<!DOCTYPE html><script>parent.postMessage(location.pathname + '=' + crossOriginIsolated, '*')</script>";
+    a.page("/igual", "<!DOCTYPE html>igual");
+    a.page("/permitido", "<!DOCTYPE html>permitido");
+    a.page("/aislado", "<!DOCTYPE html>aislado");
+    a.page_with("/con", "Cross-Origin-Embedder-Policy: require-corp\r\n", say);
+    a.page_with("/sin", "Cross-Origin-Embedder-Policy: require-corp\r\n", say);
+    a.page(
+        "/",
+        "<!DOCTYPE html><title>espera</title><script>let cargas = 0; function mas() { if (++cargas === 6) document.title = 'listo'; }</script>
+        <iframe src='/igual' onload='mas()'></iframe>
+        <iframe srcdoc='<p>escrito</p>' onload='mas()'></iframe>
+        <iframe sandbox='allow-scripts allow-same-origin' src='/permitido' onload='mas()'></iframe>
+        <iframe sandbox='allow-scripts' src='/aislado' onload='mas()'></iframe>
+        <iframe src=\"data:text/html,<iframe srcdoc='<p>dentro</p>'></iframe>\" onload='mas()'></iframe>
+        <iframe src='data:text/html,<p>otro' onload='mas()'></iframe>",
+    );
+    a.page_with(
+        "/grupo",
+        ISOLATE,
+        "<!DOCTYPE html><title>espera</title><script>const r = []; let cargas = 0;
+        function pinta() { if (cargas === 2 && r.length === 2) document.title = 'fin ' + crossOriginIsolated + ' ' + r.sort().join(' '); }
+        onmessage = e => { r.push(e.data); pinta(); };</script>
+        <iframe src='/con' onload='cargas++; pinta()'></iframe>
+        <iframe src='/sin' allow=\"cross-origin-isolated 'none'\" onload='cargas++; pinta()'></iframe>",
+    );
+    let net = net();
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    let page = load(&mut p, &net, &a.url("/"));
+    wait_title(&mut p, &mut seen, "listo");
+    let agent = p.agent_of(page).unwrap();
+    let mut same: Vec<u32> = vec![frame_at(&p, page, 1, "/igual"), frame_at(&p, page, 1, "about:srcdoc"), frame_at(&p, page, 1, "/permitido")];
+    for f in &same {
+        assert_eq!(p.agent_of(*f), Some(agent), "{:?}", p.frame_pages(page));
+    }
+    let frames = p.frame_pages(page);
+    let opaque: Vec<u32> = frames.iter().map(|f| f.0).filter(|f| !same.contains(f)).collect();
+    // El marco aislado, los dos `data:` y el `srcdoc` de dentro del primero.
+    assert_eq!(opaque.len(), 4, "{frames:?}");
+    let agents: std::collections::HashSet<u64> = opaque.iter().map(|f| p.agent_of(*f).unwrap()).collect();
+    assert!(agents.len() == 4 && !agents.contains(&agent), "{agents:?} {agent}: {frames:?}");
+    for f in &opaque {
+        assert_eq!(p.frame_relatives(*f), (None, None, vec![], vec![]));
+    }
+    same.sort_unstable();
+    let mut children = p.frame_relatives(page).3;
+    children.sort_unstable();
+    assert_eq!(children, same);
+
+    // El mismo origen, con la capacidad de aislamiento y sin ella.
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    let page = load(&mut p, &net, &a.url("/grupo"));
+    wait_title(&mut p, &mut seen, "fin ");
+    assert_eq!(seen.title(), "fin true /con=true /sin=false");
+    let (with, without) = (frame_at(&p, page, 1, "/con"), frame_at(&p, page, 1, "/sin"));
+    assert_eq!(p.page_pid(without), p.page_pid(page));
+    assert_eq!(p.agent_of(with), p.agent_of(page));
+    assert_ne!(p.agent_of(without), p.agent_of(page));
+    assert_eq!(p.frame_relatives(without), (None, None, vec![], vec![]));
+    assert_eq!(p.frame_relatives(page).3, vec![with]);
+}
+
+/// Ningun renderer elige su agente. Los dos hostiles piden todo lo que pueden de sus marcos, y en
+/// el proceso del marco ajeno no queda ni un documento del agente de la pestana.
+#[test]
+fn hostile_renderers_cannot_join_the_tabs_agent() {
+    let (mut p, page, a, _b) = hostile_in("agente", &net(), |_| {});
+    a.page("/nieto", "<!DOCTYPE html>nieto");
+    let mut seen = Seen::default();
+    let wanted = |p: &Processes| {
+        let f = p.frame_pages(page);
+        f.len() == 5 && f.iter().any(|f| f.2.ends_with("/nieto")) && f.iter().any(|f| f.2.starts_with("data:"))
+    };
+    assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(30), |p, _| wanted(p)), "{:?}", p.frame_pages(page));
+    let frames = p.frame_pages(page);
+    let agent = p.agent_of(page).unwrap();
+    let marco = frame_at(&p, page, 1, "/marco");
+    assert_ne!(p.page_pid(marco), p.page_pid(page));
+    assert_ne!(p.agent_of(marco), Some(agent));
+    // Nada de lo que aloja el proceso del marco es del agente de la pestana.
+    for (f, _, url) in &frames {
+        if p.page_pid(*f) != p.page_pid(page) {
+            assert_ne!(p.agent_of(*f), Some(agent), "{url}");
+        }
+    }
+    // Los `blob:` con la URL de otro y los `about:` sin contenido no dejan ningun documento.
+    assert!(frames.iter().all(|f| !f.2.starts_with("blob:")), "{frames:?}");
+    // Lo que si es del agente de la pestana: lo que ella escribe y sus documentos de la red.
+    assert_eq!(p.agent_of(frame_at(&p, page, 1, "about:srcdoc")), Some(agent));
+    assert_eq!(p.agent_of(frame_at(&p, page, 2, "/nieto")), Some(agent));
+    // El `srcdoc` del marco ajeno es del agente del marco.
+    assert_eq!(p.agent_of(frame_at(&p, page, 2, "about:srcdoc")), p.agent_of(marco));
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
 }

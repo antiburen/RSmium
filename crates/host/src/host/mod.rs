@@ -1253,10 +1253,15 @@ impl Processes {
         let policy = rsm_net::permissions_policy::Policy::top(&head.headers, &origin);
         p.ctx =
             Some(DocContext { top_site: Site::from_url(&url), top_origin: url.origin(), origin, address_space: head.address_space, url, isolation, policy });
+        self.set_agent(page, doc);
         let response = broker::to_document_head(head);
         // Antes del documento, lo que sus scripts pueden usar con respuesta inmediata.
         let p = self.pages.get(&page)?;
         let mut context = self.scripts.context(page, doc, p.ctx.as_ref()?, &p.net, referrer, history_length);
+        // El documento de la pestana estrena agente: sus marcos anteriores ya no estan.
+        if let ToRenderer::ScriptContext { agent, .. } = &mut context {
+            *agent = doc;
+        }
         if let ToRenderer::ScriptContext { enabled, cookies_allowed, cookies, local, visited, .. } = &mut context
             && pdf
         {
