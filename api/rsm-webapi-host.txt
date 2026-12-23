@@ -501,6 +501,7 @@ host: HistoryScroll::Restore
 host: HistoryUpdate.history_state: Vec<u8>
 host: HistoryUpdate.id: String
 host: HistoryUpdate.key: String
+host: HistoryUpdate.left_at: Option<(f32, f32)>
 host: HistoryUpdate.replace: bool
 host: HistoryUpdate.scroll: bool
 host: HistoryUpdate.state: Vec<u8>

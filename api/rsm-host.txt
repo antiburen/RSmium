@@ -215,6 +215,7 @@ Processes:: fn media_menu(&mut self, frame: PageId, action: MediaMenuAction)
 Processes:: fn media_panel(&self, is_tab: impl Fn(PageId) -> bool) -> Option<MediaPanelSource>
 Processes:: fn memory_report(&self) -> Vec<ProcessInfo>
 Processes:: fn new(cfg: HostConfig, fonts: Arc<fonts::FontShare>, waker: Waker) -> Processes
+Processes:: fn opaque_document(&self, page: PageId, head: &rsm_net::ResponseHead) -> bool
 Processes:: fn open_service_workers(&mut self, dir: &Path, encrypt: bool)
 Processes:: fn page_at(&self, top: PageId, x: i32, y: i32) -> (PageId, (i32, i32))
 Processes:: fn page_doc(&self, page: PageId) -> Option<DocumentId>
