@@ -24,8 +24,9 @@ impl Doc {
 
     /// Recursos de los que depende que la carga se de por terminada.
     pub(crate) fn busy(&self) -> bool {
-        // Un `fetch` de la pagina (una espera larga, por ejemplo) no retrasa `load`.
-        let waiting = |f: &Fetch| !matches!(f, Fetch::Script(_, false, _));
+        // Un `fetch` de la pagina (una espera larga, por ejemplo) no retrasa `load`, ni lo que
+        // pide el documento en blanco de un marco, que ya esta cargado.
+        let waiting = |f: &Fetch| !matches!(f, Fetch::Script(_, false, _) | Fetch::Blank(..));
         // Los `load` de imagenes y hojas que faltan por avisar van antes que el de la ventana.
         self.fetches.values().any(waiting)
             || self.queue.iter().any(|q| waiting(&q.1))

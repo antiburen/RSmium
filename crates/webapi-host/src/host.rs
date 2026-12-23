@@ -764,6 +764,21 @@ pub struct ImageState {
     pub complete: bool,
 }
 
+/// Un recurso que pide el documento en blanco de un marco, ya juzgado por su CSP.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BlankLoad {
+    /// Con el que se avisa al terminar (`Window::blank_done`).
+    pub id: u32,
+    pub url: String,
+    /// Hoja de estilo; si no, imagen.
+    pub style: bool,
+    /// Atributos `crossorigin` y `referrerpolicy` del elemento.
+    pub cors: Option<String>,
+    pub referrer_policy: Option<String>,
+    /// Listas de fuentes de la CSP con las que se juzga cada redireccion.
+    pub csp: Vec<Vec<String>>,
+}
+
 /// Permiso que una pagina pide al usuario (ver [`Host::request_permission`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -1491,6 +1506,9 @@ pub trait Host {
     fn resource_element_changed(&mut self, doc: &Document, node: NodeId) {
         let _ = (doc, node);
     }
+    /// El documento en blanco de un marco (o de uno de dentro) tiene recursos por pedir: el
+    /// integrador los recoge con `Window::blank_loads`.
+    fn blank_changed(&mut self) {}
     /// La seleccion cambio.
     fn selection_changed(&mut self, doc: &Document) {
         let _ = doc;

@@ -71,6 +71,8 @@ pub(crate) enum Fetch {
     Sprite(Rc<str>),
     /// `<link rel=preload>`: al acabar, `load` o `error` en su elemento.
     Preload(NodeId),
+    /// Imagen u hoja (`true`) del documento en blanco de un marco: su clave en la ventana.
+    Blank(u32, bool),
 }
 
 /// Hoja en carga, con las que importa.
