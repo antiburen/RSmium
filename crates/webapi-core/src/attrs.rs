@@ -51,7 +51,20 @@ pub fn attr_value(cx: &Cx, a: u64) -> String {
     }
     own
 }
-pub(crate) fn set_attr_value(cx: &Cx, rt: &mut Runtime, a: u64, v: &str) -> Res<()> {
+/// El valor `v`, del script, de un `Attr`: puesto en un elemento, pasa antes por Trusted Types.
+pub(crate) fn set_attr_value(cx: &Cx, rt: &mut Runtime, a: u64, v: Value) -> Res<()> {
+    // `value`, `nodeValue` y `textContent` son DOMString: un valor de confianza pasa antes a cadena.
+    let mut v = to_str(cx, rt, v)?;
+    if crate::csp::requires_trusted(cx)
+        && let Some((o, ns, local)) = attr_place(cx, a)
+    {
+        let given = rt.string(&v)?;
+        if let Some(s) = crate::csp::trusted_attr(cx, rt, o, ns.map(Atom::as_str).as_deref(), &local.as_str(), given)? {
+            v = s;
+        }
+    }
+    let v = v.as_str();
+    // Despues: la politica `default` puede haber movido el atributo.
     let Some((owner, ns, prefix, local)) = with_attr(cx, a, |x| (x.owner, x.namespace, x.prefix, x.local)) else { return Ok(()) };
     match owner {
         Some(o) if cx.doc().get(o).is_some() => domcore::set_attribute(cx, rt, o, ns, prefix, &local.as_str(), v),
@@ -158,6 +171,15 @@ pub(crate) fn set_attribute_node(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> 
     set_attr_node(cx, rt, n, a, call.arg(0))
 }
 fn set_attr_node(cx: &Cx, rt: &mut Runtime, n: NodeId, a: u64, av: Value) -> HostResult {
+    // Trusted Types va antes de mirar el dueno, como el estandar: la politica puede cambiarlo.
+    let verified = match with_attr(cx, a, |x| (x.namespace, x.local)) {
+        Some((ns, local)) if crate::csp::requires_trusted(cx) => {
+            let current = attr_value(cx, a);
+            let v = rt.string(&current)?;
+            crate::csp::trusted_attr(cx, rt, n, ns.map(Atom::as_str).as_deref(), &local.as_str(), v)?
+        }
+        _ => None,
+    };
     let owner = attr_owner(cx, a);
     if owner.is_some() && owner != Some(n) {
         return Err(dom_err(cx, rt, "InUseAttributeError", "The node provided is an attribute node that is already an attribute of another Element."));
@@ -177,6 +199,7 @@ fn set_attr_node(cx: &Cx, rt: &mut Runtime, n: NodeId, a: u64, av: Value) -> Hos
     if let Some((_, v)) = &old {
         detach_attr_objects(cx, rt, n, &local.as_str(), ns, v)?;
     }
+    let value = verified.unwrap_or(value);
     domcore::set_attribute(cx, rt, n, ns, prefix, &local.as_str(), &value)?;
     if let Some(ObjData::Attr(x)) = cx.s.borrow_mut().objs.get_mut(a) {
         x.owner = Some(n);
@@ -512,8 +535,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             },
             |cx, rt, call| {
                 let a = this_attr(cx, rt, call)?;
-                let v = arg_str(cx, rt, call, 0)?;
-                set_attr_value(cx, rt, a, &v)?;
+                set_attr_value(cx, rt, a, call.arg(0))?;
                 UNDEF
             },
         )

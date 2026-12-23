@@ -650,39 +650,55 @@ impl Runtime {
         }
     }
 
+    /// Anade a `text` una parte de `new Function`: de un objeto con codigo, el suyo, sin llamar a
+    /// su `toString` (CreateDynamicFunction); si no, su cadena, y deja de ser todo de confianza.
+    fn function_part(&mut self, v: Value, text: &mut Vec<u16>, trusted: &mut bool) -> Res<()> {
+        if v.is_object()
+            && let Some(code) = self.code_for_eval(v)
+        {
+            text.extend(self.s(code).to_units().iter());
+            return Ok(());
+        }
+        *trusted = false;
+        let s = self.to_str(v)?;
+        text.extend(s.view().iter());
+        Ok(())
+    }
+
     /// `new Function(...)` y parientes: `kind` 0 normal, 1 generador, 2 async, 3 generador async.
     /// `guarded`: antes de analizarlo se pregunta al guardian de compilacion.
     pub(crate) fn make_dynamic_function(&mut self, params: &[Value], body: Value, kind: u8, guarded: bool) -> Res<Value> {
         let mut text: Vec<u16> = Vec::new();
         let prefix = ["function", "function*", "async function", "async function*"][kind as usize & 3];
         text.extend(format!("({prefix} anonymous(").encode_utf16());
+        let mut trusted = true;
         for (i, &p) in params.iter().enumerate() {
             if i > 0 {
                 text.push(44);
             }
-            let s = self.to_str(p)?;
-            text.extend(s.view().iter());
+            self.function_part(p, &mut text, &mut trusted)?;
         }
         text.extend("\n) {\n".encode_utf16());
         let brace = text.len() as u32 - 2;
-        let b = self.to_str(body)?;
+        let mut b: Vec<u16> = Vec::new();
+        self.function_part(body, &mut b, &mut trusted)?;
         if guarded && self.compile_guard.is_some() {
             // Como Chrome, el guardian ve el texto entero de la funcion, antes de analizarlo.
             let mut whole = text.clone();
-            whole.extend(b.view().iter());
+            whole.extend_from_slice(&b);
             whole.extend("\n})".encode_utf16());
             let whole = self.new_string(crate::strings::Str::from_u16(&whole));
-            self.check_compile(whole)?;
+            self.check_compile(whole, crate::runtime::Compile { function: true, trusted })?;
         }
         // Los parametros y el cuerpo deben ser validos por separado.
         let mut probe: Vec<u16> = format!("({prefix} anonymous(\n) {{\n").encode_utf16().collect();
-        probe.extend(b.view().iter());
+        probe.extend_from_slice(&b);
         probe.extend("\n})".encode_utf16());
         let src = Source::new("<function>", &probe);
         if let Err(e) = parse_only(&probe, &Goal::Script, self.limits.parse_depth) {
             return Err(self.syntax_err(&e, &src));
         }
-        text.extend(b.view().iter());
+        text.extend_from_slice(&b);
         text.extend("\n})".encode_utf16());
         // Se analiza sin el parentesis exterior; la llave del cuerpo debe estar donde se espera.
         let inner = &text[1..text.len() - 1];

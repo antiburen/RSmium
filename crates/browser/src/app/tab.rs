@@ -203,6 +203,8 @@ pub struct Tab {
     pub pinned: bool,
     /// Su `sessionStorage`, que comparte con las paginas que va teniendo (ver `session_store`).
     pub(crate) storage: std::sync::Arc<crate::storage::LocalStorage>,
+    /// El de la pestana que la abrio, para copiarlo antes de su primera pagina.
+    pub(crate) opener_storage: Option<std::sync::Arc<crate::storage::LocalStorage>>,
     /// La pagina esta emitiendo sonido, y el usuario la silencio.
     pub audible: bool,
     pub muted: bool,
@@ -272,6 +274,7 @@ impl Tab {
             zoom: 1.0,
             pinned: false,
             storage: Default::default(),
+            opener_storage: None,
             audible: false,
             muted: false,
             find_id: 0,
@@ -413,6 +416,7 @@ impl Tab {
         if e.doc.is_none() || current != e.doc {
             self.activated = false;
         }
+        e.state.visited = crate::profile::now();
         crate::history::place(&mut self.entries, &mut self.index, e, transition, replace);
         self.trim_states();
     }

@@ -3,6 +3,7 @@
 //! resto de miembros de `HTMLElement`.
 
 use crate::bind::*;
+use crate::csp::{Trusted, trusted_text};
 use crate::cx::{Cx, Res, UNDEF};
 use crate::domcore::{self, get_attr, has_attr};
 use crate::element::{find_attr, this_element};
@@ -33,6 +34,10 @@ pub(crate) enum R {
     T(&'static str),
     /// `crossOrigin`/`referrerPolicy` nulables enumerados.
     Cors(&'static str),
+    /// Cadena que entra por Trusted Types como `TrustedHTML`, con el nombre del sumidero.
+    Markup(&'static str, &'static str),
+    /// URL que entra por Trusted Types como `TrustedScriptURL`, con el nombre del sumidero.
+    ScriptUrl(&'static str, &'static str),
 }
 
 const FORM_ENCTYPES: &[&str] = &["application/x-www-form-urlencoded", "multipart/form-data", "text/plain"];
@@ -179,7 +184,7 @@ pub(crate) const HTML_CLASSES: &[ClassDef] = &[
         &["iframe"],
         &[
             ("src", R::U("src")),
-            ("srcdoc", R::S("srcdoc")),
+            ("srcdoc", R::Markup("srcdoc", "HTMLIFrameElement srcdoc")),
             ("name", R::S("name")),
             ("sandbox", R::T("sandbox")),
             ("allow", R::S("allow")),
@@ -343,7 +348,7 @@ pub(crate) const HTML_CLASSES: &[ClassDef] = &[
         "HTMLElement",
         &["script"],
         &[
-            ("src", R::U("src")),
+            ("src", R::ScriptUrl("src", "HTMLScriptElement src")),
             ("type", R::S("type")),
             ("noModule", R::B("nomodule")),
             ("defer", R::B("defer")),
@@ -529,30 +534,46 @@ pub(crate) fn parse_float(s: &str) -> Option<f64> {
     None
 }
 
+/// El lector de un atributo que es una URL: resuelta contra la base.
+fn url_getter(a: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
+    move |cx, rt, call| {
+        let n = this_element(cx, rt, call)?;
+        let Some(v) = get_attr(&cx.doc(), n, a) else { return sv(rt, "") };
+        let out = match crate::page::resolve(cx, &v) {
+            Some(u) => u.as_str().to_string(),
+            None => v,
+        };
+        sv(rt, &out)
+    }
+}
+
+/// El escritor de un atributo que es un sumidero de Trusted Types.
+fn trusted_setter(a: &'static str, kind: Trusted, sink: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
+    move |cx, rt, call| {
+        let n = this_element(cx, rt, call)?;
+        let v = trusted_text(cx, rt, call.arg(0), kind, sink)?;
+        domcore::set_attribute(cx, rt, n, None, None, a, &v)?;
+        UNDEF
+    }
+}
+
 pub(crate) fn reflect(c: Cls, prop: &'static str, r: R) -> Cls {
     match r {
         R::S(a) => {
             let (g, s) = crate::element::reflect_str(a);
             c.accessor(prop, g, s)
         }
-        R::U(a) => c.accessor(
-            prop,
-            move |cx, rt, call| {
-                let n = this_element(cx, rt, call)?;
-                let Some(v) = get_attr(&cx.doc(), n, a) else { return sv(rt, "") };
-                let out = match crate::page::resolve(cx, &v) {
-                    Some(u) => u.as_str().to_string(),
-                    None => v,
-                };
-                sv(rt, &out)
-            },
-            move |cx, rt, call| {
-                let n = this_element(cx, rt, call)?;
-                let v = arg_str(cx, rt, call, 0)?;
-                domcore::set_attribute(cx, rt, n, None, None, a, &v)?;
-                UNDEF
-            },
-        ),
+        R::Markup(a, sink) => {
+            let (g, _) = crate::element::reflect_str(a);
+            c.accessor(prop, g, trusted_setter(a, Trusted::Html, sink))
+        }
+        R::ScriptUrl(a, sink) => c.accessor(prop, url_getter(a), trusted_setter(a, Trusted::ScriptUrl, sink)),
+        R::U(a) => c.accessor(prop, url_getter(a), move |cx, rt, call| {
+            let n = this_element(cx, rt, call)?;
+            let v = arg_str(cx, rt, call, 0)?;
+            domcore::set_attribute(cx, rt, n, None, None, a, &v)?;
+            UNDEF
+        }),
         R::B(a) => c.accessor(
             prop,
             move |cx, rt, call| {
@@ -886,6 +907,10 @@ pub(crate) fn approximate_text(d: &Document, n: NodeId) -> String {
 fn inner_text_set(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let n = this_element(cx, rt, call)?;
     let v = if call.arg(0).is_null() { String::new() } else { arg_str(cx, rt, call, 0)? };
+    set_inner_text(cx, rt, n, &v)
+}
+
+pub(crate) fn set_inner_text(cx: &Cx, rt: &mut Runtime, n: NodeId, v: &str) -> HostResult {
     domcore::check_capacity(cx, rt, v.len() / 2 + 2)?;
     let frag = cx.doc_mut().create(NodeData::DocumentFragment);
     cx.s.borrow_mut().pending_free.push(frag);
@@ -1656,8 +1681,12 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<Hash
         .accessor("baseVal", read, move |cx, rt, call| {
             let (n, attr) = anim(cx, rt, call)?;
             let at = found(cx, n, &attr);
-            let v = arg_str(cx, rt, call, 0)?;
             let (ns, prefix, local) = at.map_or((None, None, rsm_dom::Atom::new(&attr)), |a| (a.0, a.1, a.2));
+            // El `href` de un `<script>` de SVG es un sumidero.
+            let v = match crate::csp::trusted_attr(cx, rt, n, ns.map(rsm_dom::Atom::as_str).as_deref(), &local.as_str(), call.arg(0))? {
+                Some(v) => v,
+                None => arg_str(cx, rt, call, 0)?,
+            };
             domcore::set_attribute(cx, rt, n, ns, prefix, &local.as_str(), &v)?;
             UNDEF
         })

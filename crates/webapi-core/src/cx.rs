@@ -896,6 +896,7 @@ impl Cx {
         if !fin.objs.is_empty() {
             crate::worker::finalized(self, &fin.objs);
         }
+        let mut handles = Vec::new();
         {
             let mut s = self.s.borrow_mut();
             let doc = self.doc();
@@ -916,8 +917,13 @@ impl Cx {
             drop(doc);
             for d in fin.objs {
                 match s.objs.remove(d) {
-                    Some(o @ crate::obj::ObjData::Area(_)) if let Some(id) = (crate::areas::areas().constructed_sheet)(&o) => {
-                        self.sh.forget_sheets(&[id]);
+                    Some(o @ crate::obj::ObjData::Area(_)) => {
+                        let areas = crate::areas::areas();
+                        if let Some(id) = (areas.constructed_sheet)(&o) {
+                            self.sh.forget_sheets(&[id]);
+                        } else {
+                            handles.extend((areas.media_handle_dropped)(&o));
+                        }
                     }
                     Some(crate::obj::ObjData::MutationRecord(r)) => {
                         for n in r.nodes() {
@@ -946,6 +952,9 @@ impl Cx {
                     s.pending_free.push(root);
                 }
             }
+        }
+        for h in handles {
+            crate::worker::media_down(self, h, crate::worker::MediaDown::Drop(h));
         }
         for n in unpinned {
             let root = self.tree_root(n);

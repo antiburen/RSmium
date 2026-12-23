@@ -6,7 +6,7 @@
 use crate::cx::{Cx, Res};
 use rsm_dom::NodeId;
 use rsm_js::{HostResult, RealmId, Runtime, Value};
-use rsm_webapi_host::host::RequestId;
+use rsm_webapi_host::host::{ImageState, RequestId};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
@@ -29,6 +29,61 @@ pub struct Blank {
     forwarded: RefCell<HashMap<RequestId, Child>>,
     /// URL `javascript:` que ya ejecuto cada marco.
     javascript: RefCell<HashMap<NodeId, String>>,
+    /// En un documento en blanco: elementos cuyo recurso hay que pedir (`true`: aunque no
+    /// cambie de URL).
+    pending: RefCell<(Vec<NodeId>, HashMap<NodeId, bool>)>,
+    /// En un documento en blanco: lo que cada elemento pidio y como acabo.
+    images: RefCell<HashMap<NodeId, ImageState>>,
+    /// En la ventana de verdad: las peticiones en vuelo de sus documentos en blanco (la ultima
+    /// clave dada y, por clave, el documento, el elemento y la URL).
+    loads: RefCell<(u32, HashMap<u32, (RealmId, NodeId, String)>)>,
+}
+
+/// Elementos que un documento en blanco puede tener esperando a pedirse.
+const MAX_PENDING: usize = 1 << 16;
+
+/// El recurso del elemento `n` de `cx` puede haber cambiado.
+#[doc(hidden)] // para rsm-webapi-frames
+pub fn want_resource(cx: &Cx, n: NodeId, forced: bool) {
+    let (order, forced_of) = &mut *cx.blank.pending.borrow_mut();
+    if let Some(f) = forced_of.get_mut(&n) {
+        *f |= forced;
+    } else if order.len() < MAX_PENDING {
+        order.push(n);
+        forced_of.insert(n, forced);
+    }
+}
+
+#[doc(hidden)] // para rsm-webapi-frames
+pub fn take_resources(cx: &Cx) -> Vec<(NodeId, bool)> {
+    let (order, forced_of) = std::mem::take(&mut *cx.blank.pending.borrow_mut());
+    order.into_iter().map(|n| (n, forced_of.get(&n) == Some(&true))).collect()
+}
+
+/// Lo que se sabe del recurso del elemento `n` del documento en blanco `cx`.
+#[doc(hidden)] // para rsm-webapi-frames
+pub fn resource(cx: &Cx, n: NodeId) -> Option<ImageState> {
+    cx.blank.images.borrow().get(&n).cloned()
+}
+
+#[doc(hidden)] // para rsm-webapi-frames
+pub fn set_resource(cx: &Cx, n: NodeId, state: ImageState) {
+    cx.blank.images.borrow_mut().insert(n, state);
+}
+
+/// Apunta en la ventana de verdad, `cx`, una peticion del documento de `realm`; su clave.
+#[doc(hidden)] // para rsm-webapi-frames
+pub fn track_load(cx: &Cx, realm: RealmId, n: NodeId, url: &str) -> u32 {
+    let mut l = cx.blank.loads.borrow_mut();
+    l.0 = l.0.wrapping_add(1);
+    let id = l.0;
+    l.1.insert(id, (realm, n, url.to_string()));
+    id
+}
+
+#[doc(hidden)] // para rsm-webapi-frames
+pub fn take_load(cx: &Cx, id: u32) -> Option<(RealmId, NodeId, String)> {
+    cx.blank.loads.borrow_mut().1.remove(&id)
 }
 
 /// Apunta que la respuesta a `id`, pedida por `cx`, es de `child`.

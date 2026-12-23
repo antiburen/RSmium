@@ -307,8 +307,14 @@ fn set_timer(cx: &Cx, rt: &mut Runtime, call: &CallInfo, repeat: bool) -> HostRe
     let cb = if rt.type_of(handler) == ValueType::Function {
         handler
     } else {
-        // Cadena de codigo: se evalua como script si la CSP lo permite.
-        let src = to_str(cx, rt, handler)?;
+        // Cadena de codigo: pasa por Trusted Types y se evalua como script si la CSP lo permite.
+        let sink = match (crate::worker::is_worker(cx), repeat) {
+            (false, false) => "Window setTimeout",
+            (false, true) => "Window setInterval",
+            (true, false) => "WorkerGlobalScope setTimeout",
+            (true, true) => "WorkerGlobalScope setInterval",
+        };
+        let src = crate::csp::trusted_text(cx, rt, handler, crate::csp::Trusted::Script, sink)?;
         if crate::csp::check_eval(cx, || src.clone()).is_some() {
             return num(0.0);
         }

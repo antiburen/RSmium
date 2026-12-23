@@ -624,6 +624,11 @@ impl Doc {
     }
 
     fn serve(&mut self, host: &mut dyn Host, q: Queue) {
+        // Antes que nada: la politica de un `<meta>` rige tambien lo que se pidio en este turno
+        // (en Chrome las cargas salen despues de que el script acabe).
+        if !q.csp.is_empty() {
+            self.add_meta_csp(&q.csp);
+        }
         // La cancelacion de un recorrido, o el que se aplazo y ya se hizo, salen antes que nada: el
         // titulo y lo que la pagina cambie despues son de la entrada en la que queda.
         let first = |c: &w::HistoryCommand| matches!(c, w::HistoryCommand::CancelTraverse { .. } | w::HistoryCommand::Traversed { .. });
@@ -727,6 +732,11 @@ impl Doc {
             if self.dom.doc().is_connected(n) {
                 self.flush();
                 self.reveal(n, to);
+            }
+        }
+        if q.blank {
+            for load in self.js(|w| w.blank_loads()).unwrap_or_default() {
+                self.blank_load(host, load);
             }
         }
         // Red.
@@ -989,6 +999,7 @@ impl Queue {
     /// No queda nada que atender.
     pub(crate) fn is_idle(&self) -> bool {
         self.console.is_empty()
+            && !self.blank
             && self.fullscreen.is_empty()
             && self.clipboard.is_empty()
             && self.frame_exits.is_empty()
@@ -1021,6 +1032,7 @@ impl Queue {
             && !self.removed
             && self.texts.is_empty()
             && self.style_attrs.is_empty()
+            && self.csp.is_empty()
             && self.focus.is_none()
             && self.reveal.is_empty()
             && !self.scrolled

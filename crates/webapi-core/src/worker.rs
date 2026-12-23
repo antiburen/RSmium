@@ -950,6 +950,8 @@ pub enum MediaUp {
 pub enum MediaDown {
     Attach(u64),
     Detach(u64),
+    /// La ventana perdio el handle sin adjuntarlo.
+    Drop(u64),
     /// Instante del elemento (para la expulsion por cuota).
     Time(u64, f64),
 }
@@ -1279,7 +1281,7 @@ fn new_parent(cx: &Cx, services: Arc<dyn ThreadServices>) -> Parent {
 
 fn worker_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     need(cx, rt, call, 1, "Worker")?;
-    let spec = arg_str(cx, rt, call, 0)?;
+    let spec = crate::csp::trusted_text(cx, rt, call.arg(0), crate::csp::Trusted::ScriptUrl, "Worker constructor")?;
     let (module, name, credentials) = parse_options(cx, rt, call.arg(1))?;
     let Some(url) = crate::page::resolve(cx, &spec) else {
         return Err(dom_err(cx, rt, "SyntaxError", &format!("Failed to construct 'Worker': The URL '{spec}' is invalid.")));
@@ -1832,7 +1834,7 @@ pub(crate) fn finalized(cx: &Cx, data: &[u64]) {
         None => return,
     };
     // El que alimenta a un elemento sigue: el video no se queda sin datos porque nadie lo mire.
-    let feeds = |id: u32| cx.page.borrow().media_handles.iter().any(|(h, m)| m.node.is_some() && (*h >> 32) as u32 == id);
+    let feeds = |id: u32| cx.page.borrow().media_handles.keys().any(|h| (*h >> 32) as u32 == id);
     let ids: Vec<u32> = ids.into_iter().filter(|id| !feeds(*id)).collect();
     for id in ids {
         terminate(cx, id);
@@ -2186,7 +2188,7 @@ fn import_scripts(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     }
     let mut urls = Vec::new();
     for i in 0..call.args.len() {
-        let s = arg_str(cx, rt, call, i)?;
+        let s = crate::csp::trusted_text(cx, rt, call.arg(i), crate::csp::Trusted::ScriptUrl, "WorkerGlobalScope importScripts")?;
         match crate::page::resolve(cx, &s) {
             Some(u) => urls.push(u),
             None => {
@@ -2385,6 +2387,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             sv(rt, &o)
         })
         .method("importScripts", 0, import_scripts)
+        .getter("trustedTypes", |cx, rt, call| (crate::areas::areas().trusted_types)(cx, rt, call))
         .method("btoa", 1, crate::window_api::btoa)
         .method("atob", 1, crate::window_api::atob)
         .method("reportError", 1, |cx, rt, call| {

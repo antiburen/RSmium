@@ -143,6 +143,11 @@ impl App {
         let Some((nw, nt)) = at else { return self.s.procs.window_closed(window) };
         let tab = self.windows[nw].tabs[nt].id;
         self.s.procs.bind_window(window, tab);
+        // Como Chrome: quien conoce a quien la abrio estrena una copia de su `sessionStorage`. Se
+        // copia al cargar, cuando ya ha llegado lo que se escribio justo antes de abrirla.
+        if self.s.procs.window_has_opener(window) {
+            self.windows[nw].tabs[nt].opener_storage = Some(self.windows[w].tabs[t].storage.clone());
+        }
         match nav {
             Some(nav) => self.page_navigate(el, from, *nav, Some((nw, nt))),
             // `about:blank`: una pestana en blanco, sin documento.

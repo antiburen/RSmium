@@ -1,6 +1,7 @@
 //! `Element`: nombres, atributos, selectores, marcado e insercion adyacente.
 
 use crate::bind::*;
+use crate::csp::{Trusted, trusted_text};
 use crate::cx::{Cx, Res, UNDEF};
 use crate::domcore::{self, get_attr};
 use crate::exc::dom_err;
@@ -168,8 +169,15 @@ fn set_attribute(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     need(cx, rt, call, 2, "setAttribute")?;
     let (mut n_buf, mut v_buf) = ([0; 64], [0; 64]);
     let name = arg_text(cx, rt, call.arg(0), &mut n_buf)?;
-    let value = arg_text(cx, rt, call.arg(1), &mut v_buf)?;
-    crate::scripts::check_trusted_attr(cx, rt, n, &name)?;
+    let v = call.arg(1);
+    if (v.is_object() || crate::csp::requires_trusted(cx)) && valid_name(&name) {
+        let local = attr_lookup_name(cx, n, &name);
+        if let Some(value) = crate::csp::trusted_attr(cx, rt, n, None, &local, v)? {
+            set_attribute_qualified(cx, rt, n, &name, &value)?;
+            return UNDEF;
+        }
+    }
+    let value = arg_text(cx, rt, v, &mut v_buf)?;
     set_attribute_qualified(cx, rt, n, &name, &value)?;
     UNDEF
 }
@@ -181,8 +189,17 @@ fn set_attribute_ns(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     need(cx, rt, call, 3, "setAttributeNS")?;
     let ns = ns_arg(cx, rt, call.arg(0))?;
     let q = arg_str(cx, rt, call, 1)?;
-    let value = arg_str(cx, rt, call, 2)?;
+    let v = call.arg(2);
+    // Con Trusted Types de por medio, la cadena se saca despues de validar el nombre.
+    let value = if v.is_object() || crate::csp::requires_trusted(cx) { None } else { Some(arg_str(cx, rt, call, 2)?) };
     let (ns, prefix, local) = validate_and_extract(cx, rt, ns, &q, false)?;
+    let value = match value {
+        Some(value) => value,
+        None => match crate::csp::trusted_attr(cx, rt, n, ns.as_deref(), &local, v)? {
+            Some(value) => value,
+            None => arg_str(cx, rt, call, 2)?,
+        },
+    };
     domcore::set_attribute(cx, rt, n, ns.as_deref().map(Atom::new), prefix.as_deref().map(Atom::new), &local, &value)?;
     UNDEF
 }
@@ -414,7 +431,21 @@ fn inner_html_get(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 }
 pub(crate) fn inner_html_set(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let n = this_node(cx, rt, call)?;
-    let markup = if call.arg(0).is_null() { String::new() } else { arg_str(cx, rt, call, 0)? };
+    // `null` es la cadena vacia antes de que Trusted Types lo mire.
+    let v = if call.arg(0).is_null() { rt.string("")? } else { call.arg(0) };
+    let sink = if cx.doc().shadow_host(n).is_some() { "ShadowRoot innerHTML" } else { "Element innerHTML" };
+    let markup = trusted_text(cx, rt, v, Trusted::Html, sink)?;
+    set_inner_html(cx, rt, n, &markup)
+}
+/// El `innerHTML` de fabrica que usan los guiones internos: su texto no lo pone la pagina, o ya
+/// paso por Trusted Types en el sumidero que lo recibio.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn inner_html_set_unchecked(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    let n = this_node(cx, rt, call)?;
+    let markup = arg_str(cx, rt, call, 0)?;
+    set_inner_html(cx, rt, n, &markup)
+}
+fn set_inner_html(cx: &Cx, rt: &mut Runtime, n: NodeId, markup: &str) -> HostResult {
     let host = cx.doc().shadow_host(n);
     let context = if cx.doc().element(n).is_some() {
         n
@@ -426,7 +457,7 @@ pub(crate) fn inner_html_set(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Host
         cx.s.borrow_mut().pending_free.push(b);
         b
     };
-    let frag = parse_fragment(cx, rt, context, &markup)?;
+    let frag = parse_fragment(cx, rt, context, markup)?;
     let target = cx.doc().element(n).and_then(|e| e.template_contents).unwrap_or(n);
     domcore::replace_all(cx, rt, Some(frag), target)?;
     crate::insertion::detached_images(cx, rt, target)?;
@@ -439,7 +470,8 @@ fn outer_html_get(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 }
 fn outer_html_set(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let n = this_element(cx, rt, call)?;
-    let markup = if call.arg(0).is_null() { String::new() } else { arg_str(cx, rt, call, 0)? };
+    let v = if call.arg(0).is_null() { rt.string("")? } else { call.arg(0) };
+    let markup = trusted_text(cx, rt, v, Trusted::Html, "Element outerHTML")?;
     let Some(parent) = domcore::parent(&cx.doc(), n) else { return UNDEF };
     if domcore::is_document(&cx.doc(), parent) {
         return Err(dom_err(cx, rt, "NoModificationAllowedError", "This element's parent is of type '#document'."));
@@ -506,7 +538,7 @@ fn insert_adjacent_html(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResul
     let n = this_element(cx, rt, call)?;
     need(cx, rt, call, 2, "insertAdjacentHTML")?;
     let wh = arg_str(cx, rt, call, 0)?.to_ascii_lowercase();
-    let markup = arg_str(cx, rt, call, 1)?;
+    let markup = trusted_text(cx, rt, call.arg(1), Trusted::Html, "Element insertAdjacentHTML")?;
     let context = match wh.as_str() {
         "beforebegin" | "afterend" => {
             let p = domcore::parent(&cx.doc(), n);

@@ -111,11 +111,15 @@ avisos propios de YouTube (`Polymer::Attributes: couldn't decode Array as JSON`)
   Nada de contenido cifrado (EME), `ManagedMediaSource`, VP8, AV1 ni MPEG-2 TS.
 - `MediaSource` en un worker dedicado, con `MediaSourceHandle` y `video.srcObject`, como Chrome: el `MediaSource` y sus
   `SourceBuffer` viven enteros en el worker; la ventana entrega al reproductor las mismas órdenes y guarda duración y tramos.
-  El handle se transfiere una vez, solo a la ventana que creó el worker, y se adjunta una vez (reutilizarlo, o `load()` con
-  él puesto, da error 4). Lo que va del worker a la ventana cuenta en la misma cola que sus mensajes. Si el worker termina,
-  el elemento se queda donde está, sin datos, sin eventos ni error, y el reproductor se cierra con lo que guardaba.
-  Diferencias: la ventana no puede reenviar el handle a otra ventana ni a otro worker; la expulsión por cuota usa el
-  instante del último `timeupdate` o `seeking`.
+  El handle se transfiere (también de vuelta, mientras no se haya puesto en `srcObject`) y se adjunta una vez (reutilizarlo,
+  o `load()` con él puesto, da error 4); al soltarlo, el worker deja de sujetar su `MediaSource`. Lo que va del worker a la
+  ventana cuenta en la misma cola que sus mensajes. Si el worker termina, el elemento queda sin datos y sin error; como en
+  Chrome, si sonaba y la duración se conoce pasa al final (`timeupdate`, `pause`, `ended`), y si no, se queda donde está
+  sin eventos. Con imagen se sigue viendo la última; el reproductor se queda sin muestras hasta la siguiente carga.
+  Diferencia: la expulsión por cuota usa el instante del último `timeupdate` o `seeking`.
+- Las órdenes al reproductor de un documento (o worker) van a lo sumo a 800 de golpe y 400 por segundo (64 MiB/s): al
+  pasarse, el `appendBuffer` o `remove` siguiente espera con `updating` en `true`. La página sigue con sus temporizadores y
+  fotogramas y el navegador no la cierra por inundarlo. Chrome no frena: admite varios miles por segundo.
 - Si el audio añadido va por delante del vídeo, el reloj se para al acabarse la imagen (`waiting`), como en Chrome, y
   sigue cuando llega el resto.
 - Los eventos de cada `appendBuffer` y `remove` salen en una sola tarea. El audio que cruza la ventana de añadido se descarta

@@ -219,6 +219,10 @@ pub trait EngineHost {
     /// `navigator.clipboard.read` (`image`) y `readText`.
     fn clipboard_read(&mut self, request: u32, image: bool);
     fn same_document_navigation(&mut self, update: &rsm_webapi::HistoryUpdate);
+    /// Desplazamiento del documento que conviene recordar.
+    fn scroll_position(&mut self, x: f32, y: f32) {
+        let _ = (x, y);
+    }
     /// Lo que la Navigation API pide al historial.
     fn history_command(&mut self, command: rsm_webapi::HistoryCommand);
     fn text_input_state(&mut self, editable: bool, caret: Rect);

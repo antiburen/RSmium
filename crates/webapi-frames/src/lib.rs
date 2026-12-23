@@ -9,6 +9,7 @@
 pub mod blank;
 pub mod frames;
 pub mod javascript;
+pub mod loads;
 pub mod windows;
 pub mod written;
 

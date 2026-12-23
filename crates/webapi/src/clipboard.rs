@@ -23,6 +23,12 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     native(cx, rt, natives, "check", 1, check)?;
     native(cx, rt, natives, "write", 4, write)?;
     native(cx, rt, natives, "read", 2, read)?;
+    // El saneado analiza HTML que no pone la pagina en ningun sumidero: sin Trusted Types.
+    native(cx, rt, natives, "parse", 1, |cx, rt, call| {
+        let html = arg_str(cx, rt, call, 0)?;
+        let doc = rsm_webapi_dom::markup::parse_from_string(cx, rt, &html, "text/html")?;
+        cx.wrap(rt, doc)
+    })?;
     let [later, ran] = rsm_webapi_core::deferred::helpers(cx, rt);
     let reply = call(cx, rt, init, Value::UNDEFINED, &[natives, later, ran])?;
     cx.set_misc(rt, "clipReply", reply);

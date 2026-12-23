@@ -525,6 +525,9 @@ impl EngineHost for PageCtx {
     fn clipboard_read(&mut self, request: u32, image: bool) {
         self.out.push(ToBrowser::ClipboardRead { page: self.id, doc: self.doc, request, image });
     }
+    fn scroll_position(&mut self, x: f32, y: f32) {
+        self.out.push(ToBrowser::ScrollPosition { page: self.id, doc: self.doc, x, y });
+    }
     fn same_document_navigation(&mut self, update: &rsm_webapi::HistoryUpdate) {
         let state = |b: &[u8]| rsm_protocol::Bytes(b.to_vec());
         self.out.push(ToBrowser::SameDocumentNavigation {
@@ -673,9 +676,17 @@ impl EngineHost for PageCtx {
         }
     }
     fn media_mse(&mut self, player: PlayerId, op: rsm_protocol::MseOp) {
-        if op.is_valid() {
-            self.out.push(ToBrowser::MediaMse { page: self.id, player, op });
+        if !op.is_valid() {
+            return;
         }
+        // De varios "fin del medio" seguidos solo cuenta el ultimo: un script los alterna sin
+        // esperar a nada y cada uno seria un mensaje.
+        if matches!(op, rsm_protocol::MseOp::End { .. })
+            && matches!(self.out.last(), Some(ToBrowser::MediaMse { page, player: p, op: rsm_protocol::MseOp::End { .. } }) if *page == self.id && *p == player)
+        {
+            self.out.pop();
+        }
+        self.out.push(ToBrowser::MediaMse { page: self.id, player, op });
     }
     fn fullscreen(&mut self, id: u32, on: bool) {
         self.out.push(ToBrowser::Fullscreen { page: self.id, doc: self.doc, request: id, on });

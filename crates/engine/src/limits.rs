@@ -38,10 +38,7 @@ pub const IMAGE_PIXEL_BUDGET: usize = 96 << 20;
 pub const IMAGE_IDLE_BUDGET: usize = 16 << 20;
 /// Memoria de la lista grabada para el compositor a partir de la cual abarca menos pantallas.
 pub const LIST_BUDGET: usize = 6 << 20;
-/// Bytes de un documento SVG.
-pub const MAX_SVG_BYTES: usize = 4 << 20;
-/// Ordenes de dibujo por SVG.
-pub const MAX_SVG_ITEMS: usize = 50_000;
+pub use rsm_svg::limits::{MAX_SVG_BYTES, MAX_SVG_ITEMS};
 /// Animaciones de imagen que corren a la vez.
 pub const MAX_PLAYERS: usize = 8;
 /// Fuentes web por documento.

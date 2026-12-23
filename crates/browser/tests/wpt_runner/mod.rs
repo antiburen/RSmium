@@ -104,6 +104,16 @@ pub struct Options {
     pub verbose: bool,
 }
 
+impl Options {
+    /// El navegador que corre las pruebas, para la cabecera de los informes.
+    pub fn browser(&self) -> String {
+        match &self.other {
+            Some((exe, _)) => format!("OTRO NAVEGADOR ({}), no rsmium", exe.file_name().unwrap_or_default().to_string_lossy()),
+            None => "rsmium".to_string(),
+        }
+    }
+}
+
 /// Como acabo un archivo.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum End {
@@ -804,9 +814,10 @@ pub fn summary(results: &[FileResult]) -> String {
 }
 
 /// Todo, subprueba a subprueba, en columnas separadas por tabuladores.
-pub fn details(results: &[FileResult], skipped: &Skipped) -> String {
+pub fn details(results: &[FileResult], skipped: &Skipped, browser: &str) -> String {
     let flat = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-    let mut out = String::new();
+    // La primera linea dice quien corrio: los dos informes se parecen demasiado.
+    let mut out = format!("N\t{}\n", flat(browser));
     for r in results {
         let harness = r.harness.map_or_else(|| "-".to_string(), |h| h.to_string());
         let notes = r.notes.iter().cloned().collect::<Vec<_>>().join(" | ");

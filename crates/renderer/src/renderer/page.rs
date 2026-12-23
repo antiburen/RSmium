@@ -21,12 +21,11 @@
 //!   claves seguidas no debe parecerlo.
 
 use super::engine::{EngineHost, EngineInit, Environment, FetchRequest, NavigationRequest, PageEngine, ScriptContext};
+use crate::translate::{input, media_update};
 use rsm_engine::Page;
 use rsm_engine::host as e;
 use rsm_gfx::IRect;
 use rsm_protocol as p;
-use rsm_sys::ipc::{SharedAccess, SharedHandle, SharedMemory};
-use rsm_sys::window::vk;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::rc::Rc;
@@ -91,6 +90,7 @@ fn build(init: EngineInit) -> Engine {
         permission_requests: Vec::new(),
         quota: (now, OUT_BURST),
         listeners: None,
+        scroll: Default::default(),
     }
 }
 
@@ -123,6 +123,7 @@ struct Engine {
     quota: (Instant, f64),
     /// Lo ultimo que se dijo al navegador de los oyentes de `beforeunload`: (documento, hay).
     listeners: Option<(p::DocumentId, bool)>,
+    scroll: crate::history::Scroll,
 }
 
 /// Presupuesto de workers y lienzos de una pestana: el mismo para todos sus documentos que
@@ -625,6 +626,9 @@ impl e::Host for Bridge<'_> {
     fn same_document_navigation(&mut self, update: &rsm_webapi::HistoryUpdate) {
         self.0.same_document_navigation(update);
     }
+    fn scroll_position(&mut self, x: f32, y: f32) {
+        self.0.scroll_position(x, y);
+    }
     fn history_command(&mut self, command: rsm_webapi::HistoryCommand) {
         self.0.history_command(command);
     }
@@ -753,7 +757,7 @@ impl e::Host for Bridge<'_> {
                     self.0.media_mse(player, p::MseOp::Frames { track, frames });
                 }
             }
-            R::Remove { track, start, end } => self.0.media_mse(player, p::MseOp::Remove { track, start, end: end.max(start) }),
+            R::Remove { track, start, end } => self.0.media_mse(player, remove_op(track, start, end)),
             R::Ended(ended) => self.0.media_mse(player, p::MseOp::End { ended }),
             R::Duration(_) | R::Buffered(_) | R::Error(..) => {}
         }
@@ -882,6 +886,13 @@ impl e::Host for Bridge<'_> {
     }
 }
 
+/// Un `remove` hasta el infinito llega con tics que el protocolo no admite, y la orden entera se
+/// perdia: el reproductor seguia con lo quitado.
+fn remove_op(track: u32, start: i64, end: i64) -> p::MseOp {
+    let start = start.clamp(-p::MAX_MEDIA_TICKS, p::MAX_MEDIA_TICKS);
+    p::MseOp::Remove { track, start, end: end.clamp(start, p::MAX_MEDIA_TICKS) }
+}
+
 fn window_ref(w: e::WindowRef) -> p::WindowRef {
     match w {
         e::WindowRef::Top => p::WindowRef::Top {},
@@ -936,91 +947,6 @@ fn head(h: &p::ResponseHead) -> e::ResponseHead {
     }
 }
 
-fn mods(m: &p::Modifiers) -> e::Modifiers {
-    e::Modifiers { shift: m.shift, ctrl: m.ctrl, alt: m.alt, meta: m.meta }
-}
-
-fn button(b: p::MouseButton) -> e::MouseButton {
-    match b {
-        p::MouseButton::Left => e::MouseButton::Left,
-        p::MouseButton::Right => e::MouseButton::Right,
-        p::MouseButton::Middle => e::MouseButton::Middle,
-        _ => e::MouseButton::Other,
-    }
-}
-
-fn key(k: u16) -> e::Key {
-    match k {
-        vk::TAB => e::Key::Tab,
-        vk::RETURN => e::Key::Enter,
-        vk::ESCAPE => e::Key::Escape,
-        vk::SPACE => e::Key::Space,
-        vk::BACK => e::Key::Backspace,
-        vk::DELETE => e::Key::Delete,
-        vk::LEFT => e::Key::Left,
-        vk::RIGHT => e::Key::Right,
-        vk::UP => e::Key::Up,
-        vk::DOWN => e::Key::Down,
-        vk::HOME => e::Key::Home,
-        vk::END => e::Key::End,
-        vk::PAGE_UP => e::Key::PageUp,
-        vk::PAGE_DOWN => e::Key::PageDown,
-        k if k == vk::F1 + 3 => e::Key::F4,
-        _ => e::Key::Other,
-    }
-}
-
-fn input(ev: &p::InputEvent) -> Option<e::InputEvent> {
-    use p::InputEvent as I;
-    Some(match ev {
-        I::MouseMove { x, y, buttons, mods: m } => e::InputEvent::MouseMove { x: *x, y: *y, left: buttons & 1 != 0, mods: mods(m) },
-        I::MouseDown { button: b, x, y, clicks, mods: m } => e::InputEvent::MouseDown { button: button(*b), x: *x, y: *y, clicks: *clicks, mods: mods(m) },
-        I::MouseUp { button: b, x, y, mods: m } => e::InputEvent::MouseUp { button: button(*b), x: *x, y: *y, mods: mods(m) },
-        I::MouseLeave {} => e::InputEvent::MouseLeave,
-        I::MouseMotion { dx, dy, buttons, mods: m } => e::InputEvent::MouseMotion { dx: *dx, dy: *dy, left: buttons & 1 != 0, mods: mods(m) },
-        I::Wheel { x, y, dx, dy, precise, mods: m } => e::InputEvent::Wheel { x: *x, y: *y, dx: *dx, dy: *dy, precise: *precise, mods: mods(m) },
-        I::Key { key: k, pressed: true, mods: m, .. } => e::InputEvent::KeyDown { key: key(*k), vk: *k, mods: mods(m) },
-        I::Key { key: k, mods: m, .. } => e::InputEvent::KeyUp { key: key(*k), vk: *k, mods: mods(m) },
-        I::SystemMediaKey { key: k, mods: m } => e::InputEvent::SystemMediaKey { key: key(*k), vk: *k, mods: mods(m) },
-        I::Text { text } => e::InputEvent::Text(text.clone()),
-        I::ImeStart {} => return None,
-        I::ImePreedit { text, cursor } => e::InputEvent::ImePreedit { text: text.clone(), cursor: cursor.map(|c| c as usize) },
-        I::ImeCommit { text } => e::InputEvent::ImeCommit(text.clone()),
-        I::ImeEnd {} => e::InputEvent::ImeEnd,
-        I::Focus { focused } => e::InputEvent::Focus(*focused),
-    })
-}
-
-/// Traduce una novedad del reproductor. La memoria compartida se abre aqui, de solo lectura.
-fn media_update(ev: p::MediaEvent) -> Option<rsm_engine::MediaUpdate> {
-    use p::MediaEvent as E;
-    use rsm_engine::MediaUpdate as U;
-    use rsm_media::element::Update as S;
-    let open_as = |handle: u64, len: usize, access| {
-        let shm = SharedMemory::open_received(SharedHandle(handle), len, access).ok()?;
-        Some(Box::new(crate::media::Shm(shm)))
-    };
-    let open = |handle: u64, len: usize| open_as(handle, len, SharedAccess::ReadOnly);
-    Some(match ev {
-        E::Control { handle } => U::Control(open(handle, rsm_media::shared::CONTROL_LEN)?),
-        E::Frames { handle, len, width, height } => U::Frames { memory: open(handle, usize::try_from(len).ok()?)?, width, height },
-        E::Metadata { duration, width, height, has_audio, has_video, seekable } => {
-            U::State(S::Metadata { duration, width, height, has_audio, has_video, seekable })
-        }
-        E::Ready { state } => U::State(S::Ready(state)),
-        E::Resize { width, height } => U::State(S::Resize { width, height }),
-        E::Buffered { ranges, done } => U::State(S::Buffered { ranges, done }),
-        E::Seeked { seq, ticks } => U::State(S::Seeked { seq, ticks }),
-        E::Ended {} => U::State(S::Ended),
-        E::Looped {} => U::State(S::Looped),
-        E::Error { code, message } => U::State(S::Error { code, message }),
-        E::Origin { opaque } => U::Origin { opaque },
-        E::Decoder { gpu } => U::Decoder { gpu },
-        // La escribe el renderer: es lo unico que abre con escritura.
-        E::AudioRing { handle, len } => U::AudioRing(open_as(handle, usize::try_from(len).ok()?, SharedAccess::ReadWrite)?),
-    })
-}
-
 impl Engine {
     fn flush(&mut self, host: &mut dyn EngineHost) {
         // Si tiene oyentes de `beforeunload` (sin ellos el navegador no pregunta): solo cuando cambia.
@@ -1031,6 +957,7 @@ impl Engine {
             }
             self.listeners = Some((doc, any));
         }
+        self.scroll.report(&mut self.page, host);
         let now = Instant::now();
         let mut s = self.services.borrow_mut();
         let (at, left) = self.quota;
@@ -1246,6 +1173,7 @@ impl PageEngine for Engine {
         self.page.set_sandbox(opaque, !p::sandbox::allows(flags, p::sandbox::FORMS));
         self.doc = doc;
         self.page.set_window_context(self.opened.take().filter(|w| w.0 == doc).map(|w| w.1));
+        self.scroll.load(&mut self.page, ctx.as_ref().and_then(|c| c.history.scroll));
         let script = {
             let mut s = self.services.borrow_mut();
             s.gl = (host.page(), doc);
@@ -1283,7 +1211,7 @@ impl PageEngine for Engine {
                     // Bloqueadas por ser de terceros: el navegador solo manda las particionadas.
                     s.cookies_allowed = c.cookies_allowed;
                     s.cookies = c.cookies;
-                    s.history = history_list(c.history);
+                    s.history = crate::history::list(c.history);
                     s.history.length = c.history_length;
                     s.local_bytes = c.local.iter().map(|i| i.0.len() + i.1.len()).sum();
                     s.local = c.local.into_iter().collect();
@@ -1553,13 +1481,13 @@ impl PageEngine for Engine {
         wants
     }
     fn restore_same_document(&mut self, host: &mut dyn EngineHost, url: &str, index: u32, history: rsm_protocol::HistoryView, user: bool, cancelable: bool) {
-        self.page.traverse(&mut Bridge(host), url, index, Some(history_list(history)), user, cancelable);
+        self.page.traverse(&mut Bridge(host), url, index, Some(crate::history::list(history)), user, cancelable);
     }
     fn traversal_leaving(&mut self, host: &mut dyn EngineHost, key: &str) {
         self.page.leaving(&mut Bridge(host), key);
     }
     fn history_listed(&mut self, host: &mut dyn EngineHost, history: rsm_protocol::HistoryView) {
-        self.page.history_listed(&mut Bridge(host), history_list(history));
+        self.page.history_listed(&mut Bridge(host), crate::history::list(history));
     }
     /// Envia, a ritmo acotado, lo que los scripts dejaron pendiente y pide la copia de cookies
     /// si puede estar atrasada; con scripts, ademas, un `tick` en la siguiente vuelta.
@@ -1673,37 +1601,9 @@ fn incoming_ref(r: p::WindowRef) -> Option<e::WindowRef> {
     })
 }
 
-/// Las entradas del historial como las espera la API de la pagina.
-fn history_list(v: rsm_protocol::HistoryView) -> rsm_webapi::HistoryList {
-    let entry = |e: rsm_protocol::HistoryItem| rsm_webapi::HistoryEntry { key: e.key, id: e.id, url: e.url, same_document: e.same_document, state: e.state.0 };
-    rsm_webapi::HistoryList {
-        entries: v.entries.into_iter().map(entry).collect(),
-        current: v.current,
-        position: v.position,
-        length: v.length,
-        history_state: v.history_state.0,
-        from: v.from.map(entry),
-        kind: v.kind.min(3) as u8,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn keys_and_events() {
-        assert_eq!(key(vk::RETURN), e::Key::Enter);
-        assert_eq!(key(0x73), e::Key::F4);
-        assert_eq!(key(0x41), e::Key::Other);
-        let m = p::Modifiers::default();
-        assert!(matches!(input(&p::InputEvent::MouseMove { x: 1, y: 2, buttons: 5, mods: m }), Some(e::InputEvent::MouseMove { left: true, .. })));
-        assert!(matches!(
-            input(&p::InputEvent::Key { key: vk::TAB, scancode: 0, pressed: false, repeat: false, mods: m }),
-            Some(e::InputEvent::KeyUp { key: e::Key::Tab, .. })
-        ));
-        assert!(input(&p::InputEvent::ImeStart {}).is_none());
-    }
 
     #[test]
     fn cookie_copy_follows_script_writes() {
@@ -1716,6 +1616,14 @@ mod tests {
         assert_eq!(apply_cookie("a=1", "suelta"), "a=1; suelta");
         assert!(is_partitioned("c=1; Secure; partitioned") && is_partitioned("c=1;Partitioned=x"));
         assert!(!is_partitioned("Partitioned=1; Secure") && !is_partitioned("c=Partitioned"));
+    }
+
+    #[test]
+    fn an_endless_remove_still_reaches_the_player() {
+        for (start, end) in [(0, i64::MAX), (i64::MIN, i64::MAX), (7, 3), (0, 10_000_000_000_000_000)] {
+            assert!(remove_op(1, start, end).is_valid(), "{start} {end}");
+        }
+        assert_eq!(remove_op(1, 5, 9), p::MseOp::Remove { track: 1, start: 5, end: 9 });
     }
 
     #[test]

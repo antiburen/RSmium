@@ -4,8 +4,7 @@
 //! Con scripts ([`ScriptOptions`]), el documento pasa a ser de la ventana de `rsm-webapi` y
 //! este modulo solo lo lee; lo que los scripts provocan se atiende en `scripted.rs`.
 //!
-//! No soportado: `Content-Security-Policy` fuera de los scripts (no restringe imagenes ni
-//! estilos), `<embed>` y `<object>` salvo con imagenes (`pictures.rs`) o con un PDF (los marcos, `<iframe>`, `<frame>` y los PDF incrustados, estan en `frames.rs`), `<meta name=viewport>` (el viewport es siempre el de la ventana), hojas
+//! No soportado: `frame-src` de un `<meta>` de `Content-Security-Policy`, `<embed>` y `<object>` salvo con imagenes (`pictures.rs`) o con un PDF (los marcos, `<iframe>`, `<frame>` y los PDF incrustados, estan en `frames.rs`), `<meta name=viewport>` (el viewport es siempre el de la ventana), hojas
 //! alternativas y el icono implicito `/favicon.ico`, que la pagina no pide.
 
 use crate::compose::{Frame, ScrollOrder};
@@ -69,8 +68,11 @@ pub(crate) enum Fetch {
     Icon,
     /// Archivo SVG citado por un `<use>`.
     Sprite(Rc<str>),
-    /// `<link rel=preload>`: al acabar, `load` o `error` en su elemento.
-    Preload(NodeId),
+    /// `<link rel=preload>`, u otro recurso que solo hace falta pedir: al acabar, `load` o `error`
+    /// en su elemento. `true` si retrasa el `load` de la ventana (una hoja `alternate`).
+    Preload(NodeId, bool),
+    /// Imagen u hoja (`true`) del documento en blanco de un marco: su clave en la ventana.
+    Blank(u32, bool),
 }
 
 /// Hoja en carga, con las que importa.
@@ -160,6 +162,10 @@ pub(crate) struct Doc {
     /// `connect-src` de las peticiones de scripts que aun no salieron, por su numero en la ventana.
     pub(crate) script_csp: HashMap<u64, Vec<Vec<String>>>,
     pub(crate) queue: VecDeque<(FetchRequest, Fetch, Option<CspLists>)>,
+    /// Cargas de documentos en blanco de marcos que esperan turno, y las que estan en vuelo.
+    /// Van aparte: pueden ser muchas y no deben dejar detras las de la pagina.
+    blank_queue: VecDeque<rsm_webapi::BlankLoad>,
+    blank_flying: usize,
     buffers: HashMap<RequestId, (ResponseHead, Vec<u8>)>,
     /// Recursos pedidos y terminados, para el progreso.
     counts: (u32, u32),
@@ -178,6 +184,9 @@ pub(crate) struct Doc {
     /// desplazamiento con que se dejo cada una.
     entry: u32,
     entry_scroll: HashMap<u32, (f32, f32)>,
+    /// Desplazamiento al que hay que volver y, tras el primer intento, donde quedo.
+    pub(crate) restore_scroll: Option<(f32, f32)>,
+    restored_at: Option<(f32, f32)>,
     /// Ya recibio `pagehide` (al intentar congelarlo): al retirarlo no se repite.
     pub(crate) hid: bool,
     /// El parser ya abrio `<body>` (o `<frameset>`): las hojas del `<head>` ya se conocen.
@@ -261,6 +270,8 @@ pub struct Page {
     frame_tree: Option<FrameTree>,
     /// Lo que se sabe de la ventana del documento que se va a cargar (ver [`WindowState`]).
     window_context: Option<WindowState>,
+    /// Desplazamiento al que volver en el proximo documento.
+    restore_scroll: Option<(f32, f32)>,
     pub(crate) doc: Option<Doc>,
     /// El agente del documento, prestado por el integrador mientras lo atiende, y la pagina de
     /// esta en el.
@@ -343,6 +354,7 @@ impl Page {
             frame: None,
             frame_tree: None,
             window_context: None,
+            restore_scroll: None,
             doc: None,
             agent: None,
             laid: None,
@@ -647,6 +659,24 @@ impl Page {
         self.doc.as_ref().and_then(|d| d.dom.script()).is_some_and(|s| s.window.is_shared())
     }
 
+    /// El proximo documento es una entrada del historial que se dejo desplazada hasta `to`.
+    pub fn restore_scroll(&mut self, to: Option<(f32, f32)>) {
+        self.restore_scroll = to.filter(|p| *p != (0.0, 0.0));
+    }
+
+    /// Desplazamiento que conviene recordar para volver a la entrada actual: nada mientras aun
+    /// se vuelve a el, y el origen si la pagina lo pone ella (`scrollRestoration = "manual"`).
+    pub fn saved_scroll(&mut self) -> Option<(f32, f32)> {
+        let d = self.doc.as_mut()?;
+        if d.restore_scroll.is_some() {
+            return None;
+        }
+        if d.js(|w| w.scroll_restoration_manual()) == Some(true) {
+            return Some((0.0, 0.0));
+        }
+        Some(d.view.root_scroll(d.dom.doc()))
+    }
+
     /// Empieza un documento. `script` permite ejecutar sus scripts; sin el, la pagina se
     /// comporta como con JavaScript desactivado.
     pub fn load_document(&mut self, host: &mut dyn Host, head: &ResponseHead, script: Option<ScriptOptions>) {
@@ -655,6 +685,7 @@ impl Page {
         let agent = self.agent.as_mut().map(|(a, page)| (a, *page));
         let mut d = Doc::new(self.env.clone(), head, script, None, self.clock, self.frame.clone(), agent);
         d.visited = self.visited.clone();
+        d.restore_scroll = self.restore_scroll.take();
         self.doc = Some(d);
         self.frame_tree = None;
         self.apply_window_context();
@@ -676,6 +707,7 @@ impl Page {
     fn restart_with(&mut self, host: &mut dyn Host, enc: Encoding) {
         let Some(mut d) = self.doc.take() else { return };
         let (head, raw, script) = (d.head(), d.raw.take().unwrap_or_default(), d.script_options.take());
+        let restore = d.restore_scroll;
         d.cancel_all(host);
         d.media_close(host);
         d.detach_all_frames(host);
@@ -683,6 +715,7 @@ impl Page {
         let agent = self.agent.as_mut().map(|(a, page)| (a, *page));
         let mut n = Doc::new(self.env.clone(), &head, script, Some(enc), self.clock, self.frame.clone(), agent);
         n.visited = self.visited.clone();
+        n.restore_scroll = restore;
         n.begin(host, &head);
         n.data(host, &raw);
         self.doc = Some(n);

@@ -52,8 +52,9 @@ fn web_platform_tests() {
     let dirs: Vec<String> = dirs.split(',').map(str::to_string).collect();
     let (results, skipped) = run(Path::new(&root), &dirs, &options);
     if let Ok(path) = std::env::var("RSM_WPT_INFORME") {
-        std::fs::write(&path, details(&results, &skipped)).expect("se escribe el informe");
+        std::fs::write(&path, details(&results, &skipped, &options.browser())).expect("se escribe el informe");
     }
+    eprintln!("Navegador: {}", options.browser());
     eprint!("{}", summary(&results));
     eprintln!(
         "No ejecutados: {} sin arnes, {} que piden TLS, {} que dependen del azar de la sesion",
@@ -205,7 +206,8 @@ fn runner_loads_frames_and_names_hangs() {
     );
     write("a/support/vuelve.html", "<!DOCTYPE html><script>onload = function () { history.back(); };</script>");
     let (results, skipped) = run(&root, &["a".to_string()], &options(2));
-    let text = details(&results, &skipped);
+    let text = details(&results, &skipped, &options(2).browser());
+    assert!(text.starts_with("N\trsmium\n"), "{text}");
     let by = |url: &str| results.iter().find(|r| r.url == url).unwrap_or_else(|| panic!("falta {url}:\n{text}"));
     let frames = by("/a/frames.sub.html");
     assert_eq!((&frames.end, frames.passed(), frames.tests.len()), (&End::Complete, 3, 4), "{text}");

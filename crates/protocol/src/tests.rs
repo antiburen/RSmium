@@ -5,7 +5,16 @@ use crate::credentials::{
 
 fn history_view() -> HistoryView {
     let item = HistoryItem { key: "k".into(), id: "i".into(), url: "https://a.example/".into(), same_document: true, state: Bytes(vec![1]) };
-    HistoryView { entries: vec![item.clone()], current: 0, position: 1, length: 2, history_state: Bytes(vec![2]), from: Some(item), kind: 3 }
+    HistoryView {
+        entries: vec![item.clone()],
+        current: 0,
+        position: 1,
+        length: 2,
+        history_state: Bytes(vec![2]),
+        from: Some(item),
+        kind: 3,
+        scroll: Some((0.0, 240.0)),
+    }
 }
 
 fn mods() -> Modifiers {
@@ -336,6 +345,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
         ToBrowser::SetCookie { page: 1, doc: 2, line: "a=b; path=/".into() },
         ToBrowser::Storage { page: 1, doc: 2, request: 1, op: StorageOp::Set { key: "k".into(), value: "v".into() } },
         ToBrowser::SessionStorage { page: 1, doc: 2, op: StorageOp::Remove { key: "k".into() } },
+        ToBrowser::ScrollPosition { page: 1, doc: 2, x: 0.0, y: 240.5 },
         ToBrowser::Console { page: 1, doc: 2, level: ConsoleLevel::Warning, message: "m".into(), source: "s".into(), line: 3 },
         ToBrowser::PermissionRequest { page: 1, doc: 2, request: 1, kind: PermissionKind::Geolocation },
         ToBrowser::Fetch {
@@ -910,4 +920,20 @@ fn csp_sandbox_policies_are_joined() {
     assert_eq!(from_csp(["sandbox allow-scripts; sandbox allow-forms"]), ON | SCRIPTS);
     assert_eq!(from_csp(["sandbox allow-scripts allow-forms", "sandbox allow-scripts allow-modals"]), ON | SCRIPTS);
     assert_eq!(from_csp(["img-src *, sandbox allow-forms"]), ON | FORMS);
+}
+
+/// Lo mas largo que da el sistema cabe entero; lo que no cabria, o un cursor en medio de un
+/// caracter, se ajusta en vez de llegar al renderer, que se cerraria.
+#[test]
+fn an_input_text_always_fits() {
+    let valid = |event: &InputEvent| ToRenderer::Input { page: 1, doc: 1, event: event.clone() }.validate();
+    let whole = "\u{4E2D}".repeat(8192);
+    let mut e = InputEvent::ImeCommit { text: whole.clone() };
+    e.fit();
+    assert_eq!((valid(&e), e), (Ok(()), InputEvent::ImeCommit { text: whole }));
+    let mut e = InputEvent::ImePreedit { text: "\u{4E2D}".repeat(limits::MAX_INPUT_TEXT), cursor: Some(4) };
+    assert!(valid(&e).is_err());
+    e.fit();
+    let InputEvent::ImePreedit { text, cursor } = &e else { unreachable!() };
+    assert_eq!((valid(&e), text.len(), *cursor), (Ok(()), limits::MAX_INPUT_TEXT / 3 * 3, Some(3)));
 }

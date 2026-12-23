@@ -23,9 +23,13 @@ da la forma de encima.
 borra oyentes y manejadores (los globales y los temporizadores siguen), vacía el documento y lo escrito se analiza y se
 maqueta según llega; `write` sin punto de inserción lo abre solo, salvo desde un script externo o de módulo y al irse de
 la página; `close` da en el acto `DOMContentLoaded`, `load` y `pageshow`. Abierto desde otra ventana, la URL pasa a ser la
-de esta; la CSP y el `sandbox` del documento siguen, también los `<meta>` de CSP que se escriban para sus scripts (no para lo
-que descarga el motor). Difiere de Chrome: con el análisis de red en
+de esta; la CSP y el `sandbox` del documento siguen, y se suman los `<meta>` de CSP que se escriban. Difiere de Chrome: con el análisis de red en
 marcha y fuera de sus scripts (un temporizador, por ejemplo) no hace nada, en vez de abortarlo.
+
+Un `<meta http-equiv=content-security-policy>` que un script pone o cambia bajo un `<head>` del documento rige desde ese
+momento (scripts, `eval`, red y lo que pide y pinta el motor) y quitarlo no lo retira, como en Chrome; en el cuerpo o en
+un árbol de sombra no cuenta. Diferencias: lo que el motor pide en el mismo turno, antes de ponerlo, también se juzga con
+él; con más de 64 políticas acumuladas, el documento lo niega todo. `frame-src` de un `<meta>` no se aplica.
 
 Custom elements y Shadow DOM, medidos con web-platform-tests (`custom-elements`, `shadow-dom` y `dom`), antes y después
 de incorporarlos: `custom-elements` del 0,4 % al 70,2 % (3 169 de 4 514 subpruebas), `shadow-dom` del 2,7 % al 34 % (366 de 1 078) y `dom`
@@ -216,6 +220,14 @@ Trusted Types: `trustedTypes` (`TrustedTypePolicyFactory`) con `createPolicy` (s
 nombres, `'none'`, `'allow-duplicates'`, `*` y una sola política `default`), `TrustedHTML`, `TrustedScript` y
 `TrustedScriptURL`, `isHTML`/`isScript`/`isScriptURL`, `emptyHTML`/`emptyScript`, `getAttributeType` y `getPropertyType`.
 `eval` de un `TrustedScript` ejecuta su texto, como en Chrome (BotGuard, la atestación de YouTube, se ejecuta así).
+Con `require-trusted-types-for 'script'` los sumideros exigen el valor de su tipo (`innerHTML`, `outerHTML`,
+`insertAdjacentHTML`, `document.write`, `setHTMLUnsafe`, `parseHTMLUnsafe`, `DOMParser`, `createContextualFragment`,
+`srcdoc`, `src` y texto de los `<script>` (también de SVG), atributos de manejador, `execCommand('insertHTML')`, `eval` y
+`Function`, temporizadores con cadena, `Worker`, `importScripts` y las URL `javascript:`), también en los workers: una
+cadena pasa por la política `default` y, sin ella, avisa (`securitypolicyviolation`, `trusted-types-sink`) y se
+rechaza; con `Content-Security-Policy-Report-Only` solo avisa. `'trusted-types-eval'` vale como en el estándar.
+Los manejadores son los `on*` que Chrome conoce, en elementos HTML, SVG y MathML; con la exigencia, un `on*` de otro
+nombre admite cadenas pero no se ejecuta.
 `navigator.userActivation` sigue a los gestos de verdad del usuario (activación transitoria de 5 s, como Chrome) y las
 barras de la ventana (`locationbar`, `menubar`, `toolbar`...) son `BarProp` visibles.
 
@@ -235,8 +247,8 @@ cambiar de pestaña o ventana, perder el foco, un diálogo, una pregunta, una na
 menú, o que la página se cuelgue o muera; soltarlo no cuenta con el renderer.
 
 No soportado (las API ausentes faltan de verdad, no son simulacros):
-- Trusted Types: la directiva CSP `require-trusted-types-for` no se aplica (las asignaciones de texto a `innerHTML`,
-  `src` de scripts... no se rechazan ni pasan por la política `default`), y no hay `trustedTypes` en los workers.
+- Trusted Types: el texto que el analizador deja en un `<script>` se da por bueno aunque un script le añada nodos
+  antes de que se cierre.
 - Workers: anidados (`Worker` no existe dentro de un worker), `requestAnimationFrame` en workers y CSP propia del
   worker (hereda la de la página).
 - Canvas: WebGL, `bitmaprenderer` y WebGPU (`getContext` devuelve null), `captureStream`, regiones de pulsación,

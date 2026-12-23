@@ -1078,3 +1078,31 @@ fn en_un_marco_aislado_sin_scripts_no_corre_nada_de_lo_que_se_le_ponga() {
     w.run_tasks(100);
     assert_eq!(js(&mut w, "ran.join()"), "de fuera");
 }
+
+/// El global de una ventana tiene el prototipo inmutable y `preventExtensions` falla, como en
+/// Chrome (es un `WindowProxy` en la norma).
+#[test]
+fn a_window_keeps_its_prototype_and_stays_extensible() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const f = document.createElement('iframe');
+        document.body.appendChild(f);
+        const t = g => { try { return String(g()); } catch (e) { return e.name; } };
+        for (const g of [window, f.contentWindow]) {
+          const proto = Object.getPrototypeOf(g);
+          eq(t(() => Object.setPrototypeOf(g, {})), 'TypeError');
+          eq(t(() => { g.__proto__ = {}; }), 'TypeError');
+          eq(t(() => Reflect.setPrototypeOf(g, {})), 'false');
+          eq(t(() => Reflect.setPrototypeOf(g, null)), 'false');
+          eq(t(() => Reflect.setPrototypeOf(g, proto)), 'true');
+          eq(t(() => Object.preventExtensions(g)), 'TypeError');
+          eq(t(() => Object.freeze(g)), 'TypeError');
+          eq(t(() => Reflect.preventExtensions(g)), 'false');
+          eq(Object.isExtensible(g), true);
+          eq(Object.getPrototypeOf(g), proto);
+        }
+        "#,
+    );
+}

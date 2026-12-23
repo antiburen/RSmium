@@ -48,6 +48,8 @@ pub struct Areas {
     pub credentials_register: Register,
     /// Trusted Types: sus clases y el getter `trustedTypes` de la ventana.
     pub trusted_register: Register,
+    /// Lo que un sumidero hace con un valor (ver [`crate::csp::trusted_text`]).
+    pub trusted_value: fn(&Cx, &mut Runtime, Value, crate::csp::TrustedUse) -> Res<Option<String>>,
     pub trusted_types: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult,
     /// Lo que Chrome tiene y el nucleo no: `Notification`, `performance.memory` y lo que falta en
     /// `window.chrome` (las clases, y despues su instalacion en el realm; `true` en un worker).
@@ -65,9 +67,13 @@ pub struct Areas {
     pub media_handle_is: fn(&Cx, &Runtime, Value) -> bool,
     pub media_handle_export: fn(&Cx, &mut Runtime, Value) -> Res<u64>,
     pub media_handle_import: fn(&Cx, &mut Runtime, u64) -> Res<Value>,
+    /// Un `MediaSourceHandle` recogido sin usar: su numero.
+    pub media_handle_dropped: fn(&crate::obj::ObjData) -> Option<u64>,
     /// Lo que el `MediaSource` de un worker manda, y aviso de que ese worker ya no esta.
     pub media_up: fn(&Cx, u32, crate::worker::MediaUp),
     pub media_gone: fn(&Cx, u32),
+    /// Un marco dentro de un documento en blanco (`None`: los que se acaban de escribir) da su `load`.
+    pub inner_frame: fn(&Cx, &mut Runtime, Option<rsm_dom::NodeId>) -> Res<()>,
     /// APIs que se instalan la primera vez que se tocan (IndexedDB, `BroadcastChannel`, Web
     /// Locks): sus nombres globales (que tambien existen en los workers) y la instalacion.
     pub lazy_is_global: fn(&str) -> bool,
@@ -248,6 +254,7 @@ static SIN_AREAS: Areas = Areas {
     permissions_register: |_, _, _| Ok(()),
     credentials_register: |_, _, _| Ok(()),
     trusted_register: |_, _, _| Ok(()),
+    trusted_value: |_, _, _, _| Ok(None),
     trusted_types: |_, _, _| Ok(Value::UNDEFINED),
     compat_register: |_, _, _| Ok(()),
     compat_install: |_, _, _| Ok(()),
@@ -257,9 +264,11 @@ static SIN_AREAS: Areas = Areas {
     media_handle_is: |_, _, _| false,
     media_handle_export: |_, _, _| Ok(0),
     media_handle_import: |_, _, _| Ok(Value::NULL),
+    media_handle_dropped: |_| None,
     media_up: |_, _, _| {},
     media_gone: |_, _| {},
     webgl_is_global: |_| false,
+    inner_frame: |_, _, _| Ok(()),
     lazy_is_global: |_| false,
     lazy_install: |_, _| Ok(()),
     cache_install: |_, _| Ok(()),

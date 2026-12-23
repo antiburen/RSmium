@@ -297,6 +297,8 @@ wire_enum! {
         GetCookies = 13 { page: PageId, doc: DocumentId, request: RequestId },
         SetCookie = 14 { page: PageId, doc: DocumentId, line: String },
         Storage = 15 { page: PageId, doc: DocumentId, request: RequestId, op: StorageOp },
+        /// Desplazamiento del documento, para volver a el desde el historial o al restaurar la sesion.
+        ScrollPosition = 38 { page: PageId, doc: DocumentId, x: f32, y: f32 },
         /// Escritura en el `sessionStorage` del documento superior (solo si su `ScriptContext` lo
         /// traia), sin respuesta.
         SessionStorage = 39 { page: PageId, doc: DocumentId, op: StorageOp },
@@ -544,6 +546,22 @@ fn check_timing(t: &ResourceTiming) -> Result<(), DecodeError> {
     let seq = [2, 3, 4, 5, 6, 8, 10].map(|i| t.marks[i]);
     check(seq.windows(2).all(|w| w[0] <= w[1]), "orden de los tiempos")?;
     max_len(&t.next_hop_protocol, 16, "protocolo")
+}
+
+impl InputEvent {
+    /// Deja el texto y el cursor de una composicion como los admite el renderer: el sistema puede dar
+    /// uno mas largo, o un cursor en medio de un caracter.
+    pub fn fit(&mut self) {
+        let cut = |text: &mut String| text.truncate(text.floor_char_boundary(limits::MAX_INPUT_TEXT));
+        match self {
+            InputEvent::Text { text } | InputEvent::ImeCommit { text } => cut(text),
+            InputEvent::ImePreedit { text, cursor } => {
+                cut(text);
+                *cursor = cursor.map(|c| text.floor_char_boundary(c as usize) as u32);
+            }
+            _ => {}
+        }
+    }
 }
 
 fn check_input(e: &InputEvent) -> Result<(), DecodeError> {
@@ -914,6 +932,7 @@ impl ToBrowser {
             }
             HistoryTraverse { key, .. } | HistoryTraverseCanceled { key, .. } => max_len(key, limits::MAX_HISTORY_KEY, "historial"),
             HistoryNavigationState { state, .. } => check(state.0.len() <= limits::MAX_HISTORY_STATE, "historial"),
+            ScrollPosition { x, y, .. } => check(x.is_finite() && y.is_finite(), "desplazamiento"),
             HistoryGo { delta, .. } => check(delta.abs() <= 1000, "historial"),
             TextInputState { caret, .. } => check(caret.is_sane(), "cursor de texto"),
             AutofillFocus { field, .. } => check(field.as_ref().is_none_or(|f| f.rect.is_sane()), "campo de autorrelleno"),

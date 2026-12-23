@@ -413,6 +413,12 @@ pub enum PageEvent {
         data: rsm_sys::window::clipboard::Contents,
         reply: Option<(PageId, DocumentId, u32)>,
     },
+    /// Desplazamiento del documento (ver `ToBrowser::ScrollPosition`).
+    Scrolled {
+        page: PageId,
+        x: f32,
+        y: f32,
+    },
     SameDocument {
         page: PageId,
         url: Url,
@@ -1602,6 +1608,7 @@ impl Processes {
     }
 
     pub fn input(&mut self, page: PageId, mut event: InputEvent) {
+        event.fit();
         if let InputEvent::Key { key, pressed: true, mods, .. } = event
             && self.system_media_keys
             && (0xB0..=0xB3).contains(&key)
@@ -2566,6 +2573,7 @@ impl Processes {
             | B::SaveDocument { page, doc }
             | B::Reload { page, doc, .. }
             | B::SameDocumentNavigation { page, doc, .. }
+            | B::ScrollPosition { page, doc, .. }
             | B::HistoryTraverse { page, doc, .. }
             | B::HistoryTraverseCanceled { page, doc, .. }
             | B::HistoryStop { page, doc }
@@ -3188,6 +3196,11 @@ impl Processes {
             B::HistoryStop { .. } => {
                 if !framed {
                     out.push(PageEvent::StopNavigation { page });
+                }
+            }
+            B::ScrollPosition { x, y, .. } => {
+                if !framed {
+                    out.push(PageEvent::Scrolled { page, x, y });
                 }
             }
             B::HistoryNavigationState { state, .. } => {

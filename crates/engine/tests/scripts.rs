@@ -160,7 +160,9 @@ fn timers_and_animation_frames() {
     // o los dos fotogramas cambien de orden.
     t.tick(1);
     let first = t.js("log.join()");
-    assert!(["micro,t0,raf true", "micro,t0,t50 true,raf true"].contains(&first.as_str()), "{first}");
+    // Tambien el segundo fotograma puede haber llegado ya (van a 15 ms reales uno de otro).
+    let no_t50 = first.replace(",t50 true", "");
+    assert!(["micro,t0,raf true", "micro,t0,raf true,raf2"].contains(&no_t50.as_str()), "{first}");
     t.tick(20);
     t.tick(40);
     let all = t.js("log.join()");
@@ -2268,21 +2270,25 @@ fn every_style_attribute_set_at_once_is_judged() {
     t.paint();
     t.js("var avisos = 0; document.addEventListener('securitypolicyviolation', () => avisos++);
           for (let i = 0; i < 5000; i++) document.getElementById('s' + i).setAttribute('style', 'width: 5px')");
-    // Los avisos son tareas: unas vueltas para que corran todas.
-    for _ in 0..8 {
-        t.settle();
-    }
+    // Los avisos son tareas y cada vuelta corre las que caben en su tiempo: se sigue mientras
+    // lleguen mas, por lenta que sea la maquina, y unas vueltas de sobra por si llegara alguno de mas.
+    let all = |t: &mut Test| {
+        let (mut last, mut quiet) = (String::new(), 0);
+        while quiet < 8 {
+            t.settle();
+            let now = t.js("String(avisos)");
+            quiet = if now == last { quiet + 1 } else { 0 };
+            last = now;
+        }
+    };
+    all(&mut t);
     t.js("document.title = [avisos, getComputedStyle(document.getElementById('s4999')).width === '5px'].join()");
     assert_eq!(t.host.titles.last().map(String::as_str), Some("5000,false"));
     // Lo mismo con el texto de miles de hojas `<style>` cambiado de golpe.
     t.js("for (let i = 0; i < 5000; i++) { const h = document.createElement('style'); h.textContent = 'a{}'; document.head.append(h); }");
-    for _ in 0..8 {
-        t.settle();
-    }
+    all(&mut t);
     t.js("avisos = 0; document.querySelectorAll('style').forEach((h, i) => h.firstChild.data = '#s' + i + ' { width: 5px }')");
-    for _ in 0..8 {
-        t.settle();
-    }
+    all(&mut t);
     // Las mismas para cada una, tambien para la ultima (ni una mas ni menos segun su numero).
     t.js("document.title = 'hojas ' + (avisos > 0 && avisos % 5000 === 0)");
     assert_eq!(t.host.titles.last().map(String::as_str), Some("hojas true"));
@@ -2504,6 +2510,240 @@ fn compilar_wasm_pide_permiso_de_eval() {
     for (policy, out) in [
         ("script-src 'unsafe-inline'", "CompileError,EvalError,CompileError,CompileError,CompileError,CompileError"),
         ("script-src 'unsafe-inline' 'wasm-unsafe-eval'", "ran,EvalError,ran,ran,ran,ran"),
+    ] {
+        let mut t = Test::scripted();
+        t.headers = vec![("Content-Security-Policy".into(), policy.into())];
+        t.load(script);
+        t.settle();
+        assert_eq!(t.js("out"), out, "{policy}");
+    }
+}
+
+/// Con `require-trusted-types-for 'script'`, cada sumidero rechaza una cadena y admite el valor de
+/// su politica; lo que no es un sumidero sigue admitiendo cadenas.
+#[test]
+fn con_trusted_types_los_sumideros_rechazan_cadenas() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><meta http-equiv=Content-Security-Policy content=\"require-trusted-types-for 'script'\">
+         <div id=ed contenteditable>x</div><script>
+         const p = trustedTypes.createPolicy('p', { createHTML: s => s, createScript: s => s, createScriptURL: s => s });
+         const H = s => p.createHTML(s), S = s => p.createScript(s), U = s => p.createScriptURL(s);
+         const make = (name, ns) => ns ? document.createElementNS('http://www.w3.org/2000/svg', name) : document.createElement(name);
+         const div = () => document.body.appendChild(make('div'));
+         const doc = () => document.implementation.createHTMLDocument('');
+         const shadow = () => div().attachShadow({ mode: 'open' });
+         const owned = () => { const s = make('script'); s.setAttribute('src', U('a.js')); return s.getAttributeNode('src'); };
+         const html = {
+           innerHTML: v => div().innerHTML = v,
+           shadowInnerHTML: v => shadow().innerHTML = v,
+           outerHTML: v => div().outerHTML = v,
+           insertAdjacentHTML: v => div().insertAdjacentHTML('beforeend', v),
+           write: v => doc().write(v),
+           writeln: v => doc().writeln(v),
+           setHTMLUnsafe: v => div().setHTMLUnsafe(v),
+           shadowSetHTMLUnsafe: v => shadow().setHTMLUnsafe(v),
+           parseHTMLUnsafe: v => Document.parseHTMLUnsafe(v),
+           parseFromString: v => new DOMParser().parseFromString(v, 'text/html'),
+           createContextualFragment: v => document.createRange().createContextualFragment(v),
+           srcdoc: v => make('iframe').srcdoc = v,
+           srcdocAttribute: v => make('iframe').setAttribute('SrcDoc', v),
+         };
+         const url = {
+           src: v => make('script').src = v,
+           setAttribute: v => make('script').setAttribute('src', v),
+           setAttributeNS: v => make('script').setAttributeNS(null, 'src', v),
+           svgBaseVal: v => make('script', true).href.baseVal = v,
+           svgXlink: v => make('script', true).setAttributeNS('http://www.w3.org/1999/xlink', 'xlink:href', v),
+           worker: v => new Worker(v),
+         };
+         const script = {
+           onclick: v => make('div').setAttribute('onclick', v),
+           text: v => make('script').text = v,
+           textContent: v => make('script').textContent = v,
+           innerText: v => make('script').innerText = v,
+           timeout: v => setTimeout(v, 0),
+           interval: v => clearInterval(setInterval(v, 0)),
+         };
+         window.accepted = []; window.refused = []; window.other = [];
+         const tries = (sinks, trust, plain) => {
+           for (const k in sinks) {
+             try { sinks[k](plain); accepted.push(k); } catch (e) { if (e.name !== 'TypeError') other.push(k + ' ' + e.name); }
+             try { sinks[k](trust(plain)); } catch (e) { refused.push(k + ' ' + e.message); }
+           }
+         };
+         tries(html, H, '<i>x</i>');
+         tries(url, U, 'a.js');
+         // Los de `Attr` son DOMString: hasta el valor de confianza pasa a cadena y se rechaza.
+         for (const [k, f] of Object.entries({
+           attrValue: v => owned().value = v, attrNodeValue: v => owned().nodeValue = v, attrTextContent: v => owned().textContent = v,
+         })) for (const v of ['a.js', U('a.js')])
+           try { f(v); accepted.push(k); } catch (e) { if (e.name !== 'TypeError') other.push(k + ' ' + e.name); }
+         tries(script, S, '1');
+         for (const [k, f] of Object.entries({
+           setAttributeNode: v => { const a = document.createAttribute('src'); a.value = v; make('script').setAttributeNode(a); },
+           setNamedItem: v => { const a = document.createAttribute('onclick'); a.value = v; make('div').attributes.setNamedItem(a); },
+         })) try { f('1'); accepted.push(k); } catch (e) { if (e.name !== 'TypeError') other.push(k + ' ' + e.name); }
+         const d = div();
+         try { d.innerHTML = '<b>no</b>'; } catch (e) { window.message = e.message; }
+         window.left = d.innerHTML;
+         d.setAttribute('one', '1'); d.setAttribute('onfoo', 'window.custom = 1'); d.dispatchEvent(new Event('foo'));
+         try { document.createElementNS('http://www.w3.org/1998/Math/MathML', 'mrow').setAttribute('onclick', '1'); window.math = 'ran'; } catch (e) { window.math = e.name; }
+         try { document.implementation.createHTMLDocument('').execCommand('insertHTML', false, 'x'); window.otherExec = 'ran'; } catch (e) { window.otherExec = e.name; }
+         try { document.createElement('script').setAttributeNS(null, 'SRC', 'x'); window.upper = 'ran'; } catch (e) { window.upper = e.name; }
+         d.setAttribute('title', 't'); d.textContent = 't'; d.toggleAttribute('onfocus'); make('iframe').src = 'a.html'; make('a').href = 'a.html';
+         window.code = [() => eval('1'), () => (0, eval)('1'), () => Function('return 1'), () => new Function(S('a'), 'return a'), () => new Function('a', S('return a'))]
+           .map(f => { try { f(); return 'ran'; } catch (e) { return e.name; } }).join();
+         try { eval('1'); } catch (e) { window.evalMessage = e.message; }
+         window.trustedCode = eval(S('6 * 7')) + ' ' + new Function(S('a'), S('return a'))(5);
+         const ed = document.getElementById('ed');
+         getSelection().selectAllChildren(ed);
+         try { document.execCommand('insertHTML', false, '<b>no</b>'); window.exec = 'ran'; } catch (e) { window.exec = e.name; }
+         window.execTrusted = document.execCommand('insertHTML', false, H('<b>si</b>')) + ' ' + ed.innerHTML;
+         </script>",
+    );
+    t.settle();
+    assert_eq!(t.js("accepted.join() + '|' + refused.join() + '|' + other.join()"), "||");
+    assert_eq!(t.js("message"), "Failed to set the 'innerHTML' property on 'Element': This document requires 'TrustedHTML' assignment.");
+    assert_eq!(t.js("left"), "");
+    // Lo que no es un manejador conocido admite cadenas, pero no se ejecuta.
+    assert_eq!(t.js("String(window.custom) + ' ' + math + ' ' + otherExec + ' ' + upper"), "undefined TypeError TypeError ran");
+    assert_eq!(t.js("code"), "EvalError,EvalError,EvalError,EvalError,EvalError");
+    assert_eq!(t.js("evalMessage"), "Evaluating a string as JavaScript violates this document's Trusted Type assignment requirements.");
+    assert_eq!(t.js("trustedCode"), "42 5");
+    assert_eq!(t.js("exec + '|' + execTrusted"), "TypeError|true <b>si</b>");
+}
+
+/// La politica `default` recibe cada cadena suelta con su tipo y su sumidero, y manda lo que
+/// devuelve; `null` es un `TypeError` y lo que lanza sale tal cual. Con `eval` no puede cambiarla.
+#[test]
+fn la_politica_default_de_trusted_types() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><meta http-equiv=Content-Security-Policy content=\"require-trusted-types-for 'script'\"><div id=d></div><script>
+         window.seen = [];
+         const make = type => (s, t, sink) => {
+           seen.push(t + ' ' + sink);
+           if (sink === 'Function') window.fn = s;
+           if (s === 'window.typed = 1') document.getElementById('typed').removeAttribute('type');
+           if (s === 'null') return null;
+           if (s === 'boom') throw new RangeError('boom');
+           return s.replace('antes', 'despues');
+         };
+         trustedTypes.createPolicy('default', { createHTML: make(), createScript: make(), createScriptURL: make() });
+         const d = document.getElementById('d');
+         d.innerHTML = '<b>antes</b>'; window.html = d.innerHTML;
+         try { d.innerHTML = 'null'; } catch (e) { window.failed = e.name + ' ' + e.message; }
+         try { d.innerHTML = 'boom'; } catch (e) { window.thrown = e.name; }
+         d.innerHTML = null; window.empty = d.childNodes.length;
+         const s = document.createElement('script'); s.src = 'antes.js'; window.src = s.getAttribute('src');
+         window.code = eval('1 + 1') + ' ' + Function('return 7')();
+         try { eval('\"antes\"'); } catch (e) { window.changed = e.name; }
+         setTimeout('window.timer = \"antes\"', 0);
+         // `value` es DOMString: un valor de confianza pasa a cadena y vuelve a pasar por la politica.
+         d.setAttribute('title', ''); d.setAttribute('onclick', 'x()');
+         const own = trustedTypes.createPolicy('own', { createScript: s => s });
+         d.getAttributeNode('onclick').value = own.createScript('antes()'); window.attr = d.getAttribute('onclick');
+         // La politica ve el script antes de que se mire su tipo.
+         const m = document.createElement('script'); m.id = 'typed'; m.type = 'text/x-data';
+         m.appendChild(document.createTextNode('window.typed = 1'));
+         document.head.appendChild(m);
+         </script>",
+    );
+    t.tick(10).settle();
+    assert_eq!(t.js("html + '|' + thrown + '|' + empty + '|' + src"), "<b>despues</b>|RangeError|0|despues.js");
+    assert_eq!(
+        t.js("failed"),
+        "TypeError Failed to set the 'innerHTML' property on 'Element': This document requires 'TrustedHTML' assignment and the 'default' policy failed to execute."
+    );
+    assert_eq!(t.js("code + ' ' + changed + ' ' + timer"), "2 7 EvalError despues");
+    assert_eq!(t.js("fn + '|' + attr + '|' + typed"), "function anonymous(\n) {\nreturn 7\n}|despues()|1");
+    assert_eq!(
+        t.js("[...new Set(seen)].join()"),
+        "TrustedHTML Element innerHTML,TrustedScriptURL HTMLScriptElement src,TrustedScript eval,TrustedScript Function,TrustedScript Window setTimeout,TrustedScript Element onclick,TrustedScript HTMLScriptElement text"
+    );
+}
+
+/// Cada cadena suelta avisa con `trusted-types-sink` y la muestra de Chrome (el sumidero y 40
+/// unidades); la politica de solo aviso la deja pasar.
+#[test]
+fn trusted_types_avisa_y_la_politica_de_solo_aviso_no_bloquea() {
+    let script = "<!DOCTYPE html><div id=d></div><script>window.seen = [];
+         document.addEventListener('securitypolicyviolation', e => seen.push([e.effectiveDirective, e.blockedURI, e.disposition, e.sample].join(' ')));
+         const d = document.getElementById('d');
+         const out = [];
+         for (const f of [() => d.innerHTML = '0123456789012345678901234567890123456789XYZ', () => d.setAttribute('onclick', 'x()'), () => Function('return 1')(), () => eval('2')])
+           try { f(); out.push('ran'); } catch (e) { out.push(e.name); }
+         window.out = out.join();</script>";
+    for (header, out, how) in [
+        ("Content-Security-Policy", "TypeError,TypeError,EvalError,EvalError", "enforce"),
+        ("Content-Security-Policy-Report-Only", "ran,ran,ran,ran", "report"),
+    ] {
+        let mut t = Test::scripted();
+        t.headers = vec![(header.into(), "require-trusted-types-for 'script'".into())];
+        t.load(script);
+        t.settle();
+        assert_eq!(t.js("out"), out, "{header}");
+        let want = ["Element innerHTML|0123456789012345678901234567890123456789", "Element onclick|x()", "Function|(\n) {\nreturn 1\n}", "eval|2"]
+            .map(|sample| format!("require-trusted-types-for trusted-types-sink {how} {sample}"));
+        assert_eq!(t.js("seen.join()"), want.join(","), "{header}");
+    }
+}
+
+/// El codigo de un `<script>` solo corre si llego por el analizador o por sus sumideros; si no,
+/// pasa por la politica `default` al prepararlo.
+#[test]
+fn un_script_solo_corre_con_texto_de_confianza() {
+    let script = "<!DOCTYPE html><meta http-equiv=Content-Security-Policy content=\"require-trusted-types-for 'script'\"><script type=text/x-later id=later>window.ran++</script><body><svg><script type=text/x-later>window.ran++</script></svg><script>
+         const p = trustedTypes.createPolicy('p', { createScript: s => s });
+         const code = p.createScript('window.ran++');
+         const node = s => s.appendChild(document.createTextNode('window.ran++'));
+         const cases = {
+           text: s => { s.text = code; },
+           textContent: s => { s.textContent = code; },
+           innerText: s => { s.innerText = code; },
+           clone: s => { s.text = code; return s.cloneNode(true); },
+           textNode: s => { node(s); },
+           nodeTextContent: s => { Object.getOwnPropertyDescriptor(Node.prototype, 'textContent').set.call(s, 'window.ran++'); },
+           appended: s => { s.text = code; node(s); },
+           parsed: () => { const s = document.getElementById('later'); s.type = ''; return s; },
+           parsedSvg: () => { const s = document.querySelector('svg script'); s.remove(); s.removeAttribute('type'); return s; },
+         };
+         window.out = [];
+         for (const k in cases) {
+           window.ran = 0;
+           const made = document.createElement('script');
+           document.body.appendChild(cases[k](made) || made);
+           out.push(k + ' ' + ran);
+         }
+         const svg = document.createElementNS('http://www.w3.org/2000/svg', 'script');
+         window.ran = 0; svg.textContent = 'window.ran++'; document.body.appendChild(svg); out.push('svg ' + ran);
+         </script>";
+    let mut t = Test::scripted();
+    t.load(script);
+    t.settle();
+    assert_eq!(t.js("out.join()"), "text 1,textContent 1,innerText 1,clone 0,textNode 0,nodeTextContent 0,appended 0,parsed 1,parsedSvg 1,svg 0");
+    // Con politica `default`, lo suelto pasa por ella (y corre lo que devuelva).
+    let mut t = Test::scripted();
+    t.load(&script.replace(
+        "const code =",
+        "window.sinks = []; trustedTypes.createPolicy('default', { createScript: (s, t, sink) => { sinks.push(sink); return 'window.ran += 10'; } }); const code =",
+    ));
+    t.settle();
+    assert_eq!(t.js("out.join()"), "text 1,textContent 1,innerText 1,clone 10,textNode 10,nodeTextContent 10,appended 10,parsed 1,parsedSvg 1,svg 10");
+    assert_eq!(t.js("sinks.join()"), "HTMLScriptElement text,HTMLScriptElement text,HTMLScriptElement text,HTMLScriptElement text,SVGScriptElement text");
+}
+
+/// `'trusted-types-eval'` deja `eval` de un `TrustedScript` solo donde Trusted Types se exige.
+#[test]
+fn trusted_types_eval_solo_vale_con_la_exigencia() {
+    let script = "<!DOCTYPE html><script>const p = trustedTypes.createPolicy('p', { createScript: s => s });
+         window.out = [() => eval(p.createScript('1')), () => eval('1')].map(f => { try { f(); return 'ran'; } catch (e) { return e.name; } }).join();</script>";
+    for (policy, out) in [
+        ("script-src 'unsafe-inline' 'trusted-types-eval'; require-trusted-types-for 'script'", "ran,EvalError"),
+        ("script-src 'unsafe-inline' 'trusted-types-eval'", "EvalError,EvalError"),
+        ("script-src 'unsafe-inline'; require-trusted-types-for 'script'", "EvalError,EvalError"),
+        ("script-src 'unsafe-inline' 'unsafe-eval'; require-trusted-types-for 'script'", "ran,EvalError"),
     ] {
         let mut t = Test::scripted();
         t.headers = vec![("Content-Security-Policy".into(), policy.into())];

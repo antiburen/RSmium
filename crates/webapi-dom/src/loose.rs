@@ -4,6 +4,7 @@
 use rsm_dom::{Namespace, NodeData, NodeId};
 use rsm_js::{CallInfo, HostResult, Runtime, Value};
 use rsm_webapi_core::bind::*;
+use rsm_webapi_core::csp::{Trusted, trusted_text};
 use rsm_webapi_core::cx::{Cx, Res, UNDEF};
 use rsm_webapi_core::domcore;
 use rsm_webapi_core::element::{set_html_unsafe, this_element};
@@ -82,7 +83,8 @@ fn set_unsafe(cx: &Cx, rt: &mut Runtime, call: &CallInfo, context: NodeId, targe
         let message = format!("Failed to execute 'setHTMLUnsafe' on '{interface}': 1 argument required, but only 0 present.");
         return Err(cx.type_error(rt, &message));
     }
-    let markup = arg_str(cx, rt, call, 0)?;
+    let sink = format!("{interface} setHTMLUnsafe");
+    let markup = trusted_text(cx, rt, call.arg(0), Trusted::Html, &sink)?;
     set_html_unsafe(cx, rt, context, target, &markup)?;
     UNDEF
 }
@@ -409,7 +411,7 @@ pub(crate) fn document_members(c: Cls) -> Cls {
         if call.args.is_empty() {
             return Err(cx.type_error(rt, "Failed to execute 'parseHTMLUnsafe' on 'Document': 1 argument required, but only 0 present."));
         }
-        let markup = arg_str(cx, rt, call, 0)?;
+        let markup = trusted_text(cx, rt, call.arg(0), Trusted::Html, "Document parseHTMLUnsafe")?;
         if markup.len() > rsm_webapi_core::limits::MAX_MARKUP_BYTES {
             return Err(dom_err(cx, rt, "QuotaExceededError", "Markup too large."));
         }

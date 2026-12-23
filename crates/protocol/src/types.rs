@@ -187,6 +187,9 @@ wire_struct! {
         pub length: u32,
         /// `history.state` de la actual.
         pub history_state: Bytes,
+        /// Desplazamiento al que volver al cargar la actual: al recorrer el historial, recargar o
+        /// restaurar la sesion.
+        pub scroll: Option<(f32, f32)>,
         /// `navigation.activation`: de donde se venia y como (0 `push`, 1 `replace`, 2 `reload`,
         /// 3 `traverse`).
         pub from: Option<HistoryItem>,

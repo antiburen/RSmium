@@ -679,7 +679,10 @@ history: EntryState.history_state: Vec<u8>
 history: EntryState.id: String
 history: EntryState.key: String
 history: EntryState.origin: Option<Origin>
+history: EntryState.scroll: (f32, f32)
+history: EntryState.skip: bool
 history: EntryState.state: Vec<u8>
+history: EntryState.visited: i64
 history: PendingTraversal.cancelable: bool
 history: PendingTraversal.from: usize
 history: PendingTraversal.key: String

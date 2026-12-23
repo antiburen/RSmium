@@ -25,8 +25,14 @@ impl Doc {
     /// Recursos de los que depende que la carga se de por terminada.
     pub(crate) fn busy(&self) -> bool {
         // Como en Chrome, ni un `fetch` de la pagina (una espera larga, por ejemplo), ni una precarga
-        // (`rel=preload`: quien la use pide lo suyo), ni el icono retrasan `load`.
-        let waiting = |f: &Fetch| !matches!(f, Fetch::Script(_, false, _) | Fetch::Preload(_) | Fetch::Icon);
+        // (`rel=preload`: quien la use pide lo suyo), ni el icono, ni lo que pide el documento en blanco de
+        // un marco (que ya esta cargado) retrasan `load`.
+        let waiting = |f: &Fetch| match f {
+            Fetch::Script(_, delays, _) | Fetch::Preload(_, delays) => *delays,
+            Fetch::Image(key) => self.view.image_awaited(key),
+            Fetch::Icon | Fetch::Blank(..) => false,
+            _ => true,
+        };
         // Los `load` de imagenes y hojas que faltan por avisar van antes que el de la ventana.
         self.fetches.values().any(waiting)
             || self.queue.iter().any(|q| waiting(&q.1))
@@ -36,13 +42,14 @@ impl Doc {
             || self.frames.loading()
             || self.view.shared.images.borrow().analyzing()
             || self.view.fonts.loading()
+            || self.view.shared.media.borrow().delays_load()
     }
 
     pub(crate) fn report(&mut self, host: &mut dyn Host) {
         let mut done = self.parsed && !self.busy();
         // Como en Chrome, las fuentes y las imagenes de fondo de lo que se ve retrasan `load`: se
         // piden al maquetar, asi que se maqueta antes de dar la primera carga por terminada.
-        if done && !self.failed && !self.view.laid_out {
+        if done && !self.failed && self.reported.is_none_or(|r| r.0 != LoadState::Complete) {
             self.prepare(host, self.now());
             done = !self.busy();
         }
@@ -67,7 +74,32 @@ impl Doc {
             if first_complete {
                 self.js(|w| w.fire_load());
                 self.drain(host);
+                self.restore_position(true);
             }
+        }
+    }
+
+    /// Vuelve a donde estaba la entrada del historial que se carga: al acabar de leer el
+    /// documento y, con `last`, otra vez al terminar la carga (las imagenes pueden haberlo
+    /// alargado). Si mientras tanto el usuario o la pagina se han movido, se deja como esta.
+    pub(crate) fn restore_position(&mut self, last: bool) {
+        let Some((x, y)) = self.restore_scroll else { return };
+        let now = self.now();
+        self.view.flush(self.dom.doc(), now);
+        let doc = self.dom.doc();
+        let at = self.view.root_scroll(doc);
+        // La primera vez manda sobre el fragmento de la URL.
+        let untouched = match self.restored_at {
+            Some(then) => at == then,
+            None => at == (0.0, 0.0) || self.url.fragment().is_some(),
+        };
+        if let Some(root) = doc.document_element().filter(|_| untouched) {
+            self.fragment_pending = false;
+            self.view.scroll_to(doc, root, x, y);
+            self.restored_at = Some(self.view.root_scroll(doc));
+        }
+        if last || !untouched {
+            self.restore_scroll = None;
         }
     }
 
@@ -169,6 +201,9 @@ impl Doc {
             let u = self.url.clone();
             self.view.flush(self.dom.doc(), now);
             self.go_to_fragment(&u);
+        }
+        if self.parsed && self.restored_at.is_none() {
+            self.restore_position(false);
         }
         let mut next: Option<Instant> = None;
         let mut wake = |t: Option<Instant>| next = [next, t].into_iter().flatten().min();

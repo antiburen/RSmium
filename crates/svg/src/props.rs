@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::rc::Rc;
 
 /// Color CSS suelto; `currentColor` se resuelve con `current`.
-pub(crate) fn parse_color(s: &str, current: Color) -> Option<Color> {
+pub fn parse_color(s: &str, current: Color) -> Option<Color> {
     parse_color_in(s, current, false)
 }
 

@@ -132,7 +132,8 @@ for (let i = 0; i < 6; i++) {
   live.push(gl);
   gl.clearColor(0, 1, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
   const px = new Uint8Array(4); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
-  if (!gl.isContextLost() && px[1] === 255) ok++;
+  // Verde, con la perturbacion de huella de +-1 de `readPixels`.
+  if (!gl.isContextLost() && px[0] <= 1 && px[1] >= 254 && px[2] <= 1) ok++;
 }
 document.title = 'varios' + location.search + ':' + ok;
 </script></body>"#;
