@@ -956,17 +956,7 @@ impl Engine<'_> {
             }
             let rel = v.boxes.get(up).map_or((0.0, 0.0), |p| p.rel);
             let own = relative_offset(&st, cb_w, None);
-            v.boxes.push(OpenBox {
-                item: i,
-                bx,
-                parent: up,
-                font,
-                shift,
-                group,
-                rel: (rel.0 + own.0, rel.1 + own.1),
-                edges,
-                margin: margins(&st, cb_w),
-            });
+            v.boxes.push(OpenBox { item: i, bx, parent: up, font, shift, group, rel: (rel.0 + own.0, rel.1 + own.1), edges, margin: margins(&st, cb_w) });
             up = v.boxes.len() - 1;
         }
         Some(up)
