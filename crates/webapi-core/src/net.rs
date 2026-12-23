@@ -2264,6 +2264,8 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     let c4 = cx.clone();
     rt.register_function("__rsm_reader", 1, move |rt, call| crate::data::stream_hook(&c4, rt, "hostReader", &[call.arg(0)]));
     let src = include_str!("eventsource.js").replace("__RSM_CSP_FETCH_ERROR__", CSP_FETCH_ERROR);
-    rt.eval(&src, "rsm:eventsource").map_err(|e| cx.jerr(e))?;
+    let setup = rt.eval(&src, "rsm:eventsource").map_err(|e| cx.jerr(e))?;
+    let natives = crate::deferred::helpers(cx, rt);
+    rt.call_raw(setup, Value::UNDEFINED, &natives)?;
     Ok(())
 }
