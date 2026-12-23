@@ -66,6 +66,10 @@ pub struct ScriptState {
     pub parsing: bool,
     pub dcl_fired: bool,
     pub write_depth: u32,
+    /// Lo que escribe un script externo o de modulo sin punto de insercion se ignora.
+    pub ignore_writes: u32,
+    /// `document.open()` abrio el documento y aun no se ha cerrado.
+    pub reopened: bool,
     /// El documento escrito es el de una URL `javascript:`: el `load` de su elemento lo da quien
     /// cargo el marco, no el cierre del documento.
     pub no_frame_load: bool,
@@ -650,7 +654,9 @@ fn run_pending(cx: &Cx, rt: &mut Runtime, p: Pending) -> Res<()> {
             }
             Ok(m) => {
                 let prev = cx.page.borrow_mut().scripts.current.take();
+                cx.page.borrow_mut().scripts.ignore_writes += 1;
                 let r = modules::run(cx, rt, m);
+                cx.page.borrow_mut().scripts.ignore_writes -= 1;
                 cx.page.borrow_mut().scripts.current = prev;
                 r?;
             }
@@ -662,8 +668,10 @@ fn run_pending(cx: &Cx, rt: &mut Runtime, p: Pending) -> Res<()> {
         return Ok(());
     }
     let src = p.source.unwrap_or_default();
-    execute_with(cx, rt, n, &src, Some(&p.url), p.prepared, true)?;
-    checkpoint(cx, rt)
+    cx.page.borrow_mut().scripts.ignore_writes += 1;
+    let r = execute_with(cx, rt, n, &src, Some(&p.url), p.prepared, true).and_then(|_| checkpoint(cx, rt));
+    cx.page.borrow_mut().scripts.ignore_writes -= 1;
+    r
 }
 
 /// Punto de control de microtareas entre dos scripts de una misma tarea.
@@ -764,7 +772,7 @@ fn write(cx: &Cx, rt: &mut Runtime, call: &CallInfo, newline: bool) -> HostResul
         crate::cx::DocSlot::Owned(_) => false,
     };
     // Sin punto de insercion, `write` abre el documento (si se puede) y escribe en el nuevo.
-    let ok = put(cx) || (crate::areas::areas().document_open)(cx, rt)? && put(cx);
+    let ok = put(cx) || cx.page.borrow().scripts.ignore_writes == 0 && (crate::areas::areas().document_open)(cx, rt)? && put(cx);
     if !ok {
         // Sin punto de insercion (documento ya cargado o script asincrono): se ignora.
         cx.console(ConsoleLevel::Warn, "document.write() outside of the parser is ignored.");
@@ -788,14 +796,20 @@ pub fn pump_written(cx: &Cx, rt: &mut Runtime) -> Res<()> {
         // Lo escrito genera registros en el acto, como cualquier cambio del script (tambien si
         // el observador se creo en este mismo script).
         let observed = crate::mutation::any_observer(cx);
-        let (ev, list) = match &mut *cx.doc.borrow_mut() {
+        let reopened = cx.page.borrow().scripts.reopened;
+        let (ev, list, notes) = match &mut *cx.doc.borrow_mut() {
             crate::cx::DocSlot::Parsing(p) => {
                 p.set_record_insertions(observed);
                 let ev = p.run();
-                (ev, p.take_insertions())
+                // Los avisos del analisis de red los recoge el motor; los del abierto por un script, aqui.
+                let notes = if reopened { p.take_notifications() } else { Vec::new() };
+                (ev, p.take_insertions(), notes)
             }
             crate::cx::DocSlot::Owned(_) => return Ok(()),
         };
+        if reopened {
+            (crate::areas::areas().written_nodes)(cx, notes);
+        }
         crate::mutation::parser_inserted(cx, rt, list)?;
         let n = match ev {
             rsm_html::ParseEvent::Script(n) => n,
@@ -872,8 +886,13 @@ fn write_secondary(cx: &Cx, rt: &mut Runtime, call: &CallInfo, doc: NodeId, newl
 
 pub(crate) fn document_open(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let doc = crate::node::this_node(cx, rt, call)?;
-    // El de la ventana: durante el analisis no hace nada; despues, solo en el documento en blanco
-    // de un marco. Uno secundario se vacia.
+    // Con tres argumentos es `window.open`.
+    if call.args.len() >= 3 {
+        let g = rt.global_object();
+        let f = rt.get_property(g, "open").map_err(|e| cx.jerr(e))?;
+        return rt.call_raw(f, g, &call.args);
+    }
+    // El de la ventana se abre de nuevo (salvo durante su analisis); uno secundario se vacia.
     if doc == cx.doc().root() {
         html_only(cx, rt, "open")?;
         (crate::areas::areas().document_open)(cx, rt)?;

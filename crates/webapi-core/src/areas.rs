@@ -139,10 +139,11 @@ pub struct Areas {
     pub svg_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
     /// Otras ventanas: lo que hace falta en cada realm para crear sus objetos.
     pub frames_register: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
-    /// `document.open()` en un documento sin parser: `true` si ahora tiene uno creado por script
-    /// (solo el documento en blanco de un marco).
+    /// `document.open()` en el documento de la ventana: `true` si ahora se puede escribir en el.
     pub document_open: fn(&Cx, &mut Runtime) -> Res<bool>,
     pub document_close: fn(&Cx, &mut Runtime) -> Res<()>,
+    /// Lo que inserto el parser de un documento abierto por script.
+    pub written_nodes: fn(&Cx, Vec<rsm_html::Notification>),
     /// `contentWindow` y `contentDocument` de un marco.
     pub content_window: fn(&Cx, &mut Runtime, NodeId) -> HostResult,
     pub content_document: fn(&Cx, &mut Runtime, NodeId) -> Res<Value>,
@@ -276,6 +277,7 @@ static SIN_AREAS: Areas = Areas {
     frames_register: |_, _| Ok(()),
     document_open: |_, _| Ok(false),
     document_close: |_, _| Ok(()),
+    written_nodes: |_, _| (),
     content_window: |_, _, _| Ok(Value::NULL),
     content_document: |_, _, _| Ok(Value::NULL),
     is_window_proxy: |_, _, _| false,

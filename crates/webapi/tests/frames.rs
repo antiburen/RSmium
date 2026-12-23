@@ -842,10 +842,9 @@ fn document_write_reabre_el_documento_en_blanco() {
         d.writeln('<p id=b>dos</p>');
         eq(d.getElementById('b').textContent, 'dos');
         d.close();
-        eq(d.readyState, 'loading');
+        // `close` acaba el documento en el acto.
         "#,
     );
-    w.run_tasks(100);
     check(
         &mut w,
         r#"
@@ -856,16 +855,12 @@ fn document_write_reabre_el_documento_en_blanco() {
         d.write('<p id=c>tres</p>');
         eq(d.getElementById('a'), null);
         eq(d.getElementById('c').textContent, 'tres');
-        d.open(); d.write('<body onload="parent.log.push(\'onload\')">x'); d.close();
         log.length = 0;
+        d.open(); d.write('<body onload="parent.log.push(\'onload\')">x'); d.close();
         "#,
     );
-    w.run_tasks(100);
     assert_eq!(js(&mut w, "log.join()"), "onload,load del elemento");
     assert!(errors(&sh).is_empty(), "{:?}", errors(&sh));
-    // El documento de la pagina no se reabre.
-    js(&mut w, "document.open(); document.write('<p id=z>'); document.close()");
-    assert_eq!(js(&mut w, "String(!!document.getElementById('z'))+ !!window.f"), "falsetrue");
 }
 
 #[test]

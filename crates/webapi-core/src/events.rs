@@ -669,20 +669,36 @@ fn default_passive(cx: &Cx, rt: &Runtime, key: u64, ty: &str) -> bool {
 
 /// `document.open()`: la ventana, el documento y sus nodos se quedan sin oyentes.
 #[doc(hidden)] // para rsm-webapi-frames
-pub fn erase_listeners(cx: &Cx) {
-    let d = cx.doc();
-    let mut s = cx.s.borrow_mut();
-    let mut keys = vec![0];
-    for n in std::iter::once(d.root()).chain(d.descendants(d.root())) {
-        if let Some(w) = s.wraps.get(n.index()).filter(|w| w.node == Some(n)) {
-            keys.push(w.data);
+pub fn erase_listeners(cx: &Cx, rt: &mut Runtime) -> Res<()> {
+    let mut handlers = Vec::new();
+    {
+        let d = cx.doc();
+        let mut s = cx.s.borrow_mut();
+        let mut keys = vec![(0, None)];
+        for n in d.shadow_including_inclusive_descendants(d.root()) {
+            if let Some(w) = s.wraps.get(n.index()).filter(|w| w.node == Some(n)) {
+                keys.push((w.data, Some(n)));
+            }
+        }
+        for (k, n) in keys {
+            let list = s.listeners.remove(&k).unwrap_or_default();
+            if list.iter().any(|l| l.handler) {
+                handlers.push(n);
+            }
+            for l in list {
+                l.removed.set(true);
+            }
         }
     }
-    for k in keys {
-        for l in s.listeners.remove(&k).unwrap_or_default() {
-            l.removed.set(true);
-        }
+    // Las propiedades `on...` dejan de leerse.
+    for n in handlers {
+        let v = match n {
+            Some(n) => cx.wrap(rt, n)?,
+            None => rt.global_object(),
+        };
+        cx.slot_set(rt, v, slot::HANDLERS, Value::UNDEFINED)?;
     }
+    Ok(())
 }
 
 /// Quita un oyente por id (de una senal abortada).

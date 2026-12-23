@@ -1,68 +1,128 @@
-//! `document.open()`, `write()` y `close()` sobre el documento en blanco de un marco (HTML, "document
-//! open steps"): se vacia y un parser creado por script escribe en el. Los scripts escritos corren
-//! en la ventana del marco; los externos los pide quien lo contiene (ver `blank.rs`). Al cerrar,
-//! `DOMContentLoaded` y `load` en el marco y `load` en su elemento.
+//! `document.open()`, `write()` y `close()` sobre el documento ya analizado de una ventana, sea la
+//! de la pagina o el documento en blanco de un marco (HTML, "document open steps"): se borran los
+//! oyentes, se vacia y un parser creado por script escribe en el. Los scripts escritos corren en la
+//! ventana; los externos se piden como los demas (ver `blank.rs` para los marcos). `close()` da en
+//! el acto `DOMContentLoaded`, `load` y `pageshow`, como Chrome.
 //!
-//! No soportado: los demas documentos (`write` se ignora una vez cargados); un `on...` puesto antes
-//! de abrir deja de dispararse pero se sigue leyendo; el marco no se pinta.
+//! No soportado: con el analisis de red en marcha y fuera de sus scripts, `open` no hace nada
+//! (Chrome lo aborta); un marco con documento propio no vuelve a dar `load` en su elemento; el
+//! documento en blanco de un marco no se pinta.
 
 use rsm_dom::Document;
+use rsm_html::Notification;
 use rsm_js::{Runtime, Value};
-use rsm_webapi_core::blank::{in_realm, is_blank_frame, is_retired, up};
+use rsm_webapi_core::blank::{in_realm, is_retired, up};
 use rsm_webapi_core::cx::{Cx, DocSlot, Res};
 use rsm_webapi_core::events::{self, Tgt};
 use rsm_webapi_core::{eventloop, scripts};
 
-/// Abre el documento para escribir en el. `false` si este documento no lo admite.
+/// Abre el documento para escribir en el. `false` si este documento no lo admite: su ventana ya no
+/// esta activa o se esta yendo (`beforeunload`, `pagehide`, `unload`).
 #[doc(hidden)] // para rsm-webapi
 pub fn open(cx: &Cx, rt: &mut Runtime) -> Res<bool> {
-    if !is_blank_frame(cx) || is_retired(cx) {
+    if is_retired(cx) || cx.page.borrow().leaving.is_some() {
         return Ok(false);
     }
     if matches!(&*cx.doc.borrow(), DocSlot::Parsing(p) if !p.is_done()) {
-        return Ok(true);
+        // El analisis de red, o un script de lo escrito en marcha: no hace nada. Fuera de ellos,
+        // abrir lo ya abierto vuelve a empezar.
+        let s = &cx.page.borrow().scripts;
+        if !s.reopened || s.write_depth > 0 {
+            return Ok(true);
+        }
     }
-    events::erase_listeners(cx);
+    events::erase_listeners(cx, rt)?;
     rsm_webapi_core::domcore::clear_document(cx, rt)?;
-    // La URL pasa a ser la de quien escribe, que aqui es quien contiene el marco.
-    let url = up(cx).map(|(p, _)| p.page.borrow().url.clone());
-    {
+    // La URL pasa a ser la de quien escribe, que en un marco en blanco es quien lo contiene.
+    let url = up(cx).map(|(p, _)| {
+        let mut u = p.page.borrow().url.clone();
+        u.set_fragment(None);
+        u
+    });
+    let srcdoc = {
         let mut page = cx.page.borrow_mut();
+        let srcdoc = page.url.as_str() == "about:srcdoc";
         if let Some(u) = url {
             page.url = u;
         }
         page.ready_state = "loading";
         page.scripts.parsing = true;
+        page.scripts.reopened = true;
         page.scripts.dcl_fired = false;
         page.scripts.no_frame_load = false;
-    }
+        page.scripts.blocking = None;
+        srcdoc
+    };
     let mut slot = cx.doc.borrow_mut();
-    let doc = match std::mem::replace(&mut *slot, DocSlot::Owned(Box::new(Document::new()))) {
+    let mut doc = match std::mem::replace(&mut *slot, DocSlot::Owned(Box::new(Document::new()))) {
         DocSlot::Owned(d) => *d,
         DocSlot::Parsing(p) => p.into_document(),
     };
-    let options = rsm_html::ParserOptions { scripting: true, ..Default::default() };
+    // El modo lo decide de nuevo lo que se escriba.
+    doc.quirks_mode = rsm_dom::QuirksMode::NoQuirks;
+    let options = rsm_html::ParserOptions { scripting: true, iframe_srcdoc: srcdoc, ..Default::default() };
     *slot = DocSlot::Parsing(Box::new(rsm_html::Parser::script_created(doc, options)));
     Ok(true)
 }
 
-/// `document.close()`.
+/// `document.close()`: solo cierra lo que abrio [`open`].
 #[doc(hidden)] // para rsm-webapi
 pub fn close(cx: &Cx, rt: &mut Runtime) -> Res<()> {
+    if !cx.page.borrow().scripts.reopened {
+        return Ok(());
+    }
     match &mut *cx.doc.borrow_mut() {
         DocSlot::Parsing(p) if !p.is_done() => p.close_written(),
         _ => return Ok(()),
     }
-    scripts::pump_written(cx, rt)?;
-    finish_when_done(cx);
+    pump(cx, rt)?;
+    if done(cx) {
+        // Desde un script de lo escrito el fin espera a que el parser vuelva; si no, es en el acto.
+        if cx.page.borrow().scripts.write_depth > 0 {
+            eventloop::queue_task(cx, Box::new(finish));
+        } else {
+            finish(cx, rt)?;
+        }
+    }
     Ok(())
+}
+
+/// Cuenta al anfitrion lo que escribio un documento abierto por script (lo del analisis de red lo
+/// recoge el motor).
+#[doc(hidden)] // para rsm-webapi
+pub fn nodes(cx: &Cx, notes: Vec<Notification>) {
+    cx.with_host(|h, d| {
+        for note in notes {
+            match note {
+                Notification::ElementInserted(n) => h.node_inserted(d, n),
+                Notification::ElementClosed(n) => h.text_changed(d, n),
+            }
+        }
+        // El texto anadido a lo que sigue abierto no avisa: esta todo en la rama del final.
+        let mut n = d.root();
+        while let Some(c) = d.get(n).and_then(|x| x.last_child()) {
+            if d.element(n).is_some() {
+                h.text_changed(d, n);
+            }
+            n = c;
+        }
+    });
+}
+
+/// [`scripts::pump_written`] contando que hay un script de lo escrito en marcha.
+fn pump(cx: &Cx, rt: &mut Runtime) -> Res<()> {
+    cx.page.borrow_mut().scripts.write_depth += 1;
+    let r = scripts::pump_written(cx, rt);
+    cx.page.borrow_mut().scripts.write_depth -= 1;
+    r
 }
 
 /// Llego un script externo de un documento escrito (o de uno en blanco): ejecuta lo que ya este
 /// listo y sigue con lo escrito detras.
 #[doc(hidden)] // para rsm-webapi
 pub fn resume(cx: &Cx, rt: &mut Runtime) -> Res<()> {
-    if scripts::blocking_ready(cx) {
+    // El bloqueante de un analisis de red lo ejecuta el motor.
+    if cx.page.borrow().scripts.reopened && scripts::blocking_ready(cx) {
         scripts::run_blocking(cx, rt)?;
         if scripts::has_blocking(cx) {
             return Ok(());
@@ -72,21 +132,16 @@ pub fn resume(cx: &Cx, rt: &mut Runtime) -> Res<()> {
                 p.script_finished();
             }
         }
-        scripts::pump_written(cx, rt)?;
-        finish_when_done(cx);
+        pump(cx, rt)?;
+        if done(cx) {
+            finish(cx, rt)?;
+        }
     }
     Ok(())
 }
 
 fn done(cx: &Cx) -> bool {
     matches!(&*cx.doc.borrow(), DocSlot::Parsing(p) if p.is_done()) && !scripts::has_blocking(cx)
-}
-
-/// El fin del documento llega en una tarea, como en los demas navegadores.
-fn finish_when_done(cx: &Cx) {
-    if done(cx) {
-        eventloop::queue_task(cx, Box::new(finish));
-    }
 }
 
 fn finish(cx: &Cx, rt: &mut Runtime) -> Res<()> {
@@ -96,17 +151,24 @@ fn finish(cx: &Cx, rt: &mut Runtime) -> Res<()> {
     }
     {
         let mut slot = cx.doc.borrow_mut();
-        if let DocSlot::Parsing(p) = std::mem::replace(&mut *slot, DocSlot::Owned(Box::new(Document::new()))) {
+        if let DocSlot::Parsing(_) = &*slot
+            && let DocSlot::Parsing(p) = std::mem::replace(&mut *slot, DocSlot::Owned(Box::new(Document::new())))
+        {
             *slot = DocSlot::Owned(Box::new(p.into_document()));
         }
     }
     let element_load = {
         let mut page = cx.page.borrow_mut();
         page.scripts.parsing = false;
+        page.scripts.reopened = false;
         !std::mem::take(&mut page.scripts.no_frame_load)
     };
     ready_state(cx, rt, "interactive")?;
     scripts::try_finish_defer(cx, rt)?;
+    // Un manejador puede haberlo abierto otra vez: el resto ya no es de este documento.
+    if cx.page.borrow().scripts.reopened {
+        return Ok(());
+    }
     ready_state(cx, rt, "complete")?;
     // `load` se despacha en la ventana con el documento como objetivo.
     let g = rt.global_object();
@@ -120,8 +182,14 @@ fn finish(cx: &Cx, rt: &mut Runtime) -> Res<()> {
         && let Some((parent, n)) = up(cx)
         && let Some(realm) = parent.realm.get()
     {
-        in_realm(rt, realm, |rt| eventloop::queue_fire(&parent, rt, Tgt::Node(n), "load", false, false))?;
+        in_realm(rt, realm, |rt| events::fire(&parent, rt, Tgt::Node(n), "load", false, false, true))?;
     }
+    if cx.page.borrow().scripts.reopened {
+        return Ok(());
+    }
+    let (ev, d) = events::new_event(cx, rt, "PageTransitionEvent", "pageshow", false, false)?;
+    events::with_event(cx, d, |e| e.trusted = true);
+    events::dispatch(cx, rt, Tgt::Window, g, ev, d)?;
     Ok(())
 }
 

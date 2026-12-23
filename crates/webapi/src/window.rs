@@ -633,9 +633,12 @@ impl Window {
     /// Todos los recursos cargaron: `readyState` `complete`, `load` y `pageshow`. Solo la
     /// primera vez: lo que un script cargue despues no repite los avisos.
     pub fn fire_load(&mut self) {
-        if self.cx.page.borrow().ready_state == "complete" {
+        // Un documento que un script volvio a abrir da su `load` al cerrarlo.
+        let page = self.cx.page.borrow();
+        if page.ready_state == "complete" || page.scripts.reopened {
             return;
         }
+        drop(page);
         self.set_ready_state("complete", Vec::new());
         self.run(|cx, rt| {
             // Un `.svg` suelto: su `<svg>` raiz recibe `load` antes que la ventana.
@@ -814,7 +817,11 @@ impl Window {
         self.run(move |cx, rt| {
             // La entrada de Resource Timing existe antes de que los scripts sepan del fin.
             let _ = rsm_webapi_perf::resource::finished(cx, rt, id, ok);
-            if !crate::scripts::fetch_done(cx, rt, id, ok).unwrap_or(true)
+            let script = crate::scripts::fetch_done(cx, rt, id, ok);
+            if matches!(script, Ok(true)) {
+                let _ = rsm_webapi_frames::written::resume(cx, rt);
+            }
+            if !script.unwrap_or(true)
                 && !crate::modules::fetch_done(cx, rt, id, ok).unwrap_or(true)
                 && !rsm_webapi_media::texttracks::fetch_done(cx, rt, id, ok).unwrap_or(true)
             {
@@ -886,6 +893,12 @@ impl Window {
         let pumped =
             crate::worker::pump(&self.cx) | crate::canvas::has_fresh_frames(&self.cx) | crate::scripts::pump_compiled(&self.cx) | crate::subtle::pump(&self.cx);
         crate::canvas::poll_placeholders(&self.cx);
+        // Un script escrito grande llega compilado desde otro hilo.
+        if pumped && crate::scripts::blocking_ready(&self.cx) {
+            self.run(|cx, rt| {
+                let _ = rsm_webapi_frames::written::resume(cx, rt);
+            });
+        }
         let mut n = 0;
         // Las esperas de `Atomics.waitAsync` contestadas o vencidas son una tarea.
         if max > 0 && self.rt.async_wait_timeout().is_some_and(|d| d.is_zero()) {
@@ -1628,6 +1641,7 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     frames_register: rsm_webapi_frames::frames::register,
     document_open: rsm_webapi_frames::written::open,
     document_close: rsm_webapi_frames::written::close,
+    written_nodes: rsm_webapi_frames::written::nodes,
     content_window: rsm_webapi_frames::frames::content_window,
     content_document: rsm_webapi_frames::blank::content_document,
     is_window_proxy: rsm_webapi_frames::frames::is_proxy,

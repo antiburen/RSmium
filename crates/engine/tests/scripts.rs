@@ -2394,3 +2394,26 @@ fn intersection_of_a_shape_inside_an_svg_is_clipped_by_its_boxes() {
     frames(&mut t);
     assert_eq!(t.logs(), ["a true 10 20", "b false 300 0", "a true 10 20", "c true 400 20", "d false 280 0", "d false 280 0", "a false 0 0"]);
 }
+
+#[test]
+fn lo_escrito_tras_document_open_se_carga_y_se_maqueta() {
+    let mut t = Test::scripted();
+    t.resource("https://example.test/dir/hoja.css", "text/css", "#c { width: 123px; height: 30px }");
+    // Grande: se compila en otro hilo.
+    let js = format!("window.externo = document.getElementById('antes') !== null; // {}", "x".repeat(9000));
+    t.resource("https://example.test/dir/w.js", "text/javascript", js);
+    t.load("<!DOCTYPE html><title>uno</title><style>body { margin: 0 } div { height: 99px }</style><div id=viejo>viejo</div>");
+    t.settle();
+    t.js("document.open(); document.write('<!DOCTYPE html><title>dos</title><style>body { margin: 0 } #a { width: 70px; height: 40px }</style>');
+          document.write('<link rel=stylesheet href=hoja.css><div id=a></div><div id=antes>');");
+    // Lo escrito se maqueta sin cerrar, y lo que se anade despues al que sigue abierto tambien.
+    assert_eq!(t.js("const a = document.getElementById('a'); a.offsetWidth + 'x' + a.offsetHeight"), "70x40");
+    assert_eq!(t.js("const d = document.getElementById('antes'); const h = d.offsetHeight; document.write('texto'); String(h < d.offsetHeight)"), "true");
+    t.js("document.write('</div><div id=c></div><script src=w.js></scr' + 'ipt><p id=p>fin</p>'); document.close()");
+    t.settle();
+    assert_eq!(t.js("const c = document.getElementById('c'); [c.offsetWidth, c.offsetHeight, window.externo, document.readyState, !!document.getElementById('p')].join()"), "123,30,true,complete,true");
+    // Las hojas del documento anterior ya no cuentan.
+    assert_eq!(t.js("const v = document.createElement('div'); document.body.appendChild(v); String(v.offsetHeight)"), "0");
+    assert_eq!(t.host.titles.last().map(String::as_str), Some("dos"));
+    assert!(t.errors().is_empty(), "{:?}", t.errors());
+}

@@ -17,8 +17,8 @@ Sus métodos y accesores actúan sobre la ventana dueña de su `this`, como en C
 blanco al `history` de la página para navegar.
 
 En ese documento en blanco funcionan `document.open()`, `write()` y `close()`: se vacía (con sus oyentes), lo escrito se analiza
-y sus scripts corren en el acto en la ventana del marco (los externos los pide la página), y al cerrar llegan `load` en el marco
-y en su elemento. Un marco con `src="javascript:..."` ejecuta ahí el código, en una tarea, con la CSP de quien lo crea (hace
+y sus scripts corren en el acto en la ventana del marco (los externos los pide la página), y al cerrar llegan en el acto `load`
+en el marco y en su elemento (ver `document.open` en `webapi.md`). Un marco con `src="javascript:..."` ejecuta ahí el código, en una tarea, con la CSP de quien lo crea (hace
 falta `'unsafe-inline'`); si devuelve una cadena, es su contenido. Con `sandbox` necesita `allow-scripts` y `allow-same-origin`.
 Un marco con una URL `blob:` de HTML carga como uno `srcdoc`: el navegador solo lo acepta si la URL es del origen de la página, y
 `frame-src 'self'` no la cubre.
@@ -103,7 +103,7 @@ No soportado o pendiente:
   `open` (también con `_self`, `_parent`, `_top` o un nombre) y `location.reload()` de su ventana usan el `sandbox` de ese
   documento, no el de quien llama, como en Chrome 159; `location`, `form.submit()` de sus formularios y sus diálogos, también
   como en Chrome. `window.close()` sí mira el `sandbox` de quien llama (`closed` no cambia hasta que se cierra), pero
-  `parent.emergente.close()` desde un marco aislado no. `javascript:` y `document.write` no actúan en un documento del mismo
+  `parent.emergente.close()` desde un marco aislado no. `javascript:` no actúa en un documento del mismo
   origen que ya cargó. Navegar un marco `loading=lazy` que aún no empezó a cargar no hace nada.
 - El documento inicial en blanco no se pinta, ni siquiera lo que se escribe en él (lo que se ve es un `about:blank` vacío
   aparte), no tiene layout (la geometría da ceros), de la red solo descarga los scripts escritos en él, no crea workers y `requestAnimationFrame` no avanza en él. Un nodo de una ventana pasa al documento de
@@ -121,8 +121,7 @@ No soportado o pendiente:
   cambian de tamaño); si el elemento vuelve después a un documento con layout, no avisa. `IntersectionObserver` no los acepta.
   Los métodos y atributos de la plataforma sí aceptan como `this` objetos de su interfaz de la otra ventana (los atiende la
   ventana dueña del objeto), como en el estándar; sus argumentos tienen que ser de esa misma ventana.
-- `document.write` en un documento ya cargado que no sea el inicial en blanco de un marco (se ignora). Un `on...` puesto antes de
-  `open()` deja de dispararse pero se sigue leyendo. Una URL `javascript:` en un marco que ya muestra otra página no se ejecuta
+- Un marco con documento propio que se vuelve a abrir con `document.open()` no vuelve a dar `load` en su elemento. Una URL `javascript:` en un marco que ya muestra otra página no se ejecuta
   dentro de ella. Los marcos `blob:` que no son `text/html` quedan vacíos.
 - Un marco sin nombre, o con el nombre repetido, visto como `e.source` de su mensaje es otro objeto que el mismo visto por
   posición. `parent.parent` desde tres niveles o más da la ventana superior. Los marcos `loading=lazy` sin cargar no cuentan en

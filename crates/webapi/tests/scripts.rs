@@ -241,3 +241,111 @@ fn codificacion_de_los_scripts_externos() {
         assert_eq!(js(&mut w, "window.t"), want, "{doc_charset} {attr:?}");
     }
 }
+
+#[test]
+fn document_open_vacia_el_documento_de_la_pagina() {
+    let html = "<!DOCTYPE html><body onkeydown='1'><p id=p>hola</p><script>window.glob = 7; window.log = [];\
+        addEventListener('x', () => log.push('ventana')); document.addEventListener('x', () => log.push('documento'));\
+        window.p = document.getElementById('p'); p.addEventListener('x', () => log.push('p'));\
+        window.onclick = () => 1; document.onkeyup = () => 1; p.onclick = () => 1;\
+        const h = p.attachShadow({mode: 'open'}); h.innerHTML = '<i></i>'; window.i = h.firstChild; i.onclick = () => 1;\
+        </script></body>";
+    let (mut w, sh) = load(html, &[], &[], &[]);
+    w.fire_load();
+    check(
+        &mut w,
+        r#"
+        eq(document.open(), document);
+        eq(document.childNodes.length, 0);
+        eq(document.documentElement, null);
+        eq(document.readyState, 'loading');
+        eq(window.glob, 7);
+        eq(document.URL, 'https://example.test/');
+        eq(document.compatMode, 'CSS1Compat');
+        eq(p.isConnected, false);
+        for (const h of [window.onclick, window.onkeydown, document.onkeyup, p.onclick, i.onclick]) eq(h, null);
+        for (const t of [window, document, p]) t.dispatchEvent(new Event('x'));
+        eq(log.join(), '');
+        document.write('<p id=a>x</p><scr' + 'ipt>window.ran = 1; document.write("<i id=deep>y</i>")</scr' + 'ipt><b>z</b>');
+        eq(window.ran, 1);
+        eq(document.getElementById('deep').nextSibling.nodeName, 'B');
+        // Sin DOCTYPE el modo lo decide lo escrito.
+        eq(document.compatMode, 'BackCompat');
+        eq(document.readyState, 'loading');
+        addEventListener('load', (e) => log.push('load ' + (e.target === document)));
+        onload = () => log.push('onload');
+        addEventListener('pageshow', () => log.push('pageshow'));
+        document.addEventListener('DOMContentLoaded', () => log.push('dcl'));
+        document.addEventListener('readystatechange', () => log.push(document.readyState));
+        document.close();
+        // Todo en el acto, como Chrome.
+        eq(log.join(), 'interactive,dcl,complete,load true,onload,pageshow');
+        // Escribir tras la carga lo abre otra vez, con lo nuevo detras de lo anterior hasta cerrar.
+        document.write('<em>uno</em>');
+        document.write('<em>dos</em>');
+        eq(document.documentElement.outerHTML, '<html><head></head><body><em>uno</em><em>dos</em></body></html>');
+        eq(document.readyState, 'loading');
+        // Abrir lo abierto vuelve a empezar; un `<` a medias espera a lo siguiente.
+        document.open(); document.write('x<'); eq(document.body.innerHTML, 'x');
+        document.write('p>y'); eq(document.body.innerHTML, 'x<p>y</p>');
+        document.close();
+        document.body.innerHTML = 'q'; document.close(); eq(document.body.innerHTML, 'q');
+        document.write(); eq(document.documentElement, null); document.close();
+        document.open(); document.write('<!DOCTYPE html><p>'); eq(document.compatMode, 'CSS1Compat'); document.close();
+        eq([document.open.length, document.write.length, document.close.length].join(), '0,0,0');
+        "#,
+    );
+    assert!(errors(&sh).is_empty(), "{:?}", errors(&sh));
+}
+
+#[test]
+fn document_open_no_actua_durante_el_analisis_ni_desde_un_script_externo_tardio() {
+    let html = "<!DOCTYPE html><body><p id=antes></p><script>document.open(); document.close(); window.tras = document.body.childNodes.length</script>\
+        <script defer src=d.js></script><script type=module>document.write('<i>modulo</i>'); window.modulo = 1</script><p id=despues></p></body>";
+    let files = [("d.js", "document.write('<i>diferido</i>'); window.diferido = 1")];
+    let (mut w, sh) = load(html, &files, &["d.js"], &[]);
+    w.run_tasks(100);
+    w.fire_load();
+    check(
+        &mut w,
+        r#"
+        eq(window.tras, 2);
+        eq(window.diferido, 1);
+        eq(window.modulo, 1);
+        eq(!!(document.getElementById('antes') && document.getElementById('despues')), true);
+        eq(document.getElementsByTagName('i').length, 0);
+        const s = document.createElement('script'); s.textContent = 'document.write("<s>en linea</s>")'; document.body.appendChild(s);
+        eq(document.body.innerHTML, '<s>en linea</s>');
+        "#,
+    );
+    assert!(errors(&sh).is_empty(), "{:?}", errors(&sh));
+}
+
+#[test]
+fn document_open_antes_de_la_carga_al_irse_y_con_tres_argumentos() {
+    let html = "<!DOCTYPE html><body><script>window.cargas = 0;\
+        document.addEventListener('DOMContentLoaded', () => { document.open(); document.write('<p id=nuevo>'); addEventListener('load', () => cargas++); });\
+        </script></body>";
+    let (mut w, sh) = load(html, &[], &[], &[]);
+    // La carga del documento anterior ya no se avisa: la del nuevo llega al cerrarlo.
+    check(
+        &mut w,
+        r#"
+        eq(cargas, 0);
+        eq(document.readyState, 'loading');
+        document.close();
+        eq(cargas, 1);
+        document.open('otra.html', 'marco', 'noopener');
+        eq(!!document.getElementById('nuevo'), true);
+        addEventListener('unload', () => { document.open(); document.write('<i>adios</i>'); });
+        "#,
+    );
+    assert_eq!(
+        sh.navigations.borrow().iter().map(|n| (n.url.clone(), n.target.clone())).collect::<Vec<_>>(),
+        [("https://example.test/otra.html".into(), "marco".into())]
+    );
+    w.unload(std::time::Duration::from_secs(10), true);
+    let doc = w.document();
+    assert!(doc.element_by_id("nuevo").is_some(), "{:?}", errors(&sh));
+    assert!(errors(&sh).is_empty(), "{:?}", errors(&sh));
+}

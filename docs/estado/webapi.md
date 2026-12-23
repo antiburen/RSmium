@@ -19,6 +19,12 @@ aplanado y llega al documento al entrar y salir de la ventana. `window.event` es
 ventana (dentro de una sombra no cambia). `elementsFromPoint` sigue el orden de pintado; en un `<svg>` en línea solo
 da la forma de encima.
 
+`document.open()`, `write()` y `close()` actúan como en Chrome también sobre el documento ya cargado de la página: `open`
+borra oyentes y manejadores (los globales y los temporizadores siguen), vacía el documento y lo escrito se analiza y se
+maqueta según llega; `write` sin punto de inserción lo abre solo, salvo desde un script externo o de módulo y al irse de
+la página; `close` da en el acto `DOMContentLoaded`, `load` y `pageshow`. Difiere de Chrome: con el análisis de red en
+marcha y fuera de sus scripts (un temporizador, por ejemplo) no hace nada, en vez de abortarlo.
+
 Custom elements y Shadow DOM, medidos con web-platform-tests (`custom-elements`, `shadow-dom` y `dom`), antes y después
 de incorporarlos: `custom-elements` del 0,4 % al 70,2 % (3 169 de 4 514 subpruebas), `shadow-dom` del 2,7 % al 34 % (366 de 1 078) y `dom`
 del 61,4 % al 62,1 %. Lo que falta en `shadow-dom` es sobre todo foco, `relatedTarget` y propuestas aún en borrador.
@@ -345,7 +351,7 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   se devuelven y mover el `Range` redirigido no mueve la selección. No está: arrastrar el texto seleccionado; escribir con JavaScript
   desactivado; el texto bidireccional (el cursor va en orden lógico); en texto girado o inclinado el cursor se pinta
   vertical (con `translate` y `scale`, cursor y pulsación van donde se ve). El deshacer propio es uno por documento y guarda 100 pasos.
-- Documento y globales de otras ventanas (ver Marcos, en rsmium); `document.write` fuera del análisis.
+- Documento y globales de otras ventanas (ver Marcos, en rsmium).
 - Interfaces de SVG: existen las de cada elemento (`SVGPathElement`, `SVGRectElement`, `SVGTextElement`...), con su
   herencia. Están `getBBox` (con el texto, `use` de la misma página e `<image>`; sin las opciones de relleno, trazo o recorte),
   `getCTM` y `getScreenCTM`, `getTotalLength` y `getPointAtLength` (las curvas se miden sobre una poligonal: diferencias
