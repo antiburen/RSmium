@@ -219,6 +219,22 @@ fn pistas_de_texto() {
     check(&mut w, "eq(log.join('|'), 'change|addtrack Nueva');");
 }
 
+/// Como Chrome: quien escucha `addtrack` en un script que se ejecuta mientras el documento se lee
+/// recibe las pistas que puso el analizador; despues de cargar ya no llegan.
+#[test]
+fn addtrack_de_las_pistas_del_analizador() {
+    let (mut w, _) = window_with(
+        "<!DOCTYPE html><body><video id=v preload=none><track kind=captions label='Es' default><track kind=raro></video>
+         <script>window.log = []; v.textTracks.onaddtrack = e => log.push(e.track.label + ':' + e.track.mode);</script>
+         <video id=w preload=none><track label=tarde></video>",
+        WindowOptions { url: "https://example.test/".into(), ..Default::default() },
+    );
+    w.run_tasks(100);
+    check(&mut w, "const w_ = document.getElementById('w'); w_.textTracks.onaddtrack = e => log.push(e.track.label); eq(w_.textTracks.length, 1);");
+    w.run_tasks(100);
+    check(&mut w, "eq(log.join('|'), 'Es:showing|:disabled');");
+}
+
 #[test]
 fn tiempos_antiguos_y_medidas() {
     let (mut w, _) = window_with("<!DOCTYPE html><body></body>", WindowOptions { url: "https://example.test/".into(), ..Default::default() });

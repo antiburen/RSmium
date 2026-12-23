@@ -11,6 +11,7 @@ StyleEngine:: fn admit_style_attr(&mut self, node: NodeId, text: Option<&str>)
 StyleEngine:: fn attribute_changed(&mut self, doc: &Document, node: NodeId, name: &str, old: Option<&str>)
 StyleEngine:: fn base_style(&self, node: NodeId) -> Option<Rc<ComputedStyle>>
 StyleEngine:: fn computed_style(&mut self, doc: &Document, state: &dyn ElementState, node: NodeId, extra: Option<&Rc<DeclarationBlock>>) -> Option<Rc<ComputedStyle>>
+StyleEngine:: fn cue_style(&self, doc: &Document, state: &dyn ElementState, video: NodeId, node: &crate::cue::CueTarget, parent: &Rc<ComputedStyle>) -> Rc<ComputedStyle>
 StyleEngine:: fn device(&self) -> &Device
 StyleEngine:: fn font_faces(&self) -> Vec<Rc<FontFaceRule>>
 StyleEngine:: fn insert_sheet_before(&mut self, sheet: Rc<StyleSheet>, origin: Origin, before: SheetId) -> SheetId
@@ -38,6 +39,7 @@ StyleEngine:: fn set_device(&mut self, device: Device)
 StyleEngine:: fn set_extra_hint(&mut self, node: NodeId, prop: &'static str, value: Option<String>)
 StyleEngine:: fn set_shadow_sheets(&mut self, root: NodeId, sheets: Vec<Rc<StyleSheet>>)
 StyleEngine:: fn set_style_gate<'t>(&mut self, on: bool, admitted: impl IntoIterator<Item = (NodeId, &'t str)>)
+StyleEngine:: fn set_url_resolver(&mut self, resolver: UrlResolver)
 StyleEngine:: fn sheet(&self, id: SheetId) -> Option<&Rc<StyleSheet>>
 StyleEngine:: fn sheet_mut(&mut self, id: SheetId) -> Option<&mut StyleSheet>
 StyleEngine:: fn state_changed(&mut self, doc: &Document, node: NodeId, changed: StateFlags)
@@ -61,6 +63,11 @@ StyleSheet:: fn parse_rule(&self, text: &str, context: Option<Option<&SelectorLi
 StyleSheet:: fn pending_imports(&self) -> Vec<(usize, &ImportRule)>
 StyleSheet:: fn resolve_import(&mut self, index: usize, sheet: Rc<StyleSheet>) -> bool
 cascade: type AnimatedCustom = (Rc<str>, Option<Rc<str>>)
+cue: CueTarget.annotation: &'a str
+cue: CueTarget.classes: &'a [String]
+cue: CueTarget.id: &'a str
+cue: CueTarget.tag: &'a str
+cue: struct CueTarget<'a>
 engine: RestyleStats.elements: usize
 engine: RestyleStats.rules_matched: usize
 engine: RestyleStats.selectors_tested: usize
@@ -160,6 +167,7 @@ use calc::{CalcNode, LengthPercentage, MathFn}
 use cascade::AnimatedCustom
 use color::{AbsColor, Color, ColorMix, ColorSpace, HueMethod}
 use context::{FontMetrics, FontMetricsProvider}
+use cue::CueTarget
 use custom::CustomMap
 use declaration::{CssWide, DeclId, Declaration, DeclarationBlock, ParseOptions, PropertyId, RawValue, Value}
 use device::{Contrast, Device, MediaType}
@@ -168,7 +176,7 @@ use hints::{FrameTrack, frameset_template, frameset_tracks}
 use matching::{ElementState, MatchContext, NoState, StateFlags, VisitedMode, closest, matches, query_selector, query_selector_all}
 use media::{Cmp, Condition, ContainerCondition, FeatureValue, MediaFeature, MediaList, MediaQuery}
 use properties::*
-use registered::{RegisterError, Registration, Registry, Syntax}
+use registered::{RegisterError, Registration, Registry, Syntax, UrlResolver}
 use rsm_css_syntax::limits
 use rsm_css_values::values
 use selector::{ AttrOp, AttrSelector, Combinator, Compound, Nth, NthKind, PseudoClass, PseudoElement, RelativeSelector, Selector, SelectorList, Simple, parse_selector_list }

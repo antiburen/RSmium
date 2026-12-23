@@ -48,11 +48,8 @@ const DESCRIPTORS: [&str; 14] = [
 const ENUMERATED_ALIASES: [&str; 7] =
     ["grid-column-gap", "grid-gap", "grid-row-gap", "page-break-after", "page-break-before", "page-break-inside", "word-wrap"];
 
-/// Los que Chrome no enumera (aunque aqui existan).
-const NOT_ENUMERATED: [&str; 2] = ["mask-position-x", "mask-position-y"];
-
 /// Los que Chrome no da en `getComputedStyle`.
-const NOT_COMPUTED: [&str; 5] = ["background-position-x", "background-position-y", "border-spacing", "mask-position-x", "mask-position-y"];
+const NOT_COMPUTED: [&str; 3] = ["background-position-x", "background-position-y", "border-spacing"];
 
 /// Nombres `-webkit-` que Chrome enumera en `style`; se ofrecen los que se entienden.
 const WEBKIT_ENUMERATED: [&str; 151] = [
@@ -214,7 +211,7 @@ const WEBKIT_ENUMERATED: [&str; 151] = [
 fn style_names() -> &'static [String] {
     static NAMES: OnceLock<Vec<String>> = OnceLock::new();
     NAMES.get_or_init(|| {
-        let longhands = LonghandId::ALL.iter().map(|l| l.name()).filter(|n| !n.starts_with("-webkit-") && !NOT_ENUMERATED.contains(n));
+        let longhands = LonghandId::ALL.iter().map(|l| l.name()).filter(|n| !n.starts_with("-webkit-"));
         let shorthands = ShorthandId::ALL.iter().map(|s| s.name()).filter(|n| !n.starts_with("-webkit-"));
         let webkit = WEBKIT_ENUMERATED.iter().copied().filter(|n| PropertyId::parse(n).is_some());
         let names = longhands.chain(shorthands).chain(ENUMERATED_ALIASES).chain(webkit);

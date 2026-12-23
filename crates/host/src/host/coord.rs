@@ -91,7 +91,16 @@ impl Processes {
                     (ToRenderer::Broadcast { .. }, Some(s)) => delivery::Payer::Sender(s),
                     _ => delivery::Payer::Receiver(to.host),
                 };
-                self.deliver(to.host, &m, payer);
+                let bytes = match &m {
+                    ToRenderer::Broadcast { data, .. } => Some(data.0.len() as u64),
+                    _ => None,
+                };
+                // Lo que no se admite no queda pendiente de quien lo esperaba.
+                if !self.deliver(to.host, &m, payer)
+                    && let Some(n) = bytes
+                {
+                    self.coord.returned(to, n);
+                }
             }
         }
     }

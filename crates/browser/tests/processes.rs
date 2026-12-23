@@ -2737,57 +2737,122 @@ fn cancelled_fetches_count_until_their_threads_end() {
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
 
-/// Lo tecleado mientras se veia un documento no le llega al siguiente, que aun no se ha pintado.
+/// Mientras el documento nuevo no ha pintado, lo que hace el usuario va al que esta viendo (que ya
+/// no existe: se descarta). Igual con una pagina nueva en cuyo sitio se sigue viendo la anterior.
 #[test]
 fn una_tecla_no_llega_a_un_documento_que_no_se_ha_visto() {
-    use rsm_protocol::{InputEvent, Modifiers};
     let (port, _log) = server();
     let net = net();
     let mut p = processes("engine_child_entry", vec![]);
     let (head, _, _) = net.client.fetch(Request::navigate(Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap())).collect().unwrap();
-    let page = p
-        .create_page(PageOptions { key: SiteKey::for_url(&head.url, true), net: net.clone(), width: 320, height: 200, scale: 1.0, zoom: 1.0, visible: true })
-        .unwrap();
-    let show = |p: &mut Processes, name: &str| {
-        let body = format!(
-            "<!DOCTYPE html><body>{name}<script>onkeydown = e => document.title = '{name} ' + e.key; onbeforeunload = () => 1; document.title = '{name}'</script>"
-        );
-        let doc = p.load_document(page, &head, String::new(), 1).unwrap();
-        assert!(p.document_data(page, doc, body.as_bytes()));
-        p.document_end(page, doc, None);
-        doc
-    };
-    let key = |key| InputEvent::Key { key, scancode: 0, pressed: true, repeat: false, mods: Modifiers::default() };
-    // El plazo solo protege de un cuelgue.
-    let seen = |p: &mut Processes, doc| {
-        let end = Instant::now() + Duration::from_secs(60);
-        let mut evs = Vec::new();
-        while p.painted_doc(page) != Some(doc) && Instant::now() < end {
-            evs.extend(pump_until(p, Duration::from_millis(100), |e| matches!(e, PageEvent::Frame { .. })));
-        }
-        assert_eq!(p.painted_doc(page), Some(doc), "sin fotograma del documento");
-        evs
-    };
-    let first = show(&mut p, "uno");
-    seen(&mut p, first);
-    // Oculta no pinta: «dos» carga y corre su script, pero lo ultimo que se vio es «uno».
-    p.set_visible(page, false);
-    let second = show(&mut p, "dos");
-    let is = |what: &'static str| move |e: &PageEvent| matches!(e, PageEvent::Title { title, .. } if title == what);
-    let evs = pump_until(&mut p, Duration::from_secs(30), is("dos"));
-    assert!(evs.iter().any(is("dos")), "{evs:?}");
-    p.set_visible(page, true);
-    // Aun no se ha leido ningun fotograma de «dos»: se teclea viendo «uno».
+    let options = || PageOptions { key: SiteKey::for_url(&head.url, true), net: net.clone(), width: 320, height: 200, scale: 1.0, zoom: 1.0, visible: true };
+    let page = p.create_page(options()).unwrap();
+    let first = show(&mut p, page, &head, "uno", "");
+    seen(&mut p, page, first);
+    let second = show(&mut p, page, &head, "dos", "");
+    // Sin haber leido nada: se teclea viendo «uno».
     assert_eq!(p.painted_doc(page), Some(first));
     p.input(page, key(0x41));
-    let mut evs = seen(&mut p, second);
+    let mut evs = seen(&mut p, page, second);
     // Ni es un gesto para «dos»: con solo eso, cerrar no le pregunta.
     assert!(!p.before_unload(page));
     p.input(page, key(0x42));
-    evs.extend(pump_until(&mut p, Duration::from_secs(30), is("dos b")));
-    assert!(evs.iter().any(is("dos b")), "{evs:?}");
-    assert!(!evs.iter().any(is("dos a")), "{evs:?}");
+    evs.extend(pump_until(&mut p, Duration::from_secs(30), titled("dos b")));
+    assert!(evs.iter().any(titled("dos b")), "{evs:?}");
+    assert!(!evs.iter().any(titled("dos a")), "{evs:?}");
     // La de despues si (y confirma que el navegador sabe de sus oyentes).
     assert!(p.before_unload(page));
+
+    let other = p.create_page(options()).unwrap();
+    let third = show(&mut p, other, &head, "tres", "");
+    p.hold_input(other);
+    p.input(other, key(0x43));
+    let mut evs = seen(&mut p, other, third);
+    p.input(other, key(0x44));
+    evs.extend(pump_until(&mut p, Duration::from_secs(30), titled("tres d")));
+    assert!(evs.iter().any(titled("tres d")), "{evs:?}");
+    assert!(!evs.iter().any(titled("tres c")), "{evs:?}");
     assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Un documento que no pinta no se queda la entrada para siempre: pasado el plazo (aqui, cero), lo
+/// anterior se quita de la vista y lo que haga el usuario ya es para el.
+#[test]
+fn un_documento_que_no_pinta_acaba_recibiendo_la_entrada() {
+    // `/espera` no contesta hasta que la prueba quiera: como hoja de estilo, retiene el primer
+    // pintado del documento (el renderer sigue atendiendo sus sucesos).
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let held = Arc::new(Mutex::new(held));
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            let held = held.clone();
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let mut b = [0u8; 4096];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut b) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => buf.extend_from_slice(&b[..n]),
+                    }
+                }
+                if buf.starts_with(b"GET /espera") {
+                    let _ = held.lock().unwrap().recv();
+                }
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+            });
+        }
+    });
+    let net = net();
+    let mut p = processes_with("engine_child_entry", vec![], |c| c.first_paint_hold = Duration::ZERO);
+    let (head, _, _) = net.client.fetch(Request::navigate(Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap())).collect().unwrap();
+    let page = p
+        .create_page(PageOptions { key: SiteKey::for_url(&head.url, true), net: net.clone(), width: 320, height: 200, scale: 1.0, zoom: 1.0, visible: true })
+        .unwrap();
+    let first = show(&mut p, page, &head, "uno", "");
+    seen(&mut p, page, first);
+    let second = show(&mut p, page, &head, "dos", "</script><link rel=stylesheet href=/espera><script>");
+    // El plazo es cero: «uno» sale de la vista en el primer paso. Se teclea cuando «dos» ya escucha.
+    let evs = pump_until(&mut p, Duration::from_secs(30), titled("dos"));
+    assert!(evs.iter().any(|e| matches!(e, PageEvent::Frame { .. })), "{evs:?}");
+    assert_eq!(p.painted_doc(page), None, "«dos» no ha podido pintar");
+    assert!(p.content(page).unwrap().data.iter().all(|&b| b == 0xff), "«uno» sigue a la vista");
+    p.input(page, key(0x41));
+    release.send(()).unwrap();
+    let evs = pump_until(&mut p, Duration::from_secs(30), titled("dos a"));
+    assert!(evs.iter().any(titled("dos a")), "{evs:?}");
+    seen(&mut p, page, second);
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Carga en `page` un documento que se titula `name` y, con cada tecla, `name` y la tecla.
+fn show(p: &mut Processes, page: u32, head: &rsm_net::ResponseHead, name: &str, then: &str) -> u64 {
+    let body = format!(
+        "<!DOCTYPE html><body>{name}<script>onkeydown = e => document.title = '{name} ' + e.key; onbeforeunload = () => 1; document.title = '{name}'; {then}</script>"
+    );
+    let doc = p.load_document(page, head, String::new(), 1).unwrap();
+    assert!(p.document_data(page, doc, body.as_bytes()));
+    p.document_end(page, doc, None);
+    doc
+}
+
+/// Bombea hasta que se vea `doc`. El plazo solo protege de un cuelgue.
+fn seen(p: &mut Processes, page: u32, doc: u64) -> Vec<PageEvent> {
+    let end = Instant::now() + Duration::from_secs(60);
+    let mut evs = Vec::new();
+    while p.painted_doc(page) != Some(doc) && Instant::now() < end {
+        evs.extend(pump_until(p, Duration::from_millis(100), |e| matches!(e, PageEvent::Frame { .. })));
+    }
+    assert_eq!(p.painted_doc(page), Some(doc), "sin fotograma del documento");
+    evs
+}
+
+fn key(key: u16) -> rsm_protocol::InputEvent {
+    rsm_protocol::InputEvent::Key { key, scancode: 0, pressed: true, repeat: false, mods: rsm_protocol::Modifiers::default() }
+}
+
+fn titled(what: &'static str) -> impl Fn(&PageEvent) -> bool {
+    move |e| matches!(e, PageEvent::Title { title, .. } if title == what)
 }

@@ -488,3 +488,69 @@ fn stream_bodies_like_chrome() {
     assert_eq!(reqs[0].1.url, "https://example.test/copia");
     assert_eq!(reqs[0].1.body.as_deref(), Some(&b"abc"[..]));
 }
+
+/// La prueba de cuerpos en flujo que hace axios al cargarse: `request.body` es el flujo dado, que
+/// se puede cancelar sin errores ni rechazos sueltos.
+#[test]
+fn stream_request_body_is_the_given_stream() {
+    let (mut w, _) = window();
+    js(
+        &mut w,
+        r#"
+        window.log = [];
+        addEventListener('unhandledrejection', e => log.push('rechazo ' + e.reason));
+        const s = new ReadableStream();
+        let asked = false;
+        const r = new Request('/x', { body: s, method: 'POST', get duplex() { asked = true; return 'half'; } });
+        log.push(asked + ' ' + (r.body === s) + ' ' + r.headers.has('content-type'));
+        r.body.cancel().then(() => log.push('cancelado'), e => log.push('error ' + e));
+        "#,
+    );
+    w.run_tasks(10);
+    assert_eq!(js(&mut w, "log.join('|')"), "true true false|cancelado");
+}
+
+/// Los miembros de `Window` son propios del global (WebIDL, [Global]), como en Chrome: las paginas
+/// leen sus descriptores de `window`.
+#[test]
+fn window_members_are_own_properties() {
+    let (mut w, _) = window();
+    js(
+        &mut w,
+        r#"
+        const d = n => Object.getOwnPropertyDescriptor(window, n);
+        window.log = [];
+        log.push(['closed', 'document', 'name', 'onclick', 'innerWidth', 'location'].every(n => typeof d(n).get === 'function'));
+        log.push(typeof d('alert').value + ' ' + Object.getOwnPropertyNames(Window.prototype).join());
+        log.push(d('closed').get.call(window) + ' ' + window.hasOwnProperty('indexedDB'));
+        log.push(['window', 'document', 'location', 'top'].every(n => !d(n).configurable) && d('closed').configurable && d('setTimeout').enumerable);
+        window.closed = true;
+        log.push(window.closed);
+        (function () { 'use strict'; try { window.closed = true; } catch (e) { log.push(e.name); } })();
+        "#,
+    );
+    js(&mut w, "var closed = 7; var innerWidth = 5; var name = 3; function focus() { return 'propia'; } function close() { return 'mia'; }");
+    // `let` de un nombre que el global no deja sustituir es un error al evaluar el script.
+    assert!(w.eval("let top = 1;", "prueba.js").is_err_and(|e| e.contains("SyntaxError")));
+    assert_eq!(
+        js(&mut w, "log.join('|') + '|' + closed + ' ' + innerWidth + ' ' + typeof name + ' ' + focus() + ' ' + close()"),
+        "true|function constructor|false true|true|false|TypeError|false 5 string propia mia"
+    );
+}
+
+#[test]
+fn write_in_secondary_documents() {
+    let (mut w, _) = window();
+    let r = js(
+        &mut w,
+        "const d = document.implementation.createHTMLDocument('');
+         d.open(); d.write('<head><title>t</title></head><body><p id=x>a'); d.write('b</p><script>var ran = 1<\\/script>'); d.close();
+         const e = document.implementation.createHTMLDocument('old'); e.writeln('<b>z</b>');
+         const p = new DOMParser().parseFromString('<i>q</i>', 'text/html'); p.open(); p.write('<u>w</u>'); p.close();
+         const x = new DOMParser().parseFromString('<a/>', 'text/xml');
+         const err = f => { try { f(); return 'ok' } catch (e) { return e.name } };
+         [d.title, d.getElementById('x').textContent, d.body.firstChild.outerHTML, typeof ran, e.body.innerHTML, e.title === '', p.body.innerHTML,
+          err(() => x.write('a')), err(() => x.open()), err(() => x.close()), document.body.innerHTML === ''].join('|')",
+    );
+    assert_eq!(r, "t|ab|<p id=\"x\">ab</p>|undefined|<b>z</b>\n|true|<u>w</u>|InvalidStateError|InvalidStateError|InvalidStateError|true");
+}

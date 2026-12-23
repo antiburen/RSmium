@@ -288,3 +288,28 @@ fn survives_gc_and_misuse() {
     let p = h.rt.evaluate_module(m).unwrap();
     assert!(matches!(h.rt.promise_state(p), Some(Err(_))));
 }
+
+#[test]
+fn each_realm_gets_its_own_module_hooks() {
+    let mut rt = Runtime::new(Limits::default());
+    let main = rt.current_realm();
+    let other = rt.create_realm().unwrap();
+    let third = rt.create_realm().unwrap();
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    for (realm, name) in [(main, "principal"), (other, "marco")] {
+        rt.enter_realm(realm).unwrap();
+        let a = asked.clone();
+        rt.set_dynamic_import_hook(move |_, d| a.borrow_mut().push(format!("{name}:{}", d.specifier)));
+    }
+    rt.enter_realm(main).unwrap();
+    let g = rt.realm_global(other).unwrap();
+    let mg = rt.global_object();
+    rt.set_property(mg, "marco", g).unwrap();
+    let t = rt.realm_global(third).unwrap();
+    rt.set_property(mg, "tercero", t).unwrap();
+    // Cada `import()` llega a quien puso el enganche en el realm del codigo que lo escribe, lo
+    // llame quien lo llame; un realm sin el suyo usa el primero que se puso.
+    rt.eval("marco.eval(\"(function () { import('./a'); })\")(); import('./b'); tercero.eval(\"import('./c')\"); marco.eval(\"import('./d')\")", "quien.js")
+        .unwrap();
+    assert_eq!(asked.borrow().join(","), "marco:./a,principal:./b,principal:./c,marco:./d");
+}

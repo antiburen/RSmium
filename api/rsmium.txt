@@ -44,6 +44,13 @@ BrowserWindow:: fn theme(&self) -> &'static Theme
 BrowserWindow:: fn toolbar_visible(&self, h: Hit) -> bool
 Download:: fn resumable(&self) -> bool
 DownloadPrompt:: fn reject(self)
+Floating:: fn button_center(&self, b: Button) -> (i32, i32)
+Floating:: fn describe(&self) -> String
+Floating:: fn has_gpu(&self) -> bool
+Floating:: fn id(&self) -> WindowId
+Floating:: fn paint(&mut self, sh: &Shared)
+Floating:: fn presented(&self) -> bool
+Floating:: fn resize(&self, width: i32, height: i32)
 Fonts:: fn carets(&self, s: &str, size: f32) -> Vec<(usize, f32)>
 Fonts:: fn ellipsize(&self, s: &str, size: f32, bold: bool, w: f32) -> String
 Fonts:: fn measure(&self, s: &str, size: f32, bold: bool) -> f32
@@ -116,6 +123,7 @@ TextEdit:: fn undo(&mut self)
 UaVariant:: fn parse(s: &str) -> Option<UaVariant>
 UaVariant:: fn user_agent(self) -> String
 app: App.exiting: bool
+app: App.floating: Option<Box<crate::page_pip::Floating>>,
 app: App.s: Shared
 app: App.test: Option<crate::testmode::Runner>
 app: App.windows: Vec<BrowserWindow>
@@ -156,7 +164,7 @@ app: Options.window_chrome: Option<bool>
 app: Options.window_size: Option<(u32, u32)>
 app: Shared.custom_profile: bool
 app: Shared.fonts: Arc<FontShare>
-app: Shared.inbox: Arc<Inbox<AppMsg>>, pub in_flight: InFlight, pub downloads: Vec<Download>, pub closed: Vec<ClosedTab>, pub next_id: u64, pub scale_override: Option<f32>, pub gpu_decoders: GpuDecoders, pub clipboard: bool, pub(crate) page_clipboard: crate::clipboard::PageClipboard, pub test: bool, pub window_size: Option<(u32, u32)>, pub user_agent: Option<String>, pub client_hints: Option<rsm_net::ClientHints>, pub started: Instant, pub first_paint: Option<Duration>, pub waker: Waker, pub autofill: autofill::AutofillState, pub auto_downloads: [Vec<String>; 2], next_nav_gesture: Option<bool>, pub(crate) incog_permissions: profile::Settings, incog_zoom: std::collections::HashMap<String, f32>, pub(crate) clock: crate::question_guard::Clock, next_nav_click: Option<(u64, u64)>,
+app: Shared.inbox: Arc<Inbox<AppMsg>>, pub in_flight: InFlight, pub downloads: Vec<Download>, pub closed: Vec<ClosedTab>, pub next_id: u64, pub scale_override: Option<f32>, pub gpu_decoders: GpuDecoders, pub clipboard: bool, pub(crate) page_clipboard: crate::clipboard::PageClipboard, pub test: bool, pub window_size: Option<(u32, u32)>, pub user_agent: Option<String>, pub client_hints: Option<rsm_net::ClientHints>, pub started: Instant, pub first_paint: Option<Duration>, pub waker: Waker, pub autofill: crate::autofill_ui::AutofillState, pub auto_downloads: [Vec<String>; 2], next_nav_gesture: Option<bool>, pub(crate) incog_permissions: profile::Settings, incog_zoom: std::collections::HashMap<String, f32>, pub(crate) clock: crate::question_guard::Clock, next_nav_click: Option<(u64, u64)>,
 app: Shared.incog: Option<NetContext>
 app: Shared.normal: NetContext
 app: Shared.procs: Processes
@@ -178,49 +186,6 @@ app: type GpuDecoders = [(bool, bool, Option<(u32, u32)>, Option<(u32, u32)>); 2
 app: use crate::commands as cmd
 app: use crate::dates::{civil as pages_civil, local_civil}
 app: use crate::omnibox
-app::autofill: AutofillState.addresses: AddressBook
-app::autofill: AutofillState.bubbles: HashMap<u64, Offer>
-app::autofill: AutofillState.editing: Option<EditTarget>
-app::autofill: AutofillState.export_warning: bool
-app::autofill: AutofillState.log: Vec<String>
-app::autofill: AutofillState.message: Option<String>
-app::autofill: AutofillState.revealed: Vec<usize>
-app::autofill: AutofillState.store: PasswordStore
-app::autofill: AutofillState.suggest: Option<Suggest>
-app::autofill: AutofillState.test: bool
-app::autofill: AutofillState.test_reauth: Option<bool>
-app::autofill: EditTarget::Address
-app::autofill: EditTarget::Credential(usize)
-app::autofill: Item::Address(usize)
-app::autofill: Item::Credential(usize)
-app::autofill: Item::Generate
-app::autofill: Item::Manage
-app::autofill: PwAction::AddAddress
-app::autofill: PwAction::CancelEdit
-app::autofill: PwAction::Copy(usize)
-app::autofill: PwAction::Delete(usize)
-app::autofill: PwAction::Edit(usize)
-app::autofill: PwAction::EditField(usize)
-app::autofill: PwAction::Export
-app::autofill: PwAction::ExportAsk
-app::autofill: PwAction::Import
-app::autofill: PwAction::Pref(u32)
-app::autofill: PwAction::RemoveAddress(usize)
-app::autofill: PwAction::RemoveNever(String)
-app::autofill: PwAction::Reveal(usize)
-app::autofill: PwAction::SaveEdit
-app::autofill: Suggest.doc: DocumentId
-app::autofill: Suggest.field: AutofillField
-app::autofill: Suggest.frame: PageId
-app::autofill: Suggest.items: Vec<Item>
-app::autofill: Suggest.origin: Origin
-app::autofill: Suggest.tab: u64
-app::autofill: enum EditTarget
-app::autofill: enum Item
-app::autofill: enum PwAction
-app::autofill: fn paint(w: &BrowserWindow, p: &mut Painter<Hit>, sh: &Shared, t: &Theme, c: Rect)
-app::autofill: struct AutofillState
-app::autofill: struct Suggest
 app::nav: AppMsg::DlDone { id: u64, result: Result<PathBuf, String>, partial: Option<u64> }
 app::nav: AppMsg::DlProgress { id: u64, received: u64, total: Option<u64> }
 app::nav: AppMsg::NavData { tab: u64, nav: u64, data: Vec<u8> }
@@ -363,6 +328,7 @@ app::window: BrowserWindow.hover: Option<Hit>
 app::window: BrowserWindow.incognito: bool
 app::window: BrowserWindow.last_paint: Option<Instant>
 app::window: BrowserWindow.layout: Layout
+app::window: BrowserWindow.lock_memory: crate::page_pointer::LockMemory
 app::window: BrowserWindow.maximized: bool
 app::window: BrowserWindow.mouse: (f32, f32)
 app::window: BrowserWindow.omni: Omnibox
@@ -372,6 +338,7 @@ app::window: BrowserWindow.page_actions: Vec<PageAction>
 app::window: BrowserWindow.page_damage: Vec<SRect>
 app::window: BrowserWindow.page_focus: Option<usize>
 app::window: BrowserWindow.page_fullscreen: Option<PageFullscreen>
+app::window: BrowserWindow.page_lock: Option<PageLock>
 app::window: BrowserWindow.page_ui: PageUi
 app::window: BrowserWindow.pressed: Option<Hit>
 app::window: BrowserWindow.scale: f32
@@ -510,6 +477,49 @@ app::window: struct Layout
 app::window: struct Menu
 app::window: struct PageUi
 app::window: struct TabDrag
+autofill_ui: AutofillState.addresses: AddressBook
+autofill_ui: AutofillState.bubbles: HashMap<u64, Offer>
+autofill_ui: AutofillState.editing: Option<EditTarget>
+autofill_ui: AutofillState.export_warning: bool
+autofill_ui: AutofillState.log: Vec<String>
+autofill_ui: AutofillState.message: Option<String>
+autofill_ui: AutofillState.revealed: Vec<usize>
+autofill_ui: AutofillState.store: PasswordStore
+autofill_ui: AutofillState.suggest: Option<Suggest>
+autofill_ui: AutofillState.test: bool
+autofill_ui: AutofillState.test_reauth: Option<bool>
+autofill_ui: EditTarget::Address
+autofill_ui: EditTarget::Credential(usize)
+autofill_ui: Item::Address(usize)
+autofill_ui: Item::Credential(usize)
+autofill_ui: Item::Generate
+autofill_ui: Item::Manage
+autofill_ui: PwAction::AddAddress
+autofill_ui: PwAction::CancelEdit
+autofill_ui: PwAction::Copy(usize)
+autofill_ui: PwAction::Delete(usize)
+autofill_ui: PwAction::Edit(usize)
+autofill_ui: PwAction::EditField(usize)
+autofill_ui: PwAction::Export
+autofill_ui: PwAction::ExportAsk
+autofill_ui: PwAction::Import
+autofill_ui: PwAction::Pref(u32)
+autofill_ui: PwAction::RemoveAddress(usize)
+autofill_ui: PwAction::RemoveNever(String)
+autofill_ui: PwAction::Reveal(usize)
+autofill_ui: PwAction::SaveEdit
+autofill_ui: Suggest.doc: DocumentId
+autofill_ui: Suggest.field: AutofillField
+autofill_ui: Suggest.frame: PageId
+autofill_ui: Suggest.items: Vec<Item>
+autofill_ui: Suggest.origin: Origin
+autofill_ui: Suggest.tab: u64
+autofill_ui: enum EditTarget
+autofill_ui: enum Item
+autofill_ui: enum PwAction
+autofill_ui: fn paint(w: &BrowserWindow, p: &mut Painter<Hit>, sh: &Shared, t: &Theme, c: Rect)
+autofill_ui: struct AutofillState
+autofill_ui: struct Suggest
 commands: Cmd::Autofill(usize)
 commands: Cmd::Back
 commands: Cmd::ClearSiteData
@@ -522,6 +532,7 @@ commands: Cmd::DialogReply { accepted: bool, text: Option<String> }
 commands: Cmd::DownloadsReply(bool)
 commands: Cmd::DuplicateTab(usize)
 commands: Cmd::Edit(EditCommand)
+commands: Cmd::EscapePointer
 commands: Cmd::Exit
 commands: Cmd::ExitPageFullscreen
 commands: Cmd::Find { text: String, forward: bool, next: bool }
@@ -532,6 +543,7 @@ commands: Cmd::HardReload
 commands: Cmd::Home
 commands: Cmd::KillHung
 commands: Cmd::LastTab
+commands: Cmd::MediaMenu(PageId, MediaMenuAction)
 commands: Cmd::MoveActive(i32)
 commands: Cmd::MoveTab(usize, usize)
 commands: Cmd::MuteTab(usize)
@@ -552,6 +564,7 @@ commands: Cmd::PermissionReply(bool)
 commands: Cmd::PinTab(usize)
 commands: Cmd::PrevTab
 commands: Cmd::QuestionDismiss
+commands: Cmd::ReleasePointer
 commands: Cmd::Reload
 commands: Cmd::ReloadTab(usize)
 commands: Cmd::RemoveHistory(String)
@@ -593,7 +606,7 @@ commands: PageAction::FocusOmnibox
 commands: PageAction::FocusSearch
 commands: PageAction::Open(String)
 commands: PageAction::OpenNewTab(String)
-commands: PageAction::Pw(crate::app::autofill::PwAction)
+commands: PageAction::Pw(crate::autofill_ui::PwAction)
 commands: PageAction::Reload
 commands: PageAction::RemoveBookmark(String)
 commands: PageAction::RemoveCookieSetting(String)
@@ -619,7 +632,7 @@ commands: enum PageAction
 commands: enum SettingChange
 commands: fn accelerator(k: &KeyEvent, content: bool) -> Option<Cmd>
 commands: fn app_menu(incognito: bool, bookmarks_bar: bool) -> Vec<MenuItem>
-commands: fn page_menu(info: &rsm_protocol::ContextMenuInfo, can_back: bool, can_fwd: bool, engine: &str, incognito: bool) -> Vec<MenuItem>
+commands: fn page_menu(info: &rsm_protocol::ContextMenuInfo, frame: PageId, can_back: bool, can_fwd: bool, engine: &str, incognito: bool) -> Vec<MenuItem>
 commands: fn tab_menu(i: usize, pinned: bool, muted: bool, count: usize, can_reopen: bool) -> Vec<MenuItem>
 commands: struct MenuItem
 dates: fn civil(ts: i64) -> (i64, u32, u32, u32, u32)
@@ -646,12 +659,14 @@ impl AutofillState
 impl BrowserWindow
 impl Download
 impl DownloadPrompt
+impl Floating
 impl Fonts
 impl Internal
 impl MenuItem
 impl Options
 impl PageDialog
 impl PageFullscreen
+impl PageLock
 impl PageUi
 impl Runner
 impl Shared
@@ -660,14 +675,16 @@ impl TextEdit
 impl UaVariant
 impl<'a, H: Copy> Painter<'a, H>
 mod app
-mod app::autofill
 mod app::nav
 mod app::tab
 mod app::window
+mod autofill_ui
 mod commands
 mod identity
 mod omnibox
 mod page_fullscreen
+mod page_pip
+mod page_pointer
 mod strings
 mod testmode
 mod ui
@@ -700,6 +717,19 @@ page_fullscreen: PageFullscreen.page: PageId
 page_fullscreen: PageFullscreen.tab: u64
 page_fullscreen: PageFullscreen.was: bool
 page_fullscreen: struct PageFullscreen
+page_pip: Button::Back
+page_pip: Button::Close
+page_pip: Button::Play
+page_pip: Floating.frames: u64
+page_pip: Floating.video: PipVideo
+page_pip: Floating.win: Window
+page_pip: enum Button
+page_pip: struct Floating
+page_pointer: PageLock.origin: String
+page_pointer: PageLock.page: PageId
+page_pointer: PageLock.tab: u64
+page_pointer: struct LockMemory
+page_pointer: struct PageLock
 strings: fn cert_code(k: CertErrorKind) -> &'static str
 strings: fn cert_lines(c: &CertificateInfo) -> Vec<String>
 strings: fn crash_text(r: &GoneReason) -> String
@@ -733,6 +763,7 @@ ui::edit: TextEdit.text: String
 ui::edit: const MAX_TEXT: usize
 ui::edit: struct TextEdit
 ui::icons: Icon::Back
+ui::icons: Icon::BackToTab
 ui::icons: Icon::Bookmark
 ui::icons: Icon::Check
 ui::icons: Icon::ChevronDown
@@ -756,7 +787,9 @@ ui::icons: Icon::Maximize
 ui::icons: Icon::Menu
 ui::icons: Icon::Minimize
 ui::icons: Icon::NewWindow
+ui::icons: Icon::Pause
 ui::icons: Icon::Pin
+ui::icons: Icon::Play
 ui::icons: Icon::Plus
 ui::icons: Icon::Reload
 ui::icons: Icon::Restore

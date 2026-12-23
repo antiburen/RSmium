@@ -141,6 +141,12 @@ wire_enum! {
         /// El elemento del marco `frame` pasa a pantalla completa, o sale de ella: lo pide el
         /// documento del marco, y el navegador ya comprobo que puede.
         FrameFullscreen = 66 { page: PageId, doc: DocumentId, frame: u32, on: bool },
+        /// Respuesta a `ToBrowser::PointerLock`; con `request` cero, el navegador suelta el puntero.
+        PointerLock = 69 { page: PageId, doc: DocumentId, request: u32, result: PointerLockResult },
+        /// La ventana flotante del video `player`; `width` y `height`, los de la ventana.
+        PictureInPicture = 70 { page: PageId, doc: DocumentId, player: PlayerId, event: PipEvent, width: u32, height: u32 },
+        /// Lo elegido en el menu contextual de un medio, para el marco que lo abrio.
+        MediaMenu = 71 { page: PageId, action: MediaMenuAction },
         /// El marco `frame` del documento termino de cargar (bien o mal: no se dice cual).
         FrameLoaded = 61 { page: PageId, doc: DocumentId, frame: u32 },
         /// `postMessage` de otra ventana. `origin` lo pone el navegador: es el del documento
@@ -296,6 +302,12 @@ wire_enum! {
         /// Sobre el elemento del marco `frame`: con `on`, ya esta a pantalla completa y pintado
         /// (respuesta a `ToRenderer::FrameFullscreen`); sin el, este documento lo saco.
         FrameFullscreen = 68 { page: PageId, doc: DocumentId, frame: u32, on: bool },
+        /// `requestPointerLock` (`on`; `unadjusted`: sin la aceleracion del sistema) o
+        /// `exitPointerLock`. `request` es un numero del documento, distinto de cero.
+        PointerLock = 71 { page: PageId, doc: DocumentId, request: u32, on: bool, unadjusted: bool },
+        /// `requestPictureInPicture` y lo que sigue, para el reproductor `player`; `width` y
+        /// `height`, el tamano natural del video.
+        PictureInPicture = 70 { page: PageId, doc: DocumentId, player: PlayerId, ask: PipAsk, width: u32, height: u32 },
         /// Carga `url` (o `srcdoc`) en el marco `frame` del documento, creandolo si no existia.
         FrameNavigate = 60 {
             page: PageId, doc: DocumentId, frame: u32, url: String, srcdoc: Option<String>, name: String,
@@ -454,6 +466,7 @@ fn check_input(e: &InputEvent) -> Result<(), DecodeError> {
         }
         InputEvent::Wheel { dx, dy, .. } => check(dx.abs() <= 1e4 && dy.abs() <= 1e4, "rueda"),
         InputEvent::MouseMove { buttons, .. } => check(*buttons < 8, "botones"),
+        InputEvent::MouseMotion { dx, dy, buttons, .. } => check(dx.unsigned_abs() <= 100_000 && dy.unsigned_abs() <= 100_000 && *buttons < 8, "movimiento"),
         _ => Ok(()),
     }
 }
@@ -654,6 +667,7 @@ impl ToBrowser {
                 info.src_url.as_ref().map_or(Ok(()), |u| check_url(u))?;
                 max_len(&info.link_text, limits::MAX_TITLE, "texto del enlace")?;
                 max_len(&info.selection, limits::MAX_CLIPBOARD_TEXT, "seleccion")?;
+                check(info.media_flags < 16, "banderas de medios")?;
                 check(info.edit_flags < 128, "banderas de edicion")
             }
             LoadStateChanged { progress, .. } => check((0.0..=1.0).contains(progress), "progreso"),

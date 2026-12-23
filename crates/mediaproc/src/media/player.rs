@@ -765,6 +765,7 @@ impl Player {
                 r.show(id);
                 let (w, h) = f.size();
                 self.o.control.set_frame_size(w, h);
+                self.o.control.set_frame_time(f.time);
                 // Que la pagina sepa que ya hay imagen y abra el hueco donde la GPU la pone.
                 self.o.control.bump_frame_seq();
             }
@@ -786,6 +787,7 @@ impl Player {
         self.preview = false;
         show_size(v, f.natural(), &self.o);
         self.o.control.set_frame_size(w, h);
+        self.o.control.set_frame_time(f.time);
         let Some(v) = &mut self.video else { return };
         match (&mut v.writer, &f.frame) {
             (Some(w), Decoded::Local(frame)) => publish(w, &self.o.control, frame),

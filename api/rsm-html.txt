@@ -1,4 +1,5 @@
 # Interfaz publica de rsm-html (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Parser:: fn close_written(&mut self)
 Parser:: fn document(&self) -> &Document
 Parser:: fn document_mut(&mut self) -> &mut Document
 Parser:: fn encoding(&self) -> Option<Encoding>
@@ -6,10 +7,12 @@ Parser:: fn feed(&mut self, bytes: &[u8])
 Parser:: fn feed_str(&mut self, s: &str)
 Parser:: fn finish(&mut self)
 Parser:: fn for_bytes(transport_charset: Option<&str>, opts: ParserOptions) -> Self
+Parser:: fn insertion_depth(&self) -> usize
 Parser:: fn into_document(self) -> Document
 Parser:: fn is_done(&self) -> bool
 Parser:: fn new(opts: ParserOptions) -> Self
 Parser:: fn run(&mut self) -> ParseEvent
+Parser:: fn script_created(doc: Document, opts: ParserOptions) -> Self
 Parser:: fn script_finished(&mut self)
 Parser:: fn set_record_insertions(&mut self, on: bool)
 Parser:: fn take_insertions(&mut self) -> Vec<Insertion>

@@ -412,6 +412,8 @@ fn round_alpha(a: f32) -> f32 {
 impl Color {
     pub const TRANSPARENT: Self = Self::Abs(AbsColor::TRANSPARENT);
     pub const BLACK: Self = Self::Abs(AbsColor::BLACK);
+    /// El inicial de `-webkit-tap-highlight-color` en Chrome.
+    pub const TAP_HIGHLIGHT: Self = Self::Abs(AbsColor { alpha: 0.18, ..AbsColor::BLACK });
 
     /// Sustituye `currentColor`.
     pub fn resolve(&self, current: AbsColor) -> AbsColor {

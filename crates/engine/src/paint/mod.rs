@@ -189,6 +189,7 @@ impl View {
         let s = self.env.px();
         let was = self.root_scroll(doc);
         let at = self.layout.set_scroll(root, to.0 / s, to.1 / s);
+        self.scrolls += 1;
         let margin = REFILL * self.env.height as f32;
         if self.canvas.frame.as_ref().is_none_or(|f| f.rigid || !f.covers(to, margin)) {
             self.canvas.stale = true;
@@ -740,7 +741,7 @@ impl<'a> Painter<'a> {
         if done {
             self.cues(n, i, st, full);
         }
-        if mediaui::has_controls(self.doc, n, full) {
+        if self.media_controls(n, full) {
             if !done
                 && has_poster
                 && let Some((image, _, size)) = shared.node_image(n)
@@ -751,6 +752,11 @@ impl<'a> Painter<'a> {
             done = true;
         }
         done
+    }
+
+    fn media_controls(&self, n: NodeId, full: bool) -> bool {
+        let wanted = self.v.shared.media.borrow().get(n).and_then(|m| m.controls);
+        mediaui::has_controls(self.doc, n, full, wanted)
     }
 
     /// Los subtitulos sobre la imagen del video, por encima de sus controles si se ven.
@@ -767,10 +773,10 @@ impl<'a> Painter<'a> {
         let seen = dest.intersect(&frame);
         let s = self.s;
         let mut area = rsm_layout::Rect::new(seen.x / s, seen.y / s, seen.w / s, seen.h / s);
-        if mediaui::has_controls(self.doc, n, full) && mediaui::controls_shown(self, n) {
+        if self.media_controls(n, full) && mediaui::controls_shown(self, n) {
             area.h = (area.h - mediaui::BAR).max(0.0);
         }
-        crate::cues::paint(self, st, area, &cues);
+        crate::cues::paint(self, n, st, area, &cues);
     }
 
     /// Imagen con `object-fit` y `object-position`, recortada al hueco.

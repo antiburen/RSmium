@@ -4,7 +4,7 @@
 
 use super::{PageEvent, Processes};
 use rsm_net::permissions_policy::Feature;
-use rsm_protocol::{ClipboardData, ClipboardStatus, DocumentId, EditCommand, PageId, PermissionKind, RequestId, ToRenderer, limits};
+use rsm_protocol::{ClipboardData, ClipboardStatus, DocumentId, EditCommand, MediaMenuAction, PageId, PermissionKind, RequestId, ToRenderer, limits};
 use rsm_sys::window::Image;
 use rsm_sys::window::clipboard::Contents;
 use std::time::Instant;
@@ -205,6 +205,15 @@ impl Processes {
         }
         let data = self.send_pixels(page, contents.unwrap_or_default());
         self.send_page(page, ToRenderer::Edit { page, command, command_id: id, data });
+    }
+
+    /// Lo elegido en el menu contextual de un medio del marco `frame`. Cuenta como un gesto del
+    /// usuario en el, como una orden de edicion.
+    pub fn media_menu(&mut self, frame: PageId, action: MediaMenuAction) {
+        if let Some(p) = self.pages.get_mut(&frame) {
+            p.last_input = Some(Instant::now());
+            self.send_page(frame, ToRenderer::MediaMenu { page: frame, action });
+        }
     }
 
     /// Manda los pixeles de la imagen de `c` y devuelve lo que la describe, dentro de los limites

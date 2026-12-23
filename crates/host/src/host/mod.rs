@@ -13,11 +13,14 @@ mod coord;
 pub(crate) mod delivery;
 mod dialogs;
 pub use crate::embed;
+pub use crate::frames::pip::PipVideo;
 pub use crate::frames::storage_access;
 use crate::frames::{self, ports};
 pub use crate::graphics::gpu;
 use crate::graphics::{vsync, webgl};
 use crate::hang::{self, Silence, Unacked, Verdict};
+#[cfg(feature = "pruebas")]
+pub use delivery::TestDelivery;
 pub mod fonts;
 mod idb;
 pub mod isolation;
@@ -32,6 +35,7 @@ use crate::inbox::{Inbox, Waker};
 use crate::storage::LocalStorage;
 pub(crate) use broker::DocContext;
 use rsm_net::Client;
+use rsm_net::permissions_policy::Feature;
 use rsm_protocol::{
     ContextMenuInfo, Cursor, DialogKind, Disposition, DocumentId, InputEvent, LoadState, NetErrorCode, PROTOCOL_VERSION, PageId, PermissionKind, Rect,
     RequestId, StopFindAction, SurfaceLayout, ToBrowser, ToRenderer, limits,
@@ -105,6 +109,10 @@ pub struct HostConfig {
     /// Registro de red de diagnostico (`--registro-red=`, solo en modo de prueba). Sin el, no
     /// se registra nada.
     pub net_log: Option<Arc<crate::netlog::NetLog>>,
+    /// Cuanto se sigue ensenando el documento anterior de una pestana mientras el nuevo no pinta:
+    /// hasta entonces lo que hace el usuario es para el anterior. Como Chrome
+    /// (`kNewContentRenderingDelay`): pasado, se quita de la vista y la entrada va al nuevo.
+    pub first_paint_hold: Duration,
     /// Quien crea y usa las claves de acceso. Sin el, las paginas no ven
     /// `navigator.credentials`; la aplicacion pone el del sistema.
     pub passkeys: Option<Arc<dyn rsm_sys::webauthn::Authenticator>>,
@@ -138,6 +146,7 @@ impl Default for HostConfig {
             gpu: gpu::GpuConfig::default(),
             launch_failures: 0,
             net_log: None,
+            first_paint_hold: Duration::from_secs(4),
             passkeys: None,
         }
     }
@@ -329,6 +338,8 @@ pub enum PageEvent {
     },
     ContextMenu {
         page: PageId,
+        /// El marco que lo abrio (ver [`Processes::media_menu`]).
+        frame: PageId,
         info: ContextMenuInfo,
     },
     LoadState {
@@ -441,6 +452,25 @@ pub enum PageEvent {
     /// La pestana `page` deja la pantalla completa porque la pagina o su documento lo decidieron.
     FullscreenEnded {
         page: PageId,
+    },
+    /// Un documento de la pestana `page` pide bloquear el puntero (`origin` es el que hay que
+    /// ensenar): se contesta con [`Processes::pointer_lock_reply`].
+    PointerLockRequest {
+        page: PageId,
+        origin: String,
+        unadjusted: bool,
+    },
+    /// Un documento de la pestana `page` pide la ventana flotante para un video
+    /// ([`Processes::picture_in_picture_asked`]): se contesta con
+    /// [`Processes::picture_in_picture_reply`].
+    PictureInPictureRequest {
+        page: PageId,
+    },
+    /// La pestana `page` suelta el puntero porque la pagina o su documento lo decidieron.
+    PointerLockEnded {
+        page: PageId,
+        /// Lo solto la propia pagina (`exitPointerLock`), no un cambio de documento.
+        by_page: bool,
     },
     /// El foco del teclado paso a un campo rellenable del documento `doc` de `frame` (la propia
     /// pestana o uno de sus marcos), o salio de el. `origin` lo fijo el navegador; la caja ya
@@ -580,6 +610,9 @@ pub(crate) struct PageState {
     drawn: bool,
     /// Documento del ultimo fotograma recibido: el que el usuario ve. 0 sin ninguno.
     shown: DocumentId,
+    /// Desde cuando una pestana sigue ensenando el documento anterior al actual, que aun no ha
+    /// pintado. Los marcos no retienen nada.
+    holding: Option<Instant>,
     /// Donde `content` tapa los videos; se olvida lo que la pagina repinta.
     cover: Mutex<rsm_media::scale::Cover>,
     /// Videos que se componen por debajo de `content`, y los de la superficie que viene.
@@ -598,6 +631,7 @@ pub(crate) struct PageState {
     pub(crate) popup_input: Option<Instant>,
     /// Pulsacion (su `last_input`) que ya uso la pantalla completa (ver `frames/fullscreen.rs`).
     pub(crate) fullscreen_input: Option<Instant>,
+    pub(crate) pointer_lock: crate::frames::pointerlock::Page,
     /// Pulsacion que ya sirvio para registrar una clave de acceso desde un marco.
     pub(crate) passkey_input: Option<Instant>,
     /// Documento que recibio entrada del usuario, y el que tiene oyentes de `beforeunload`.
@@ -635,7 +669,7 @@ impl PageState {
     /// Lo que el usuario haga va al documento actual. Si aun ve el anterior, el renderer lo descarta
     /// y no es un gesto para el nuevo.
     pub(crate) fn sees_current(&self) -> bool {
-        self.shown == 0 || self.shown == self.doc
+        self.holding.is_none()
     }
 }
 
@@ -693,6 +727,7 @@ pub struct Processes {
     pub(crate) deferred: Vec<PageEvent>,
     /// Peticiones con `keepalive` de documentos retirados, en vuelo.
     pub(crate) keepalive: keepalive::Keepalive,
+    pub(crate) pip: crate::frames::pip::Pip,
     /// Paginas cerradas cuyo documento aun puede enviar lo de un documento retirado.
     closed: storage_access::ClosedPages,
     /// Avisos de que se espera algo del navegador ([`ToBrowser::Waited`]) recibidos.
@@ -788,6 +823,7 @@ impl Processes {
             ports: ports::Ports::default(),
             deferred: Vec::new(),
             keepalive: keepalive::Keepalive::default(),
+            pip: Default::default(),
             closed: Default::default(),
             waited_notices: 0,
             leave: Default::default(),
@@ -948,6 +984,7 @@ impl Processes {
                 content: None,
                 drawn: false,
                 shown: 0,
+                holding: None,
                 cover: Mutex::default(),
                 videos: Vec::new(),
                 next_videos: None,
@@ -959,6 +996,7 @@ impl Processes {
                 popup_input: None,
                 passkey_input: None,
                 fullscreen_input: None,
+                pointer_lock: Default::default(),
                 activated: None,
                 before_unload: None,
                 pending_edits: VecDeque::new(),
@@ -1002,6 +1040,7 @@ impl Processes {
     /// Cierra una pagina; si el renderer se queda sin paginas, termina.
     pub fn close_page(&mut self, page: PageId) {
         let cross = self.cross_site(page);
+        self.pip_lost(page);
         self.page_closing(page);
         self.cancel_dialog(page);
         let Some(mut p) = self.pages.remove(&page) else { return };
@@ -1270,6 +1309,8 @@ impl Processes {
         self.sockets.close_page(page);
         p.retired = storage_access::retire(p, false, old_csp);
         p.doc = doc;
+        // Lo que se ve sigue siendo del anterior hasta que este pinte (o venza el plazo).
+        p.holding = (p.shown != 0 && p.tree.link.is_none()).then(Instant::now);
         p.pending_edits.clear();
         let decided = p.notification_permission.take();
         let paste_decided = p.clipboard_permission.take();
@@ -1379,6 +1420,38 @@ impl Processes {
         self.send_input(page, event);
     }
 
+    /// El documento nuevo lleva demasiado sin pintar: el anterior se quita de la vista y lo que haga
+    /// el usuario va ya al nuevo. Una pestana no lo ignora para siempre.
+    fn drop_held_content(&mut self, now: Instant, out: &mut Vec<PageEvent>) {
+        let late = |p: &PageState| p.holding.is_some_and(|since| now.duration_since(since) >= self.cfg.first_paint_hold);
+        let pages: Vec<PageId> = self.pages.iter().filter(|(_, p)| late(p)).map(|(&id, _)| id).collect();
+        for page in pages {
+            let Some(p) = self.pages.get_mut(&page) else { continue };
+            (p.shown, p.holding, p.drawn) = (0, None, false);
+            p.videos.clear();
+            p.gl.clear();
+            p.cover.get_mut().unwrap_or_else(|e| e.into_inner()).reset();
+            // En blanco y del mismo tamano: los fotogramas del nuevo se copian encima.
+            let Some(c) = &p.content else {
+                // Aun sin superficie propia: basta que la aplicacion deje de ensenar lo anterior.
+                out.push(PageEvent::Frame { page, damage: Vec::new() });
+                continue;
+            };
+            let (width, height) = (c.width, c.height);
+            p.content = rsm_gfx::Image::new(width, height, vec![0xff; width as usize * height as usize * 4]);
+            self.frame_painted(page, vec![Rect::new(0, 0, width as i32, height as i32)], out);
+        }
+    }
+
+    /// En el sitio de `page` se sigue viendo lo ultimo de otra cosa (otra pagina, o lo que habia
+    /// antes de restaurarla): lo que haga el usuario no es para ella hasta que pinte, o venza
+    /// `first_paint_hold`.
+    pub fn hold_input(&mut self, page: PageId) {
+        if let Some(p) = self.pages.get_mut(&page).filter(|p| p.shown != p.doc) {
+            p.holding = Some(Instant::now());
+        }
+    }
+
     /// Documento del ultimo fotograma recibido de `page`: el que el usuario ve.
     pub fn painted_doc(&self, page: PageId) -> Option<DocumentId> {
         self.pages.get(&page).map(|p| p.shown).filter(|&d| d != 0)
@@ -1386,8 +1459,8 @@ impl Processes {
 
     pub(crate) fn send_input(&mut self, page: PageId, event: InputEvent) {
         let Some(p) = self.pages.get(&page) else { return };
-        // El que ve; si aun no ha visto ninguno, no hay otro al que pudiera ir dirigido.
-        let doc = self.painted_doc(page).unwrap_or(p.doc);
+        // El que ve mientras el actual no pinta; despues, el actual.
+        let doc = if p.holding.is_some() { p.shown } else { p.doc };
         // El raton que se va y el cambio de foco no son algo que el usuario espere ver atendido.
         let awaited = !matches!(event, InputEvent::MouseLeave {} | InputEvent::Focus { .. });
         self.send_page(page, ToRenderer::Input { page, doc, event });
@@ -1474,6 +1547,8 @@ impl Processes {
         if !visible {
             p.surface = None;
             p.content = None;
+            // Ya no se ve ningun documento suyo.
+            (p.shown, p.holding) = (0, None);
         }
         let host = p.host;
         self.media.set_page_visible(page, visible);
@@ -1674,7 +1749,8 @@ impl Processes {
                     }
                 }
                 HostMsg::Media(media::HubEvent::Frame { page }) => {
-                    if self.pages.get(&page).is_some_and(|p| p.visible && !p.videos.is_empty()) {
+                    // La ventana flotante se pinta aunque la pagina no se vea.
+                    if self.pages.get(&page).is_some_and(|p| p.visible && !p.videos.is_empty()) || self.pip.shows(page) {
                         out.push(PageEvent::VideoFrame { page });
                     }
                 }
@@ -1900,6 +1976,7 @@ impl Processes {
                 self.kill_host(id, GoneReason::OutOfMemory, out);
             }
         }
+        self.drop_held_content(now, out);
         self.evict_unread(out);
     }
 
@@ -2135,6 +2212,8 @@ impl Processes {
             | B::Gl { page, doc, .. }
             | B::FrameRendered { page, doc, .. }
             | B::Fullscreen { page, doc, .. }
+            | B::PointerLock { page, doc, .. }
+            | B::PictureInPicture { page, doc, .. }
             | B::FrameFullscreen { page, doc, .. }
             | B::WsOpen { page, doc, .. }
             | B::WsSend { page, doc, .. }
@@ -2259,6 +2338,10 @@ impl Processes {
             B::FrameRendered { frame, rendered, .. } => return self.on_frame_rendered(page, frame, rendered),
             B::Fullscreen { doc, request, on, .. } => return self.on_fullscreen(page, doc, request, on, out),
             B::FrameFullscreen { frame, on, .. } => return self.on_frame_fullscreen(page, frame, on),
+            B::PointerLock { doc, request, on, unadjusted, .. } => return self.on_pointer_lock(page, doc, request, on, unadjusted, out),
+            B::PictureInPicture { doc, player, ask, width, height, .. } => {
+                return self.on_picture_in_picture((page, doc, player), ask, (width, height), out);
+            }
             B::NavigateFrame { window, name, url, method, body, content_type, user_gesture, replace, form, opener, referrer_policy, .. } => {
                 return self.on_navigate_frame(
                     page,
@@ -2282,7 +2365,15 @@ impl Processes {
             B::VideoLayers { surface, videos, gl, .. } => p.next_videos = Some((surface, videos, gl)),
             B::FrameReady { doc, surface, buffer, damage, .. } => {
                 let Some(s) = p.surface.as_ref().filter(|s| s.id == surface) else { return };
+                // De un documento que ya se quito de la vista: se devuelve el bufer sin copiarlo.
+                if doc != p.doc && p.holding.is_none() && p.tree.link.is_none() {
+                    let _ = self.send(host_id, ToRenderer::SurfaceAck { page, surface, buffer });
+                    return;
+                }
                 p.shown = doc;
+                if doc == p.doc {
+                    p.holding = None;
+                }
                 if let Some((_, v, gl)) = p.next_videos.take_if(|n| n.0 == surface) {
                     p.videos = v;
                     p.gl = gl;
@@ -2401,8 +2492,12 @@ impl Processes {
                 };
                 info.link_url = ok(&info.link_url);
                 info.src_url = ok(&info.src_url);
+                // La politica de permisos del documento tambien vale para el menu.
+                if !self.pages.get(&page).is_some_and(|p| p.ctx.as_ref().is_some_and(|c| c.policy.enabled(Feature::PictureInPicture))) {
+                    info.media_flags &= !rsm_protocol::media_flags::PICTURE_IN_PICTURE;
+                }
                 (info.x, info.y) = self.to_top(page, info.x, info.y);
-                out.push(PageEvent::ContextMenu { page: top, info });
+                out.push(PageEvent::ContextMenu { page: top, frame: page, info });
             }
             B::LoadStateChanged { state, progress, .. } => out.push(PageEvent::LoadState { page, state, progress }),
             B::FindResult { find_id, matches, active, final_update, .. } => out.push(PageEvent::FindResult { page, find_id, matches, active, final_update }),
@@ -2612,7 +2707,10 @@ impl Processes {
                 self.media.open_audio(host_id, (page, doc), player, &h.process, &h.chan, sample_rate);
             }
             B::MediaCommand { player, command, .. } => self.media.command(page, player, command),
-            B::MediaClose { player, .. } => self.media.close(page, player),
+            B::MediaClose { player, .. } => {
+                self.pip_dropped(page, player);
+                self.media.close(page, player);
+            }
             B::CancelFetch { request, .. } => {
                 if let Some(f) = p.fetches.remove(&request) {
                     f.cancel.cancel();
@@ -2672,7 +2770,14 @@ impl Processes {
             B::FrameNavigate { .. } | B::FrameDetach { .. } | B::FramePlacements { .. } | B::PostMessage { .. } | B::NavigateFrame { .. } => {}
             B::Window { .. } => {}
             B::PortMessage { .. } | B::PortClose { .. } | B::FrameRendered { .. } | B::Idb { .. } | B::Cache { .. } | B::Gl { .. } => {}
-            B::Broadcast { .. } | B::Locks { .. } | B::CoordGone { .. } | B::Credentials { .. } | B::Fullscreen { .. } | B::FrameFullscreen { .. } => {}
+            B::Broadcast { .. }
+            | B::Locks { .. }
+            | B::CoordGone { .. }
+            | B::Credentials { .. }
+            | B::Fullscreen { .. }
+            | B::PointerLock { .. }
+            | B::PictureInPicture { .. }
+            | B::FrameFullscreen { .. } => {}
             B::AutofillFocus { .. } | B::FormSubmitted { .. } => {}
         }
     }

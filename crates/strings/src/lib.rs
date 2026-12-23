@@ -223,6 +223,12 @@ pub const OPEN_LINK_INCOGNITO: &Text = &Text::new("Abrir enlace en una ventana d
 pub const COPY_LINK: &Text = &Text::new("Copiar dirección del enlace", "Copy link address");
 pub const OPEN_IMAGE_TAB: &Text = &Text::new("Abrir imagen en una pestaña nueva", "Open image in new tab");
 pub const COPY_IMAGE_URL: &Text = &Text::new("Copiar dirección de la imagen", "Copy image address");
+pub const MEDIA_LOOP: &Text = &Text::new("Bucle", "Loop");
+pub const MEDIA_CONTROLS: &Text = &Text::new("Mostrar todos los controles", "Show all controls");
+pub const OPEN_VIDEO_TAB: &Text = &Text::new("Abrir vídeo en una pestaña nueva", "Open video in new tab");
+pub const COPY_VIDEO_URL: &Text = &Text::new("Copiar dirección del vídeo", "Copy video address");
+pub const OPEN_AUDIO_TAB: &Text = &Text::new("Abrir audio en una pestaña nueva", "Open audio in new tab");
+pub const COPY_AUDIO_URL: &Text = &Text::new("Copiar dirección del audio", "Copy audio address");
 pub const UNDO: &Text = &Text::new("Deshacer", "Undo");
 pub const REDO: &Text = &Text::new("Rehacer", "Redo");
 pub const CUT: &Text = &Text::new("Cortar", "Cut");
@@ -603,6 +609,12 @@ pub const ALL: &[(&str, &Text)] = &[
     ("COPY_LINK", COPY_LINK),
     ("OPEN_IMAGE_TAB", OPEN_IMAGE_TAB),
     ("COPY_IMAGE_URL", COPY_IMAGE_URL),
+    ("MEDIA_LOOP", MEDIA_LOOP),
+    ("MEDIA_CONTROLS", MEDIA_CONTROLS),
+    ("OPEN_VIDEO_TAB", OPEN_VIDEO_TAB),
+    ("COPY_VIDEO_URL", COPY_VIDEO_URL),
+    ("OPEN_AUDIO_TAB", OPEN_AUDIO_TAB),
+    ("COPY_AUDIO_URL", COPY_AUDIO_URL),
     ("UNDO", UNDO),
     ("REDO", REDO),
     ("CUT", CUT),
@@ -820,7 +832,12 @@ pub const ALL: &[(&str, &Text)] = &[
     ("FORM_PATTERN", FORM_PATTERN),
     ("FILE_BUTTON", FILE_BUTTON),
     ("FILE_NONE", FILE_NONE),
+    ("CAPTIONS_OFF", CAPTIONS_OFF),
+    ("CAPTIONS_UNKNOWN", CAPTIONS_UNKNOWN),
+    ("PIP_TITLE", PIP_TITLE),
     ("FULLSCREEN_EXIT", FULLSCREEN_EXIT),
+    ("FULLSCREEN_POINTER_EXIT", FULLSCREEN_POINTER_EXIT),
+    ("POINTER_EXIT", POINTER_EXIT),
 ];
 
 /// Intervalos de "Borrar datos", del mas corto al mas largo.
@@ -909,7 +926,19 @@ pub fn storage_access_prompt(top: &str) -> String {
 pub fn fullscreen_by(origin: &str) -> String {
     tr(format!("{origin} está a pantalla completa"), format!("{origin} is full screen"))
 }
+/// Menu de subtitulos de los controles de un video.
+pub const CAPTIONS_OFF: &Text = &Text::new("Desactivados", "Off");
+pub const CAPTIONS_UNKNOWN: &Text = &Text::new("Desconocido", "Unknown");
+/// Nombre de la ventana flotante de un video.
+pub const PIP_TITLE: &Text = &Text::new("Imagen en imagen", "Picture in picture");
 pub const FULLSCREEN_EXIT: &Text = &Text::new("Pulsa Esc para salir", "Press Esc to exit full screen");
+/// A pantalla completa y con el puntero bloqueado a la vez.
+pub const FULLSCREEN_POINTER_EXIT: &Text = &Text::new("Pulsa Esc para salir y recuperar el ratón", "Press Esc to exit full screen and get your pointer back");
+
+pub fn pointer_locked_by(origin: &str) -> String {
+    tr(format!("{origin} controla el ratón"), format!("{origin} has your mouse pointer"))
+}
+pub const POINTER_EXIT: &Text = &Text::new("Pulsa Esc para recuperarlo", "Press Esc to get it back");
 
 pub fn page_says(origin: &str) -> String {
     tr(format!("{origin} dice"), format!("{origin} says"))

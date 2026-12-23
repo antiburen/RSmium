@@ -12,8 +12,8 @@ use rsm_engine::Commit;
 use rsm_engine::host::{Clipboard, ClipboardOutcome};
 use rsm_protocol::{
     CacheMode, ColorScheme, ConsoleLevel, ContextMenuInfo, Credentials, Cursor, Destination, Disposition, DocumentId, EditCommand, InputEvent, LoadState,
-    MediaCommand, MediaCors, MediaEvent, NetErrorCode, PageId, PermissionKind, PlayerId, Rect, RedirectMode, ReferrerPolicy, RequestId, RequestMode,
-    ResponseHead, StopFindAction, StorageOp, StorageResult,
+    MediaCommand, MediaCors, MediaEvent, MediaMenuAction, NetErrorCode, PageId, PermissionKind, PlayerId, Rect, RedirectMode, ReferrerPolicy, RequestId,
+    RequestMode, ResponseHead, StopFindAction, StorageOp, StorageResult,
 };
 use rsm_text::FontDb;
 use std::sync::Arc;
@@ -248,9 +248,12 @@ pub trait EngineHost {
     /// Salida de un `AudioContext`, como reproductor `player`.
     fn audio_open(&mut self, player: PlayerId, sample_rate: u32);
     fn media_mse(&mut self, player: PlayerId, op: rsm_protocol::MseOp);
-    /// Un video pasa a ocupar toda la pantalla, o deja de hacerlo.
     /// El documento pide la pantalla completa (`on`; `id` espera respuesta) o la deja.
     fn fullscreen(&mut self, id: u32, on: bool);
+    /// El documento pide bloquear el puntero o soltarlo.
+    fn pointer_lock(&mut self, id: u32, on: bool, unadjusted: bool);
+    /// El documento pide algo de la ventana flotante para su reproductor `player`.
+    fn picture_in_picture(&mut self, player: PlayerId, ask: rsm_protocol::PipAsk, width: u32, height: u32);
     /// El documento saco de la pantalla completa el elemento de su marco `frame`.
     fn frame_fullscreen_exit(&mut self, frame: u32);
     /// El foco paso a un campo rellenable (o salio, con `None`).
@@ -348,6 +351,10 @@ pub trait PageEngine {
     /// Respuesta a `EngineHost::fullscreen` (`id`), o con `id` cero salida que decidio el
     /// navegador.
     fn fullscreen_reply(&mut self, host: &mut dyn EngineHost, id: u32, on: bool) {}
+    fn pointer_lock_reply(&mut self, host: &mut dyn EngineHost, id: u32, result: u8) {}
+    fn media_menu(&mut self, host: &mut dyn EngineHost, action: MediaMenuAction) {}
+    /// Lo que pasa con la ventana flotante del reproductor `player`.
+    fn picture_in_picture(&mut self, host: &mut dyn EngineHost, player: PlayerId, event: rsm_protocol::PipEvent, width: u32, height: u32) {}
     /// El elemento del marco `frame` entra o sale de pantalla completa porque su documento lo
     /// pide.
     fn frame_fullscreen(&mut self, host: &mut dyn EngineHost, frame: u32, on: bool) {}

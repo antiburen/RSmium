@@ -13,6 +13,7 @@ use rsm_sys::window::{Cursor, HitArea, HitTestConfig, KeyEvent, MouseButton, Rec
 use std::time::Instant;
 
 use crate::page_fullscreen::PageFullscreen;
+use crate::page_pointer::PageLock;
 
 pub const STRIP_H: f32 = 42.0;
 pub const TAB_TOP: f32 = 8.0;
@@ -259,6 +260,8 @@ pub struct BrowserWindow {
     pub page_focus: Option<usize>,
     /// Una pagina ocupa toda la ventana (`requestFullscreen`).
     pub page_fullscreen: Option<PageFullscreen>,
+    pub page_lock: Option<PageLock>,
+    pub lock_memory: crate::page_pointer::LockMemory,
     /// La pulsacion de Escape que la termino: su soltado tampoco llega a la pagina.
     pub(crate) swallow_escape: bool,
 }
@@ -271,7 +274,7 @@ pub fn px_rect(r: Rect, s: f32) -> SRect {
     SRect::new(x0, y0, (x1 - x0).max(0), (y1 - y0).max(0))
 }
 
-fn mods(m: rsm_sys::window::Modifiers) -> Modifiers {
+pub(crate) fn mods(m: rsm_sys::window::Modifiers) -> Modifiers {
     Modifiers { shift: m.shift, ctrl: m.ctrl, alt: m.alt, meta: m.win }
 }
 
@@ -331,6 +334,8 @@ impl BrowserWindow {
             gpu_video_boxes: Vec::new(),
             page_focus: None,
             page_fullscreen: None,
+            page_lock: None,
+            lock_memory: Default::default(),
             swallow_escape: false,
         }
     }
@@ -581,6 +586,9 @@ impl BrowserWindow {
 
     /// Evento de la ventana. Lo que afecta a pestanas o procesos sale como `Cmd`.
     pub fn on_event(&mut self, s: &Shared, ev: &WindowEvent, out: &mut Vec<Cmd>) {
+        if self.page_lock.is_some() && self.locked_event(ev, out) {
+            return;
+        }
         match ev {
             WindowEvent::Resized { width, height, state } => {
                 self.maximized = *state == SizeState::Maximized;

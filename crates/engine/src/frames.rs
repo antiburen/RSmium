@@ -100,6 +100,10 @@ pub(crate) struct Frames {
     lazy: Vec<NodeId>,
 }
 
+fn is_javascript(src: &str) -> bool {
+    trim(src).get(..11).is_some_and(|p| p.eq_ignore_ascii_case("javascript:"))
+}
+
 impl Frames {
     /// Algun marco sigue cargando: el `load` de la ventana lo espera.
     pub fn loading(&self) -> bool {
@@ -117,6 +121,12 @@ impl Frames {
 impl Doc {
     /// Un `<iframe>` entro en el documento o cambio lo que debe mostrar.
     pub(crate) fn frame_changed(&mut self, host: &mut dyn Host, n: NodeId, scripted: bool) {
+        // Una URL `javascript:` la ejecuta la ventana de scripts en el documento en blanco del
+        // marco; para el navegador es un `about:blank`.
+        if self.dom.scripted() && self.dom.doc().attr(n, "src").is_some_and(is_javascript) {
+            let again = self.frames.live.get(&n).is_some_and(|l| l.again);
+            self.js(|w| w.javascript_frame(n, again));
+        }
         let doc = self.dom.doc();
         let Some(e) = doc.element(n).filter(|e| is_frame(e)) else {
             // Un `<embed>` u `<object>` que deja de ser un PDF deja de ser un marco.
@@ -132,15 +142,13 @@ impl Doc {
         let iframe = e.is_html("iframe");
         let srcdoc = e.attr("srcdoc").filter(|s| iframe && s.len() <= MAX_SRCDOC).map(str::to_string);
         let src = e.attr(source_attr(e)).map(trim).filter(|s| !s.is_empty());
-        let url = match (&srcdoc, src) {
-            (Some(_), _) => "about:srcdoc".to_string(),
-            (None, Some(s)) => match self.base.join(s) {
-                Ok(u) if matches!(u.scheme(), "http" | "https" | "data") && u.as_str().len() <= MAX_URL => u.into_string(),
-                _ => "about:blank".into(),
-            },
-            (None, None) => "about:blank".into(),
+        let joined = src.and_then(|s| self.base.join(s).ok()).filter(|u| u.as_str().len() <= MAX_URL);
+        let wanted = match (srcdoc, joined) {
+            (Some(s), _) => ("about:srcdoc".to_string(), Some(s)),
+            (None, Some(u)) if matches!(u.scheme(), "http" | "https" | "data") => (u.into_string(), None),
+            (None, Some(u)) if u.scheme() == "blob" && iframe => self.blob_frame(n, u.into_string()),
+            _ => ("about:blank".into(), None),
         };
-        let wanted = (url, srcdoc);
         match self.frames.live.get(&n) {
             // Un cambio de otro atributo no vuelve a cargar el marco.
             Some(l) if l.wanted == wanted && !l.again => return,
@@ -173,6 +181,21 @@ impl Doc {
         let rendered = self.frames.live.get(&n).is_none_or(|l| l.rendered);
         self.frames.live.insert(n, Live { wanted, again: false, loading: true, rendered });
         host.frame_navigate(key(n), req);
+    }
+
+    /// Un marco con una URL `blob:` de HTML de esta pagina: su contenido vive aqui, y va como el
+    /// de un `srcdoc` con su URL (el navegador comprueba que el origen de la URL sea el de la
+    /// pagina).
+    fn blob_frame(&self, n: NodeId, url: String) -> (String, Option<String>) {
+        // Lo ya cargado sigue aunque la pagina revoque la URL despues.
+        if let Some(l) = self.frames.live.get(&n).filter(|l| !l.again && l.wanted.0 == url && l.wanted.1.is_some()) {
+            return l.wanted.clone();
+        }
+        let html = |mime: &str| mime.split(';').next().is_some_and(|m| m.trim().eq_ignore_ascii_case("text/html"));
+        match self.dom.script().and_then(|s| s.window.resolve_blob_url(&url)) {
+            Some((mime, bytes)) if html(&mime) && bytes.len() <= MAX_SRCDOC => (url, Some(String::from_utf8_lossy(&bytes).into_owned())),
+            _ => ("about:blank".into(), None),
+        }
     }
 
     /// Un script puso el atributo `name` (`src` o `srcdoc`) de un marco que ya habia: se vuelve a

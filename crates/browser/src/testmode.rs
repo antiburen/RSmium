@@ -54,10 +54,14 @@
 //! `esperar_aviso [s]` espera a que un renderer diga que esta parado esperando al navegador y
 //! `esperar_retirados [s]`, a que los que se retiran hayan enviado todo lo suyo.
 //! `pantalla <archivo>` anota si una pagina ocupa la ventana, su origen y si se ve el aviso.
+//! Ventana flotante de un video: `flotante <archivo>` la describe, `flotante_clic
+//! cerrar|volver|play` pulsa un boton suyo, `flotante_tamano <ancho> <alto>` la redimensiona y
+//! `flotante_capturar <archivo.png>` la captura; `esperar_flotante_cuadros <n>` espera a que
+//! le lleguen `n` fotogramas mas, y `esperar_flotante_fin` a que ya no haya ventana.
 
 use crate::app::App;
-use crate::app::cmd::{Cmd, PageAction, SettingChange};
-use crate::app::window::Hit;
+use crate::app::cmd::{Cmd, MenuItem, PageAction, SettingChange};
+use crate::app::window::{BrowserWindow, Hit, Overlay};
 use rsm_net::cookies::SiteRule;
 use rsm_sys::window::{EventLoop, HitArea, KeyEvent, Modifiers, MouseButton, WindowEvent, vk};
 use std::io::Write;
@@ -110,6 +114,12 @@ pub struct Runner {
     /// lo presente: archivo, ventana, si ya se repinto con lo de la pagina y plazo (solo un tope
     /// contra cuelgues).
     wait_capture: Option<(PathBuf, usize, bool, Instant)>,
+    /// `flotante_capturar`: archivo y plazo.
+    wait_floating: Option<(PathBuf, Instant)>,
+    /// `esperar_flotante_cuadros`: fotogramas que tiene que llegar a tener y plazo.
+    wait_floating_frames: Option<(u64, Instant)>,
+    /// `esperar_flotante_fin`: plazo.
+    wait_floating_gone: Option<Instant>,
     /// `esperar_titulo`: prefijo que espera en el titulo de la pestana activa y plazo.
     wait_title: Option<(String, Instant)>,
     /// `esperar_videos_quietos`: plazo (solo un tope contra cuelgues).
@@ -144,6 +154,8 @@ pub struct Runner {
     /// Pestana en la que se espera ese dialogo (la activa si no se dijo).
     dialog_tab: Option<usize>,
     wait_held: Option<Instant>,
+    /// `esperar_menu`: el contextual llega del renderer.
+    wait_menu: Option<Instant>,
     /// Archivo donde cada dialogo de salida anota el titulo de su pestana (`anotar_salidas`).
     leave_log: Option<PathBuf>,
     /// `esperar_permiso`: hasta que la pestana tenga estas preguntas de permiso, o el tope.
@@ -184,6 +196,9 @@ impl Runner {
             wait_gpu_frames: None,
             lost_at_kill: 0,
             wait_capture: None,
+            wait_floating: None,
+            wait_floating_frames: None,
+            wait_floating_gone: None,
             wait_title: None,
             wait_abandoned: None,
             wait_unclaimed: None,
@@ -202,6 +217,7 @@ impl Runner {
             wait_dialog: None,
             dialog_tab: None,
             wait_held: None,
+            wait_menu: None,
             leave_log: None,
             wait_permission: None,
             wait_hung: None,
@@ -331,13 +347,42 @@ impl Runner {
                     return false;
                 }
             }
-            if open && let Err(e) = capture(app, w, path) {
+            if open && let Err(e) = capture(&app.windows[w].win, path) {
                 log(&self.base, &format!("captura {}: {e}", path.display()));
             }
             self.wait_capture = None;
             if open && expired && !(page_drawn(app, w) && presented(app, w)) && self.gave_up("la pagina no llego a pintarse y presentarse") {
                 return true;
             }
+        }
+        if let Some((n, limit)) = self.wait_floating_frames {
+            if app.floating.as_ref().is_none_or(|f| f.frames < n) {
+                if now < limit {
+                    return false;
+                }
+                log(&self.base, &format!("plazo agotado: esperar_flotante_cuadros (llegaron {:?})", app.floating.as_ref().map(|f| f.frames)));
+            }
+            self.wait_floating_frames = None;
+        }
+        if let Some(limit) = self.wait_floating_gone {
+            if app.floating.is_some() {
+                if now < limit {
+                    return false;
+                }
+                log(&self.base, "plazo agotado: esperar_flotante_fin");
+            }
+            self.wait_floating_gone = None;
+        }
+        if let Some((path, limit)) = &self.wait_floating {
+            if let Some(f) = &app.floating {
+                if !f.presented() && now < *limit {
+                    return false;
+                }
+                if let Err(e) = capture(&f.win, path) {
+                    log(&self.base, &format!("captura {}: {e}", path.display()));
+                }
+            }
+            self.wait_floating = None;
         }
         if let Some(limit) = self.wait_video_lost {
             let lost = crate::host::media::gpu_stats()[3] > self.lost_at_kill;
@@ -449,6 +494,16 @@ impl Runner {
             self.wait_dialog = None;
             if !shown && self.gave_up("no aparecio ningun dialogo") {
                 return true;
+            }
+        }
+        if let Some(limit) = self.wait_menu {
+            let shown = app.windows.get(self.window).is_some_and(|x| matches!(x.overlay, Some(Overlay::Menu(_))));
+            if !shown && now < limit {
+                return false;
+            }
+            self.wait_menu = None;
+            if !shown {
+                log(&self.base, "esperar_menu: plazo agotado");
             }
         }
         if let Some(limit) = self.wait_held {
@@ -694,6 +749,11 @@ impl Runner {
                     self.dialog_tab = args.get(1).and_then(|a| a.parse().ok());
                     return false;
                 }
+                "esperar_menu" => {
+                    let secs = args.first().and_then(|a| a.parse::<u64>().ok()).unwrap_or(120).clamp(1, 600);
+                    self.wait_menu = Some(now + Duration::from_secs(secs));
+                    return false;
+                }
                 "esperar_retenida" => {
                     let secs = args.first().and_then(|a| a.parse::<u64>().ok()).unwrap_or(120).clamp(1, 600);
                     self.wait_held = Some(now + Duration::from_secs(secs));
@@ -863,6 +923,13 @@ impl Runner {
                     app.windows[w].win.simulate_mouse_move(x, y);
                 }
                 "simular" => simulate(app, w, rest),
+                // Movimiento relativo del raton, como el que da la ventana con el puntero bloqueado.
+                "mover_relativo" => {
+                    let ev = WindowEvent::MouseMotion { dx: num(0) as i32, dy: num(1) as i32, mods: Modifiers::default() };
+                    app.window_event(el, w, ev);
+                }
+                // La ventana deja de ser la que el usuario tiene delante.
+                "desenfocar" => app.window_event(el, w, WindowEvent::Focused(false)),
                 // Adelanta el reloj de las preguntas, parado desde la primera vez.
                 "reloj" => {
                     // Antes se pinta: los plazos cuentan desde lo que ya esta a la vista.
@@ -873,7 +940,7 @@ impl Runner {
                     app.s.clock.advance(Duration::from_millis(num(0) as u64));
                     app.tick_permissions();
                 }
-                "clic" | "clic_pregunta" => {
+                "clic" | "clic_pregunta" | "clic_menu" => {
                     let (x, y) = if cmd == "clic" {
                         (px(num(0)), px(num(1)))
                     } else {
@@ -882,6 +949,8 @@ impl Runner {
                         app.window_event(el, w, WindowEvent::RedrawRequested);
                         let win = &app.windows[w];
                         let wanted = |h: &Hit| match args.first().copied() {
+                            // La entrada del menu abierto cuya orden se escribe asi.
+                            Some(entry) if cmd == "clic_menu" => matches!(h, Hit::MenuItem(i) if menu_entry(win, *i).contains(entry)),
                             // En el aviso de que la pagina no responde: esperar, o cerrarla.
                             Some("permitir") => matches!(h, Hit::PermAllow | Hit::DownloadsAllow | Hit::DialogOk | Hit::HangWait),
                             Some("silenciar") => matches!(h, Hit::DialogMute),
@@ -905,6 +974,12 @@ impl Runner {
                     app.window_event(el, w, WindowEvent::MouseDown { button, x, y, area: HitArea::Client, clicks, mods: m });
                     if w < app.windows.len() {
                         app.window_event(el, w, WindowEvent::MouseUp { button, x, y, area: HitArea::Client, mods: m });
+                    }
+                    if cmd == "clic_menu" {
+                        // Las zonas de las entradas siguen hasta que se repinta: sin esto, el
+                        // siguiente clic daria en el menu ya cerrado.
+                        app.windows[w].redraw();
+                        app.window_event(el, w, WindowEvent::RedrawRequested);
                     }
                 }
                 "rueda" => app.window_event(
@@ -971,7 +1046,7 @@ impl Runner {
                         self.wait_capture = Some((path, w, drawn, now + Duration::from_secs(60)));
                         return false;
                     }
-                    if let Err(e) = capture(app, w, &path) {
+                    if let Err(e) = capture(&app.windows[w].win, &path) {
                         log(&self.base, &format!("captura {}: {e}", path.display()));
                     }
                 }
@@ -987,14 +1062,68 @@ impl Runner {
                     let path = self.path(rest);
                     let win = &app.windows[w];
                     let chrome = if win.layout.content_px.1 == 0 { "sin_barras" } else { "con_barras" };
-                    let line = match &win.page_fullscreen {
-                        Some(f) => {
-                            let notice = if f.noticed(app.s.clock.now()) { "con_aviso" } else { "sin_aviso" };
-                            format!("pagina {} {notice} {chrome}\n", f.origin)
-                        }
-                        None => format!("normal {chrome}\n"),
+                    let now = app.s.clock.now();
+                    let said = |noticed: bool| if noticed { "con_aviso" } else { "sin_aviso" };
+                    let mut line = match &win.page_fullscreen {
+                        Some(f) => format!("pagina {} {} {chrome}", f.origin, said(f.noticed(now))),
+                        None => format!("normal {chrome}"),
                     };
+                    if let Some(l) = &win.page_lock {
+                        line += &format!(" raton {} {}", l.origin, said(l.noticed(now)));
+                    }
+                    line.push('\n');
                     let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(line.as_bytes()));
+                }
+                // La ventana flotante de un video: tamano, si reproduce y si ensena sus botones.
+                "flotante" => {
+                    let path = self.path(rest);
+                    let line = app.floating.as_ref().map_or_else(|| "sin_flotante".into(), |f| f.describe()) + "\n";
+                    let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(line.as_bytes()));
+                }
+                "flotante_clic" => {
+                    use crate::page_pip::Button;
+                    let b = match rest {
+                        "cerrar" => Button::Close,
+                        "volver" => Button::Back,
+                        _ => Button::Play,
+                    };
+                    app.click_floating(b);
+                }
+                "flotante_tamano" => {
+                    if let Some(f) = &app.floating {
+                        f.resize(num(0) as i32, num(1) as i32);
+                    }
+                }
+                // Hasta que lleguen a la ventana flotante `n` fotogramas mas de su video.
+                "esperar_flotante_cuadros" => {
+                    let have = app.floating.as_ref().map_or(0, |f| f.frames);
+                    self.wait_floating_frames = Some((have + u64::from(num(0).max(1.0) as u32), now + Duration::from_secs(60)));
+                    return false;
+                }
+                "esperar_flotante_fin" => {
+                    self.wait_floating_gone = Some(now + Duration::from_secs(60));
+                    return false;
+                }
+                "flotante_capturar" => {
+                    let path = self.path(rest);
+                    if app.floating.is_some() {
+                        app.floating_event(WindowEvent::RedrawRequested);
+                        self.wait_floating = Some((path, now + Duration::from_secs(60)));
+                        return false;
+                    }
+                }
+                "menu" => {
+                    let mut report = String::new();
+                    for i in 0.. {
+                        let entry = menu_entry(&app.windows[w], i);
+                        if entry.is_empty() {
+                            break;
+                        }
+                        report.push_str(&entry);
+                        report.push('\n');
+                    }
+                    let path = self.path(rest);
+                    let _ = std::fs::write(path, report);
                 }
                 "medios" => {
                     let path = self.path(rest);
@@ -1314,6 +1443,13 @@ pub fn memory_report(app: &App, label: &str) -> String {
     s
 }
 
+/// La entrada `i` del menu abierto: su orden y su estado; vacia, no hay tantas.
+fn menu_entry(win: &BrowserWindow, i: usize) -> String {
+    let Some(Overlay::Menu(menu)) = &win.overlay else { return String::new() };
+    let line = |x: &MenuItem| format!("{:?} marcada={} activa={}", x.cmd, x.checked, x.enabled);
+    menu.items.get(i).map(line).unwrap_or_default()
+}
+
 /// Reproductores de la pestana activa y procesos de medios.
 fn media_report(app: &App, w: usize) -> String {
     let win = &app.windows[w];
@@ -1335,8 +1471,8 @@ fn media_report(app: &App, w: usize) -> String {
     s
 }
 
-fn capture(app: &App, w: usize, path: &Path) -> Result<(), String> {
-    let img = app.windows[w].win.capture().map_err(|e| e.to_string())?;
+fn capture(win: &rsm_sys::window::Window, path: &Path) -> Result<(), String> {
+    let img = win.capture().map_err(|e| e.to_string())?;
     let mut rgba = Vec::with_capacity(img.pixels.len() * 4);
     for p in &img.pixels {
         let [b, g, r, _] = p.to_le_bytes();

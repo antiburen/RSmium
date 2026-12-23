@@ -312,17 +312,7 @@ impl CoordHub {
                     self.out.push(Out::Message { to, channels, data: data.clone() });
                 }
             }
-            BroadcastOp::Delivered { bytes } => {
-                let Some(st) = self.clients.get_mut(&c) else { return Ok(()) };
-                let n = bytes.min(st.pending);
-                st.pending -= n;
-                let m = usize::from(st.messages > 0);
-                st.messages -= m;
-                if let Some(h) = self.hosts.get_mut(&c.host) {
-                    h.pending = h.pending.saturating_sub(n);
-                    h.messages = h.messages.saturating_sub(m);
-                }
-            }
+            BroadcastOp::Delivered { bytes } => self.returned(c, bytes),
         }
         Ok(())
     }
@@ -330,6 +320,25 @@ impl CoordHub {
     /// Contesta que la peticion o consulta `id` falla, sin atenderla.
     pub fn refuse_lock(&mut self, c: Client, id: u32) {
         self.out.push(Out::Lock { to: c, event: LockEvent::Failed { id } });
+    }
+
+    /// Un mensaje de `bytes` bytes dejo de estar pendiente de `c`: lo entrego a su pagina, o el
+    /// navegador lo descarto antes de enviarlo.
+    pub fn returned(&mut self, c: Client, bytes: u64) {
+        let Some(st) = self.clients.get_mut(&c) else { return };
+        let n = bytes.min(st.pending);
+        st.pending -= n;
+        let m = usize::from(st.messages > 0);
+        st.messages -= m;
+        if let Some(h) = self.hosts.get_mut(&c.host) {
+            h.pending = h.pending.saturating_sub(n);
+            h.messages = h.messages.saturating_sub(m);
+        }
+    }
+
+    /// Bytes de `BroadcastChannel` pendientes de un proceso.
+    pub fn pending_of(&self, host: u32) -> u64 {
+        self.hosts.get(&host).map_or(0, |h| h.pending)
     }
 
     /// Orden de Web Locks. `Err`: el renderer mintio (violacion del protocolo).

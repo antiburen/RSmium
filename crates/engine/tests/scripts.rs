@@ -431,6 +431,28 @@ fn computed_style_reads_do_not_force_layout() {
     assert_eq!(t.rect("b")[2], 49.0);
 }
 
+/// reddit anima con `element.animate()` entre inserciones: cada llamada hacia estilos y layout.
+/// Ahora las animaciones entran con la siguiente pasada, y quien las lee antes las ve igual.
+#[test]
+fn animate_does_not_force_layout() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><body><div id=c></div>");
+    t.paint();
+    let before = t.page.layout_passes();
+    t.js("var wide = [{width: '30px'}, {width: '30px'}]; for (var i = 0; i < 20; i++) { var d = document.createElement('div'); c.append(d); d.animate(wide, {duration: 100000, fill: 'both'}); }");
+    assert!(t.page.layout_passes() <= before + 1, "{} pasadas", t.page.layout_passes() - before);
+    assert_eq!(t.js("getComputedStyle(c.firstChild).width + ' ' + c.lastChild.offsetWidth"), "30px 30");
+    // Cancelada antes de la siguiente pasada: no llega a aplicarse.
+    assert_eq!(t.js("var e = document.createElement('div'); e.style.width = '12px'; c.append(e); e.animate(wide, 100000).cancel(); e.offsetWidth"), "12");
+    // Cambiada antes de la siguiente pasada: vale lo ultimo.
+    assert_eq!(
+        t.js(
+            "var f = document.createElement('div'); c.append(f); f.animate(wide, 100000).effect.setKeyframes([{width: '40px'}, {width: '40px'}]); f.offsetWidth"
+        ),
+        "40"
+    );
+}
+
 #[test]
 fn storage_cookies_history_and_dialogs() {
     let mut t = Test::scripted();
@@ -1036,6 +1058,48 @@ fn blocked_parser_preloads_a_long_run_of_scripts() {
     let html: String = (0..150).map(|i| format!("<script src=s{i}.js></script>")).collect();
     t.page.document_data(&mut t.host, format!("<!DOCTYPE html>{html}").as_bytes());
     assert_eq!(t.urls().len(), 150);
+}
+
+/// Muchos scripts que se resuelven en el acto (aqui `data:`; en una pagina real, los que ya habian
+/// llegado adelantados): cada uno pide el siguiente y siguen todos sin esperar a otra actividad.
+#[test]
+fn a_long_run_of_ready_scripts_does_not_stall_the_parser() {
+    let mut t = Test::scripted();
+    t.page.load_document(&mut t.host, &head("https://example.test/dir/page.html", "text/html; charset=utf-8"), t.script.clone());
+    let scripts = "<script src='data:text/javascript,n++'></script>".repeat(1000);
+    let html = format!("<!DOCTYPE html><script>var n = 0</script>{scripts}<script>console.log(n)</script>");
+    t.page.document_data(&mut t.host, html.as_bytes());
+    t.page.document_end(&mut t.host, false);
+    // Sin mas sucesos que los despertares que pida la pagina.
+    let mut wakes = 0;
+    while t.page.tick(&mut t.host, t.now).is_some_and(|at| at <= t.now) {
+        wakes += 1;
+        assert!(wakes < 1000, "la pagina no se aquieta");
+    }
+    assert_eq!(t.logs(), ["1000"]);
+}
+
+/// Abortar deja sitio entre las peticiones en curso: las que esperaban turno salen sin que tenga
+/// que terminar otra, y las abortadas en la espera no llegan a salir.
+#[test]
+fn aborting_fetches_starts_the_queued_ones() {
+    let mut t = Test::scripted();
+    t.page.load_document(&mut t.host, &head("https://example.test/dir/page.html", "text/html; charset=utf-8"), t.script.clone());
+    t.page.document_data(
+        &mut t.host,
+        b"<!DOCTYPE html><script>const running = new AbortController(), waiting = new AbortController();\
+          for (let i = 0; i < 64; i++) fetch('a' + i, { signal: running.signal }).catch(() => {});\
+          fetch('dropped', { signal: waiting.signal }).catch(() => {});\
+          fetch('queued').catch(() => {});\
+          setTimeout(() => { waiting.abort(); running.abort(); }, 1);</script>",
+    );
+    t.page.document_end(&mut t.host, false);
+    t.tick(0);
+    let sent = |t: &Test, end: &str| t.urls().iter().any(|u| u.ends_with(end));
+    assert!(!sent(&t, "/queued") && !sent(&t, "/dropped"), "{:?}", t.urls());
+    t.tick(5);
+    assert!(sent(&t, "/queued"), "{:?}", t.urls());
+    assert!(!sent(&t, "/dropped"), "{:?}", t.urls());
 }
 
 /// Cache de ida y vuelta: `pagehide` y `pageshow` con `persisted`, y lo que la impide.
@@ -2141,4 +2205,46 @@ fn commit_styles_writes_the_style_attribute_once() {
       writes = 0; a.commitStyles();</script>",
     );
     assert_eq!(t.js("[writes, e.style.opacity, e.style.visibility, e.style.marginTop].join(' ')"), "1 0.5 hidden 1px");
+}
+
+#[test]
+fn the_document_timeline_keeps_its_time_until_the_next_frame() {
+    let mut t = Test::scripted();
+    t.page.set_manual_clock_step(std::time::Duration::from_micros(20));
+    t.load("<!DOCTYPE html><p>x");
+    t.js("window.r = []; const tl = document.timeline, a = tl.currentTime, t0 = performance.now();
+      Promise.resolve().then(() => { while (performance.now() - t0 < 5) {} r.push(tl.currentTime === a);
+        setTimeout(() => { r.push(tl.currentTime === a); setTimeout(() => r.push(tl.currentTime > a), 50); }, 0); }); 0");
+    // De milisegundo en milisegundo: la tarea siguiente llega antes de que pase un fotograma.
+    for _ in 0..80 {
+        t.tick(1);
+    }
+    // En la microtarea y en la tarea siguiente, el mismo; pasado un fotograma, otro.
+    assert_eq!(t.js("r.join(' ')"), "true true true");
+}
+
+#[test]
+fn workers_busy_tells_whether_a_worker_still_has_work() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><script>window.w = new Worker(URL.createObjectURL(new Blob(['onmessage = () => { for (;;) {} }'], { type: 'text/javascript' })));</script>",
+    );
+    // Se espera el hecho, no un tiempo (regla 9).
+    let wait = |t: &mut Test, busy: bool| {
+        for _ in 0..20_000 {
+            if t.page.workers_busy() == busy {
+                return true;
+            }
+            t.tick(1);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        false
+    };
+    assert!(wait(&mut t, false), "arrancado y sin nada que hacer");
+    t.js("w.postMessage(1); 0");
+    assert!(wait(&mut t, true), "ejecutando");
+    t.tick(10);
+    assert!(t.page.workers_busy());
+    t.js("w.terminate(); 0");
+    assert!(wait(&mut t, false), "terminado");
 }

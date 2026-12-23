@@ -6,7 +6,7 @@
   'use strict';
   // Primordiales capturados al crear la ventana (`audio_boot.js`), antes que cualquier script de
   // la pagina: lo que esta cambie despues en los globales no llega aqui.
-  const { g, O, dp, gopd, apply, ownKeys, TE, RE, DOMEx, PromiseC, StringC, NumberC, MathFloor, MathCeil, MathFround, MathMin, MathMax, isFiniteF, MapC, mGet, mSet, mDel, WM, wmGet, wmSet, WS, wsHas, wsAdd, F32, U8, ABC, f32Set, f32Sub, f32Slice, abLenG, abDetachedG, isView, taLenG, tagSym, iterSym, ET, EventC, addEL, prevDef, clone, perfNow, perf, MediaEl, WorkletC, mForEach, idxOf, promReject, promResolve, hasOwnF, setProto } = P;
+  const { g, O, dp, gopd, apply, ownKeys, TE, RE, DOMEx, PromiseC, StringC, NumberC, MathFloor, MathCeil, MathFround, MathMin, MathMax, isFiniteF, MapC, mGet, mSet, mDel, WM, wmGet, wmSet, WS, wsHas, wsAdd, F32, U8, ABC, f32Set, f32Sub, f32Slice, abLenG, abDetachedG, isView, taLenG, tagSym, iterSym, ET, EventC, addEL, prevDef, clone, perfNow, perf, MediaEl, WorkletC, mForEach, idxOf, promReject, promResolve, hasOwnF, setProto, lazy, create } = P;
   const later = (f, ms) => N.later(f, ms || 0);
   const indexIn = (list, v) => apply(idxOf, list, [v]);
   const rejected = e => apply(promReject, PromiseC, [e]), resolved = () => apply(promResolve, PromiseC, []);
@@ -17,7 +17,10 @@
 
   // ---- utilidades ----
   const D = new WM();
-  const bind = (o, x) => { apply(wmSet, D, [o, x]); return o; };
+  // Ni los registros ni las listas internas heredan: leer o escribir en ellos no pasa por los
+  // accesores que la pagina ponga en `Object.prototype` y `Array.prototype`.
+  const bare = () => setProto([], null);
+  const bind = (o, x) => { setProto(x, null); if (x.kinds) setProto(x.kinds, null); apply(wmSet, D, [o, x]); return o; };
   const data = o => (o !== null && (typeof o === 'object' || typeof o === 'function') ? apply(wmGet, D, [o]) : undefined);
   const own = (o, kind) => { const x = data(o); if (x === undefined || (x.kind !== kind && !(x.kinds && x.kinds[kind]))) throw new TE('Illegal invocation'); return x; };
   const mget = (m, k) => apply(mGet, m, [k]), mset = (m, k, v) => apply(mSet, m, [k, v]), mdel = (m, k) => apply(mDel, m, [k]);
@@ -39,7 +42,7 @@
     return ((t % 4294967296) + 4294967296) % 4294967296;
   }
   function dict(v, what) {
-    if (v === undefined || v === null) return {};
+    if (v === undefined || v === null) return { __proto__: null };
     if (typeof v !== 'object' && typeof v !== 'function') throw new TE(`${what}The provided value is not of type 'dictionary'.`);
     return v;
   }
@@ -93,8 +96,9 @@
       dp(p, k, d);
     }
     dp(p, tagSym, { value: name, configurable: true });
-    // Lo que la pagina ya puso con ese nombre se queda.
-    if (!apply(hasOwnF, g, [name])) dp(g, name, { value: C, writable: true, configurable: true, enumerable: false });
+    // Lo que la pagina ya puso con ese nombre se queda; el accesor perezoso, no.
+    const own = gopd(g, name);
+    if (own === undefined || apply(wsHas, lazy, [own.get])) dp(g, name, { value: C, writable: true, configurable: true, enumerable: false });
   }
 
   // ---- AudioParam ----
@@ -198,7 +202,7 @@
     if (v === null || (typeof v !== 'object' && typeof v !== 'function')) throw new TE(`${w}The provided value cannot be converted to a sequence.`);
     if (isF32(v)) return apply(f32Slice, v, []);
     if (typeof v[iterSym] !== 'function') throw new TE(`${w}The provided value cannot be converted to a sequence.`);
-    const tmp = [];
+    const tmp = bare();
     for (const x of v) {
       if (tmp.length >= 1 << 24) throw new RE(`${w}The sequence is too long.`);
       tmp[tmp.length] = float(x, w);
@@ -207,7 +211,7 @@
   }
   function doubleList(v, w) {
     if (v === null || (typeof v !== 'object' && typeof v !== 'function') || typeof v[iterSym] !== 'function') throw new TE(`${w}The provided value cannot be converted to a sequence.`);
-    const out = [];
+    const out = bare();
     for (const x of v) {
       if (out.length > 64) break;
       out[out.length] = dbl(x, w);
@@ -955,13 +959,13 @@
     if (length === 0) throw ex('NotSupportedError', `${w}The number of frames provided (0) is less than or equal to the minimum bound (0).`);
     if (!(rate >= MIN_RATE && rate <= MAX_RATE)) throw ex('NotSupportedError', `${w}The sample rate provided (${rate}) is outside the range [${MIN_RATE}, ${MAX_RATE}].`);
     if (ch * length > (1 << 28)) throw new RE(`${w}Array buffer allocation failed`);
-    const chans = [];
+    const chans = bare();
     for (let i = 0; i < ch; i++) chans[i] = new F32(length);
     return bind(self, { kind: 'buffer', chans, length, rate: MathFround(rate), key: 0 });
   }
   function bufferFrom(rate, list) {
-    const b = O.create(AudioBuffer.prototype);
-    const chans = [];
+    const b = create(AudioBuffer.prototype);
+    const chans = bare();
     // Los canales ya son `Float32Array` nuevos (de `decodeAudioData` o del calculo sin conexion).
     for (let i = 0; i < list.length; i++) chans[i] = isF32(list[i]) ? list[i] : new F32(list[i]);
     return bind(b, { kind: 'buffer', chans, length: chans.length ? taLen(chans[0]) : 0, rate: MathFround(rate), key: 0 });
@@ -980,7 +984,7 @@
   function makeWave(self, real, imag, normalize, w) {
     if (real && imag && taLen(real) !== taLen(imag)) throw ex('IndexSizeError', `${w}real and imag arrays must have the same length: ${taLen(real)} versus ${taLen(imag)}`);
     let r = real, i = imag;
-    if (!r && !i) { r = new F32(2); i = new F32([0, 1]); }
+    if (!r && !i) { r = new F32(2); i = new F32(2); i[1] = 1; }
     else if (!r) r = new F32(taLen(i));
     else if (!i) i = new F32(taLen(r));
     if (taLen(r) < 2) throw ex('IndexSizeError', `${w}The length of the real array provided (${taLen(r)}) is less than the minimum bound (2).`);
@@ -1004,29 +1008,29 @@
       own(this, 'ctx');
       need(3, arguments.length, 'createBuffer', 'BaseAudioContext');
       const w = "Failed to execute 'createBuffer' on 'BaseAudioContext': ";
-      return makeBuffer(O.create(AudioBuffer.prototype), ulong(numberOfChannels), ulong(numberOfFrames), float(sampleRate, w), w);
+      return makeBuffer(create(AudioBuffer.prototype), ulong(numberOfChannels), ulong(numberOfFrames), float(sampleRate, w), w);
     }
     createBufferSource() { own(this, 'ctx'); return new AudioBufferSourceNode(this); }
     createChannelMerger(numberOfInputs = 6) {
       own(this, 'ctx');
-      try { return new ChannelMergerNode(this, { numberOfInputs }); } catch (e) { throw rewrite(e, 'createChannelMerger'); }
+      try { return new ChannelMergerNode(this, { __proto__: null, numberOfInputs }); } catch (e) { throw rewrite(e, 'createChannelMerger'); }
     }
     createChannelSplitter(numberOfOutputs = 6) {
       own(this, 'ctx');
-      try { return new ChannelSplitterNode(this, { numberOfOutputs }); } catch (e) { throw rewrite(e, 'createChannelSplitter'); }
+      try { return new ChannelSplitterNode(this, { __proto__: null, numberOfOutputs }); } catch (e) { throw rewrite(e, 'createChannelSplitter'); }
     }
     createConstantSource() { own(this, 'ctx'); return new ConstantSourceNode(this); }
     createConvolver() { own(this, 'ctx'); return new ConvolverNode(this); }
     createDelay(maxDelayTime = 1) {
       own(this, 'ctx');
-      try { return new DelayNode(this, { maxDelayTime }); } catch (e) { throw rewrite(e, 'createDelay'); }
+      try { return new DelayNode(this, { __proto__: null, maxDelayTime }); } catch (e) { throw rewrite(e, 'createDelay'); }
     }
     createDynamicsCompressor() { own(this, 'ctx'); return new DynamicsCompressorNode(this); }
     createGain() { own(this, 'ctx'); return new GainNode(this); }
     createIIRFilter(feedforward, feedback) {
       own(this, 'ctx');
       need(2, arguments.length, 'createIIRFilter', 'BaseAudioContext');
-      try { return new IIRFilterNode(this, { feedforward, feedback }); } catch (e) { throw rewrite(e, 'createIIRFilter'); }
+      try { return new IIRFilterNode(this, { __proto__: null, feedforward, feedback }); } catch (e) { throw rewrite(e, 'createIIRFilter'); }
     }
     createOscillator() { own(this, 'ctx'); return new OscillatorNode(this); }
     createPanner() { own(this, 'ctx'); return new PannerNode(this); }
@@ -1035,7 +1039,7 @@
       need(2, arguments.length, 'createPeriodicWave', 'BaseAudioContext');
       const w = "Failed to execute 'createPeriodicWave' on 'BaseAudioContext': ";
       const c = dict(constraints, w);
-      return makeWave(O.create(PeriodicWave.prototype), floatList(real, w), floatList(imag, w), !c.disableNormalization, w);
+      return makeWave(create(PeriodicWave.prototype), floatList(real, w), floatList(imag, w), !c.disableNormalization, w);
     }
     createScriptProcessor(bufferSize = 0, numberOfInputChannels = 2, numberOfOutputChannels = 2) {
       const C = own(this, 'ctx');
@@ -1048,7 +1052,7 @@
       if (ins > MAX_CHANNELS) throw ex('IndexSizeError', `${w}number of input channels (${ins}) exceeds maximum (${MAX_CHANNELS}).`);
       if (outs > MAX_CHANNELS) throw ex('IndexSizeError', `${w}number of output channels (${outs}) exceeds maximum (${MAX_CHANNELS}).`);
       const s = new ScriptProcessorNode(KEY);
-      const n = node(s, C, KINDS.silent, 'ScriptProcessorNode', {}, [ins || 1, 2, 0, (n2, what, v, w2) => {
+      const n = node(s, C, KINDS.silent, 'ScriptProcessorNode', { __proto__: null }, [ins || 1, 2, 0, (n2, what, v, w2) => {
         if (what === 'count' && v !== n2.cc) throw ex('NotSupportedError', `${w2}channelCount cannot be changed from ${n2.cc} to ${v}`);
         if (what === 'mode' && v !== 2) throw ex('NotSupportedError', `${w2}channelCountMode cannot be changed from 'explicit' to '${MODES[v]}'`);
       }], 1, 1, outs || 1);
@@ -1102,7 +1106,7 @@
           resolve(buf);
         };
         const take = (m) => {
-          const id = m[0], chans = [];
+          const id = m[0], chans = bare();
           try {
             for (let i = 0; i < m[3]; i++) {
               const ab = N.decodetake(id);
@@ -1118,7 +1122,7 @@
           deliver(bufferFrom(m[1], chans));
         };
         const ready = (r) => {
-          const id = r[0], chans = [];
+          const id = r[0], chans = bare();
           try {
             for (let i = 0; i < r[3]; i++) chans[i] = new F32(r[2]);
           } catch (e) {
@@ -1150,20 +1154,20 @@
   function baseCtx(self, rate, channels, offline) {
     const id = N.ctx(rate, channels, !offline);
     if (id < 0) throw ex('NotSupportedError', `Failed to construct '${offline ? 'OfflineAudioContext' : 'AudioContext'}': The number of hardware contexts provided (${64}) is greater than or equal to the maximum bound (${64}).`);
-    const C = { kind: 'ctx', kinds: { ctx: true }, id, rate: MathFround(rate), state: 'suspended', offline, live: !offline, pub: self, sources: new MapC(), resumes: [], timer: false, latency: 0, heard: 0, heardAt: 0 };
+    const C = { kind: 'ctx', kinds: { ctx: true }, id, rate: MathFround(rate), state: 'suspended', offline, live: !offline, pub: self, sources: new MapC(), resumes: bare(), timer: false, latency: 0, heard: 0, heardAt: 0 };
     bind(self, C);
     const dest = new AudioDestinationNode(KEY);
-    apply(wmSet, D, [dest, { kind: 'node', kinds: { node: true }, ctx: C, id: 0, ins: 1, outs: 0, cc: channels, mode: 2, interp: 0, maxc: offline ? channels : 2, rule: (n, what, v, w) => {
+    bind(dest, { kind: 'node', kinds: { node: true }, ctx: C, id: 0, ins: 1, outs: 0, cc: channels, mode: 2, interp: 0, maxc: offline ? channels : 2, rule: (n, what, v, w) => {
       if (what === 'count' && (v === 0 || v > n.maxc)) throw ex(offline ? 'InvalidStateError' : 'IndexSizeError', `${w}The channel count provided (${v}) is outside the range [1, ${n.maxc}].`);
       if (offline && what === 'count' && v !== n.cc) throw ex('InvalidStateError', `${w}Cannot change channel count of an OfflineAudioContext's destination`);
-    } }]);
+    } });
     C.dest = dest;
     const listener = new AudioListener(KEY);
-    const lp = [], defs = [0, 0, 0, 0, 0, -1, 0, 1, 0];
+    const lp = bare(), defs = [0, 0, 0, 0, 0, -1, 0, 1, 0];
     for (let i = 0; i < 9; i++) lp[i] = param(C, 1, i, defs[i], -FLT_MAX, FLT_MAX);
     bind(listener, { kind: 'listener', ctx: C, p: lp });
     C.listener = listener;
-    C.worklet = bind(O.create(AudioWorklet.prototype), { kind: 'worklet' });
+    C.worklet = bind(create(AudioWorklet.prototype), { kind: 'worklet' });
     return C;
   }
   // Cambia el estado y avisa con `statechange` en otra tarea.
@@ -1190,7 +1194,7 @@
     N.resume(C.id);
     setState(C, 'running');
     const r = C.resumes;
-    C.resumes = [];
+    C.resumes = bare();
     for (let i = 0; i < r.length; i++) r[i]();
     wake(C);
   }
@@ -1255,7 +1259,7 @@
       setState(C, 'closed');
       C.live = false;
       const r = C.resumes;
-      C.resumes = [];
+      C.resumes = bare();
       for (let i = 0; i < r.length; i++) r[i]();
       return resolved();
     }
@@ -1270,7 +1274,7 @@
     createMediaElementSource(mediaElement) {
       own(this, 'ctx');
       need(1, arguments.length, 'createMediaElementSource', 'AudioContext');
-      try { return new MediaElementAudioSourceNode(this, { mediaElement }); } catch (e) { throw rewrite(e, 'createMediaElementSource'); }
+      try { return new MediaElementAudioSourceNode(this, { __proto__: null, mediaElement }); } catch (e) { throw rewrite(e, 'createMediaElementSource'); }
     }
     createMediaStreamSource(mediaStream) {
       own(this, 'ctx');
@@ -1312,7 +1316,7 @@
       try { C = own(this, 'ctx'); } catch (e) { return rejected(e); }
       if (C.started) return rejected(ex('InvalidStateError', "Failed to execute 'startRendering' on 'OfflineAudioContext': cannot call startRendering more than once"));
       C.started = true;
-      const buf = makeBuffer(O.create(AudioBuffer.prototype), C.channels, C.length, C.rate, '');
+      const buf = makeBuffer(create(AudioBuffer.prototype), C.channels, C.length, C.rate, '');
       C.out = buf;
       return new PromiseC(resolve => {
         C.done = resolve;
@@ -1350,7 +1354,7 @@
   function renderStep(C) {
     if (C.state !== 'running') return;
     let stop = C.length;
-    const keys = [];
+    const keys = bare();
     apply(mForEach, C.suspends, [(v, k) => { keys[keys.length] = k; }]);
     for (let i = 0; i < keys.length; i++) if (keys[i] >= C.pos && keys[i] < stop) stop = keys[i];
     const pending = mget(C.suspends, C.pos);
@@ -1362,10 +1366,10 @@
       return;
     }
     // El trozo lo acota `audio.rs` (`MAX_RENDER_CHUNK` y el presupuesto de la tarea).
-    const r = N.render(C.id, stop - C.pos, C.out ? own(C.out, 'buffer').chans : [], C.pos);
+    const r = N.render(C.id, stop - C.pos, C.out ? own(C.out, 'buffer').chans : bare(), C.pos);
     // r[0]: tramas calculadas (menos si se acabo el presupuesto de la tarea); detras, las fuentes
     // que acabaron.
-    const ended = [];
+    const ended = bare();
     for (let i = 1; i < r.length; i++) ended[i - 1] = r[i];
     endedEvents(C, ended);
     C.pos += r[0];

@@ -90,6 +90,8 @@ pub mod observers;
 mod origin_api;
 #[doc(hidden)]
 pub mod page;
+#[doc(hidden)] // interno de rsm-webapi
+pub mod pointerlock;
 #[doc(hidden)]
 pub mod popover;
 #[doc(hidden)]
@@ -106,8 +108,6 @@ pub mod transplant;
 pub mod websocket;
 #[doc(hidden)]
 pub mod window_api;
-#[doc(hidden)]
-pub mod windows;
 #[doc(hidden)]
 pub mod worker;
 

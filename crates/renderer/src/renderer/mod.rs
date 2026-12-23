@@ -184,7 +184,8 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
     if chan.send(&ToBrowser::Hello { version: PROTOCOL_VERSION }.encode()).is_err() {
         return 4;
     }
-    // Los scripts se compilan en otros hilos: que no le quiten tiempo al principal.
+    // La compilacion por adelantado, que nadie espera, no le quita tiempo al principal. Los scripts
+    // que alguien espera se compilan a prioridad normal (ver `set_compile_thread_init`).
     rsm_engine::set_compile_thread_init(Box::new(|| {
         let _ = rsm_sys::process::lower_current_thread();
     }));
@@ -307,7 +308,8 @@ fn next(backlog: &mut VecDeque<Wake>) -> Option<Wake> {
 }
 
 fn is_input(w: &Wake) -> bool {
-    matches!(w, Wake::Message(ToRenderer::Input { .. } | ToRenderer::Edit { .. }) | Wake::Wheel(..) | Wake::Scrolled(_))
+    let user = |m: &ToRenderer| matches!(m, ToRenderer::Input { .. } | ToRenderer::Edit { .. } | ToRenderer::MediaMenu { .. });
+    matches!(w, Wake::Message(m) if user(m)) || matches!(w, Wake::Wheel(..) | Wake::Scrolled(_))
 }
 
 /// Mensajes en espera que se miran para adelantar la entrada.
@@ -613,6 +615,12 @@ impl EngineHost for PageCtx {
     fn fullscreen(&mut self, id: u32, on: bool) {
         self.out.push(ToBrowser::Fullscreen { page: self.id, doc: self.doc, request: id, on });
     }
+    fn pointer_lock(&mut self, id: u32, on: bool, unadjusted: bool) {
+        self.out.push(ToBrowser::PointerLock { page: self.id, doc: self.doc, request: id, on, unadjusted });
+    }
+    fn picture_in_picture(&mut self, player: PlayerId, ask: rsm_protocol::PipAsk, width: u32, height: u32) {
+        self.out.push(ToBrowser::PictureInPicture { page: self.id, doc: self.doc, player, ask, width, height });
+    }
     fn frame_fullscreen_exit(&mut self, frame: u32) {
         self.out.push(ToBrowser::FrameFullscreen { page: self.id, doc: self.doc, frame, on: false });
     }
@@ -815,6 +823,7 @@ impl Process {
             | T::Zoom { page, .. }
             | T::Stop { page }
             | T::Edit { page, .. }
+            | T::MediaMenu { page, .. }
             | T::ClipboardPixels { page, .. }
             | T::ClipboardReply { page, .. }
             | T::DialogReply { page, .. }
@@ -840,6 +849,8 @@ impl Process {
             | T::Credentials { page, .. }
             | T::FrameRendered { page, .. }
             | T::Fullscreen { page, .. }
+            | T::PointerLock { page, .. }
+            | T::PictureInPicture { page, .. }
             | T::FrameFullscreen { page, .. }
             | T::WsOpened { page, .. }
             | T::WsMessage { page, .. }
@@ -962,6 +973,9 @@ impl Process {
                 e.frame_context(h, engine::FrameContext { doc, tab, depth, origin, base, sandbox, name, cookies_blocked, look })
             }
             T::Fullscreen { doc, request, on, .. } if doc == h.doc => e.fullscreen_reply(h, request, on),
+            T::PointerLock { doc, request, result, .. } if doc == h.doc => e.pointer_lock_reply(h, request, result as u8),
+            T::MediaMenu { action, .. } => e.media_menu(h, action),
+            T::PictureInPicture { doc, player, event, width, height, .. } if doc == h.doc => e.picture_in_picture(h, player, event, width, height),
             T::FrameFullscreen { doc, frame, on, .. } if doc == h.doc => {
                 e.frame_fullscreen(h, frame, on);
                 if on && h.frame_acks.len() < limits::MAX_FRAMES_PER_DOCUMENT {
