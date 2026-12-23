@@ -198,7 +198,7 @@ pub fn prepare(cx: &Cx, rt: &mut Runtime, n: NodeId, parser: bool) -> Res<Script
     let (src, text, connected) = {
         let d = cx.doc();
         let src = if svg {
-            crate::domcore::get_attr(&d, n, "href").or_else(|| crate::element::find_attr(&d, n, "xlink:href").map(|a| a.3))
+            crate::domcore::get_attr(&d, n, "href").or_else(|| crate::element::find_attr(&d, n, "xlink:href").map(|a| a.value.to_string()))
         } else {
             crate::domcore::get_attr(&d, n, "src")
         };

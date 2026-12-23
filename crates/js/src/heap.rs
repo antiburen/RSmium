@@ -1270,6 +1270,41 @@ impl PartialEq for StrKey {
 }
 impl Eq for StrKey {}
 
+/// El contenido de una clave de `intern`, para buscar un texto sin construir antes la cadena.
+/// Se compara y se resume igual que [`StrKey`].
+trait Text {
+    fn text(&self) -> View<'_>;
+}
+impl Text for StrKey {
+    fn text(&self) -> View<'_> {
+        self.0.view()
+    }
+}
+impl Text for &[u8] {
+    fn text(&self) -> View<'_> {
+        View::L1(self)
+    }
+}
+impl std::hash::Hash for dyn Text + '_ {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        match self.text() {
+            View::L1(b) => b.hash(h),
+            View::U16(b) => b.hash(h),
+        }
+    }
+}
+impl PartialEq for dyn Text + '_ {
+    fn eq(&self, o: &Self) -> bool {
+        self.text() == o.text()
+    }
+}
+impl Eq for dyn Text + '_ {}
+impl<'a> std::borrow::Borrow<dyn Text + 'a> for StrKey {
+    fn borrow(&self) -> &(dyn Text + 'a) {
+        self
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Gray {
     Obj(ObjId),
@@ -1739,6 +1774,13 @@ impl Heap {
         }
     }
     pub fn intern_str(&mut self, s: &str) -> StrId {
+        // Lo ASCII que ya esta (lo comun en los nombres y valores que entrega el anfitrion) se
+        // encuentra sin reservar memoria.
+        if s.is_ascii()
+            && let Some(&id) = self.intern.get(&s.as_bytes() as &dyn Text)
+        {
+            return id;
+        }
         self.intern(Str::from_utf8(s))
     }
     #[inline]

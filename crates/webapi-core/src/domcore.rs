@@ -528,21 +528,18 @@ pub(crate) fn pre_remove(cx: &Cx, rt: &mut Runtime, child: NodeId, parent: NodeI
 #[doc(hidden)] // interno de rsm-webapi
 pub fn set_attribute(cx: &Cx, rt: &mut Runtime, el: NodeId, ns: Option<rsm_dom::Atom>, prefix: Option<rsm_dom::Atom>, local: &str, value: &str) -> Res<()> {
     let local_atom = rsm_dom::Atom::new(local);
+    // El valor anterior sale del atributo sin copiarlo; los avisos solo necesitan ese.
     let old = {
-        let d = cx.doc();
-        let Some(e) = d.element(el) else { return Ok(()) };
-        e.attributes.iter().find(|a| a.name == local_atom && a.namespace == ns).map(|a| a.value.to_string())
+        let mut d = cx.doc_mut();
+        let Some(e) = d.element_attr_mut(el, local) else { return Ok(()) };
+        if let Some(a) = e.attributes.iter_mut().find(|a| a.name == local_atom && a.namespace == ns) {
+            Some(std::mem::replace(&mut a.value, value.into()))
+        } else {
+            e.attributes.push(Attribute { namespace: ns, prefix, name: local_atom, value: value.into() });
+            None
+        }
     };
     crate::mutation::queue_attribute(cx, rt, el, local, ns, old.as_deref())?;
-    {
-        let mut d = cx.doc_mut();
-        if let Some(e) = d.element_attr_mut(el, local) {
-            match e.attributes.iter_mut().find(|a| a.name == local_atom && a.namespace == ns) {
-                Some(a) => a.value = value.into(),
-                None => e.attributes.push(Attribute { namespace: ns, prefix, name: local_atom, value: value.into() }),
-            }
-        }
-    }
     attribute_changed(cx, rt, el, local, ns, old.as_deref())
 }
 

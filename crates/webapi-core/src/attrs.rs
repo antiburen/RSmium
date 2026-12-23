@@ -3,7 +3,7 @@
 use crate::bind::*;
 use crate::cx::{Cx, Res, UNDEF};
 use crate::domcore::{self, get_attr};
-use crate::element::{find_attr, this_element};
+use crate::element::{attr_lookup_name, find_attr, this_element};
 use crate::exc::dom_err;
 use crate::obj::{AttrData, ObjData};
 use rsm_dom::{Atom, NodeId};
@@ -128,13 +128,10 @@ fn this_attr(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<u64> {
 pub(crate) fn get_attribute_node(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let n = this_element(cx, rt, call)?;
     let name = arg_str(cx, rt, call, 0)?;
-    let name = {
-        let d = cx.doc();
-        if crate::element::is_html_element(cx, &d, n) && crate::document::is_html_document(cx, &d, n) { name.to_ascii_lowercase() } else { name }
-    };
-    let found = find_attr(&cx.doc(), n, &name);
+    let name = attr_lookup_name(cx, n, &name);
+    let found = find_attr(&cx.doc(), n, &name).map(|a| (a.namespace, a.prefix, a.name));
     match found {
-        Some((ns, p, l, _)) => attr_object(cx, rt, n, ns, p, l),
+        Some((ns, p, l)) => attr_object(cx, rt, n, ns, p, l),
         None => Ok(Value::NULL),
     }
 }
@@ -253,13 +250,10 @@ fn map_len(cx: &Cx, n: NodeId) -> u32 {
     cx.doc().element(n).map_or(0, |e| e.attributes.len() as u32)
 }
 fn map_named(cx: &Cx, rt: &mut Runtime, n: NodeId, name: &str) -> HostResult {
-    let name = {
-        let d = cx.doc();
-        if crate::element::is_html_element(cx, &d, n) && crate::document::is_html_document(cx, &d, n) { name.to_ascii_lowercase() } else { name.to_string() }
-    };
-    let found = find_attr(&cx.doc(), n, &name);
+    let name = attr_lookup_name(cx, n, name);
+    let found = find_attr(&cx.doc(), n, &name).map(|a| (a.namespace, a.prefix, a.name));
     match found {
-        Some((ns, p, l, _)) => attr_object(cx, rt, n, ns, p, l),
+        Some((ns, p, l)) => attr_object(cx, rt, n, ns, p, l),
         None => Ok(Value::NULL),
     }
 }

@@ -128,33 +128,35 @@ pub(crate) fn attribute_steps(cx: &Cx, rt: &mut Runtime, el: NodeId, local: &str
     if ns.is_some() {
         return Ok(());
     }
-    let (name, html, value, connected) = {
+    let (name, html, present) = {
         let d = cx.doc();
         let Some(e) = d.element(el) else { return Ok(()) };
-        (e.name.as_str().to_string(), e.namespace == Namespace::Html, crate::domcore::get_attr(&d, el, local), d.is_connected(el))
+        (e.name.as_str(), e.namespace == Namespace::Html, crate::domcore::has_attr(&d, el, local))
     };
+    let connected = || cx.doc().is_connected(el);
     if let Some(ty) = local.strip_prefix("on").map(crate::events::handler_type)
         && !ty.is_empty()
         && (crate::events::GLOBAL_HANDLERS.contains(&ty) || crate::events::WINDOW_HANDLERS.contains(&ty) || ty == "readystatechange")
     {
+        let value = crate::domcore::get_attr(&cx.doc(), el, local);
         crate::events::attribute_handler_changed(cx, rt, el, ty, value.as_deref())?;
     }
     if !html {
         return Ok(());
     }
-    match (name.as_str(), local) {
+    match (&*name, local) {
         ("option", "selected") => {
             let parent = cx.doc().get(el).and_then(|x| x.parent());
             if let Some(parent) = parent {
                 crate::forms::options_changed(cx, rt, parent, el);
             }
         }
-        ("details", "open") if old.is_some() != value.is_some() => {
-            let (o, n) = if value.is_some() { ("closed", "open") } else { ("open", "closed") };
+        ("details", "open") if old.is_some() != present => {
+            let (o, n) = if present { ("closed", "open") } else { ("open", "closed") };
             crate::eventloop::queue_toggle(cx, rt, el, o, n)?;
         }
         // Aunque no este en el documento: `new Audio(src)` se reproduce igual.
-        ("audio" | "video", "src") if value.is_some() => cx.with_host(|h, d| {
+        ("audio" | "video", "src") if present => cx.with_host(|h, d| {
             h.media_action(d, el, crate::host::MediaAction::Source);
         }),
         ("track", "src" | "default") => {
@@ -163,7 +165,7 @@ pub(crate) fn attribute_steps(cx: &Cx, rt: &mut Runtime, el: NodeId, local: &str
                 cx.with_host(|h, d| h.text_tracks_changed(d, p));
             }
         }
-        ("script", "src") if connected && old.is_none() && value.is_some() => crate::scripts::on_connected(cx, rt, el)?,
+        ("script", "src") if connected() && old.is_none() && present => crate::scripts::on_connected(cx, rt, el)?,
         ("img", "src" | "srcset" | "sizes" | "crossorigin" | "referrerpolicy") => image_changed(cx, rt, el, true)?,
         ("source", "srcset" | "sizes" | "media" | "type") => {
             let parent = cx.doc().get(el).and_then(|n| n.parent());
@@ -171,7 +173,7 @@ pub(crate) fn attribute_steps(cx: &Cx, rt: &mut Runtime, el: NodeId, local: &str
                 picture_changed(cx, rt, p)?;
             }
         }
-        (n, "src" | "href" | "srcset" | "rel" | "media" | "type" | "disabled" | "data") if is_resource(n) && connected => {
+        (n, "src" | "href" | "srcset" | "rel" | "media" | "type" | "disabled" | "data") if is_resource(n) && connected() => {
             cx.with_host(|h, d| h.resource_element_changed(d, el));
         }
         _ => {}
