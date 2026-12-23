@@ -13,6 +13,7 @@ Document:: fn adopted_sheets(&self, root: NodeId) -> &[std::rc::Rc<dyn std::any:
 Document:: fn adopted_version(&self) -> u64
 Document:: fn ancestors(&self, id: NodeId) -> Ancestors<'_>
 Document:: fn any_in_subtree(&self, top: NodeId, mut pred: impl FnMut(NodeId) -> bool) -> bool
+Document:: fn any_names_document(&self, name: &str) -> bool
 Document:: fn append(&mut self, parent: NodeId, child: NodeId) -> Result<(), DomError>
 Document:: fn assign_slottables(&mut self, host: NodeId)
 Document:: fn assigned_nodes(&self, slot: NodeId) -> &[NodeId]
@@ -88,6 +89,7 @@ Document:: fn slot_attribute_changed(&mut self, el: NodeId)
 Document:: fn slot_count(&self) -> usize
 Document:: fn state_stamp(&self) -> u64
 Document:: fn subtree_changed_since(&self, node: NodeId, since: u64) -> bool
+Document:: fn take_dropped_names(&self) -> Vec<String>
 Document:: fn take_flat_changes(&self) -> Vec<NodeId>
 Document:: fn take_named(&self) -> Vec<String>
 Document:: fn take_slot_changes(&mut self) -> Vec<NodeId>

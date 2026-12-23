@@ -135,6 +135,9 @@ fn worker_methods_do_not_build() {
     js(&mut w, "new Worker('w.js');");
     none_builds("worker", &receive(&mut w, &sh, &script));
     let (mut w, sh) = page("https://example.test/dir/page.html");
+    w.start_shared_worker(url, "n", false, "same-origin", None);
+    none_builds("worker compartido", &receive(&mut w, &sh, &script));
+    let (mut w, sh) = page("https://example.test/dir/page.html");
     let version = || Item::List(vec![Item::Num(1.0), Item::str(url), Item::Num(0.0)]);
     let registration = Item::List(vec![Item::Num(1.0), Item::str("https://example.test/dir/"), Item::Num(0.0), Item::Null, Item::Null, version()]);
     let mut start = Vec::new();

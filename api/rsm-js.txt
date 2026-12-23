@@ -111,6 +111,7 @@ Runtime:: fn lookup_functions(&mut self, obj: Value, name: &str) -> Result<(Valu
 Runtime:: fn memory_usage(&self) -> usize
 Runtime:: fn module_namespace(&mut self, module: ModuleId) -> Result<Value, JsError>
 Runtime:: fn module_requests(&self, module: ModuleId) -> Vec<ModuleRequest>
+Runtime:: fn named_len(&self, obj: Value) -> usize
 Runtime:: fn new(limits: Limits) -> Runtime
 Runtime:: fn new_error(&mut self, kind: ErrorType, message: &str) -> Value
 Runtime:: fn new_function(&mut self, name: &str, arity: u32, f: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Value
@@ -137,6 +138,7 @@ Runtime:: fn register_class(&mut self, b: ClassBuilder) -> ClassId
 Runtime:: fn register_function(&mut self, name: &str, arity: u32, f: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Value
 Runtime:: fn rehome_host_object(&mut self, v: Value, class: ClassId, data: u64, realm: RealmId) -> bool
 Runtime:: fn reject_promise_with(&mut self, promise: Value, reason: Value) -> Result<(), JsError>
+Runtime:: fn remove_named(&mut self, obj: Value, name: &str)
 Runtime:: fn remove_realm(&mut self, realm: RealmId) -> bool
 Runtime:: fn root(&mut self, v: Value) -> Rooted
 Runtime:: fn run_microtasks(&mut self) -> Result<(), JsError>
