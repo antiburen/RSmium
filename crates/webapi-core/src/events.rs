@@ -1772,6 +1772,28 @@ fn ev_field_str(cx: &Cx, d: u64, k: &str) -> String {
     with_event(cx, d, |e| e.str(k)).flatten().map(|s| s.to_string()).unwrap_or_default()
 }
 
+/// `v` es el prototipo de su constructor: hereda de `EventTarget`, pero no es un destino.
+fn is_prototype(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<bool> {
+    if !v.is_object() {
+        return Ok(false);
+    }
+    let c = rt.get_property(v, "constructor").map_err(|e| cx.jerr(e))?;
+    if !c.is_object() {
+        return Ok(false);
+    }
+    let p = rt.get_property(c, "prototype").map_err(|e| cx.jerr(e))?;
+    Ok(rt.strict_equals(p, v))
+}
+
+/// `TypeError` si sobre `v` no se puede usar un atributo `on<tipo>`: no es un destino de eventos,
+/// o es el prototipo de uno.
+fn require_target(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<()> {
+    if listener_key(cx, rt, v).is_none() && (!is_event_target(cx, rt, v) || is_prototype(cx, rt, v)?) {
+        return Err(cx.type_error(rt, "Illegal invocation"));
+    }
+    Ok(())
+}
+
 /// Anade las propiedades `on<tipo>` a una clase.
 #[doc(hidden)] // interno de rsm-webapi
 pub fn handler_props(mut c: Cls, types: &'static [&'static str]) -> Cls {
@@ -1786,15 +1808,15 @@ pub fn handler_props(mut c: Cls, types: &'static [&'static str]) -> Cls {
             move |cx, rt, call| {
                 let this = if call.this.is_nullish() { rt.global_object() } else { call.this };
                 let (owner, t) = handler_owner(cx, rt, this, ty)?;
-                if listener_key(cx, rt, owner).is_none() && !is_event_target(cx, rt, owner) {
-                    return Err(cx.type_error(rt, "Illegal invocation"));
-                }
+                require_target(cx, rt, owner)?;
                 let key = key_of(cx, rt, owner)?;
                 ensure_attribute_handler(cx, rt, t, owner, key, ty)?;
                 handler_value(cx, rt, t, owner, ty)
             },
             move |cx, rt, call| {
                 let this = if call.this.is_nullish() { rt.global_object() } else { call.this };
+                let (owner, _) = handler_owner(cx, rt, this, ty)?;
+                require_target(cx, rt, owner)?;
                 let v = call.arg(0);
                 let f = if v.is_object() { v } else { Value::NULL };
                 set_handler(cx, rt, this, ty, f)?;

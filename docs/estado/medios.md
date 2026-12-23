@@ -340,6 +340,18 @@ No soportado o pendiente:
   en el elemento.
 - Abrir un archivo de vídeo o audio directamente en la pestaña: se trata como una descarga.
 - Los giros de vídeo (`rotate` del MP4) se ignoran.
+- Qué cargar se decide tras la tarea del script (estado estable): hasta entonces `networkState` es `NETWORK_NO_SOURCE` y
+  `currentSrc` está vacío, y `loadstart` llega después.
+- Contrapresión de `MediaSource`, **pendiente**: el renderer frena lo que va al reproductor a 3000 mensajes de golpe y
+  1000 por segundo, por proceso (el navegador admite de un renderer 2000 por segundo y 4096 sin leer). Medido con 4 vídeos,
+  trozos de 100 ms y un salto cada 100 ms: se llegan a pedir 4000 en el primer segundo y el búfer se llena más despacio;
+  añadiendo sin pausa datos ya descargados, sin ritmo, llegaban a 12.200 por segundo y el navegador cerraba la página. Lo
+  otro es que el navegador dé crédito para estos mensajes; se hará si un reproductor real lo necesita.
+- En `MediaSource`, un audio cuyos paquetes duran más de lo que dicen sus marcas de tiempo suena entero y el reloj se
+  adelanta a la línea de tiempo: la prueba `waiting-for-audio` de WPT se queda colgada (Chrome tampoco la pasa: llena la
+  cuota). No acaban `appendbuffer-quota-exceeded` (añadir hasta llenar la cuota de audio tarda más que el plazo de la
+  prueba; sin medir por qué) ni `worker-duration`. Al recortar `duration` por debajo del instante actual, el salto llega
+  con la respuesta del reproductor y no en el acto (`seeking` es `false` justo después; Chrome, `true`).
 - `buffered` es proporcional a los bytes, no al índice del archivo.
 - La imagen la compone el navegador por debajo de la página, en un hueco transparente: no pasa por el renderer y sigue aunque un
   script lo ocupe (hay una prueba). Dentro de una traslación o una escala sigue componiéndose así (el vídeo de la portada de
@@ -349,7 +361,8 @@ No soportado o pendiente:
   al segundo y, con pocos fotogramas clave, no muestra nada hasta el siguiente (en un vídeo de un solo fotograma clave salta
   al final).
 - `preload="none"`: la espera empieza al acabar el script que puso la fuente (el «estado estable» de la selección de
-  recurso), así que `src` y `load()` seguidos no lanzan `abort`. El hueco solo se abre cuando ya hay un fotograma: hasta entonces un vídeo sin
+  recurso), así que `src` y `load()` seguidos no lanzan `abort`. No vale para un `blob:` (el de un `MediaSource`
+  incluido), que se carga igual, como en Chrome. El hueco solo se abre cuando ya hay un fotograma: hasta entonces un vídeo sin
   `poster` no tapa lo que tiene debajo.
 - Un archivo puede atascar para siempre el analizador de Windows: a los 10 s sin avanzar (sin contar la red) el elemento recibe
   `error`, y ese hilo queda ocupado hasta que el proceso de medios termina.

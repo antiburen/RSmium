@@ -313,7 +313,7 @@ impl Doc {
         match part {
             // Con el menu abierto, pulsar la imagen solo lo cierra.
             Part::Picture if self.view.shared.media.borrow().get(n).is_some_and(|m| m.choosing) => self.captions_menu(n, Some(false)),
-            Part::Play | Part::Picture => self.media_user(n, |e, m, clock| if e.paused { e.play(m, None, true, clock) } else { e.pause(m, clock) }),
+            Part::Play | Part::Picture => self.media_user(n, |e, _, clock| if e.paused { e.play(None, true, clock) } else { e.pause(clock) }),
             Part::Mute => self.media_user(n, |e, _, clock| {
                 // Con el volumen a cero, quitar el silencio no se oiria.
                 let v = if e.muted && e.volume == 0.0 { 0.5 } else { e.volume };

@@ -15,7 +15,7 @@ use super::BlockMeta;
 use super::{
     Codec, Error, Frame, ID_BLOCK_GROUP, ID_CLUSTER, ID_CUES, ID_EBML, ID_INFO, ID_SEEKHEAD, ID_SEGMENT, ID_SIMPLE_BLOCK, ID_TIMESTAMP, ID_TRACKS, MAX_BLOCK,
     MAX_BLOCK_GROUP, MAX_EBML_HEADER, MAX_HEADER_ELEMENT, Res, TOP_LEVEL, Track, TrackKind, block_frames, block_group, check_ebml, parse_header, parse_info,
-    parse_tracks, uint,
+    parse_tracks, read_size, uint,
 };
 
 const ID_VOID: u32 = 0xEC;
@@ -221,6 +221,12 @@ impl Parser {
                         block_group(&body)?.map(|(b, m)| (b, false, m))
                     };
                     if let Some((b, simple, meta)) = found {
+                        // Como Chrome: un bloque de una pista que la inicializacion no declaro
+                        // es un error.
+                        let (track, _) = read_size(b).ok_or(Error::Truncated)?;
+                        if !init.tracks.iter().any(|t| Some(t.number) == track) {
+                            return Err(Error::Invalid("bloque de una pista sin declarar"));
+                        }
                         block_frames(b, simple, meta, &init.tracks, ts, init.timestamp_scale, &mut frames)?;
                     }
                 }

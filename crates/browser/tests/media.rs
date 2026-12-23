@@ -796,7 +796,7 @@ fn html(path: &str) -> Option<String> {
              await op(() => sb.appendBuffer(data));
              let ticks = 0, frames = 0; setInterval(() => ticks++, 50);
              const frame = () => { frames++; requestAnimationFrame(frame); }; requestAnimationFrame(frame);
-             for (let i = 0; i < 1000; i++) {
+             for (let i = 0; i < 2000; i++) {
                await op(() => sb.remove(0, 1000)); sb.timestampOffset = 0; await op(() => sb.appendBuffer(data));
                if (i % 100 === 99) say('vuelta ' + (i + 1));
              }
@@ -804,6 +804,34 @@ fn html(path: &str) -> Option<String> {
              for (let i = 0; i < 2000; i++) { ms.endOfStream(); sb.appendBuffer(new Uint8Array(1)); sb.abort(); }
              await new Promise(r => setTimeout(r, 100));
              say('FIN ' + ms.readyState);",
+        ),
+        // Un solo segundo de sonido anadido: menos de lo que cabe en el anillo.
+        "/mse-corto" => page(
+            "<audio></audio>",
+            "const ms = new MediaSource(); v.src = URL.createObjectURL(ms);
+             await new Promise(r => ms.addEventListener('sourceopen', r, { once: true }));
+             const sb = ms.addSourceBuffer('audio/webm; codecs=\"opus\"');
+             const data = new Uint8Array(await (await fetch('/opus.webm')).arrayBuffer());
+             const second = data.findIndex((b, i) => i > 200 && b === 0x1f && data[i + 1] === 0x43 && data[i + 2] === 0xb6 && data[i + 3] === 0x75 && data.subarray(0, i).some((c, k) => c === 0x1f && data[k + 1] === 0x43 && data[k + 2] === 0xb6 && data[k + 3] === 0x75));
+             const ready = when('canplaythrough');
+             sb.appendBuffer(data.subarray(0, second));
+             await ready;
+             say('LISTO ' + v.readyState + ' ' + (sb.buffered.end(0) < 1.2));",
+        ),
+        // Datos ya en la pagina anadidos sin pausa, trama a trama: miles de mensajes seguidos.
+        "/sin-pausa" => page(
+            "<audio></audio>",
+            "const ms = new MediaSource(); v.src = URL.createObjectURL(ms);
+             await new Promise(r => ms.addEventListener('sourceopen', r, { once: true }));
+             const sb = ms.addSourceBuffer('audio/mpeg');
+             const frame = new Uint8Array(417); frame.set([0xff, 0xfb, 0x90, 0xc4]);
+             const op = f => new Promise(r => { sb.addEventListener('updateend', r, { once: true }); f(); });
+             for (let i = 0; i < 3000; i++) await op(() => sb.appendBuffer(frame));
+             ms.endOfStream();
+             say('ANADIDO ' + sb.buffered.length + ' ' + sb.buffered.end(0).toFixed(2));
+             v.muted = true; v.playbackRate = 16;
+             const end = when('ended'); v.play(); await end;
+             say('FIN ' + v.currentTime.toFixed(2));",
         ),
         "/mse-opus" => page(
             "<audio></audio>",
@@ -2232,14 +2260,36 @@ fn leaving_a_page_whose_worker_is_appending_leaves_nothing_behind() {
 }
 
 /// Una pagina que quita y anade sin pausa no se cierra por inundar al navegador: es ella la que
-/// espera. Con un cupo pequeno en el navegador, para que sin esa espera cayera enseguida.
+/// espera. El cupo del navegador es menor que el normal (y mayor que el de la pagina): sin esa
+/// espera caeria enseguida.
 #[test]
 fn a_page_that_removes_and_appends_without_pause_stays_alive() {
-    let tune = |cfg: &mut HostConfig| (cfg.message_burst, cfg.message_rate) = (1500, 500);
+    let tune = |cfg: &mut HostConfig| (cfg.message_burst, cfg.message_rate) = (4000, 1100);
     let mut r = open_host("/inundacion", false, true, gpu_off(), tune, |_| {});
     let said = r.until("FIN");
     assert!(said.iter().any(|s| s == "vivo true true 1"), "{said:?}");
     assert_eq!(said.last().map(String::as_str), Some("FIN open"));
+    assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
+}
+
+/// Con todo lo anadido ya decodificado se puede reproducir, aunque sea poco: un reproductor que
+/// espera a `canplay` para pedir el siguiente tramo no lo recibiria nunca.
+#[test]
+fn a_short_appended_range_is_enough_to_play() {
+    let mut r = open("/mse-corto");
+    let said = r.until("LISTO");
+    assert_eq!(said.last().map(String::as_str), Some("LISTO 4 true"), "{said:?}");
+}
+
+/// Anadir sin pausa datos ya descargados no cierra la pagina por inundar al navegador, y lo anadido
+/// llega entero al reproductor: se reproduce hasta el final sin atascarse. El cupo del navegador es
+/// menor que el normal (y mayor que el de la pagina): sin la espera caeria.
+#[test]
+fn a_page_that_appends_downloaded_data_without_pause_stays_alive() {
+    let tune = |cfg: &mut HostConfig| (cfg.message_burst, cfg.message_rate) = (4000, 1100);
+    let mut r = open_host("/sin-pausa", false, true, gpu_off(), tune, |_| {});
+    let said = r.until("FIN");
+    assert_eq!(said, ["ANADIDO 1 78.37", "FIN 78.37"]);
     assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
 }
 

@@ -8,17 +8,6 @@ use rsm_url::Url;
 /// Cuanto dura la activacion transitoria tras un gesto del usuario (la de Chrome).
 pub const ACTIVATION_EXPIRY: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Cupo de lo que los `MediaSource` mandan a sus reproductores (ver `rsm-webapi-media`).
-#[derive(Clone, Copy, Debug)]
-#[doc(hidden)] // interno de rsm-webapi
-pub struct SendBudget {
-    /// Instante de la ultima cuenta, en milisegundos.
-    pub at: f64,
-    /// Peticiones y bytes que quedan; negativos si se debe.
-    pub messages: f64,
-    pub bytes: f64,
-}
-
 /// Lo que la ventana sabe del `MediaSource` de un worker que alimenta a un elemento.
 #[doc(hidden)] // interno de rsm-webapi
 pub struct RemoteMedia {
@@ -91,8 +80,6 @@ pub struct PageState {
     pub handle_seq: u32,
     /// Algun elemento uso alguna vez el `MediaSource` de un worker.
     pub remote_media: bool,
-    /// Lo que queda por mandar sin esperar a los reproductores (`None`: todo).
-    pub media_budget: Option<SendBudget>,
     /// Lugar de la ventana en el arbol de marcos y las otras ventanas que conoce.
     pub frame: crate::frames::FrameState,
     /// Promesas de `document.requestStorageAccess()` que esperan al navegador, y el ultimo numero.
@@ -149,7 +136,6 @@ impl PageState {
             handle_sources: Default::default(),
             handle_seq: 0,
             remote_media: false,
-            media_budget: None,
             frame: Default::default(),
             storage_access: Default::default(),
             fullscreen: Default::default(),

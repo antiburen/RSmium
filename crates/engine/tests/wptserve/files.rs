@@ -96,14 +96,19 @@ pub fn variants(root: &Path, path: &Path) -> Vec<Variant> {
     let globals = meta(&src, "global").join(",");
     let globals: Vec<&str> = if globals.is_empty() { vec!["window", "dedicatedworker"] } else { globals.split(',').map(str::trim).collect() };
     if globals.iter().any(|g| *g == "window" || *g == "default") {
-        let html = format!("{head}{page_scripts}<div id=log></div><script src=\"{file}\"></script>");
+        let html = format!("{head}<script>{}</script>{page_scripts}<div id=log></div><script src=\"{file}\"></script>", global_object(true));
         out.extend(each(format!("/{dir}/{stem}.any.html"), html, Vec::new()));
     }
     if globals.iter().any(|g| matches!(*g, "dedicatedworker" | "worker" | "default")) {
         let imports: String = scripts.iter().map(|s| format!("importScripts({s:?});\n")).collect();
-        let worker = format!("importScripts('/resources/testharness.js');\n{imports}importScripts('{file}');\ndone();\n");
+        let worker = format!("{}importScripts('/resources/testharness.js');\n{imports}importScripts('{file}');\ndone();\n", global_object(false));
         let html = format!("{head}<div id=log></div><script>fetch_tests_from_worker(new Worker('{stem}.any.worker.js' + location.search));</script>");
         out.extend(each(format!("/{dir}/{stem}.any.worker.html"), html, vec![(format!("/{dir}/{stem}.any.worker.js"), worker)]));
     }
     out
+}
+
+/// El `GLOBAL` con el que `wptserve` dice a un `.any.js` donde corre.
+fn global_object(window: bool) -> String {
+    format!("self.GLOBAL = {{ isWindow: () => {window}, isWorker: () => {}, isShadowRealm: () => false }};\n", !window)
 }

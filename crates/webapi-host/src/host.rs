@@ -10,7 +10,8 @@
 use crate::history::HistoryList;
 use rsm_dom::{Document, NodeId};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Instant;
 
 /// Rectangulo en px CSS, relativo al viewport salvo que se indique otra cosa.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -907,7 +908,25 @@ pub trait FrameView {
     fn prepare_paint(&mut self, doc: &Document);
 }
 
+/// Lo que los `MediaSource` de un proceso pueden mandar a sus reproductores sin esperar.
+#[derive(Clone, Copy, Debug)]
+pub struct SendBudget {
+    /// Instante de la ultima cuenta, en milisegundos.
+    pub at: f64,
+    /// Mensajes y bytes que quedan; negativos si se debe.
+    pub messages: f64,
+    pub bytes: f64,
+}
+
 pub trait Host {
+    /// El cupo de envios de los `MediaSource` (`None`: entero) y su hora en milisegundos. Es del
+    /// proceso, como el del navegador: lo comparten sus documentos y sus workers, asi que no vale
+    /// el reloj de cada uno (`now`). Las pruebas dan el suyo, con un reloj que ellas mueven.
+    fn media_budget(&mut self) -> (Arc<Mutex<Option<SendBudget>>>, f64) {
+        static BUDGET: LazyLock<Arc<Mutex<Option<SendBudget>>>> = LazyLock::new(Arc::default);
+        static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+        (BUDGET.clone(), START.elapsed().as_secs_f64() * 1000.0)
+    }
     // ---- reloj ----
     /// Milisegundos monotonicos desde el inicio de la navegacion.
     fn now(&mut self) -> f64;

@@ -52,7 +52,15 @@ impl Cls {
     }
     fn add_ctor(&mut self, f: Native) {
         let cx = self.cx.clone();
-        self.b = std::mem::take(&mut self.b).constructor(move |rt, call| f(&cx, rt, call));
+        let name = self.name.clone();
+        self.b = std::mem::take(&mut self.b).constructor(move |rt, call| {
+            // Como en WebIDL: llamar a la interfaz sin `new` es un error, sea cual sea.
+            if call.new_target.is_none() {
+                let m = format!("Failed to construct '{name}': Please use the 'new' operator, this DOM object constructor cannot be called as a function.");
+                return Err(cx.type_error(rt, &m));
+            }
+            f(&cx, rt, call)
+        });
     }
     fn add_method(&mut self, name: &str, arity: u32, f: Native) {
         let cx = self.cx.clone();

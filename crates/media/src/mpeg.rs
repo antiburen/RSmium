@@ -73,6 +73,14 @@ impl Stream {
         self.buf.extend_from_slice(data);
     }
 
+    /// Tras dar todo lo que se podia (`next`), queda una trama a medias. Las etiquetas no son
+    /// parte de ningun segmento: una a medias no cuenta.
+    pub fn mid_frame(&self) -> bool {
+        let rest = &self.buf[self.at..];
+        let tag = |t: &[u8]| rest.starts_with(t) || t.starts_with(rest);
+        !rest.is_empty() && !tag(b"ID3") && !(self.kind == Kind::Mp3 && tag(b"TAG"))
+    }
+
     /// Olvida lo que estuviera a medias; el formato ya dado sigue valiendo.
     pub fn reset(&mut self) {
         self.buf.clear();
@@ -213,6 +221,25 @@ mod tests {
             }
         }
         (formats, marks)
+    }
+
+    #[test]
+    fn only_a_frame_left_halfway_counts_as_mid_segment() {
+        let tag = [&b"ID3\x04\x00\x00\x00\x00\x00\x0a"[..], &[0; 10]].concat();
+        for (data, halfway) in [
+            (&mp3_frame(1)[..], false),
+            (&mp3_frame(1)[..2], true),
+            (&mp3_frame(1)[..100], true),
+            (&tag[..2], false),
+            (&tag[..15], false),
+            (&tag[..], false),
+            (&b"TA"[..], false),
+        ] {
+            let mut s = Stream::new(Kind::Mp3);
+            s.push(data);
+            while s.next().is_some() {}
+            assert_eq!(s.mid_frame(), halfway, "{data:?}");
+        }
     }
 
     #[test]

@@ -154,7 +154,7 @@ impl StreamParser {
             Inner::Mp4 { parser, .. } => parser.in_media_segment(),
             Inner::WebM(w) => w.parser.in_media_segment(),
             // Cada trama es un segmento entero.
-            Inner::Mpeg { .. } => false,
+            Inner::Mpeg { stream, .. } => stream.mid_frame(),
         }
     }
 

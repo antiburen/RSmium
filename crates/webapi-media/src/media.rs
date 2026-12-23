@@ -79,6 +79,7 @@ pub fn element(c: Cls) -> Cls {
     let b = |f: fn(&MediaState) -> bool| move |cx: &Cx, rt: &mut Runtime, call: &CallInfo| boolean(f(&state(cx, rt, call)?));
     c.method("load", 0, |cx, rt, call| {
         let n = this_media(cx, rt, call)?;
+        crate::mse::unload(cx, rt, n);
         act(cx, n, MediaAction::Load);
         UNDEF
     })
@@ -171,6 +172,7 @@ pub fn element(c: Cls) -> Cls {
                 crate::remote::assign(cx, rt, v);
             }
             cx.slot_set(rt, call.this, "srcObject", if object.is_some() { v } else { Value::UNDEFINED })?;
+            crate::mse::unload(cx, rt, n);
             act(cx, n, MediaAction::Object(object));
             UNDEF
         },

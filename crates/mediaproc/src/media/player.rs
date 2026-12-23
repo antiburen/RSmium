@@ -379,6 +379,8 @@ struct Audio {
     drained: bool,
     /// Fin de lo leido del contenedor.
     read_to: i64,
+    /// Con Media Source Extensions: la pagina aun no ha anadido mas.
+    no_data: bool,
     /// Al volver atras solo el video en un archivo, lo que se relee de antes de aqui ya se tiene.
     resume: i64,
 }
@@ -481,6 +483,7 @@ impl Player {
                     pcm: Vec::new(),
                     ring,
                     started: false,
+                    no_data: false,
                     finished: false,
                     draining: false,
                     drained: false,
@@ -1018,16 +1021,28 @@ impl Player {
                 if audio.is_none() && video.is_none() {
                     return Ok(false);
                 }
+                // Primero sin esperar a ninguno: el sonido agotado no puede retener la imagen que si
+                // esta (con `WAIT` por fotograma, un decodificador que pide varios antes de dar el
+                // primero tardaba lo que dura el tramo).
                 let mut got = Demuxed::Gap;
                 for s in [audio, video].into_iter().flatten() {
-                    got = store.read(s).map_err(decode_error)?;
+                    got = store.try_read(s).map_err(decode_error)?;
                     if !matches!(got, Demuxed::Gap) {
                         break;
                     }
+                    if let Some(a) = self.audio.as_mut().filter(|a| a.stream == s) {
+                        a.no_data = true;
+                    }
+                    if let Some(v) = self.video.as_mut().filter(|v| v.stream == s) {
+                        v.no_data = true;
+                    }
                 }
-                // El video es lo ultimo que se pide: un hueco aqui es que no hay video.
-                if let (Demuxed::Gap, Some(_), Some(v)) = (&got, video, self.video.as_mut()) {
-                    v.no_data = true;
+                if let (Demuxed::Gap, Some(s)) = (&got, video.or(audio)) {
+                    // Con imagen por presentar no se espera aqui: se retrasarian sus fotogramas.
+                    if self.o.control.running() && self.video.as_ref().is_some_and(|v| !v.ready.is_empty()) {
+                        return Ok(false);
+                    }
+                    got = store.read(s).map_err(decode_error)?;
                 }
                 got
             }
@@ -1040,6 +1055,7 @@ impl Player {
                         (&mut v.parked, &mut v.parked_bytes)
                     }
                     (_, Some(a)) if a.stream == p.stream => {
+                        a.no_data = false;
                         // Releido tras volver atras solo la imagen: ya se oyo o esta en cola.
                         if p.time.saturating_add(p.duration() / 2) < a.resume {
                             return Ok(true);
@@ -1133,8 +1149,16 @@ impl Player {
         let audio_done = self.audio.as_ref().is_none_or(|a| a.drained && a.pcm.is_empty());
         // Sin verse, el video no llega a drenarse: manda el fin de los flujos.
         let hidden_done = !self.visible && self.open_streams == 0;
-        let filled = self.video.as_ref().is_none_or(|v| v.drained || !self.visible || v.ready.len() >= VIDEO_AHEAD - 1)
-            && self.audio.as_ref().is_none_or(|a| a.drained || a.ring.free() < a.ring.queued());
+        // Con Media Source Extensions puede no haber mas que un tramo corto: con todo lo anadido ya
+        // listo se puede reproducir, como en Chrome.
+        let filled = self
+            .video
+            .as_ref()
+            .is_none_or(|v| v.drained || !self.visible || v.ready.len() >= VIDEO_AHEAD - 1 || (v.no_data && v.parked.is_empty() && !v.ready.is_empty()))
+            && self.audio.as_ref().is_none_or(|a| {
+                // Al menos una decima de segundo: con menos se pararia nada mas empezar.
+                a.drained || a.ring.free() < a.ring.queued() || (a.no_data && a.parked.is_empty() && a.ring.queued() * 10 >= a.dec.sample_rate() as usize)
+            });
         // Un salto acaba con el destino listo y lo siguiente decodificandose: Chrome da entonces
         // `HAVE_ENOUGH_DATA` ya en `seeked`, este todo lo que sigue decodificado o no.
         for m in readiness(self.o.player, &mut self.state, filled, &mut self.seeking, self.from) {

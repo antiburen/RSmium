@@ -1,22 +1,28 @@
-//! Ritmo de lo que los `MediaSource` de un documento (o de un worker) mandan a su reproductor.
+//! Ritmo de lo que los `MediaSource` de un renderer mandan a sus reproductores.
 //!
-//! Cada peticion es un mensaje al navegador, que cierra a los renderers que lo inundan. Una pagina
-//! que anade y quita sin pausa es legitima y no debe acabar cerrada: cuando gasta su cupo, su
-//! siguiente `appendBuffer` o `remove` espera (`updating` sigue en `true`) hasta que haya hueco.
-//! Sus temporizadores y fotogramas siguen. Un reproductor real no llega a notarlo.
+//! Cada peticion es un mensaje al navegador, que cierra a los renderers que lo inundan: los que
+//! mandan mas de lo que admite, o dejan miles sin leer. Una pagina que anade y quita sin pausa es
+//! legitima y no debe acabar cerrada: gastado el cupo, el siguiente `appendBuffer` o `remove`
+//! espera (`updating` sigue en `true`) hasta que haya hueco. Sus temporizadores y fotogramas siguen.
+//!
+//! El cupo es del proceso, como el del navegador: lo comparten sus documentos y sus workers. Un
+//! reproductor real no llega a notarlo (cuatro videos con trozos de 100 ms y saltos continuos
+//! quedan por debajo de 1500 mensajes en su peor segundo, y de 1000 por segundo seguidos).
 
 use crate::cx::{Cx, Res, UNDEF};
-use crate::host::MseRequest;
-use crate::page::SendBudget;
+use crate::host::{MseRequest, SendBudget};
 use rsm_js::Runtime;
 use std::cell::RefCell;
+use std::sync::PoisonError;
 
 /// Lo que se encola.
 type Task = Box<dyn FnOnce(&Cx, &mut Runtime) -> Res<()>>;
 
-/// Mensajes de golpe y por segundo. El navegador admite bastante mas por renderer.
-const BURST: f64 = 800.0;
-const RATE: f64 = 400.0;
+/// Mensajes de golpe y por segundo. El navegador admite de un renderer 20000 de golpe y 2000 por
+/// segundo, y hasta 4096 sin leer: la rafaga queda por debajo de lo ultimo, y el ritmo deja sitio a
+/// los demas mensajes de la pagina.
+const BURST: f64 = 3000.0;
+const RATE: f64 = 1000.0;
 /// Bytes de golpe y por segundo.
 const BYTE_BURST: f64 = (256u64 << 20) as f64;
 const BYTE_RATE: f64 = (64u64 << 20) as f64;
@@ -53,21 +59,19 @@ fn wait(b: SendBudget) -> f64 {
 /// Anota lo que cuesta mandar `r`.
 pub(crate) fn spend(cx: &Cx, r: &MseRequest) {
     let Some((messages, bytes)) = cost(r) else { return };
-    let now = cx.now();
-    let mut p = cx.page.borrow_mut();
-    let mut b = refill(p.media_budget, now);
+    let (budget, now) = cx.with_host(|h, _| h.media_budget());
+    let mut budget = budget.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut b = refill(*budget, now);
     b.messages -= messages as f64;
     b.bytes -= bytes as f64;
-    p.media_budget = Some(b);
+    *budget = Some(b);
 }
 
 /// Encola `task`, que va a mandar algo: a su turno si queda cupo, y si no, cuando lo haya.
 pub(crate) fn queue(cx: &Cx, rt: &mut Runtime, task: Task) -> Res<()> {
-    let now = cx.now();
-    let ms = {
-        let p = cx.page.borrow();
-        p.media_budget.map_or(0.0, |b| wait(refill(Some(b), now)))
-    };
+    let (budget, now) = cx.with_host(|h, _| h.media_budget());
+    let left = *budget.lock().unwrap_or_else(PoisonError::into_inner);
+    let ms = left.map_or(0.0, |b| wait(refill(Some(b), now)));
     if ms <= 0.0 {
         crate::eventloop::queue_task(cx, task);
         return Ok(());
@@ -85,6 +89,7 @@ pub(crate) fn queue(cx: &Cx, rt: &mut Runtime, task: Task) -> Res<()> {
     let cb = rt.root(f);
     let args = rt.array(&[])?;
     let args = rt.root(args);
+    let now = cx.now();
     cx.page.borrow_mut().ev.add_timer(now, now + ms, None, 0, cb, args);
     Ok(())
 }
@@ -98,7 +103,7 @@ mod tests {
         let mut b = refill(None, 1000.0);
         b.messages -= BURST;
         assert_eq!(wait(b), 0.0);
-        b.messages -= 4.0;
+        b.messages -= 10.0;
         assert_eq!(wait(b), 10.0);
         assert_eq!(wait(refill(Some(b), 1005.0)), 5.0);
         assert_eq!(wait(refill(Some(b), 1010.0)), 0.0);

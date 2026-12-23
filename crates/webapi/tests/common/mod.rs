@@ -8,13 +8,17 @@ use rsm_webapi::*;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// Estado observable del `Host` de pruebas.
 #[derive(Default)]
 pub struct Shared {
     pub now: Cell<f64>,
+    /// El cupo de envios de `MediaSource` de esta ventana (con el reloj de la prueba) y lo que
+    /// mando a su reproductor.
+    pub media_budget: Arc<Mutex<Option<SendBudget>>>,
+    pub mse: RefCell<Vec<MseRequest>>,
     /// Cuanto avanza el reloj en cada lectura (0: solo lo mueve el test).
     pub step: Cell<f64>,
     pub console: RefCell<Vec<(ConsoleLevel, String)>>,
@@ -193,6 +197,12 @@ impl Host for TestHost {
         let mut server = rsm_webgl_gpu::Server::new(rsm_sys::gpu::gl::Driver::Warp);
         let s = self.0.clone();
         Some(Box::new(RemoteGl::new(Box::new(move |m| (!s.gl_dead.get()).then(|| server.handle(m))))))
+    }
+    fn media_budget(&mut self) -> (Arc<Mutex<Option<SendBudget>>>, f64) {
+        (self.0.media_budget.clone(), self.0.now.get())
+    }
+    fn media_source(&mut self, _doc: &Document, _node: NodeId, request: MseRequest) {
+        self.0.mse.borrow_mut().push(request);
     }
     fn now(&mut self) -> f64 {
         let t = self.0.now.get();
