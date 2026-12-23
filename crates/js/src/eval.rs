@@ -2,6 +2,7 @@
 
 use crate::bytecode::{Const, EnvKind, EnvVar, EvalEnv, Unit, flags};
 use crate::heap::*;
+use crate::internal::SharedCode;
 use crate::lexer::SynErr;
 use crate::parser::{EvalCtx, Goal, LazyGoal};
 use crate::runtime::*;
@@ -16,10 +17,6 @@ use std::time::Duration;
 /// Tamano maximo de un fuente en unidades UTF-16.
 pub(crate) const MAX_SOURCE: usize = 64 << 20;
 
-/// Fuentes de hasta este tamano se compilan en el hilo actual.
-const INLINE_SOURCE: usize = 2048;
-/// Lo mismo para las funciones aplazadas: son muchas y ya se sabe que son validas.
-const INLINE_LAZY: usize = 64 << 10;
 /// Profundidades admitidas en el hilo actual: el analisis y la compilacion son
 /// recursivos y la pila del llamante puede ser pequena.
 const INLINE_PARSE_DEPTH: u32 = 48;
@@ -27,6 +24,31 @@ const INLINE_COMPILE_DEPTH: u32 = 96;
 /// Pila del hilo auxiliar y profundidad de compilacion que admite.
 const BIG_STACK: usize = 192 << 20;
 const BIG_COMPILE_DEPTH: u32 = 20_000;
+/// Pila que puede llevar gastada el hilo desde que entro en el motor para compilar en el: al
+/// fondo de una recursion queda poca (la del hilo principal es de 1 MiB) y analizar dentro de
+/// las profundidades de arriba pide hasta 300 KiB.
+const INLINE_STACK_USED: usize = 256 << 10;
+
+thread_local! {
+    /// La cima de la pila en las entradas al motor de este hilo (la direccion mas alta vista).
+    static STACK_BASE: Cell<usize> = const { Cell::new(0) };
+}
+
+#[inline(never)]
+fn stack_address() -> usize {
+    let here = 0u8;
+    std::ptr::from_ref(std::hint::black_box(&here)).addr()
+}
+
+/// Lo llama el runtime al entrar en el desde el anfitrion.
+pub(crate) fn note_stack_base() {
+    STACK_BASE.set(STACK_BASE.get().max(stack_address()));
+}
+
+/// Si al hilo le queda pila para compilar en el.
+fn stack_is_shallow() -> bool {
+    STACK_BASE.get().saturating_sub(stack_address()) <= INLINE_STACK_USED
+}
 
 fn parse_compile(text: &[u16], goal: &Goal, strict: bool, parse_depth: u32, compile_depth: u32, env: Option<Arc<EvalEnv>>, base: u32) -> Result<Unit, SynErr> {
     let parsed = crate::parser::parse(text, goal, strict, parse_depth)?;
@@ -191,35 +213,39 @@ pub fn spawn_background_compile(job: Box<dyn FnOnce() + Send>) -> bool {
     BACKGROUND.push(job)
 }
 
-/// Ejecuta `f(profundidad de analisis, profundidad de compilacion)`. Los fuentes
-/// pequenos y poco anidados se procesan en el hilo actual; el resto, en un hilo
-/// auxiliar con pila amplia (el resultado no depende del heap).
-fn on_big_stack<T: Send>(inline: bool, parse_depth: u32, f: impl Fn(u32, u32) -> Result<T, SynErr> + Sync) -> Result<T, SynErr> {
+/// Ejecuta `f(profundidad de analisis, profundidad de compilacion)`. Los fuentes poco
+/// anidados, sea cual sea su tamano, se procesan en el hilo actual si le queda pila: crear un
+/// hilo y esperarlo cuesta mas que casi cualquier analisis, y con el equipo cargado decenas de
+/// milisegundos. Los demas van a un hilo auxiliar con pila amplia (el resultado no depende del
+/// heap).
+fn on_big_stack<T: Send>(parse_depth: u32, f: impl Fn(u32, u32) -> Result<T, SynErr> + Sync) -> Result<T, SynErr> {
     let parse_depth = parse_depth.min(MAX_PARSE_DEPTH);
     if BIG_THREAD.get() {
         return f(parse_depth, BIG_COMPILE_DEPTH);
     }
     let small = || f(parse_depth.min(INLINE_PARSE_DEPTH), INLINE_COMPILE_DEPTH);
-    if inline {
+    let shallow = stack_is_shallow();
+    if shallow {
         match small() {
             Err(e) if e.too_deep => {}
             r => return r,
         }
     }
+    #[cfg(test)]
+    tests::HELPERS.set(tests::HELPERS.get() + 1);
     let r = std::thread::scope(|s| {
         let h = std::thread::Builder::new().stack_size(BIG_STACK).spawn_scoped(s, || f(parse_depth, BIG_COMPILE_DEPTH));
         h.ok().and_then(|h| h.join().ok())
     });
     // Sin hilo auxiliar solo se admite lo que cabe en la pila actual.
-    r.unwrap_or_else(small)
+    r.unwrap_or_else(|| if shallow { small() } else { Err(SynErr { msg: "Maximum call stack size exceeded".into(), pos: 0, too_deep: true }) })
 }
 
 pub(crate) fn front_end(text: &[u16], goal: &Goal, strict: bool, parse_depth: u32, env: Option<Arc<EvalEnv>>, base: u32) -> Result<Unit, SynErr> {
-    let inline = text.len() <= if matches!(goal, Goal::Lazy(_)) { INLINE_LAZY } else { INLINE_SOURCE };
-    on_big_stack(inline, parse_depth, |p, c| parse_compile(text, goal, strict, p, c, env.clone(), base))
+    on_big_stack(parse_depth, |p, c| parse_compile(text, goal, strict, p, c, env.clone(), base))
 }
 fn parse_only(text: &[u16], goal: &Goal, parse_depth: u32) -> Result<(), SynErr> {
-    on_big_stack(text.len() <= INLINE_SOURCE, parse_depth, |p, _| crate::parser::parse(text, goal, false, p).map(|_| ()))
+    on_big_stack(parse_depth, |p, _| crate::parser::parse(text, goal, false, p).map(|_| ()))
 }
 
 /// Funciones aplazadas de un fuente ya compiladas en otro hilo, por posicion: el runtime las
@@ -402,7 +428,15 @@ impl Runtime {
 
     /// Carga una unidad compilada; devuelve el codigo raiz. Con `stub`, el codigo raiz
     /// ocupa el lugar de una funcion aplazada y conserva su identidad.
-    pub(crate) fn load_unit(&mut self, unit: Unit, source: Rc<Source>, eval: bool, stub: Option<(CodeId, &Code)>) -> Res<(CodeId, Rc<Code>)> {
+    /// `shared` trae las instrucciones y posiciones de cada funcion de un guion del navegador.
+    pub(crate) fn load_unit(
+        &mut self,
+        unit: Unit,
+        source: Rc<Source>,
+        eval: bool,
+        stub: Option<(CodeId, &Code)>,
+        shared: Option<&[SharedCode]>,
+    ) -> Res<(CodeId, Rc<Code>)> {
         let mut consts = Vec::with_capacity(unit.consts.len());
         for c in &unit.consts {
             consts.push(match c {
@@ -472,7 +506,11 @@ impl Runtime {
             let code: Rc<Code> = if f.flags & flags::LAZY != 0 {
                 Rc::new(code!([]))
             } else {
-                let body = Body { ops: f.ops.into(), keys: keys.into(), pos: f.pos.into(), rare, ics: Default::default(), heat: Default::default() };
+                let (ops, pos) = match shared {
+                    Some(c) => (c[i].0.clone(), c[i].1.clone()),
+                    None => (f.ops.into(), f.pos.into()),
+                };
+                let body = Body { ops, keys: keys.into(), pos, rare, ics: Default::default(), heat: Default::default() };
                 Rc::new(code!([body]))
             };
             let id = match old {
@@ -524,7 +562,18 @@ impl Runtime {
         }
         let strict = stub.flags & flags::STRICT != 0;
         let env = Arc::new(EvalEnv { vars, ctx: EvalCtx::default(), strict });
-        let text = source.text.units(lazy.pos as usize, stub.src.1 as usize);
+        let end = stub.src.1 as usize;
+        if let Some(shared) = source.shared.clone() {
+            let read = || (source.text.units(lazy.pos as usize, end), env);
+            let unit = shared.lazy_unit(lazy.pos, lazy.goal, strict, self.limits.parse_depth, read);
+            let unit = match unit {
+                Ok(u) => u,
+                Err(e) => return Err(self.syntax_err(&e, &source)),
+            };
+            let (unit, code) = unit.parts();
+            return Ok(self.load_unit(unit, source, false, Some((id, stub)), Some(code))?.1);
+        }
+        let text = source.text.units(lazy.pos as usize, end);
         let unit = match take_precompiled(&source.pre, lazy.pos) {
             Some(u) => Ok(u),
             None => front_end(&text, &Goal::Lazy(lazy.goal), strict, self.limits.parse_depth, Some(env), lazy.pos),
@@ -533,7 +582,7 @@ impl Runtime {
             Ok(u) => u,
             Err(e) => return Err(self.syntax_err(&e, &source)),
         };
-        Ok(self.load_unit(unit, source, false, Some((id, stub)))?.1)
+        Ok(self.load_unit(unit, source, false, Some((id, stub)), None)?.1)
     }
 
     /// Analiza y compila; devuelve la funcion raiz lista para llamar.
@@ -569,7 +618,7 @@ impl Runtime {
             Ok(u) => u,
             Err(e) => return Err(self.syntax_err(&e, &source)),
         };
-        let (id, code) = self.load_unit(unit, source, is_eval, None)?;
+        let (id, code) = self.load_unit(unit, source, is_eval, None, None)?;
         Ok(self.make_closure(id, code, ups))
     }
 
@@ -666,5 +715,27 @@ mod pool_tests {
                 std::thread::sleep(Duration::from_millis(1));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    thread_local! {
+        /// Hilos auxiliares que ha creado este hilo para compilar.
+        pub(super) static HELPERS: Cell<u32> = const { Cell::new(0) };
+    }
+
+    #[test]
+    fn solo_lo_muy_anidado_se_compila_en_otro_hilo() {
+        let units = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+        let goal = Goal::Script;
+        let wide = units(&"var a = [1, 2, 3].map(function (x) { return x * 2; });\n".repeat(5000));
+        assert!(front_end(&wide, &goal, false, 2000, None, 0).is_ok());
+        assert_eq!(HELPERS.get(), 0, "un fuente grande y poco anidado no crea hilos");
+        let deep = units(&format!("x = {}1{}", "[".repeat(300), "]".repeat(300)));
+        assert!(front_end(&deep, &goal, false, 2000, None, 0).is_ok());
+        assert_eq!(HELPERS.get(), 1);
     }
 }

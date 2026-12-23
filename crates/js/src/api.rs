@@ -491,6 +491,7 @@ impl Runtime {
     // ---- entrada y salida de la maquina ----
     pub(crate) fn enter(&mut self) {
         if self.frames.is_empty() && self.native_depth == 0 {
+            crate::eval::note_stack_base();
             // Los valores entregados antes siguen validos hasta una llamada que ejecute codigo
             // (`leave` suelta los anteriores si la hubo).
             self.entry = (self.runs, self.tmp.len());

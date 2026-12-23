@@ -9,6 +9,7 @@ use crate::value::*;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
+use std::sync::Arc;
 
 ids!(CodeId);
 
@@ -508,9 +509,10 @@ pub(crate) struct Code<T: ?Sized = [Body]> {
     pub body: T,
 }
 pub(crate) struct Body {
-    pub ops: Box<[Op]>,
+    /// Las de un guion del navegador las comparten los runtimes.
+    pub ops: Arc<[Op]>,
     pub keys: Box<[PropKey]>,
-    pub pos: Box<[u8]>,
+    pub pos: Arc<[u8]>,
     /// Lo que la mayoria de las funciones no tiene.
     pub rare: Option<Box<RareCode>>,
     /// Caches por indice de `keys`; se crean cuando la funcion se calienta.
@@ -605,9 +607,11 @@ pub(crate) struct Source {
     pub module: Option<u32>,
     pub text: SrcText,
     /// Posicion de inicio de cada linea.
-    pub lines: Vec<u32>,
+    pub lines: Arc<[u32]>,
     /// Funciones aplazadas ya compiladas en otro hilo.
     pub pre: Option<std::sync::Arc<crate::eval::PreMap>>,
+    /// Lo compilado de un guion del navegador, comun a todos los runtimes.
+    pub shared: Option<Arc<crate::internal::Shared>>,
 }
 impl Source {
     pub fn new(name: &str, text: &[u16]) -> Source {
@@ -623,7 +627,7 @@ impl Source {
             }
             i += 1;
         }
-        Source { name: name.into(), referrer: None, module: None, text: SrcText::new(text), lines, pre: None }
+        Source { name: name.into(), referrer: None, module: None, text: SrcText::new(text), lines: lines.into(), pre: None, shared: None }
     }
     /// Linea y columna, ambas desde 1.
     pub fn line_col(&self, pos: u32) -> (u32, u32) {
@@ -635,8 +639,9 @@ impl Source {
 /// Texto de un programa, que se conserva para compilar funciones mas tarde y para
 /// `toString`. Va por bloques, cada uno con un byte por unidad si le basta: asi un solo
 /// caracter fuera de Latin-1 no duplica el tamano de todo el archivo.
+#[derive(Clone)]
 pub(crate) struct SrcText {
-    blocks: Box<[SrcBlock]>,
+    blocks: Arc<[SrcBlock]>,
     len: usize,
 }
 enum SrcBlock {

@@ -362,7 +362,7 @@ pub struct EvalEnv {
     pub strict: bool,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 #[doc(hidden)] // interno de rsm-js
 pub struct EvalSite {
     pub env: Arc<EvalEnv>,
@@ -378,7 +378,7 @@ pub enum Const {
     BigInt(Arc<[u16]>),
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 #[doc(hidden)] // interno de rsm-js
 pub struct FnOut {
     pub ops: Vec<Op>,
@@ -405,7 +405,7 @@ pub struct FnOut {
 }
 
 /// Lo que hace falta para compilar mas tarde una funcion aplazada.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 #[doc(hidden)] // interno de rsm-js
 pub struct LazyOut {
     /// Variables externas en el orden de `upvals`: constante con el nombre, tipo y si hay
@@ -463,7 +463,7 @@ pub enum GlobalKind {
     Const,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 #[doc(hidden)] // interno de rsm-js
 pub struct Unit {
     pub consts: Vec<Const>,
@@ -473,7 +473,7 @@ pub struct Unit {
 }
 
 /// Nombre tomado de otro modulo; `name` ausente es el espacio de nombres.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 #[doc(hidden)] // interno de rsm-js
 pub struct EntryOut {
     pub request: u32,
@@ -485,7 +485,7 @@ pub struct EntryOut {
 
 /// Tablas de enlazado de un modulo. Los textos son indices de constantes. La funcion
 /// raiz recibe como capturas las celdas, en el orden de `cells`.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 #[doc(hidden)] // interno de rsm-js
 pub struct ModuleOut {
     /// Si la variable nace en zona muerta.
