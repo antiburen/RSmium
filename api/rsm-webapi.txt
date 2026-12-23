@@ -58,6 +58,7 @@ Window:: fn history_leaving(&mut self, key: &str)
 Window:: fn history_listed(&mut self, list: HistoryList)
 Window:: fn history_traverse_announce(&mut self, url: &str, index: u32, list: Option<&HistoryList>, user: bool, cancelable: bool) -> Outcome
 Window:: fn history_traversed(&mut self, url: &str, index: u32, list: Option<HistoryList>)
+Window:: fn hold_media(&mut self, busy: &[NodeId])
 Window:: fn host_object_count(&self) -> usize
 Window:: fn host_object_slots(&self) -> usize
 Window:: fn idb_message(&mut self, ctx: u32, data: &[u8])

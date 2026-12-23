@@ -82,6 +82,7 @@ Element:: fn awaits_stable(&self) -> bool
 Element:: fn current_time(&self, clock: Option<i64>) -> f64
 Element:: fn delays_load(&self) -> bool
 Element:: fn has_output(&self) -> bool
+Element:: fn has_pending_activity(&self, mse: bool) -> bool
 Element:: fn load(&mut self, clock: Option<i64>)
 Element:: fn new(muted: bool) -> Element
 Element:: fn pause(&mut self, clock: Option<i64>)

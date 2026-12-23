@@ -245,12 +245,12 @@ areas: IdbState.queued: Cell<bool>
 areas: IdbState.stream: RefCell<Stream>
 areas: IdbState.woken: Cell<bool>
 areas: Pending.cue_serial: u64
+areas: Pending.held: HashMap<NodeId, Rooted>
 areas: Pending.last_time: HashMap<NodeId, f64>
 areas: Pending.next: u32
 areas: Pending.pip: Option<PictureInPicture>
 areas: Pending.pip_asked: Vec<(NodeId, Option<Rooted>)>
 areas: Pending.pip_exits: Vec<Rooted>
-areas: Pending.playing: HashMap<NodeId, Rooted>
 areas: Pending.promises: HashMap<u32, Rooted>
 areas: Pending.session: Session
 areas: Pending.track_fetches: HashMap<RequestId, TrackFetch>
@@ -266,6 +266,7 @@ areas: TrackFetch.bytes: Vec<u8>
 areas: TrackFetch.status: u16
 areas: TrackFetch.track: Rooted
 areas: fn areas() -> &'static Areas
+areas: fn hold_media(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<()>
 areas: fn install(a: Areas)
 areas: struct Areas
 areas: struct IdbState
