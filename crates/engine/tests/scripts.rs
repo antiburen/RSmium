@@ -2268,21 +2268,25 @@ fn every_style_attribute_set_at_once_is_judged() {
     t.paint();
     t.js("var avisos = 0; document.addEventListener('securitypolicyviolation', () => avisos++);
           for (let i = 0; i < 5000; i++) document.getElementById('s' + i).setAttribute('style', 'width: 5px')");
-    // Los avisos son tareas: unas vueltas para que corran todas.
-    for _ in 0..8 {
-        t.settle();
-    }
+    // Los avisos son tareas y cada vuelta corre las que caben en su tiempo: se sigue mientras
+    // lleguen mas, por lenta que sea la maquina, y unas vueltas de sobra por si llegara alguno de mas.
+    let all = |t: &mut Test| {
+        let (mut last, mut quiet) = (String::new(), 0);
+        while quiet < 8 {
+            t.settle();
+            let now = t.js("String(avisos)");
+            quiet = if now == last { quiet + 1 } else { 0 };
+            last = now;
+        }
+    };
+    all(&mut t);
     t.js("document.title = [avisos, getComputedStyle(document.getElementById('s4999')).width === '5px'].join()");
     assert_eq!(t.host.titles.last().map(String::as_str), Some("5000,false"));
     // Lo mismo con el texto de miles de hojas `<style>` cambiado de golpe.
     t.js("for (let i = 0; i < 5000; i++) { const h = document.createElement('style'); h.textContent = 'a{}'; document.head.append(h); }");
-    for _ in 0..8 {
-        t.settle();
-    }
+    all(&mut t);
     t.js("avisos = 0; document.querySelectorAll('style').forEach((h, i) => h.firstChild.data = '#s' + i + ' { width: 5px }')");
-    for _ in 0..8 {
-        t.settle();
-    }
+    all(&mut t);
     // Las mismas para cada una, tambien para la ultima (ni una mas ni menos segun su numero).
     t.js("document.title = 'hojas ' + (avisos > 0 && avisos % 5000 === 0)");
     assert_eq!(t.host.titles.last().map(String::as_str), Some("hojas true"));
