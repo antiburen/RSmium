@@ -97,6 +97,8 @@ UrlSearchParams:: fn set(&mut self, name: &str, value: &str)
 UrlSearchParams:: fn sort(&mut self)
 const MAX_INPUT_LEN: usize
 const MAX_SERIALIZED_LEN: usize
+data: fn base64(s: &[u8]) -> Option<Vec<u8>>
+data: fn data_url(url: &str) -> Option<(String, Vec<u8>)>
 enum ParseError
 host: Host::Domain(String)
 host: Host::Empty
@@ -129,6 +131,7 @@ impl fmt::Display for Site
 impl fmt::Display for Url
 impl fmt::Display for UrlSearchParams
 impl std::error::Error for ParseError
+mod data
 mod idna
 mod idna::punycode
 mod percent

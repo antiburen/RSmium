@@ -236,7 +236,7 @@ impl Renderer<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::svg::path::parse_path;
+    use crate::path::parse_path;
 
     fn angles(d: &str) -> Vec<(f32, f32, f32)> {
         // Los angulos, entre -180 y 180 grados.

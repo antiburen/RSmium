@@ -629,8 +629,6 @@ limits: const MAX_SCRIPT_FONT_FACES: usize
 limits: const MAX_SHEET: usize
 limits: const MAX_SHEETS: usize
 limits: const MAX_SRCDOC: usize
-limits: const MAX_SVG_BYTES: usize
-limits: const MAX_SVG_ITEMS: usize
 limits: const MAX_TILES: usize
 limits: const MAX_URL: usize
 limits: const MAX_VISITED: usize
@@ -639,6 +637,7 @@ limits: const MAX_WINDOW_NAME: usize
 limits: const UNLOAD_BUDGET: std::time::Duration
 limits: use rsm_anim::limits::MAX_ANIMATIONS
 limits: use rsm_editing::limits::{MAX_CARET_UNITS, MAX_COPY, MAX_FIELD, MAX_FORM_BODY, MAX_MATCHES, MAX_UNDO}
+limits: use rsm_svg::limits::{MAX_SVG_BYTES, MAX_SVG_ITEMS}
 media: MediaUpdate::AudioRing(Box<dyn SharedBytes + Send>)
 media: MediaUpdate::Control(Box<dyn SharedBytes + Send>)
 media: MediaUpdate::Decoder { gpu: bool }

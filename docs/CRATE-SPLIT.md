@@ -191,15 +191,11 @@ Order: mediaproc (depends on nothing in the crate) -> renderer -> profile -> hos
 with them and `rsm_engine::limits` re-exports them. The engine drops from 19 900 to about 16 800 lines.
 
 **Phase 2 (designed, not executed; changes code):**
-- `rsm-svg` (`svg/`, about 2 050): today it receives the whole view state (`view::Shared`), from which it reads the base
-  URL and the sprites of `<use href=file#id>`; `hit::refine` receives the `View`; and it uses `content_box` and
-  `padding_box` from `paint`. Design: a small trait (`SvgRecursos`: base URL and sprites by URL) that the view
-  implements; `hit::refine` stays in the engine or receives only what it uses (styles and boxes); the two
-  box functions move to svg (paint already depends on svg).
-  Security conditions for the trait: it only returns sprites from the same origin as the document (or the ones it already
-  accepts today, without widening that); no cross-origin images or canvases without preserving their tainting; the
-  limits `MAX_SVG_ITEMS` and `MAX_SVG_BYTES` go with svg with the same values; independent security
-  review before publishing it.
+- `rsm-svg` (done, about 3 600 lines): the view is behind a small trait (`Resources`: base URL, the page's
+  images and the sprites of `<use href=file#id>`) that the engine implements; `hit::refine` and the box
+  functions of `paint` stay in the engine (`src/svg.rs`); the raster helpers of `images` moved with it
+  (`rsm_svg::pixels`) and `data:` URLs to `rsm-url`. The trait gives the same data as before (no wider access
+  to other origins) and `MAX_SVG_ITEMS` and `MAX_SVG_BYTES` moved with the same values.
 - `rsm-resources` (`images`, `fonts`, `preload`, `pool`, about 1 470): they first need a base with the engine's `Host`
   and `Waker` (today `host.rs`, which uses `autofill` and `compose`). `pictures` depends on `page` and
   `view` and stays in the engine.
@@ -210,7 +206,7 @@ Measured: `canvas2d` depends on nothing in the crate; `anim` only on `limits`; `
 |---|---|---|
 | `rsm-canvas` | `canvas2d` (canvas rasterization on top of gfx) | gfx, text |
 | `rsm-anim` | `anim` (CSS transitions and animations) | css |
-| `rsm-svg` | `svg/` (after moving the type it uses out of `view`) | gfx, css, dom |
+| `rsm-svg` | `svg/` (done) | gfx, css, dom, html, image, layout, text, url |
 | `rsm-editing` | `edit`, `fieldtext`, `forms`, `selection` | text, layout |
 | `rsm-resources` | `images`, `fonts`, `pictures`, `preload`, `pool` | image, text, svg, url |
 | `rsm-engine` (facade) | `page`, `view`, `paint/`, `script`, `scripted`, `input`, `controls`, `media`, `mediaui`, `compose`, `display`, `frames`, `dom`, `autofill`, `host` | all |

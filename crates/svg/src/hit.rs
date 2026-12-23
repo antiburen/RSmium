@@ -11,42 +11,19 @@
 
 use super::geometry::flatten;
 use super::{Hidden, Ids, Ink, MAX_DEPTH, Renderer, State, fit, view_box};
+use crate::Resources;
 use crate::limits::MAX_SVG_ITEMS;
 use crate::util;
-use crate::view::{Shared, View};
 use rsm_css::StyleEngine;
 use rsm_css::values::{Display, PointerEvents};
 use rsm_dom::{Document, Namespace, NodeId};
 use rsm_gfx::{Builder, Color, FillRule, Path, Point, Rect};
-use rsm_layout::{Hit, Part};
 use rsm_text::TextShaper;
-
-/// Afina lo que encontro el layout: si el punto cae en un `<svg>` en linea, el elemento de SVG
-/// que hay debajo (o el propio `<svg>` si no hay ninguno).
-pub(crate) fn refine(v: &View, doc: &Document, h: Hit) -> Hit {
-    if h.scrollbar || h.part != Part::Element || !doc.element(h.element).is_some_and(|e| e.namespace == Namespace::Svg && e.name == *"svg") {
-        return h;
-    }
-    let Some(st) = v.styles.style(h.element) else { return h };
-    // El contenido se pinta en la caja de contenido; el punto viene respecto a la de borde.
-    // Caja de relleno respecto a la de borde; el relleno (`padding`) sale de la diferencia entre
-    // las cajas de relleno y de contenido de una caja cualquiera con ese estilo.
-    let pb = v.layout.client_rect(h.element);
-    let probe = rsm_layout::Rect::new(0.0, 0.0, pb.w, pb.h);
-    let (outer, inner) = (crate::paint::padding_box(&st, probe), crate::paint::content_box(&st, probe));
-    let (w, ht) = ((pb.w - (outer.w - inner.w)).max(0.0), (pb.h - (outer.h - inner.h)).max(0.0));
-    let (x, y) = (h.x - pb.x - (inner.x - outer.x), h.y - pb.y - (inner.y - outer.y));
-    let shaper = v.shared.shaper();
-    match hit_test(doc, Some((&v.styles, &v.svg_hidden.1)), &shaper, h.element, w, ht, x, y, Some(&v.shared)) {
-        Some(n) => Hit { node: n, element: n, ..h },
-        None => h,
-    }
-}
 
 /// Elemento de SVG bajo (`x`, `y`) en el `<svg>` `node` dibujado en una caja de `w` x `h` px con
 /// el origen en (0, 0). `None` si no hay ninguno.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn hit_test(
+pub fn hit_test(
     doc: &Document,
     styles: Option<(&StyleEngine, &Hidden)>,
     shaper: &TextShaper,
@@ -55,7 +32,7 @@ pub(crate) fn hit_test(
     h: f32,
     x: f32,
     y: f32,
-    shared: Option<&Shared>,
+    shared: Option<&dyn Resources>,
 ) -> Option<NodeId> {
     let (styles, hidden) = (styles.map(|s| s.0), styles.map(|s| s.1));
     let refers = doc.descendants(node).any(|n| doc.element(n).is_some_and(|e| e.name == *"use" || e.attributes.iter().any(|a| a.value.contains("url("))));

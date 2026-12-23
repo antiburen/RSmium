@@ -549,7 +549,7 @@ impl Bridge {
         let o = Bridge::svg_outer(v, doc, node)?;
         let shaper = v.shared.shaper();
         // Sin nada que dibujar (un `<g>` vacio), un punto en el origen.
-        let b = crate::svg::geometry(doc, Some((&v.styles, &v.svg_hidden.1)), &shaper, node, o.size, None, Some(&v.shared))?.bbox.unwrap_or_default();
+        let b = crate::svg::geometry(doc, Some((&v.styles, &v.svg_hidden.1)), &shaper, node, o.size, None, Some(&*v.shared))?.bbox.unwrap_or_default();
         let screen = Bridge::svg_transforms(v, doc, node)?.1;
         let corners = [(b.x, b.y), (b.x + b.w, b.y), (b.x, b.y + b.h), (b.x + b.w, b.y + b.h)].map(|(x, y)| screen.apply(rsm_gfx::Point::new(x, y)));
         let (xs, ys) = (corners.map(|p| p.x), corners.map(|p| p.y));
@@ -788,7 +788,7 @@ impl w::Host for Bridge {
         self.fresh(doc, None, |v| {
             let vp = Bridge::svg_outer(v, doc, node).map_or((0.0, 0.0), |o| o.size);
             let shaper = v.shared.shaper();
-            let g = crate::svg::geometry(doc, Some((&v.styles, &v.svg_hidden.1)), &shaper, node, vp, at.map(|a| a as f32), Some(&v.shared))?;
+            let g = crate::svg::geometry(doc, Some((&v.styles, &v.svg_hidden.1)), &shaper, node, vp, at.map(|a| a as f32), Some(&*v.shared))?;
             let r = |b: rsm_gfx::Rect| w::Rect { x: f64::from(b.x), y: f64::from(b.y), width: f64::from(b.w), height: f64::from(b.h) };
             Some(w::SvgGeometry { bbox: g.bbox.map(r), length: f64::from(g.length), point: g.point.map(|p| (f64::from(p.x), f64::from(p.y))) })
         })

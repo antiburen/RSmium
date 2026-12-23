@@ -60,6 +60,7 @@ crate rsm-pdf        3  rsm-sys rsm-codec rsm-image rsm-text rsm-gfx
 # Capa 4: nucleo de la API web y piezas del motor sin JavaScript.
 crate rsm-canvas     4  rsm-gfx rsm-image rsm-text rsm-webapi-host
 crate rsm-anim       4  rsm-css rsm-dom rsm-webapi-host dev:rsm-html
+crate rsm-svg        4  rsm-url rsm-dom rsm-html rsm-css rsm-image rsm-text rsm-gfx rsm-layout
 crate rsm-editing    4  rsm-css rsm-dom rsm-encoding rsm-url rsm-text rsm-layout rsm-strings dev:rsm-html
 crate rsm-webapi-core 4 rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-idb rsm-crypto rsm-shmem rsm-webapi-host rsm-strings rsm-sys
 
@@ -91,7 +92,7 @@ crate rsm-webapi     6  rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-webapi-host 
 # Capa 7: motor de paginas (nunca net ni el protocolo: no conoce procesos ni red; ver `prohibido`). No depende
 # de sys directamente, pero lo alcanza por rsm-webapi-core -> rsm-crypto -> rsm-sys: pendiente de partir
 # rsm-sys (docs/CRATE-SPLIT.md).
-crate rsm-engine     7  rsm-url rsm-dom rsm-html rsm-css rsm-image rsm-text rsm-gfx rsm-layout rsm-js rsm-webapi rsm-media rsm-canvas rsm-anim rsm-editing rsm-strings dev:rsm-webgl-gpu dev:rsm-cache dev:rsm-idb dev:rsm-sys dev:rsm-shmem dev:rsm-codec
+crate rsm-engine     7  rsm-url rsm-dom rsm-html rsm-css rsm-image rsm-text rsm-gfx rsm-layout rsm-js rsm-webapi rsm-media rsm-canvas rsm-anim rsm-editing rsm-strings rsm-svg dev:rsm-webgl-gpu dev:rsm-cache dev:rsm-idb dev:rsm-sys dev:rsm-shmem dev:rsm-codec
 
 # Capa 7 (con el motor): broker (ver `prohibido`).
 crate rsm-host       7  rsm-sys rsm-url rsm-codec rsm-encoding rsm-net rsm-protocol rsm-media rsm-idb rsm-cache rsm-cache-wire rsm-gfx rsm-text rsm-webgl rsm-webapi rsm-strings rsm-profile rsm-mediaproc rsm-gpuproc
@@ -108,6 +109,7 @@ crate rsmium         9  rsm-sys rsm-url rsm-net rsm-image rsm-text rsm-gfx rsm-p
 prohibido rsm-engine     rsm-net rsm-protocol
 prohibido rsm-canvas     rsm-js rsm-webapi rsm-net
 prohibido rsm-anim       rsm-js rsm-webapi rsm-net
+prohibido rsm-svg        rsm-js rsm-webapi rsm-net
 prohibido rsm-editing    rsm-js rsm-webapi rsm-net
 prohibido rsm-renderer   rsm-net rsm-host rsm-profile rsm-mediaproc rsm-gpuproc
 prohibido rsm-mediaproc  rsm-net rsm-host rsm-profile rsm-renderer rsm-engine rsm-webapi rsm-js
@@ -129,7 +131,6 @@ lineas-modulo   6000
 # de menos de 6 000 (docs/estado/pdf.md). Si hiciera falta mas, se pide como excepcion.
 
 # Excepciones: `excepcion <crate[/modulo]> <limite> <caduca AAAA-MM-DD> <motivo>`. Al caducar, error.
-excepcion rsm-engine            27000  2027-03-31  sacar svg/ (unas 3500 lineas) a su crate
 excepcion rsm-webapi-core      34500  2027-06-30  segunda ronda de la division de webapi (docs/CRATE-SPLIT.md)
 excepcion rsm-js               40000  2027-06-30  division propuesta en docs/CRATE-SPLIT.md
 excepcion rsm-js/builtins       9500  2027-06-30  partir por familias de builtins al dividir rsm-js

@@ -8,9 +8,9 @@
 
 use super::text::CharBox;
 use super::{MAX_DEPTH, Renderer, State, fit, view_box};
+use crate::Resources;
 use crate::limits::MAX_SVG_ITEMS;
 use crate::util;
-use crate::view::Shared;
 use rsm_css::StyleEngine;
 use rsm_css::values::Display;
 use rsm_dom::{Document, Namespace, NodeId};
@@ -22,7 +22,7 @@ use rsm_text::TextShaper;
 const STEPS_QUAD: usize = 16;
 const STEPS_CUBIC: usize = 32;
 
-pub(crate) struct Geometry {
+pub struct Geometry {
     /// `None`: no hay nada que medir (la caja es vacia).
     pub bbox: Option<Rect>,
     pub length: f32,
@@ -40,7 +40,7 @@ fn chain<'a>(
     shaper: &'a TextShaper,
     node: NodeId,
     viewport: (f32, f32),
-    shared: Option<&'a Shared>,
+    shared: Option<&'a dyn Resources>,
 ) -> Option<Chain<'a>> {
     doc.element(node).filter(|e| e.namespace == Namespace::Svg)?;
     let mut nodes = vec![node];
@@ -79,14 +79,14 @@ fn text_root<'c>(r: &Renderer, chain: &'c [(NodeId, State, (f32, f32))]) -> Opti
 }
 
 /// Geometria de `node`.
-pub(crate) fn geometry(
+pub fn geometry(
     doc: &Document,
     styles: Option<(&StyleEngine, &super::Hidden)>,
     shaper: &TextShaper,
     node: NodeId,
     viewport: (f32, f32),
     at: Option<f32>,
-    shared: Option<&Shared>,
+    shared: Option<&dyn Resources>,
 ) -> Option<Geometry> {
     let (mut r, chain) = chain(doc, styles, shaper, node, viewport, shared)?;
     // Un `<text>` y sus `tspan` se miden sobre el texto ya colocado.
@@ -125,7 +125,7 @@ pub(crate) fn geometry(
 }
 
 /// Los caracteres de un `<text>` o `<tspan>`, en unidades de usuario del `<text>`.
-pub(crate) fn text_chars(
+pub fn text_chars(
     doc: &Document,
     styles: Option<(&StyleEngine, &super::Hidden)>,
     shaper: &TextShaper,
@@ -139,7 +139,7 @@ pub(crate) fn text_chars(
 
 /// Las transformaciones de las unidades de usuario de `node`: a las del viewport mas cercano
 /// (`getCTM`) y a la caja de contenido del `<svg>` mas externo, de `viewport` px.
-pub(crate) fn ctm(
+pub fn ctm(
     doc: &Document,
     styles: Option<(&StyleEngine, &super::Hidden)>,
     shaper: &TextShaper,
@@ -179,7 +179,7 @@ pub(crate) fn ctm(
 
 /// El viewport donde esta `node` (su caja para el `<svg>` mas externo, de `viewport` px) y su
 /// tamano de letra.
-pub(crate) fn viewport_of(
+pub fn viewport_of(
     doc: &Document,
     styles: Option<(&StyleEngine, &super::Hidden)>,
     shaper: &TextShaper,

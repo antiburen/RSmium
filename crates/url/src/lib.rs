@@ -11,6 +11,7 @@
 
 use std::fmt;
 
+pub mod data;
 mod host;
 pub mod idna;
 mod origin;
