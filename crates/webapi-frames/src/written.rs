@@ -11,7 +11,7 @@
 use rsm_dom::{Document, NodeId};
 use rsm_html::Notification;
 use rsm_js::{Runtime, Value};
-use rsm_webapi_core::blank::{in_realm, is_retired, up};
+use rsm_webapi_core::blank::{in_realm, is_blank_frame, is_retired, up};
 use rsm_webapi_core::cx::{Cx, DocSlot, Res};
 use rsm_webapi_core::events::{self, Tgt};
 use rsm_webapi_core::frames::hosts_frame;

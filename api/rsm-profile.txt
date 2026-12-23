@@ -10,7 +10,6 @@ AddressBook:: fn remove(&mut self, i: usize)
 AddressBook:: fn save(&mut self)
 History:: fn add_visit(&mut self, url: &str, title: &str, typed: bool)
 History:: fn clear_since(&mut self, since: i64)
-History:: fn contains(&self, url: &str) -> bool
 History:: fn entries(&self) -> &[HistoryEntry]
 History:: fn from_entries(mut entries: Vec<HistoryEntry>) -> History
 History:: fn remove(&mut self, url: &str)
@@ -212,6 +211,7 @@ profile: SessionEntry.skip: bool
 profile: SessionEntry.state: Bytes
 profile: SessionEntry.title: String
 profile: SessionEntry.url: String
+profile: SessionEntry.visited: i64
 profile: SessionTab.pinned: bool
 profile: SessionTab.title: String
 profile: SessionTab.url: String
