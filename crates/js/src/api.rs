@@ -789,7 +789,8 @@ impl Runtime {
     }
     /// HostEnsureCanCompileStrings del realm activo: `f` recibe el codigo (una cadena) antes de que
     /// `eval`, `Function` o uno de sus parientes lo compilen; si devuelve un mensaje, se lanza un
-    /// `EvalError` con el. No afecta a lo que compila el anfitrion (scripts y modulos).
+    /// `EvalError` con el. No afecta a lo que compila el anfitrion (scripts y modulos). El tercer
+    /// argumento dice quien compila y si el codigo venia de objetos con codigo (Trusted Types).
     pub fn set_compile_guard(&mut self, f: crate::runtime::CompileGuard) {
         self.compile_guard = Some(f);
     }
@@ -801,9 +802,9 @@ impl Runtime {
         Ok(self.make_unguarded_compilers())
     }
     /// Pregunta al guardian del realm activo si `code` se puede compilar.
-    pub(crate) fn check_compile(&mut self, code: Value) -> Res<()> {
+    pub(crate) fn check_compile(&mut self, code: Value, how: crate::runtime::Compile) -> Res<()> {
         let Some(guard) = self.compile_guard.clone() else { return Ok(()) };
-        match guard(self, code) {
+        match guard(self, code, how) {
             Some(message) => Err(self.err(crate::runtime::ErrKind::Eval, &message)),
             None => Ok(()),
         }

@@ -2,15 +2,18 @@
 //! (`TrustedTypePolicy`) y la fabrica `window.trustedTypes` (`TrustedTypePolicyFactory`).
 //!
 //! Los valores guardan su texto en Rust: no se pueden fabricar desde el script ni cambiar despues.
-//! `eval` acepta un `TrustedScript` y ejecuta su texto (HostGetCodeForEval, como Chrome); los demas
-//! sumideros lo convierten a texto con su `toString`. La creacion de politicas cumple la directiva
-//! `trusted-types` de la CSP (nombres, `'none'`, `'allow-duplicates'`, `*`), con su aviso.
-//! `require-trusted-types-for` (rechazar cadenas sueltas en los sumideros) no se aplica todavia:
-//! ver `docs/estado`. El nucleo lo llama por sus enganches (`areas`).
+//! `eval` acepta un `TrustedScript` y ejecuta su texto (HostGetCodeForEval, como Chrome). La creacion
+//! de politicas cumple la directiva `trusted-types` de la CSP (nombres, `'none'`,
+//! `'allow-duplicates'`, `*`), con su aviso. Con `require-trusted-types-for 'script'`, los sumideros
+//! piden un valor de su tipo: una cadena pasa por la politica `default` y, sin ella, avisa y (salvo
+//! en las de solo aviso) lanza `TypeError`. El nucleo lo llama por sus enganches (`areas`).
 
+use rsm_dom::Namespace;
 use rsm_js::{CallInfo, HostResult, Runtime, Value};
-use rsm_webapi_core::bind::{Cls, Reg, boolean, is_callable, sv};
+use rsm_webapi_core::bind::{Cls, Reg, boolean, is_callable, sv, to_str};
+use rsm_webapi_core::csp::{Trusted, TrustedUse, report_sink, requires_trusted};
 use rsm_webapi_core::cx::{Cx, Res};
+use rsm_webapi_core::events::known_handler;
 use rsm_webapi_core::obj::ObjData;
 use std::rc::{Rc, Weak};
 
@@ -20,6 +23,16 @@ enum TrustedKind {
     Html,
     Script,
     ScriptUrl,
+}
+
+impl From<Trusted> for TrustedKind {
+    fn from(t: Trusted) -> TrustedKind {
+        match t {
+            Trusted::Html => TrustedKind::Html,
+            Trusted::Script => TrustedKind::Script,
+            Trusted::ScriptUrl => TrustedKind::ScriptUrl,
+        }
+    }
 }
 
 impl TrustedKind {
@@ -190,19 +203,24 @@ fn is_kind(cx: &Cx, rt: &mut Runtime, call: &CallInfo, kind: TrustedKind) -> Hos
 
 const HTML_NS: &str = "http://www.w3.org/1999/xhtml";
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
+const MATHML_NS: &str = "http://www.w3.org/1998/Math/MathML";
 const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
 
-/// `getAttributeType` (tabla del estandar): nombres en minusculas, espacio de nombres del
-/// elemento HTML si no se da.
+/// `getAttributeType`: los nombres pasan a minusculas; el espacio de nombres del elemento es HTML
+/// si no se da.
 fn attribute_type(tag: &str, attr: &str, el_ns: Option<&str>, attr_ns: Option<&str>) -> Option<&'static str> {
-    let tag = tag.to_ascii_lowercase();
-    let attr = attr.to_ascii_lowercase();
+    exact_attribute_type(&tag.to_ascii_lowercase(), &attr.to_ascii_lowercase(), el_ns, attr_ns)
+}
+
+/// La tabla del estandar con los nombres tal cual, como se comprueban al escribir en el DOM:
+/// `setAttributeNS(null, "SRC", ...)` crea un atributo que no es `src`.
+fn exact_attribute_type(tag: &str, attr: &str, el_ns: Option<&str>, attr_ns: Option<&str>) -> Option<&'static str> {
     let el_ns = el_ns.filter(|n| !n.is_empty()).unwrap_or(HTML_NS);
     let attr_ns = attr_ns.filter(|n| !n.is_empty());
-    if attr_ns.is_none() && attr.starts_with("on") && (el_ns == HTML_NS || el_ns == SVG_NS) {
+    if attr_ns.is_none() && attr.strip_prefix("on").is_some_and(known_handler) && [HTML_NS, SVG_NS, MATHML_NS].contains(&el_ns) {
         return Some("TrustedScript");
     }
-    match (el_ns, tag.as_str(), attr_ns, attr.as_str()) {
+    match (el_ns, tag, attr_ns, attr) {
         (HTML_NS, "iframe", None, "srcdoc") => Some("TrustedHTML"),
         (HTML_NS, "script", None, "src") => Some("TrustedScriptURL"),
         (SVG_NS, "script", None, "href") | (SVG_NS, "script", Some(XLINK_NS), "href") => Some("TrustedScriptURL"),
@@ -289,6 +307,111 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
     Ok(())
 }
 
+/// Texto y tipo de un valor de confianza de cualquier ventana del runtime (documentos en blanco de
+/// sus marcos, el resto del agente): se busca en la duena de su realm.
+fn any_trusted(cx: &Cx, rt: &mut Runtime, v: Value) -> Option<(TrustedKind, Rc<str>)> {
+    trusted_of(cx, rt, v).or_else(|| rsm_webapi_core::blank::owner_of(cx, rt, v).and_then(|(owner, _)| trusted_of(&owner, rt, v)))
+}
+
+/// "get trusted type compliant string": el texto con que `v` entra en el sumidero `sink`.
+fn compliant(cx: &Cx, rt: &mut Runtime, v: Value, kind: TrustedKind, sink: &str) -> Res<String> {
+    if let Some((k, s)) = any_trusted(cx, rt, v)
+        && k == kind
+    {
+        return Ok(s.to_string());
+    }
+    let input = to_str(cx, rt, v)?;
+    if !requires_trusted(cx) {
+        return Ok(input);
+    }
+    let g = rt.global_object();
+    let policy = cx.slot_get(rt, g, DEFAULT_SLOT)?;
+    let mut failed = "";
+    if policy.is_object() {
+        let f = cx.slot_get(rt, policy, kind.method())?;
+        if is_callable(rt, f) {
+            let args = [rt.string(&input)?, rt.string(kind.class())?, rt.string(sink)?];
+            let out = rsm_webapi_core::bind::call(cx, rt, f, Value::UNDEFINED, &args)?;
+            if !out.is_nullish() {
+                return to_str(cx, rt, out);
+            }
+            failed = " and the 'default' policy failed to execute";
+        }
+    }
+    if !report_sink(cx, sink, &input) {
+        return Ok(input);
+    }
+    Err(cx.type_error(rt, &refused(sink, kind, failed)))
+}
+
+/// El mensaje del `TypeError` de un sumidero (`Interfaz miembro`), como los de Chrome.
+fn refused(sink: &str, kind: TrustedKind, failed: &str) -> String {
+    const METHODS: &[&str] = &[
+        "createContextualFragment",
+        "execCommand",
+        "importScripts",
+        "insertAdjacentHTML",
+        "parseFromString",
+        "parseHTMLUnsafe",
+        "setHTMLUnsafe",
+        "setInterval",
+        "setTimeout",
+        "write",
+        "writeln",
+    ];
+    let (interface, member) = sink.split_once(' ').unwrap_or(("", sink));
+    let what = if member == "constructor" {
+        format!("Failed to construct '{interface}'")
+    } else if METHODS.contains(&member) {
+        format!("Failed to execute '{member}' on '{interface}'")
+    } else {
+        format!("Failed to set the '{member}' property on '{interface}'")
+    };
+    format!("{what}: This document requires '{}' assignment{failed}.", kind.class())
+}
+
+/// Tipo y nombre del sumidero del atributo, si lo es.
+fn attribute_sink(tag: &str, attr: &str, el_ns: &str, attr_ns: Option<&str>) -> Option<(TrustedKind, String)> {
+    let kind = match exact_attribute_type(tag, attr, Some(el_ns), attr_ns)? {
+        "TrustedHTML" => TrustedKind::Html,
+        "TrustedScriptURL" => TrustedKind::ScriptUrl,
+        _ => TrustedKind::Script,
+    };
+    let interface = match kind {
+        TrustedKind::Script => "Element",
+        TrustedKind::Html => "HTMLIFrameElement",
+        TrustedKind::ScriptUrl if el_ns == SVG_NS => "SVGScriptElement",
+        TrustedKind::ScriptUrl => "HTMLScriptElement",
+    };
+    Some((kind, format!("{interface} {attr}")))
+}
+
+/// El enganche del nucleo (`Areas::trusted_value`).
+pub(crate) fn value(cx: &Cx, rt: &mut Runtime, v: Value, what: TrustedUse) -> Res<Option<String>> {
+    match what {
+        TrustedUse::Peek(kind) => {
+            let kind = TrustedKind::from(kind);
+            Ok(any_trusted(cx, rt, v).filter(|t| t.0 == kind).map(|t| t.1.to_string()))
+        }
+        TrustedUse::Sink(kind, sink) => compliant(cx, rt, v, kind.into(), sink).map(Some),
+        TrustedUse::Attribute(n, ns, local) => {
+            let found = cx.doc().element(n).and_then(|e| {
+                let el_ns = match e.namespace {
+                    Namespace::Html => HTML_NS,
+                    Namespace::Svg => SVG_NS,
+                    Namespace::MathMl => MATHML_NS,
+                    _ => return None,
+                };
+                attribute_sink(&e.name.as_str(), local, el_ns, ns)
+            });
+            match found {
+                Some((kind, sink)) => compliant(cx, rt, v, kind, &sink).map(Some),
+                None => Ok(None),
+            }
+        }
+    }
+}
+
 /// `eval(trustedScript)` ejecuta su texto, visto desde `cx`: los valores de otras ventanas del
 /// runtime (documentos en blanco de sus marcos, el resto del agente) se buscan en la duena de su
 /// realm. En un runtime compartido se pone el de la ventana que lo tiene prestado.
@@ -296,11 +419,7 @@ pub(crate) fn code_for_eval(cx: &Rc<Cx>) -> rsm_js::CodeForEval {
     let weak: Weak<Cx> = Rc::downgrade(cx);
     Rc::new(move |rt, v| {
         let cx = weak.upgrade()?;
-        let found = match trusted_of(&cx, rt, v) {
-            Some(t) => Some(t),
-            None => rsm_webapi_core::blank::owner_of(&cx, rt, v).and_then(|(owner, _)| trusted_of(&owner, rt, v)),
-        };
-        match found {
+        match any_trusted(&cx, rt, v) {
             Some((TrustedKind::Script, s)) => rt.string(&s).ok(),
             _ => None,
         }

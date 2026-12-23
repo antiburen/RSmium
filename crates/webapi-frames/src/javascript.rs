@@ -8,6 +8,7 @@ use crate::{blank, written};
 use rsm_dom::NodeId;
 use rsm_js::{Runtime, Value};
 use rsm_webapi_core::blank::{kid, note_javascript, up};
+use rsm_webapi_core::csp::{Trusted, requires_trusted, trusted_text};
 use rsm_webapi_core::cx::{Cx, Res};
 use rsm_webapi_core::eventloop;
 use rsm_webapi_core::scripts::javascript_url_allowed;
@@ -44,7 +45,17 @@ pub fn frame(cx: &Cx, rt: &mut Runtime, n: NodeId, again: bool) -> Res<()> {
         return Ok(());
     }
     let Some(child) = blank::child(cx, rt, n)? else { return Ok(()) };
-    let parsed = rsm_url::Url::parse(&url).map(|u| u.as_str().to_string()).unwrap_or(url.clone());
+    let mut parsed = rsm_url::Url::parse(&url).map(|u| u.as_str().to_string()).unwrap_or(url.clone());
+    // Con Trusted Types, la URL pasa antes por la politica `default` de quien navega ("Location
+    // href"), y tiene que seguir siendo `javascript:`.
+    if requires_trusted(cx) {
+        let v = rt.string(&parsed)?;
+        match trusted_text(cx, rt, v, Trusted::Script, "Location href") {
+            Ok(s) if s.get(..11).is_some_and(|p| p.eq_ignore_ascii_case("javascript:")) => parsed = s,
+            Err(e) if cx.is_term(e) => return Err(e),
+            _ => return Ok(()),
+        }
+    }
     let expected = Rc::as_ptr(&child.cx);
     eventloop::queue_task(&child.cx, Box::new(move |cx, rt| run(cx, rt, expected, &url, &parsed)));
     Ok(())

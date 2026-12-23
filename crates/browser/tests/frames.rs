@@ -3168,6 +3168,33 @@ fn what_is_kept_from_a_frame_does_not_reach_a_cross_origin_successor() {
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
 
+/// Con `require-trusted-types-for`, una URL `javascript:` pasa por la politica `default` de quien
+/// navega: sin ella no corre, y con ella corre lo que devuelva.
+#[test]
+fn trusted_types_checks_javascript_urls() {
+    let a = Site::start("127.0.0.1");
+    a.page_with(
+        "/",
+        "Content-Security-Policy: require-trusted-types-for 'script'\r\n",
+        "<!DOCTYPE html><title>espera</title><body><script>
+         window.ran = 'no';
+         const go = () => { const f = document.createElement('iframe'); f.src = 'javascript:parent.ran=1;parent.done()'; document.body.append(f); };
+         document.addEventListener('securitypolicyviolation', e => {
+           const before = ran;
+           trustedTypes.createPolicy('default', { createScript: s => s.replace('ran=1', 'ran=2') });
+           window.done = () => document.title = [e.sample, before, ran].join();
+           go();
+         }, { once: true });
+         go();
+         </script>",
+    );
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    let page = load(&mut p, &net(), &a.url("/"));
+    assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(30), |_, s| s.title().contains(',')), "{:#?}", p.console(page));
+    assert_eq!(seen.title(), "Location href|javascript:parent.ran=1;parent.done(),no,2");
+}
+
 /// Un marco `srcdoc` o en blanco hereda la politica de quien lo escribe: sin 'unsafe-eval' tampoco
 /// compila cadenas, ni desde dentro ni llamado desde fuera.
 #[test]

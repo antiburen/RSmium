@@ -126,6 +126,8 @@ pub struct NodeExtra {
     /// La cambio un script y el integrador aun no la ha leido.
     pub sel_script: bool,
     pub script: ScriptFlags,
+    /// El [[ScriptText]] de Trusted Types: el ultimo texto de confianza de un `<script>`.
+    pub script_text: Option<Rc<str>>,
     pub dialog_modal: bool,
     /// Popover abierto, y el boton que lo abrio.
     pub popover_open: bool,

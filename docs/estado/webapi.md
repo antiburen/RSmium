@@ -214,6 +214,14 @@ Trusted Types: `trustedTypes` (`TrustedTypePolicyFactory`) con `createPolicy` (s
 nombres, `'none'`, `'allow-duplicates'`, `*` y una sola política `default`), `TrustedHTML`, `TrustedScript` y
 `TrustedScriptURL`, `isHTML`/`isScript`/`isScriptURL`, `emptyHTML`/`emptyScript`, `getAttributeType` y `getPropertyType`.
 `eval` de un `TrustedScript` ejecuta su texto, como en Chrome (BotGuard, la atestación de YouTube, se ejecuta así).
+Con `require-trusted-types-for 'script'` los sumideros exigen el valor de su tipo (`innerHTML`, `outerHTML`,
+`insertAdjacentHTML`, `document.write`, `setHTMLUnsafe`, `parseHTMLUnsafe`, `DOMParser`, `createContextualFragment`,
+`srcdoc`, `src` y texto de los `<script>` (también de SVG), atributos de manejador, `execCommand('insertHTML')`, `eval` y
+`Function`, temporizadores con cadena, `Worker`, `importScripts` y las URL `javascript:`), también en los workers: una
+cadena pasa por la política `default` y, sin ella, avisa (`securitypolicyviolation`, `trusted-types-sink`) y se
+rechaza; con `Content-Security-Policy-Report-Only` solo avisa. `'trusted-types-eval'` vale como en el estándar.
+Los manejadores son los `on*` que Chrome conoce, en elementos HTML, SVG y MathML; con la exigencia, un `on*` de otro
+nombre admite cadenas pero no se ejecuta.
 `navigator.userActivation` sigue a los gestos de verdad del usuario (activación transitoria de 5 s, como Chrome) y las
 barras de la ventana (`locationbar`, `menubar`, `toolbar`...) son `BarProp` visibles.
 
@@ -233,8 +241,10 @@ cambiar de pestaña o ventana, perder el foco, un diálogo, una pregunta, una na
 menú, o que la página se cuelgue o muera; soltarlo no cuenta con el renderer.
 
 No soportado (las API ausentes faltan de verdad, no son simulacros):
-- Trusted Types: la directiva CSP `require-trusted-types-for` no se aplica (las asignaciones de texto a `innerHTML`,
-  `src` de scripts... no se rechazan ni pasan por la política `default`), y no hay `trustedTypes` en los workers.
+- Trusted Types: el texto que el analizador deja en un `<script>` se da por bueno aunque un script le añada nodos
+  antes de que se cierre.
+- CSP: una `<meta http-equiv>` insertada por un script no añade política (solo las que deja el analizador en `<head>`),
+  así que tampoco activa Trusted Types; Chrome sí la aplica.
 - Workers: anidados (`Worker` no existe dentro de un worker), `requestAnimationFrame` en workers y CSP propia del
   worker (hereda la de la página).
 - Canvas: WebGL, `bitmaprenderer` y WebGPU (`getContext` devuelve null), `captureStream`, regiones de pulsación,

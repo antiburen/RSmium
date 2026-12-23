@@ -74,7 +74,15 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
             if found.0.is_undefined() && found.1.is_undefined() {
                 found = rt.lookup_functions(own, name).map_err(|e| cx.jerr(e))?;
             }
-            values.push(if setter { found.1 } else { found.0 });
+            values.push(match (class, name, setter) {
+                // El de `editing.js`, que analiza texto ya admitido: sin pasar por Trusted Types.
+                ("Element", "innerHTML", true) => {
+                    let c = cx.clone();
+                    rt.new_function(name, 1, move |rt, call| rsm_webapi_core::element::inner_html_set_unchecked(&c, rt, call))
+                }
+                _ if setter => found.1,
+                _ => found.0,
+            });
         }
     }
     let list = rt.array(&values).map_err(|e| cx.jerr(e))?;

@@ -1383,7 +1383,7 @@ impl Runtime {
                                 reg!(d) = x;
                                 continue;
                             };
-                            tri!(self.check_compile(Value::str(src)));
+                            tri!(self.check_compile(Value::str(src), crate::runtime::Compile { function: false, trusted: x.is_object() }));
                             let Some(es) = code.extra().and_then(|x| x.evals.get(site)) else { throw!(self.type_err("bad bytecode")) };
                             let captured: Box<[Value]> =
                                 es.cells.iter().map(|u| if u.from_reg { self.stack[base + u.idx as usize] } else { ups[u.idx as usize] }).collect();

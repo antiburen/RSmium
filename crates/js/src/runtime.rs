@@ -305,8 +305,16 @@ impl Default for Limits {
     }
 }
 
+/// Lo que el guardian de compilacion sabe de la llamada.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Compile {
+    /// `Function` o uno de sus parientes (si no, `eval`).
+    pub function: bool,
+    /// Todo el codigo salio de objetos con codigo ([`CodeForEval`]), ninguna parte de una cadena.
+    pub trusted: bool,
+}
 /// Ver [`Runtime::set_compile_guard`].
-pub type CompileGuard = Rc<dyn Fn(&mut Runtime, Value) -> Option<String>>;
+pub type CompileGuard = Rc<dyn Fn(&mut Runtime, Value, Compile) -> Option<String>>;
 /// Ver [`Runtime::set_code_for_eval`].
 pub type CodeForEval = Rc<dyn Fn(&mut Runtime, Value) -> Option<Value>>;
 pub(crate) type HostFn = Rc<dyn Fn(&mut Runtime, &crate::CallInfo) -> Result<Value, Value>>;
