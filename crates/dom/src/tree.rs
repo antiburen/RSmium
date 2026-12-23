@@ -136,7 +136,10 @@ impl Document {
                 }
             }
         }
-        self.freeing = stack;
+        // La de un arbol enorme no se queda.
+        if stack.capacity() <= 4096 {
+            self.freeing = stack;
+        }
         self.version += 1;
     }
 
