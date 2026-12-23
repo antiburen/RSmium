@@ -537,3 +537,20 @@ fn window_members_are_own_properties() {
         "true|function constructor|false true|true|false|TypeError|false 5 string propia mia"
     );
 }
+
+#[test]
+fn write_in_secondary_documents() {
+    let (mut w, _) = window();
+    let r = js(
+        &mut w,
+        "const d = document.implementation.createHTMLDocument('');
+         d.open(); d.write('<head><title>t</title></head><body><p id=x>a'); d.write('b</p><script>var ran = 1<\\/script>'); d.close();
+         const e = document.implementation.createHTMLDocument('old'); e.writeln('<b>z</b>');
+         const p = new DOMParser().parseFromString('<i>q</i>', 'text/html'); p.open(); p.write('<u>w</u>'); p.close();
+         const x = new DOMParser().parseFromString('<a/>', 'text/xml');
+         const err = f => { try { f(); return 'ok' } catch (e) { return e.name } };
+         [d.title, d.getElementById('x').textContent, d.body.firstChild.outerHTML, typeof ran, e.body.innerHTML, e.title === '', p.body.innerHTML,
+          err(() => x.write('a')), err(() => x.open()), err(() => x.close()), document.body.innerHTML === ''].join('|')",
+    );
+    assert_eq!(r, "t|ab|<p id=\"x\">ab</p>|undefined|<b>z</b>\n|true|<u>w</u>|InvalidStateError|InvalidStateError|InvalidStateError|true");
+}

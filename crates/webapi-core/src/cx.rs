@@ -201,6 +201,8 @@ pub struct State {
     pub node_extra: HashMap<NodeId, crate::obj::NodeExtra>,
     /// Documentos secundarios (DOMParser, createHTMLDocument...): datos propios.
     pub docs: HashMap<NodeId, crate::obj::DocInfo>,
+    /// Documentos secundarios abiertos con `write`/`open`: lo escrito y los bytes ya analizados.
+    pub written: HashMap<NodeId, (String, usize)>,
     /// Documento propietario de raices separadas que no son del principal.
     pub owner_doc: HashMap<NodeId, NodeId>,
 }
@@ -278,6 +280,7 @@ impl Cx {
                 layer_entries: 0,
                 node_extra: HashMap::new(),
                 docs: HashMap::new(),
+                written: HashMap::new(),
                 owner_doc: HashMap::new(),
             }),
             fin: Rc::default(),
@@ -868,6 +871,7 @@ impl Cx {
         while let Some(n) = stack.pop() {
             s.node_extra.remove(&n);
             s.docs.remove(&n);
+            s.written.remove(&n);
             s.owner_doc.remove(&n);
             self.ce.forget(n);
             self.cv.forget(n);

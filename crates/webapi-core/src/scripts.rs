@@ -728,7 +728,7 @@ pub fn try_finish_defer(cx: &Cx, rt: &mut Runtime) -> Res<()> {
 fn write(cx: &Cx, rt: &mut Runtime, call: &CallInfo, newline: bool) -> HostResult {
     let doc = crate::node::this_node(cx, rt, call)?;
     if doc != cx.doc().root() {
-        return Err(dom_err(cx, rt, "InvalidStateError", "Only the main document supports write()."));
+        return write_secondary(cx, rt, call, doc, newline);
     }
     let mut text = String::new();
     for i in 0..call.args.len() {
@@ -799,13 +799,66 @@ pub(crate) fn document_write(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Host
 pub(crate) fn document_writeln(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     write(cx, rt, call, true)
 }
+/// Un documento secundario HTML (`createHTMLDocument`, `DOMParser`): los de XML no admiten
+/// `open`, `write` ni `close`.
+fn secondary_html(cx: &Cx, rt: &mut Runtime, doc: NodeId, method: &str) -> Res<()> {
+    if cx.s.borrow().docs.get(&doc).is_some_and(|i| i.html) {
+        return Ok(());
+    }
+    Err(dom_err(cx, rt, "InvalidStateError", &format!("Only HTML documents support {method}().")))
+}
+
+/// `write` en un documento secundario: se vuelve a analizar todo lo escrito desde que se abrio
+/// (el primer `write` lo abre). Lo de una escritura anterior se sustituye por nodos nuevos, y
+/// sus scripts no se ejecutan.
+fn write_secondary(cx: &Cx, rt: &mut Runtime, call: &CallInfo, doc: NodeId, newline: bool) -> HostResult {
+    secondary_html(cx, rt, doc, "write")?;
+    let mut text = String::new();
+    for i in 0..call.args.len() {
+        text.push_str(&arg_str(cx, rt, call, i)?);
+    }
+    if newline {
+        text.push('\n');
+    }
+    let source = {
+        let mut s = cx.s.borrow_mut();
+        let (all, parsed) = s.written.entry(doc).or_default();
+        // Cada escritura analiza todo de nuevo: se acota el total, no solo lo escrito.
+        *parsed = parsed.saturating_add(all.len() + text.len());
+        if *parsed > crate::limits::MAX_MARKUP_BYTES {
+            None
+        } else {
+            all.push_str(&text);
+            Some(all.clone())
+        }
+    };
+    let Some(source) = source else {
+        return Err(dom_err(cx, rt, "QuotaExceededError", "Too much written to the document."));
+    };
+    crate::domcore::check_capacity(cx, rt, source.bytes().filter(|&b| b == b'<').count() + 8)?;
+    let parsed = rsm_html::parse_document(&source, rsm_html::ParserOptions { scripting: true, ..Default::default() });
+    crate::domcore::replace_all(cx, rt, None, doc)?;
+    crate::domcore::copy_children(cx, &parsed, doc);
+    crate::element::mark_scripts_started(cx, doc);
+    UNDEF
+}
+
 pub(crate) fn document_open(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
-    crate::node::this_node(cx, rt, call)?;
-    // `document.open()` durante el analisis no hace nada; despues no se admite.
+    let doc = crate::node::this_node(cx, rt, call)?;
+    // En el documento de la ventana no hace nada; uno secundario se vacia.
+    if doc != cx.doc().root() {
+        secondary_html(cx, rt, doc, "open")?;
+        cx.s.borrow_mut().written.insert(doc, Default::default());
+        crate::domcore::replace_all(cx, rt, None, doc)?;
+    }
     Ok(call.this)
 }
 pub(crate) fn document_close(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
-    crate::node::this_node(cx, rt, call)?;
+    let doc = crate::node::this_node(cx, rt, call)?;
+    if doc != cx.doc().root() {
+        secondary_html(cx, rt, doc, "close")?;
+        cx.s.borrow_mut().written.remove(&doc);
+    }
     UNDEF
 }
 pub(crate) fn current_script(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {

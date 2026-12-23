@@ -291,7 +291,7 @@ cx: Listener.ty: Rc<str>
 cx: Slab.items: Vec<Option<(u32, ObjData)>>, free: Vec<u32>, serial: u32,
 cx: State.keeper_root: HashMap<u64, NodeId>
 cx: State.keeper_serial: u32
-cx: State.listeners: HashMap<u64, Vec<Listener>>, pub listener_serial: u64, pub layer_entries: u32, pub node_extra: HashMap<NodeId, crate::obj::NodeExtra>, pub docs: HashMap<NodeId, crate::obj::DocInfo>, pub owner_doc: HashMap<NodeId, NodeId>,
+cx: State.listeners: HashMap<u64, Vec<Listener>>, pub listener_serial: u64, pub layer_entries: u32, pub node_extra: HashMap<NodeId, crate::obj::NodeExtra>, pub docs: HashMap<NodeId, crate::obj::DocInfo>, pub written: HashMap<NodeId, (String, usize)>, pub owner_doc: HashMap<NodeId, NodeId>,
 cx: State.objs: Slab
 cx: State.pending_free: Vec<NodeId>
 cx: State.pins: HashMap<NodeId, u32>
@@ -348,6 +348,7 @@ domcore: const MAX_DEPTH: usize
 domcore: const MAX_NODES: usize
 domcore: fn append(cx: &Cx, rt: &mut Runtime, node: NodeId, parent: NodeId) -> Res<()>
 domcore: fn check_capacity(cx: &Cx, rt: &mut Runtime, extra: usize) -> Res<()>
+domcore: fn copy_children(cx: &Cx, src: &Document, into: NodeId)
 domcore: fn create_element(cx: &Cx, rt: &mut Runtime, ns: Namespace, name: &str) -> Res<NodeId>
 domcore: fn get_attr(doc: &Document, el: NodeId, name: &str) -> Option<String>
 domcore: fn is_inclusive_ancestor(doc: &Document, a: NodeId, n: NodeId) -> bool

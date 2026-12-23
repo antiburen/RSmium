@@ -805,3 +805,39 @@ fn stylesheets_for_other_media_load_and_switch() {
     assert_eq!(t.urls(), ["https://example.test/dir/a.css", "https://example.test/dir/b.css"]);
     assert_eq!(t.logs(), ["b"]);
 }
+
+/// Un componente llena su arbol de sombra antes de conectarse: al conectar el anfitrion, sus
+/// `<style>`, `<link>`, `<img>` y `<script>` (tambien los de sombras anidadas) se activan.
+#[test]
+fn shadow_trees_filled_before_connecting() {
+    let mut t = Test::scripted();
+    t.resource("https://example.test/dir/a.css", "text/css", "p{height:7px}");
+    t.resource("https://example.test/dir/i.png", "image/png", "no es una imagen");
+    t.load(
+        "<!DOCTYPE html><body><script>
+         const h = document.createElement('div');
+         const root = h.attachShadow({ mode: 'open' });
+         root.innerHTML = '<style>p{display:block;margin:0;width:7px}</style><link rel=stylesheet href=a.css><img src=i.png><p>x</p><div></div>';
+         const inner = root.querySelector('div').attachShadow({ mode: 'open' });
+         inner.innerHTML = '<style>p{display:block;margin:0;width:5px;height:5px}</style><p>y</p>';
+         const s = document.createElement('script');
+         s.textContent = 'console.log(\"ran\")';
+         inner.append(s);
+         const style = root.querySelector('style');
+         console.log(style.sheet === null);
+         document.body.append(h);
+         style.sheet.insertRule('p{color:red}', 1);
+         inner.querySelector('style').sheet.insertRule('p{color:red}', 1);
+         </script>",
+    );
+    t.tick(10).paint();
+    t.tick(10).paint();
+    assert_eq!(t.logs(), ["true", "ran"]);
+    let mut urls = t.urls();
+    urls.sort();
+    assert_eq!(urls, ["https://example.test/dir/a.css", "https://example.test/dir/i.png"]);
+    assert_eq!(
+        t.js("const size = r => { const b = r.querySelector('p').getBoundingClientRect(); return b.width + ',' + b.height }; size(root) + ';' + size(inner)"),
+        "7,7;5,5"
+    );
+}
