@@ -618,6 +618,9 @@ impl EngineHost for PageCtx {
     fn fullscreen(&mut self, id: u32, on: bool) {
         self.out.push(ToBrowser::Fullscreen { page: self.id, doc: self.doc, request: id, on });
     }
+    fn zoom_wheel(&mut self, zoom_in: bool) {
+        self.out.push(ToBrowser::ZoomWheel { page: self.id, zoom_in });
+    }
     fn pointer_lock(&mut self, id: u32, on: bool, unadjusted: bool) {
         self.out.push(ToBrowser::PointerLock { page: self.id, doc: self.doc, request: id, on, unadjusted });
     }

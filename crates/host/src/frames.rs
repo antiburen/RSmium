@@ -895,7 +895,6 @@ impl Processes {
         }
         self.note_data_blocked(page, &context);
         self.send_page(page, context);
-        let name: String = name.chars().take(256).collect();
         self.send_page(page, ToRenderer::FrameContext { page, doc, tab: top, depth, origin, base, sandbox: flags, name, cookies_blocked: third_party, look });
         self.window_frame_document(page, doc, flags);
         let sent = self.send_page(page, ToRenderer::LoadDocument { page, doc, response, secure_context: secure });
@@ -972,7 +971,9 @@ impl Processes {
 
     fn tree_view(&self, top: PageId, page: PageId) -> TreeView {
         let kids = |p: PageId| self.pages.get(&p).map_or(&[][..], |p| p.tree.children.as_slice());
-        let names = |p: PageId| -> Vec<String> { kids(p).iter().map(|c| self.frames.get(c).map_or_else(String::new, |f| f.name.clone())).collect() };
+        // Un nombre largo lleva datos, no sirve de destino: no viaja en el arbol.
+        let target = |f: &Frame| if f.name.len() <= rsm_protocol::limits::MAX_FRAME_NAME { f.name.clone() } else { String::new() };
+        let names = |p: PageId| -> Vec<String> { kids(p).iter().map(|c| self.frames.get(c).map_or_else(String::new, target)).collect() };
         let own = self.agent_of(page);
         let same = |p: PageId| p != page && own.is_some() && self.agent_of(p) == own;
         let mut view = TreeView::default();
@@ -1207,7 +1208,12 @@ impl Processes {
             (Some((_, s)), _) if s.parent == to => WindowRef::Child { frame: s.key },
             // Un hermano con un nombre que no repite ningun otro: por su nombre, como lo busca
             // el destino en `parent.frames`.
-            (Some((_, s)), Some((_, t))) if s.parent == t.parent && !s.name.is_empty() && self.unique_child_name(s.parent, &s.name) => {
+            (Some((_, s)), Some((_, t)))
+                if s.parent == t.parent
+                    && !s.name.is_empty()
+                    && s.name.len() <= rsm_protocol::limits::MAX_FRAME_NAME
+                    && self.unique_child_name(s.parent, &s.name) =>
+            {
                 WindowRef::Named { base: rsm_protocol::window_base::PARENT, id: 0, index: u32::MAX, name: s.name.clone() }
             }
             (Some((id, _)), _) => WindowRef::Frame { id },

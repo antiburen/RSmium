@@ -633,12 +633,15 @@ impl BrowserWindow {
                 if self.overlay.is_some() {
                     return;
                 }
-                if m.ctrl && !*precise {
+                let inside = contains(&self.layout.content, dx, dy);
+                let ours = self.tab().is_internal().is_some() || matches!(self.tab().view, View::Error(_));
+                // Sobre una pagina web la Ctrl+rueda la ve antes ella, que puede quedarsela.
+                if m.ctrl && !*precise && !(inside && !ours && self.page_input_allowed()) {
                     out.push(if *delta_y > 0.0 { Cmd::ZoomIn } else { Cmd::ZoomOut });
                     return;
                 }
-                if contains(&self.layout.content, dx, dy) {
-                    if self.tab().is_internal().is_some() || matches!(self.tab().view, View::Error(_)) {
+                if inside {
+                    if ours {
                         let t = self.tab_mut();
                         t.scroll = (t.scroll - delta_y * 60.0).max(0.0);
                         self.redraw();

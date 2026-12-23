@@ -86,11 +86,13 @@ No soportado o pendiente:
 - Acceso síncrono a marcos del mismo origen que ya cargaron algo (`srcdoc`, `src` del mismo origen): se ven como de otro origen.
 - El documento inicial en blanco no se pinta, ni siquiera lo que se escribe en él (lo que se ve es un `about:blank` vacío
   aparte), no tiene layout (la geometría da ceros), de la red solo descarga los scripts escritos en él, no crea workers y `requestAnimationFrame` no avanza en él. Un nodo de una ventana pasa al documento de
-  otra al insertarlo (`appendChild`, `append`, `adoptNode`...), conservando su objeto, salvo si él o sus descendientes tienen
-  oyentes de eventos, raíz de sombra o estado propio fuera del árbol (elementos personalizados, controles de formulario,
-  scripts de cualquier espacio de nombres salvo MathML, plantillas y su contenido, marcos, lienzos, vídeo y audio), o si
-  en su ventana quedan objetos vivos que los citen (rangos, iteradores, observadores, colecciones, `classList`, `style`,
-  `dataset`...): entonces lanza `NotSupportedError`. Las comprobaciones de la inserción se hacen antes de sacarlo de su
+  otra al insertarlo (`appendChild`, `append`, `adoptNode`...), conservando su objeto y los de su `style`, `classList`,
+  `dataset`, `attributes`, `children` y `childNodes`, y sus oyentes de eventos (un `signal` de esos ya no los quita),
+  salvo si él o sus descendientes tienen raíz de sombra o estado propio fuera del árbol (elementos personalizados,
+  controles de formulario, scripts de cualquier espacio de nombres salvo MathML, plantillas y su contenido, lienzos,
+  marcos que están en un documento, y vídeo o audio que ya hayan cargado o cambiado algo), o si en su ventana quedan
+  otros objetos vivos que los citen (rangos, iteradores,
+  observadores, otras colecciones, un estilo computado, un `Attr`...): entonces lanza `NotSupportedError`. Las comprobaciones de la inserción se hacen antes de sacarlo de su
   documento. Las ventanas cerradas no reciben ni entregan nodos, y los métodos de una ventana ya no atienden objetos de
   una cerrada (ni al revés). `importNode` de un nodo de otra
   ventana tampoco está. Sacar un marco del documento, aunque se vuelva a insertar enseguida, le da una ventana nueva.

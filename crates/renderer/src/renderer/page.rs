@@ -495,6 +495,9 @@ impl e::Host for Bridge<'_> {
     fn set_favicon(&mut self, width: u32, height: u32, rgba: Vec<u8>) {
         self.0.set_favicon(width, height, rgba);
     }
+    fn wheel_zoom(&mut self, zoom_in: bool) {
+        self.0.zoom_wheel(zoom_in);
+    }
     fn set_cursor(&mut self, c: e::Cursor) {
         use e::Cursor as C;
         self.0.set_cursor(match c {

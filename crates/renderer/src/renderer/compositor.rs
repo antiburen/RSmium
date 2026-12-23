@@ -255,6 +255,17 @@ impl Compositor {
                 if event.acts_on_document() && self.views.get(&page).is_some_and(|v| v.doc != doc) {
                     return;
                 }
+                // Sin un oyente que pueda cancelarla, el zoom de la Ctrl+rueda no espera a la
+                // pagina (como Chrome): se pide ya y sus scripts la ven despues.
+                if let InputEvent::Wheel { x, y, dy, precise: false, mods, .. } = event
+                    && mods.ctrl
+                    && dy != 0.0
+                    && !self.views.get(&page).is_some_and(|v| v.composer.wheel_listener(x, y))
+                {
+                    let _ = self.chan.send(&ToBrowser::ZoomWheel { page, zoom_in: dy > 0.0 }.encode());
+                    let _ = self.main.send(Wake::Wheel(page, event));
+                    return;
+                }
                 let taken = match (&event, self.views.get_mut(&page)) {
                     (InputEvent::Wheel { x, y, dx, dy, precise, mods }, Some(v)) if !mods.ctrl && !mods.shift => {
                         let k = WHEEL_STEP * v.scale;

@@ -296,6 +296,11 @@ pub enum PageEvent {
         page: PageId,
         cursor: Cursor,
     },
+    /// Un paso de zoom por una Ctrl+rueda que la pagina no se ha quedado.
+    ZoomWheel {
+        page: PageId,
+        zoom_in: bool,
+    },
     HoverLink {
         page: PageId,
         url: Option<Url>,
@@ -628,6 +633,8 @@ pub(crate) struct PageState {
     /// Hilos de sus peticiones, tambien de las canceladas que aun no han acabado.
     fetch_threads: broker::ThreadCount,
     pub(crate) last_input: Option<Instant>,
+    /// Ctrl+ruedas mandadas sin contestar: tope de los pasos de zoom que puede pedir.
+    zoom_wheels: u8,
     /// Pulsacion (su `last_input`) que ya abrio una ventana emergente: cada una abre como mucho
     /// una, como el bloqueador de Chrome.
     pub(crate) popup_input: Option<Instant>,
@@ -1000,6 +1007,7 @@ impl Processes {
                 fetches: HashMap::new(),
                 fetch_threads: Default::default(),
                 last_input: None,
+                zoom_wheels: 0,
                 popup_input: None,
                 passkey_input: None,
                 fullscreen_input: None,
@@ -1471,7 +1479,10 @@ impl Processes {
     }
 
     pub(crate) fn send_input(&mut self, page: PageId, event: InputEvent) {
-        let Some(p) = self.pages.get(&page) else { return };
+        let Some(p) = self.pages.get_mut(&page) else { return };
+        if matches!(event, InputEvent::Wheel { precise: false, mods, .. } if mods.ctrl) {
+            p.zoom_wheels = p.zoom_wheels.saturating_add(1).min(32);
+        }
         // El que ve mientras el actual no pinta; despues, el actual.
         let doc = if p.holding.is_some() { p.shown } else { p.doc };
         // El raton que se va y el cambio de foco no son algo que el usuario espere ver atendido.
@@ -2178,6 +2189,7 @@ impl Processes {
             B::FrameReady { page, .. }
             | B::FrameRequest { page }
             | B::CursorChanged { page, .. }
+            | B::ZoomWheel { page, .. }
             | B::FindResult { page, .. }
             | B::CancelFetch { page, .. }
             | B::ClipboardPixels { page, .. }
@@ -2440,6 +2452,12 @@ impl Processes {
                 self.note_cursor(page, cursor);
                 if self.pointer_page(top) == page {
                     out.push(PageEvent::Cursor { page: top, cursor });
+                }
+            }
+            B::ZoomWheel { zoom_in, .. } => {
+                if p.zoom_wheels > 0 {
+                    p.zoom_wheels -= 1;
+                    out.push(PageEvent::ZoomWheel { page: top, zoom_in });
                 }
             }
             B::HoverLink { url, .. } => {

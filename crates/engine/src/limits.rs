@@ -81,3 +81,5 @@ pub const MAX_MESSAGE: usize = 4 << 20;
 pub const MAX_SRCDOC: usize = 4 << 20;
 /// Nodos que recorre `Range.getClientRects()`.
 pub const MAX_RANGE_RECT_NODES: usize = 100_000;
+/// Bytes del `name` con que se crea un marco (`limits::MAX_WINDOW_NAME` del protocolo).
+pub const MAX_WINDOW_NAME: usize = 64 << 10;

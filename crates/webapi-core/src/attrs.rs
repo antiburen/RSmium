@@ -531,6 +531,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .getter("specified", |_, _, _| boolean(true))
         .obj(rt, reg);
     Cls::new(cx, "NamedNodeMap")
+        .movable()
         .getter("length", |cx, rt, call| {
             let n = this_map(cx, rt, call)?;
             num(map_len(cx, n) as f64)
@@ -614,6 +615,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         })
         .obj(rt, reg);
     Cls::new(cx, "DOMTokenList")
+        .movable()
         .getter("length", |cx, rt, call| {
             let (el, attr) = this_tokens(cx, rt, call)?;
             num(tokens(cx, el, attr).len() as f64)
@@ -681,6 +683,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         )
         .obj(rt, reg);
     Cls::new(cx, "DOMStringMap")
+        .movable()
         .named_properties_first()
         .named_getter(|cx, rt, d, name| {
             let Some(n) = dataset_el(cx, d) else { return Ok(None) };

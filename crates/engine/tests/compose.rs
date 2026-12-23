@@ -266,3 +266,27 @@ fn wheel_on_a_snapping_document_goes_to_the_page() {
     s.c.animate(Instant::now() + Duration::from_secs(3));
     assert_eq!(s.c.position().0.1, 600.0);
 }
+
+#[test]
+fn a_cancelling_listener_on_the_window_keeps_the_wheel_from_the_compositor() {
+    for target in ["window", "document", "document.body", "document.documentElement"] {
+        let html = format!(
+            "<!DOCTYPE html><body style='margin:0'><div style='height:3000px'></div><script>{target}.addEventListener('wheel', e => e.preventDefault(), {{ passive: false }})</script>"
+        );
+        let mut t = Test::scripted_composited();
+        t.load(&html);
+        let mut s = Screen::new();
+        s.commit(&mut t);
+        assert!(!s.wheel(50.0), "{target}");
+        assert!(s.c.wheel_listener(400, 300), "{target}");
+    }
+    let html = "<!DOCTYPE html><body style='margin:0'><div id=z style='width:200px;height:100px'></div><div style='height:3000px'></div><script>addEventListener('wheel', () => 0); z.addEventListener('wheel', () => 0, { passive: false })</script>";
+    let mut t = Test::scripted_composited();
+    t.load(html);
+    let mut s = Screen::new();
+    s.commit(&mut t);
+    // Solo el elemento puede cancelarla, y solo donde esta.
+    assert!(s.c.wheel_listener(100, 50));
+    assert!(!s.c.wheel_listener(400, 300));
+    assert!(s.wheel(50.0));
+}

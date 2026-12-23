@@ -633,6 +633,7 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
 
 fn register_declaration(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) {
     Cls::new(cx, "CSSStyleDeclaration")
+        .movable()
         .accessor(
             "cssText",
             |cx, rt, call| {
