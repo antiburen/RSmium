@@ -233,14 +233,12 @@ pub struct CoordHub {
 }
 
 /// `clientId` nuevo: 128 bits al azar (no deja ver cuantos clientes hay de otros origenes).
-fn client_id() -> String {
+/// `None`: el sistema no los da.
+pub(crate) fn client_id() -> Option<String> {
     let mut b = [0u8; 16];
-    if rsm_sys::crypto::random_bytes(&mut b).is_err() {
-        // Sin generador del sistema no hay sesion que valga; un valor fijo no filtra nada.
-        b = [0; 16];
-    }
+    rsm_sys::crypto::random_bytes(&mut b).ok()?;
     let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
-    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
+    Some(format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..]))
 }
 
 impl CoordHub {
@@ -264,7 +262,8 @@ impl CoordHub {
         }
         Some(self.clients.entry(c).or_insert_with(|| ClientState {
             key: key.clone(),
-            id: client_id(),
+            // Sin generador del sistema no hay sesion que valga; un valor fijo no filtra nada.
+            id: client_id().unwrap_or_else(|| "00000000-0000-0000-0000-000000000000".into()),
             channels: HashMap::new(),
             pending: 0,
             messages: 0,

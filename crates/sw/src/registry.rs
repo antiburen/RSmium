@@ -205,6 +205,9 @@ struct Ev {
     kind: EvKind,
     /// Plazo, desde que se envia al hilo; `None` mientras espera en la cola.
     deadline: Option<Instant>,
+    /// Lo que provoco un service worker no alarga ninguna vida mas alla de la que le quedaba a
+    /// quien lo provoco (como en Chrome); `None`: lo pidio un cliente o el navegador.
+    limit: Option<Instant>,
 }
 
 enum Run {
@@ -226,7 +229,8 @@ struct Ver {
     events: BTreeMap<u64, Ev>,
     /// Los que aun no se han enviado al hilo, por orden.
     queued: VecDeque<u64>,
-    idle_since: Instant,
+    /// Sin eventos, el hilo se para en este instante.
+    idle_until: Instant,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -381,6 +385,8 @@ impl Registry {
         let Some(key) = self.regs.get(&reg).map(|r| r.key.clone()) else { return };
         let it = Item::List(vec![n(op::STATE), self.ver_desc(Some(v))]);
         self.broadcast(&key, it);
+        // Despues del aviso: quien controla guarda el estado nuevo de su controlador.
+        self.refresh_controlled(v);
     }
 
     fn newest(&self, r: RegId) -> Option<VerId> {
@@ -827,7 +833,7 @@ impl Registry {
             worker: None,
             events: BTreeMap::new(),
             queued: VecDeque::new(),
-            idle_since: Instant::now(),
+            idle_until: Instant::now(),
         };
         self.vers.insert(v, ver);
         self.ensure_running(v);
@@ -901,7 +907,7 @@ impl Registry {
         self.set_state(v, State::Installing);
         self.settle_reg(qk);
         self.broadcast(&qk.0, Item::List(vec![n(op::UPDATE_FOUND), n(r as f64)]));
-        self.dispatch(v, EvKind::Install);
+        self.dispatch(v, EvKind::Install, None);
     }
 
     fn install_done(&mut self, v: VerId, ok: bool) {
@@ -969,7 +975,7 @@ impl Registry {
         self.switch_controller(r, w);
         self.resolve_ready(&key);
         self.dirty.insert(key);
-        self.dispatch(w, EvKind::Activate);
+        self.dispatch(w, EvKind::Activate, None);
     }
 
     fn resolve_ready(&mut self, key: &Key) {
@@ -1022,7 +1028,10 @@ impl Registry {
             return self.start_failed(v);
         }
         x.run = Run::Running;
-        x.idle_since = Instant::now();
+        let fresh = Instant::now() + self.timeouts.idle;
+        // Arrancado solo por lo que manda otro service worker, vive lo que le quedaba a ese.
+        let inherited = x.events.values().map(|e| e.limit).collect::<Option<Vec<_>>>().and_then(|l| l.into_iter().max());
+        x.idle_until = inherited.map_or(fresh, |l| l.min(fresh));
         let reg = x.reg;
         self.pump_events(v);
         let Some(qk) = self.qk_of(reg) else { return };
@@ -1044,7 +1053,7 @@ impl Registry {
         self.fail_events(v);
     }
 
-    fn dispatch(&mut self, v: VerId, kind: EvKind) {
+    fn dispatch(&mut self, v: VerId, kind: EvKind, limit: Option<Instant>) {
         let id = self.id();
         let Some(x) = self.vers.get_mut(&v) else { return };
         // `install` y `activate` no esperan detras de los mensajes.
@@ -1052,19 +1061,21 @@ impl Registry {
             EvKind::Message { .. } => x.queued.push_back(id),
             _ => x.queued.push_front(id),
         }
-        x.events.insert(id, Ev { kind, deadline: None });
+        x.events.insert(id, Ev { kind, deadline: None, limit });
         self.ensure_running(v);
         self.pump_events(v);
     }
 
     /// Envia al hilo en marcha lo que espera y cabe.
     fn pump_events(&mut self, v: VerId) {
-        let deadline = Instant::now() + self.timeouts.event;
+        let full = Instant::now() + self.timeouts.event;
         loop {
             let Some(x) = self.vers.get_mut(&v) else { return };
             let (Run::Running, Some(c)) = (&x.run, x.worker) else { return };
             let Some(&id) = x.queued.front() else { return };
             let flying = x.events.values().filter(|e| e.deadline.is_some() && matches!(e.kind, EvKind::Message { .. })).count();
+            // Lo heredado no acorta la vida que el hilo ya tenga por otra cosa.
+            let life = x.events.values().filter_map(|e| e.deadline).max().map_or(x.idle_until, |d| d.max(x.idle_until));
             let Some(e) = x.events.get_mut(&id) else {
                 x.queued.pop_front();
                 continue;
@@ -1072,7 +1083,7 @@ impl Registry {
             if flying >= MAX_EVENTS_IN_FLIGHT && matches!(e.kind, EvKind::Message { .. }) {
                 return;
             }
-            e.deadline = Some(deadline);
+            e.deadline = Some(e.limit.map_or(full, |l| l.max(life).min(full)));
             let it = dispatch_item(id, &e.kind);
             x.queued.pop_front();
             self.send(c, it);
@@ -1081,9 +1092,10 @@ impl Registry {
 
     fn event_finished(&mut self, v: VerId, id: u64, ok: bool) {
         let Some(x) = self.vers.get_mut(&v) else { return };
-        let Some(Ev { kind, .. }) = x.events.remove(&id) else { return };
+        let Some(Ev { kind, limit, .. }) = x.events.remove(&id) else { return };
         x.queued.retain(|q| *q != id);
-        x.idle_since = Instant::now();
+        let fresh = Instant::now() + self.timeouts.idle;
+        x.idle_until = x.idle_until.max(limit.map_or(fresh, |l| l.min(fresh)));
         let (reg, idle) = (x.reg, x.events.is_empty());
         match kind {
             EvKind::Message { .. } => {}
@@ -1187,7 +1199,7 @@ impl Registry {
                         self.start_failed(v);
                     }
                 }
-                Run::Running if x.events.is_empty() && now.saturating_duration_since(x.idle_since) >= self.timeouts.idle => self.stop(v),
+                Run::Running if x.events.is_empty() && now >= x.idle_until => self.stop(v),
                 _ => {}
             }
         }
@@ -1313,7 +1325,7 @@ impl Registry {
                 worker: None,
                 events: BTreeMap::new(),
                 queued: VecDeque::new(),
-                idle_since: Instant::now(),
+                idle_until: Instant::now(),
             })
         };
         let waiting = parse_ver(&l[3], State::Installed);

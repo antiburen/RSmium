@@ -3,9 +3,12 @@
 //! abre nada, no sale en ningun aviso a la interfaz y solo puede mandar lo que un service worker
 //! necesita. Todo lo que decide quien es quien (origen, particion, contexto seguro, URL del
 //! cliente) lo pone el navegador.
+//!
+//! Son clientes los documentos HTTP(S) de contexto seguro, con un identificador al azar que
+//! nunca se repite; el controlador lo decide el registro al crearse el documento.
 
 use crate::frames::storage_access::storage_partition;
-use crate::host::{DocContext, HostMsg, NetContext, PageEvent, PageOptions, Processes, SiteKey};
+use crate::host::{DocContext, HostMsg, NetContext, PageEvent, PageOptions, PageState, Processes, SiteKey};
 use crate::network::broker;
 use rsm_idb::Client;
 use rsm_idb::tlv::{Item, Stream, frame};
@@ -14,6 +17,7 @@ use rsm_protocol::{
     Bytes, CacheMode, Credentials, Destination, DocumentId, NetErrorCode, PageId, RedirectMode, ReferrerPolicy, RequestId, RequestMode, ResponseKind,
     ToBrowser, ToRenderer, limits,
 };
+use rsm_sw::registry::{ClientInfo, ClientKind, FrameKind, Timeouts};
 use rsm_sw::{Action, Caller, Fetched, Key, Registry, Script, ScriptAnswer, VerId, op, rules};
 use rsm_url::{Origin, Site, Url};
 use std::collections::{HashMap, VecDeque};
@@ -80,6 +84,9 @@ pub(crate) struct ServiceWorkers {
     queued: VecDeque<(u64, rsm_net::Client, rsm_net::Request)>,
     fetching: usize,
     next_fetch: u64,
+    /// Pagina que esta cambiando de documento: el anterior sigue siendo cliente hasta que el
+    /// nuevo lo sea, y asi recargar no activa la version que espera.
+    leaving: Option<PageId>,
 }
 
 impl ServiceWorkers {
@@ -91,6 +98,26 @@ impl ServiceWorkers {
     fn registry(&mut self, incognito: bool) -> Option<&mut Registry> {
         self.profiles[usize::from(incognito)].as_mut().map(|p| &mut p.reg)
     }
+
+    fn profile(&mut self, net: &NetContext, timeouts: Timeouts) -> &mut Profile {
+        self.profiles[usize::from(net.incognito)].get_or_insert_with(|| {
+            let mut reg = Registry::new();
+            reg.set_timeouts(timeouts);
+            Box::new(Profile { reg, net: net.clone(), sites: HashMap::new(), streams: HashMap::new() })
+        })
+    }
+}
+
+/// Lo que se guarda del sitio de un documento.
+fn site_of(c: &DocContext) -> SiteInfo {
+    SiteInfo { top_site: c.top_site.clone(), top_origin: c.top_origin.clone(), address_space: c.address_space }
+}
+
+/// Las cookies y datos del sitio estan bloqueados, desde que se cargo o despues: ni registros ni
+/// controlador.
+fn blocked(p: &PageState, c: &DocContext) -> bool {
+    let ruled = c.network_url().is_some_and(|u| u.host_str().is_some_and(|h| p.net.client.cookies().site_rule(h) == Some(SiteRule::Block)));
+    p.data_blocked || ruled
 }
 
 impl Processes {
@@ -113,17 +140,11 @@ impl Processes {
             Some(h) => (h.key.clone(), h.script.clone(), Some(h.version)),
             None => ((storage_partition(c, &p.net), c.origin.serialize()), c.network_url().unwrap_or_else(|| c.url.clone()), None),
         };
-        let info = SiteInfo { top_site: c.top_site.clone(), top_origin: c.top_origin.clone(), address_space: c.address_space };
-        // Bloqueado al cargarlo, o despues.
-        let ruled = c.network_url().is_some_and(|u| u.host_str().is_some_and(|h| p.net.client.cookies().site_rule(h) == Some(SiteRule::Block)));
-        let (blocked, incognito, net) = (p.data_blocked || ruled, p.net.incognito, p.net.clone());
+        let info = site_of(c);
+        let (blocked, incognito, net) = (blocked(p, c), p.net.incognito, p.net.clone());
         let (csp, own) = (p.tree.csp.clone(), url.clone());
         let client = Client { host, page, doc, ctx };
-        let profile = self.sw.profiles[usize::from(incognito)].get_or_insert_with(|| {
-            let mut reg = Registry::new();
-            reg.set_timeouts(timeouts);
-            Box::new(Profile { reg, net: net.clone(), sites: HashMap::new(), streams: HashMap::new() })
-        });
+        let profile = self.sw.profile(&net, timeouts);
         let Ok(items) = profile.streams.entry(client).or_default().push(data) else {
             return self.violation(host, "service workers: corriente mal formada".into(), out);
         };
@@ -201,10 +222,91 @@ impl Processes {
                     Action::Fetch { id, key, url, referrer, main, no_cache } => {
                         self.sw_fetch_job(incognito, id, &key, (&url, &referrer), (main, no_cache));
                     }
-                    // Los controladores llegan en la etapa siguiente.
-                    Action::Evict(_) => {}
+                    Action::Evict(c) => {
+                        if self.pages.get(&c.page).is_some_and(|p| p.doc == c.doc) {
+                            // La aplicacion la saca de la cache como si no se hubiera congelado.
+                            self.deferred.push(PageEvent::Frozen { page: c.page, ok: false });
+                        }
+                    }
                 }
             }
+        }
+    }
+
+    /// El documento de `page` va a dar paso a otro.
+    pub(crate) fn sw_leaving(&mut self, page: PageId) {
+        self.sw.leaving = Some(page);
+    }
+
+    /// Un documento nuevo, antes de que ejecute nada: si puede, es cliente y recibe su
+    /// controlador. `pdf`: el visor, que no lo es. Despues se va el anterior de la pagina.
+    pub(crate) fn sw_document(&mut self, page: PageId, pdf: bool) {
+        if let Some(timeouts) = self.cfg.service_workers.clone().filter(|_| !pdf) {
+            self.sw_add_client(page, timeouts);
+        }
+        if self.sw.leaving.take() == Some(page) {
+            let doc = self.pages.get(&page).map_or(0, |p| p.doc);
+            self.sw_gone(|c| c.page == page && c.doc != doc);
+            for incognito in [false, true] {
+                self.sw_run(incognito);
+            }
+        }
+        self.sw_focus(page);
+    }
+
+    fn sw_add_client(&mut self, page: PageId, timeouts: Timeouts) {
+        let nested = self.is_frame_page(page);
+        let opener = !nested && self.page_has_opener(page);
+        let Some(p) = self.pages.get(&page) else { return };
+        let Some(c) = p.ctx.as_ref() else { return };
+        let secure = !c.origin.is_opaque() && c.origin.is_potentially_trustworthy() && c.top_origin.is_potentially_trustworthy();
+        if !secure || !matches!(c.url.scheme(), "http" | "https") || blocked(p, c) {
+            return;
+        }
+        // Sin generador del sistema no hay identificador que valga: no es cliente.
+        let Some(id) = crate::coord::client_id() else { return };
+        let key: Key = (storage_partition(c, &p.net), c.origin.serialize());
+        let frame = match (nested, opener) {
+            (true, _) => FrameKind::Nested,
+            (false, true) => FrameKind::Auxiliary,
+            (false, false) => FrameKind::TopLevel,
+        };
+        let info = ClientInfo { id, url: c.url.clone(), kind: ClientKind::Window, frame, secure };
+        let client = Client { host: p.host, page, doc: p.doc, ctx: 0 };
+        let (site, net) = (site_of(c), p.net.clone());
+        let profile = self.sw.profile(&net, timeouts);
+        profile.sites.insert(key.clone(), site);
+        profile.reg.client_added(client, &key, info);
+        self.sw_run(net.incognito);
+    }
+
+    /// El foco y la visibilidad de los documentos de la pestana de `page`, para `WindowClient`.
+    pub(crate) fn sw_focus(&mut self, page: PageId) {
+        if self.cfg.service_workers.is_none() {
+            return;
+        }
+        let top = self.top_of(page);
+        let Some(t) = self.pages.get(&top) else { return };
+        let (incognito, visible, front, focus) = (t.net.incognito, t.visible, !t.background_window, self.focus_page(top));
+        let clients: Vec<(Client, bool)> = self
+            .tab_pages(top)
+            .iter()
+            .filter_map(|&page| self.pages.get(&page).map(|p| (Client { host: p.host, page, doc: p.doc, ctx: 0 }, visible && front && page == focus)))
+            .collect();
+        if let Some(reg) = self.sw.registry(incognito) {
+            for (c, focused) in clients {
+                reg.client_focus(c, focused, visible);
+            }
+        }
+    }
+
+    /// El documento de `page` entra en la cache de atras/adelante o sale de ella.
+    pub(crate) fn sw_cached(&mut self, page: PageId, cached: bool) {
+        let Some(p) = self.pages.get(&page) else { return };
+        let (client, incognito) = (Client { host: p.host, page, doc: p.doc, ctx: 0 }, p.net.incognito);
+        if let Some(reg) = self.sw.registry(incognito) {
+            reg.client_cached(client, cached);
+            self.sw_run(incognito);
         }
     }
 
@@ -518,7 +620,9 @@ impl Processes {
     /// Una pagina se va: si era la de un hilo, deja de estar.
     pub(crate) fn sw_page_gone(&mut self, page: PageId) {
         self.sw.hidden.remove(&page);
-        self.sw_gone(|c| c.page == page);
+        if self.sw.leaving != Some(page) {
+            self.sw_gone(|c| c.page == page);
+        }
     }
 
     /// Plazos (arranque, eventos, inactividad) y lo que haya quedado por hacer.

@@ -851,3 +851,113 @@ fn el_hilo_que_dice_que_salio_y_los_mensajes_mal_formados() {
         assert!(op::check(&Item::List(bad)).is_err());
     }
 }
+
+// ---- la vida que dan los mensajes entre service workers ----
+
+/// Plazos con los que un horizonte de `idle` segundos y otro nuevo de 5 veces mas se distinguen
+/// sin mirar el reloj.
+fn long(idle: u64, event: u64) -> Timeouts {
+    Timeouts {
+        idle: Duration::from_secs(idle),
+        event: Duration::from_secs(event),
+        start_new: Duration::from_secs(300),
+        start_installed: Duration::from_secs(300),
+    }
+}
+
+/// Un registro activo en `/app/` y otro en `/app/sub/`, con el hilo de cada uno en marcha y una
+/// vida de 1000 s.
+fn two_workers() -> (World, VerId, VerId) {
+    let mut w = World::new();
+    w.r.set_timeouts(long(1000, 300));
+    w.net.insert("https://a.example/app/sub/sw.js".into(), js("v1"));
+    w.register(1, "https://a.example/app/sw.js", None);
+    w.register(2, "https://a.example/app/sub/sw.js", None);
+    w.take();
+    let regs = w.registrations();
+    let active = |i: usize| regs[i].list().unwrap()[5].list().unwrap()[0].uint().unwrap();
+    let (a, b) = (active(0), active(1));
+    (w, a, b)
+}
+
+fn alive(w: &mut World, after: u64) -> Vec<VerId> {
+    w.r.tick(Instant::now() + Duration::from_secs(after));
+    w.pump();
+    let mut v: Vec<VerId> = w.running.keys().copied().collect();
+    v.sort_unstable();
+    v
+}
+
+#[test]
+fn un_service_worker_no_se_alarga_la_vida_con_sus_mensajes() {
+    let (mut w, a, b) = two_workers();
+    // Desde ahora, lo que venga de fuera daria 5000 s.
+    w.r.set_timeouts(long(5000, 5000));
+    for _ in 0..5 {
+        let c = w.thread(a);
+        w.post(c, a, b"yo");
+        w.post(c, b, b"tu");
+        let c = w.thread(b);
+        w.post(c, a, b"vuelta");
+    }
+    assert_eq!(alive(&mut w, 990), [a, b]);
+    assert!(alive(&mut w, 1001).is_empty(), "no pasan del horizonte que tenian");
+    // Un cliente si la alarga.
+    let p = w.open(2, "https://a.example/app/a.html");
+    w.post(p, a, b"pagina");
+    assert_eq!(alive(&mut w, 1001), [a]);
+    assert!(alive(&mut w, 5001).is_empty());
+}
+
+#[test]
+fn el_hilo_que_arranca_un_service_worker_vive_lo_que_le_quedaba_a_este() {
+    let (mut w, a, b) = two_workers();
+    let cb = w.thread(b);
+    w.send(cb, Item::List(vec![n(op::EXITED as f64)])).unwrap();
+    w.running.remove(&b);
+    w.r.set_timeouts(long(5000, 5000));
+    let ca = w.thread(a);
+    w.post(ca, b, b"despierta");
+    assert_eq!(alive(&mut w, 990), [a, b]);
+    assert!(alive(&mut w, 1001).is_empty());
+}
+
+#[test]
+fn el_plazo_de_un_evento_provocado_por_un_service_worker_es_el_que_quedaba() {
+    let (mut w, a, b) = two_workers();
+    w.sw = Sw::HoldsMessages;
+    w.r.set_timeouts(long(5000, 5000));
+    let ca = w.thread(a);
+    w.post(ca, a, b"sin fin");
+    assert_eq!(alive(&mut w, 990), [a, b]);
+    assert!(alive(&mut w, 1001).is_empty(), "el evento heredado vence con quien lo provoco");
+    // El mismo mensaje desde una pagina tiene su plazo entero.
+    let p = w.open(2, "https://a.example/app/a.html");
+    w.post(p, a, b"sin fin");
+    assert_eq!(alive(&mut w, 4990), [a]);
+    assert!(alive(&mut w, 5001).is_empty());
+}
+
+#[test]
+fn el_controlador_se_refresca_al_cambiar_de_estado() {
+    let mut w = World::active();
+    let p = w.open(2, "https://a.example/app/a.html");
+    w.update("v2");
+    let v2 = w.version(4).unwrap();
+    w.got.remove(&p);
+    let c = w.thread(v2);
+    w.send(c, Item::List(vec![n(op::SKIP_WAITING as f64), n(1.0)])).unwrap();
+    // El controlador nuevo llega `activating` y despues, sin `controllerchange`, `activated`.
+    let told: Vec<(u32, u32)> = w.got[&p]
+        .iter()
+        .filter(|i| matches!(op::code(i), Some(op::CONTROLLER | op::CONTROLLER_STATE)))
+        .map(|i| (op::code(i).unwrap(), i.list().unwrap()[1].list().unwrap()[2].u32().unwrap()))
+        .collect();
+    assert_eq!(told, [(op::CONTROLLER, State::Activating.code()), (op::CONTROLLER_STATE, State::Activated.code())]);
+    // Al borrar los datos del sitio se quedan sin controlador.
+    w.r.clear(|_| true);
+    w.pump();
+    let last = w.got[&p].iter().rfind(|i| op::code(i) == Some(op::CONTROLLER)).unwrap().list().unwrap().to_vec();
+    assert_eq!((last[1].clone(), last[2].bool()), (Item::Null, Some(false)));
+    assert_eq!(w.r.controller_of(&p), None);
+}

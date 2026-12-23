@@ -45,6 +45,7 @@ op: const CLAIM: u32
 op: const CLIENT_GET: u32
 op: const CLIENT_POST: u32
 op: const CONTROLLER: u32
+op: const CONTROLLER_STATE: u32
 op: const DISPATCH: u32
 op: const EVALUATED: u32
 op: const EVENT_DONE: u32

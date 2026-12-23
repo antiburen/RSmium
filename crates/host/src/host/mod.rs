@@ -747,7 +747,7 @@ pub(crate) struct PageState {
     /// Prioridad (`true`: segundo plano) que tenia su proceso al mandarle la pagina.
     background_at_create: Option<bool>,
     /// Su ventana no esta en primer plano (ver [`Processes::set_window_focused`]).
-    background_window: bool,
+    pub(crate) background_window: bool,
     /// En la cache de ida y vuelta: medios que abra o ponga a sonar una pagina congelada son de un
     /// renderer comprometido.
     frozen: Frozen,
@@ -1460,6 +1460,7 @@ impl Processes {
         // Los marcos del documento anterior se van con el.
         self.drop_frames(page);
         self.ports.forget(page);
+        self.sw_leaving(page);
         self.page_clients_gone(page);
         let old_csp = self.pages.get(&page).map(|p| p.tree.csp.clone()).unwrap_or_default();
         let csp = crate::csp::document_headers(head.headers.get_all("content-security-policy"));
@@ -1544,7 +1545,9 @@ impl Processes {
         }
         self.note_data_blocked(page, &context);
         let _ = self.send_page(page, context);
-        self.send_page(page, ToRenderer::LoadDocument { page, doc, response, secure_context: secure }).then_some(doc)
+        let sent = self.send_page(page, ToRenderer::LoadDocument { page, doc, response, secure_context: secure });
+        self.sw_document(page, pdf);
+        sent.then_some(doc)
     }
 
     pub fn document_data(&mut self, page: PageId, doc: DocumentId, data: &[u8]) -> bool {
@@ -1568,6 +1571,7 @@ impl Processes {
         }
         self.send_page(page, ToRenderer::Freeze { page });
         self.set_visible(page, false);
+        self.sw_cached(page, true);
     }
 
     /// Saca una pagina de la cache de ida y vuelta; el llamante la hace visible antes.
@@ -1577,6 +1581,7 @@ impl Processes {
         }
         let session = self.pages.get(&page).and_then(PageState::session_area);
         self.send_page(page, ToRenderer::Thaw { page, session });
+        self.sw_cached(page, false);
     }
 
     /// Vuelve a la entrada `index` del historial del documento `doc`, que sigue en la pagina.
@@ -1719,6 +1724,7 @@ impl Processes {
         if let Some(p) = self.pages.get_mut(&page) {
             p.background_window = !focused;
         }
+        self.sw_focus(page);
     }
 
     /// El usuario prefiere esperar a la pagina que no responde: se vuelve a contar desde ahora, y
@@ -1774,6 +1780,7 @@ impl Processes {
         }
         self.update_priority(host);
         self.tab_changed(page);
+        self.sw_focus(page);
     }
 
     pub fn find(&mut self, page: PageId, find_id: u32, text: &str, forward: bool, match_case: bool, find_next: bool) {
@@ -2226,8 +2233,9 @@ impl Processes {
         // Ritmo de mensajes. Los de ventana y puerto los acota su control de flujo (una pagina
         // puede mandarse miles seguidos a otra ventana, como en los navegadores).
         let now = Instant::now();
-        // Los envios de WebSocket y los avisos de lo leido de un cuerpo (uno por trozo de una
-        // descarga) tienen su cupo, mas holgado: el de WebSocket esta por encima del de cada
+        // Los envios de WebSocket, los avisos de lo leido de un cuerpo (uno por trozo de una
+        // descarga) y lo de service workers (una pagina y su worker se pueden cruzar miles de
+        // mensajes) tienen su cupo, mas holgado: el de WebSocket esta por encima del de cada
         // conexion (`sockets`), que falla a la vista antes de que caiga el renderer.
         let (burst, rate) = (self.cfg.message_burst, self.cfg.message_rate);
         let within = match msg {
@@ -2237,7 +2245,9 @@ impl Processes {
             | ToBrowser::BodyLater {}
             | ToBrowser::MessageBody { .. }
             | ToBrowser::Broadcast { op: BroadcastOp::Post { .. } | BroadcastOp::Delivered { .. }, .. } => true,
-            ToBrowser::WsSend { .. } | ToBrowser::NetRead { .. } => h.bulk_quota.take(now, burst.saturating_mul(4), rate.saturating_mul(20)),
+            ToBrowser::WsSend { .. } | ToBrowser::NetRead { .. } | ToBrowser::ServiceWorker { .. } => {
+                h.bulk_quota.take(now, burst.saturating_mul(4), rate.saturating_mul(20))
+            }
             _ => h.quota.take(now, burst, rate),
         };
         if !within {

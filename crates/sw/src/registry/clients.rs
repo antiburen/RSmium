@@ -170,6 +170,8 @@ impl Registry {
                     self.clients.remove(&c);
                     self.subs.remove(&c);
                     self.out.push_back(Action::Evict(c));
+                } else {
+                    self.send(c, Item::List(vec![n(op::CONTROLLER), Item::Null, Item::Bool(false)]));
                 }
             }
         }
@@ -266,6 +268,22 @@ impl Registry {
         if count >= MAX_QUEUED_MESSAGES || total + bytes.len() > MAX_QUEUED_BYTES {
             return;
         }
-        self.dispatch(to, EvKind::Message { source: Arc::new(source), data: Arc::new(bytes.clone()) });
+        // Un service worker (a si mismo o a otro) no se alarga la vida con mensajes.
+        let limit = caller.worker.and_then(|v| self.vers.get(&v)).map(|x| x.events.values().filter_map(|e| e.deadline).max().unwrap_or(x.idle_until));
+        self.dispatch(to, EvKind::Message { source: Arc::new(source), data: Arc::new(bytes.clone()) }, limit);
+    }
+
+    /// Los clientes que `v` controla reciben su descripcion de ahora. La de una redundante no
+    /// hace falta: detras llega su relevo o ninguno.
+    pub(super) fn refresh_controlled(&mut self, v: VerId) {
+        if self.vers.get(&v).is_none_or(|x| x.state == State::Redundant) {
+            return;
+        }
+        let mut to: Vec<Client> = self.clients.iter().filter(|(_, x)| !x.cached && x.controller.is_some_and(|(_, w)| w == v)).map(|(c, _)| *c).collect();
+        to.sort_by_key(|c| (c.host, c.page, c.doc, c.ctx));
+        for c in to {
+            let it = Item::List(vec![n(op::CONTROLLER_STATE), self.ver_desc(Some(v))]);
+            self.send(c, it);
+        }
     }
 }

@@ -896,6 +896,7 @@ impl Processes {
         // El script del documento que se va puede estar esperando un dialogo.
         self.cancel_dialog(page);
         self.ports.forget(page);
+        self.sw_leaving(page);
         self.page_clients_gone(page);
         let origin = ctx.origin.serialize();
         let secure =
@@ -950,6 +951,7 @@ impl Processes {
         self.send_page(page, ToRenderer::FrameContext { page, doc, tab: top, depth, origin, base, name, cookies_blocked: third_party, look });
         self.window_frame_document(page, doc, flags);
         let sent = self.send_page(page, ToRenderer::LoadDocument { page, doc, response, secure_context: secure });
+        self.sw_document(page, pdf);
         self.sync_frame_trees(top);
         sent.then_some((page, doc))
     }
@@ -1912,6 +1914,7 @@ impl Processes {
                 if page != focus {
                     send(self, focus, InputEvent::Focus { focused: false });
                     send(self, page, InputEvent::Focus { focused: true });
+                    self.sw_focus(top);
                     if page != top {
                         out.push(PageEvent::TextInput { page: top, editable: false, caret: Rect::default() });
                     }
