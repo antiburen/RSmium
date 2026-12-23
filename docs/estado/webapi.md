@@ -153,8 +153,9 @@ workers; errores sin capturar llegan al `Worker` como `ErrorEvent`; `terminate()
 una espera de red (y aborta sus peticiones); CSP `worker-src` (con `child-src`, `script-src` y `default-src` de respaldo).
 Límites por página: 16 workers vivos y 1 GiB de heap entre todos (los que pasan del límite reciben `error`); colas de
 mensajes del worker sin leer de 64 MiB o 65 536 mensajes (el worker espera; lo que la página manda al worker no tiene tope ni se descarta: es memoria suya, como en los navegadores). Medido: 8 workers
-arrancan y responden en 13 ms; cada uno parte de unos 2 MiB de heap. Un `Worker` que nadie escucha ni alcanza se termina
-al recogerlo el GC; los mensajes que esperaban en un puerto viajan con él al transferirlo. web-platform-tests de `workers`
+arrancan y responden en 13 ms; cada uno parte de unos 2 MiB de heap. Como en Chrome, el recolector no termina nunca un
+worker: un `Worker` que nadie escucha ni alcanza se recoge y su hilo sigue (ocioso no gasta CPU, pero cuenta para el
+límite) hasta `terminate()`, `close()` o irse el documento; los mensajes que esperaban en un puerto viajan con él al transferirlo. web-platform-tests de `workers`
 (a través del motor, sin los manejadores en Python del servidor de WPT): 519 de 963 subpruebas (53,9 %); lo que falta es
 sobre todo workers anidados y pruebas que necesitan esos manejadores (medido antes de que hubiera `SharedWorker`).
 

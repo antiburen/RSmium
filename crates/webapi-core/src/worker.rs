@@ -1083,8 +1083,9 @@ pub struct Budget {
 struct Handle {
     down: wait::Sender<Down>,
     shared: Arc<Shared>,
-    /// El objeto `Worker`, enraizado solo mientras escucha eventos (si nadie escucha y el
-    /// script ya no lo alcanza, el GC lo recoge y el worker se termina).
+    /// El objeto `Worker`, enraizado desde que se crea y mientras escucha eventos. Sin oyentes
+    /// ni referencias se recoge y el worker sigue en marcha, como en Chrome: solo lo terminan
+    /// `terminate()`, `close()`, un fallo al cargarlo o irse su documento.
     obj: Option<Rooted>,
     /// El objeto sin enraizar y su dato, para comprobar que sigue siendo el mismo.
     val: Value,
@@ -1846,8 +1847,8 @@ fn live_object(cx: &Cx, rt: &Runtime, id: u32) -> Option<Value> {
     (!h.shared.closing.load(Ordering::SeqCst) && rt.host_data(h.val).is_some_and(|x| x.1 == h.data)).then_some(h.val)
 }
 
-/// Tras cada tarea: un `Worker` con oyentes se mantiene vivo; sin ellos, solo mientras el
-/// script lo alcance.
+/// Tras cada tarea: el objeto `Worker` con oyentes se mantiene vivo; sin ellos, solo mientras
+/// el script lo alcance (su worker sigue de todos modos).
 #[doc(hidden)] // interno de rsm-webapi
 pub fn retain(cx: &Cx, rt: &mut Runtime) {
     let mut slot = cx.wk.parent.borrow_mut();
@@ -1868,17 +1869,13 @@ pub fn retain(cx: &Cx, rt: &mut Runtime) {
     }
 }
 
-/// El GC recogio un objeto: si era un `Worker`, su worker termina.
+/// El GC recogio objetos: de los `Worker` que hubiera entre ellos se olvida el objeto (su dato
+/// puede pasar a otro), no el worker.
 pub(crate) fn finalized(cx: &Cx, data: &[u64]) {
-    let ids: Vec<u32> = match cx.wk.parent.borrow().as_ref() {
-        Some(p) => p.workers.iter().filter(|(_, h)| h.obj.is_none() && data.contains(&h.data)).map(|(k, _)| *k).collect(),
-        None => return,
-    };
-    // El que alimenta a un elemento sigue: el video no se queda sin datos porque nadie lo mire.
-    let feeds = |id: u32| cx.page.borrow().media_handles.keys().any(|h| (*h >> 32) as u32 == id);
-    let ids: Vec<u32> = ids.into_iter().filter(|id| !feeds(*id)).collect();
-    for id in ids {
-        terminate(cx, id);
+    let mut slot = cx.wk.parent.borrow_mut();
+    let Some(p) = slot.as_mut() else { return };
+    for h in p.workers.values_mut().filter(|h| h.obj.is_none() && data.contains(&h.data)) {
+        h.val = Value::UNDEFINED;
     }
 }
 

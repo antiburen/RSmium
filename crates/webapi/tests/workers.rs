@@ -459,26 +459,93 @@ fn mensajes_previos_viajan_con_el_puerto() {
 }
 
 #[test]
-fn worker_inalcanzable_termina() {
+fn el_recolector_no_termina_ningun_worker() {
     let (mut w, sh) = window();
     let net = Net::new();
     let mut served = 0;
-    // Sin oyentes y sin referencias: el GC lo recoge y el hilo termina, aunque este en un bucle.
+    // Sin oyentes en el `Worker` y sin referencias: contesta por un puerto, que es como se usan.
     js(
         &mut w,
-        "(() => { new Worker('data:text/javascript,for (;;) {}'); })(); window.vivo = new Worker('data:text/javascript,onmessage = () => postMessage(1)'); vivo.onmessage = () => {};",
+        r#"
+        window.log = [];
+        (() => {
+            const x = new Worker('data:text/javascript,onmessage = e => { const p = e.data; setTimeout(() => p.postMessage("respuesta"), 50) }');
+            window.objeto = new WeakRef(x);
+            const c = new MessageChannel();
+            c.port1.onmessage = e => log.push(e.data);
+            x.postMessage(c.port2, [c.port2]);
+        })();
+        "#,
     );
-    pump(&mut w, &sh, &net, &mut served, |w| w.worker_threads() == 2);
-    pump(&mut w, &sh, &net, &mut served, |w| {
-        w.collect_garbage();
-        w.run_tasks(10);
-        w.worker_threads() == 1
-    });
+    let r = {
+        pump(&mut w, &sh, &net, &mut served, |w| {
+            w.collect_garbage();
+            log_len(w) >= 1
+        });
+        js(&mut w, "log.join('|')")
+    };
+    assert_eq!(r, "respuesta");
+    // El objeto si se recoge; el hilo sigue.
+    w.collect_garbage();
+    assert_eq!(js(&mut w, "objeto.deref() === undefined"), "true");
+    assert_eq!(w.worker_threads(), 1);
     // El que escucha sigue vivo aunque solo lo alcance su oyente.
     js(&mut w, "window.log = []; (() => { const x = new Worker('data:text/javascript,postMessage(7)'); x.onmessage = e => log.push(e.data); })();");
     w.collect_garbage();
     let r = wait_log(&mut w, &sh, &net, &mut served, 1);
     assert_eq!(r, "7");
+}
+
+#[test]
+fn doscientos_workers_olvidados_no_tumban_la_pagina() {
+    let (mut w, sh) = window();
+    let net = Net::new();
+    let mut served = 0;
+    // Cada uno contesta por un puerto despues de una espera: los que arrancaron siguen ahi.
+    js(
+        &mut w,
+        r#"
+        window.log = [];
+        for (let i = 0; i < 200; i++) {
+            const x = new Worker('data:text/javascript,onmessage = e => { const p = e.data; setTimeout(() => p.postMessage(1), 50) }');
+            const c = new MessageChannel();
+            c.port1.onmessage = () => log.push('r');
+            x.postMessage(c.port2, [c.port2]);
+        }
+        "#,
+    );
+    pump(&mut w, &sh, &net, &mut served, |w| {
+        w.collect_garbage();
+        sh.now.set(sh.now.get() + 5.0);
+        log_len(w) >= MAX_WORKERS
+    });
+    w.collect_garbage();
+    assert_eq!(w.worker_threads(), MAX_WORKERS);
+    js(&mut w, "log.length = 0");
+    // El siguiente recibe `error`, y la pagina sigue a lo suyo.
+    js(&mut w, "const x = new Worker('data:text/javascript,'); x.onerror = () => log.push('error'); setTimeout(() => log.push('reloj'), 10);");
+    sh.now.set(sh.now.get() + 20.0);
+    let r = wait_log(&mut w, &sh, &net, &mut served, 2);
+    assert_eq!(r, "error|reloj");
+    assert_eq!(w.worker_threads(), MAX_WORKERS);
+}
+
+/// Con el documento se van todos sus hilos, tambien los de objetos ya recogidos.
+#[test]
+fn al_irse_el_documento_no_queda_ningun_hilo() {
+    let budget = PageBudget::default();
+    let open = || window_with("<!DOCTYPE html><body>", WindowOptions { url: "https://example.test/".into(), budget: budget.clone(), ..Default::default() });
+    let net = Net::new();
+    let (mut gone, _) = open();
+    let (mut w, sh) = open();
+    let mut served = 0;
+    const FORGOTTEN: &str = "for (let i = 0; i < 3; i++) new Worker('data:text/javascript,setInterval(() => postMessage(1), 5)');";
+    js(&mut gone, FORGOTTEN);
+    js(&mut w, "window.vivo = new Worker('data:text/javascript,')");
+    pump(&mut w, &sh, &net, &mut served, |w| w.worker_threads() == 4);
+    gone.collect_garbage();
+    drop(gone);
+    pump(&mut w, &sh, &net, &mut served, |w| w.worker_threads() == 1);
 }
 
 /// `XMLHttpRequest` sincrono: en un worker bloquea su hilo (no la pagina) hasta la respuesta;
