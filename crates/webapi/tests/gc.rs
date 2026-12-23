@@ -620,3 +620,61 @@ fn se_instala_con_el_recolector_forzado() {
     let Ok(Ok(mut b)) = Window::new_in(&mut agent, 2, host, o, parser) else { panic!("fuera del agente") };
     assert_eq!(js(&mut b, api), "function,function");
 }
+
+/// La seleccion es un rango vivo del navegador: sujeta los nodos en los que esta aunque el guion
+/// los suelte, y al quitarlos se muda a su padre sin seguir reteniendolos.
+#[test]
+fn la_seleccion_sujeta_sus_nodos_y_los_suelta_al_mudarse() {
+    let (mut w, _) = window();
+    js(&mut w, "document.body.innerHTML = '<div id=h></div>'");
+    for _ in 0..3 {
+        w.collect_garbage();
+    }
+    let base = w.node_count();
+    js(
+        &mut w,
+        r#"
+        document.body.insertAdjacentHTML('beforeend', '<section><p>uno</p><p>dos</p></section>');
+        document.querySelector('p').firstChild.marca = 7;
+        document.querySelectorAll('p')[1].firstChild.marca = 9;
+        getSelection().setBaseAndExtent(document.querySelector('p').firstChild, 1, document.querySelectorAll('p')[1].firstChild, 2);
+        "#,
+    );
+    for _ in 0..3 {
+        w.collect_garbage();
+    }
+    check(
+        &mut w,
+        r#"
+        const s = getSelection();
+        eq(s.toString().replace(/\s/g, ''), 'nodo');
+        eq(s.anchorNode.marca, 7); eq(s.focusNode.marca, 9);
+        eq(s.anchorNode, document.querySelector('p').firstChild);
+        "#,
+    );
+    check(&mut w, "document.querySelector('section').remove(); eq(getSelection().anchorNode, document.body); eq(getSelection().toString(), '');");
+    for _ in 0..3 {
+        w.collect_garbage();
+    }
+    assert_eq!(w.node_count(), base, "los nodos que la seleccion dejo se liberan");
+    // En una sombra cuyo anfitrion sale del documento la seleccion queda vacia para el guion: el
+    // arbol se libera, con el anfitrion, en cuanto se suelta.
+    js(
+        &mut w,
+        r#"
+        document.getElementById('h').attachShadow({ mode: 'open' }).innerHTML = '<b>en sombra</b>';
+        var texto = document.getElementById('h').shadowRoot.firstChild.firstChild;
+        getSelection().setBaseAndExtent(texto, 0, texto, 2);
+        texto = null;
+        document.getElementById('h').remove();
+        "#,
+    );
+    for _ in 0..3 {
+        w.collect_garbage();
+    }
+    check(&mut w, "eq(getSelection().rangeCount, 0); getSelection().removeAllRanges();");
+    for _ in 0..3 {
+        w.collect_garbage();
+    }
+    assert_eq!(w.node_count(), base - 1, "sin seleccion, el anfitrion y su sombra se liberan");
+}
