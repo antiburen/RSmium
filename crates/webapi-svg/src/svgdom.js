@@ -224,7 +224,7 @@
       commit(s);
       return item;
     });
-    method(P, Symbol.iterator, function () { return read(this).items.slice()[Symbol.iterator](); });
+    method(P, Symbol.iterator, function values() { return read(this).items.slice()[Symbol.iterator](); });
     type.create = (el, name, ro, dir) => {
       const state = { el, name, ro, dir, raw: null, items: [], type };
       const target = Object.create(P);

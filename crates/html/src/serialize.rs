@@ -1,7 +1,7 @@
 //! Serializacion de fragmentos HTML (13.3): `innerHTML` y `outerHTML`. Iterativa: la
 //! profundidad del arbol no esta limitada si lo modifican scripts.
 
-use rsm_dom::{Document, Namespace, NodeData, NodeId};
+use rsm_dom::{Document, Namespace, NodeData, NodeId, ShadowMode};
 
 use crate::tags::N;
 
@@ -101,43 +101,83 @@ fn close(doc: &Document, id: NodeId, out: &mut String) {
     }
 }
 
-fn serialize_into(doc: &Document, top: NodeId, include_self: bool, scripting: bool, out: &mut String) {
+/// La raiz de sombra de `host` que hay que escribir como `<template shadowrootmode>`.
+fn shadow_to_write(doc: &Document, host: NodeId, shadows: Option<&dyn Fn(NodeId) -> bool>) -> Option<NodeId> {
+    let include = shadows?;
+    doc.shadow_root(host).filter(|&r| include(r))
+}
+
+fn open_shadow(doc: &Document, root: NodeId, out: &mut String) {
+    let Some(info) = doc.shadow_info(root) else { return };
+    out.push_str("<template shadowrootmode=\"");
+    out.push_str(if info.mode == ShadowMode::Open { "open" } else { "closed" });
+    out.push('"');
+    let flags = [
+        (info.delegates_focus, " shadowrootdelegatesfocus=\"\""),
+        (info.serializable, " shadowrootserializable=\"\""),
+        (info.manual, " shadowrootslotassignment=\"manual\""),
+        (info.clonable, " shadowrootclonable=\"\""),
+    ];
+    for (_, text) in flags.iter().filter(|f| f.0) {
+        out.push_str(text);
+    }
+    out.push('>');
+}
+
+/// Lo que queda por escribir: un nodo, o el cierre de uno ya abierto.
+enum Step {
+    Node(NodeId),
+    Close(NodeId),
+    CloseShadow,
+}
+
+/// Apila, para escribirlos en orden, la raiz de sombra y los hijos de `id`.
+fn push_contents(doc: &Document, id: NodeId, shadows: Option<&dyn Fn(NodeId) -> bool>, steps: &mut Vec<Step>, out: &mut String) {
+    let start = steps.len();
+    let mut child = first_child(doc, id);
+    while let Some(c) = child {
+        crate::work::add(1);
+        steps.push(Step::Node(c));
+        child = doc.get(c).and_then(|n| n.next_sibling());
+    }
+    steps[start..].reverse();
+    if let Some(root) = shadow_to_write(doc, id, shadows) {
+        open_shadow(doc, root, out);
+        steps.push(Step::CloseShadow);
+        let start = steps.len();
+        let mut child = doc.get(root).and_then(|n| n.first_child());
+        while let Some(c) = child {
+            crate::work::add(1);
+            steps.push(Step::Node(c));
+            child = doc.get(c).and_then(|n| n.next_sibling());
+        }
+        steps[start..].reverse();
+    }
+}
+
+fn serialize_into(doc: &Document, top: NodeId, include_self: bool, scripting: bool, shadows: Option<&dyn Fn(NodeId) -> bool>, out: &mut String) {
     if !include_self && serializes_as_void(doc, top) {
         return;
     }
-    // Recorrido en preorden con pila explicita de nodos abiertos.
-    let mut stack: Vec<NodeId> = Vec::new();
-    let mut next = if include_self { Some(top) } else { first_child(doc, top) };
-    if next.is_none() {
-        return;
+    // Recorrido en preorden con pila explicita de lo pendiente.
+    let mut steps = Vec::new();
+    if include_self {
+        steps.push(Step::Node(top));
+    } else {
+        push_contents(doc, top, shadows, &mut steps, out);
     }
-    while let Some(id) = next {
+    while let Some(step) = steps.pop() {
         crate::work::add(1);
-        open(doc, id, scripting, out);
-        let child = if doc.element(id).is_some() && !serializes_as_void(doc, id) { first_child(doc, id) } else { None };
-        if let Some(c) = child {
-            stack.push(id);
-            next = Some(c);
-            continue;
-        }
-        close(doc, id, out);
-        // Subir hasta encontrar un hermano siguiente.
-        let mut cur = id;
-        loop {
-            if cur == top {
-                return;
-            }
-            if let Some(s) = doc.get(cur).and_then(|n| n.next_sibling()) {
-                next = Some(s);
-                break;
-            }
-            match stack.pop() {
-                Some(p) => {
-                    close(doc, p, out);
-                    cur = p;
+        match step {
+            Step::Node(id) => {
+                open(doc, id, scripting, out);
+                if doc.element(id).is_some() && !serializes_as_void(doc, id) {
+                    steps.push(Step::Close(id));
+                    push_contents(doc, id, shadows, &mut steps, out);
                 }
-                None => return,
             }
+            Step::Close(id) => close(doc, id, out),
+            Step::CloseShadow => out.push_str("</template>"),
         }
     }
 }
@@ -150,13 +190,20 @@ pub fn serialize(doc: &Document, node: NodeId) -> String {
 /// Como [`serialize`] indicando si el scripting esta habilitado (afecta a `<noscript>`).
 pub fn serialize_with(doc: &Document, node: NodeId, scripting: bool) -> String {
     let mut out = String::new();
-    serialize_into(doc, node, false, scripting, &mut out);
+    serialize_into(doc, node, false, scripting, None, &mut out);
     out
 }
 
 /// `outerHTML`: el propio nodo y sus hijos.
 pub fn serialize_outer(doc: &Document, node: NodeId) -> String {
     let mut out = String::new();
-    serialize_into(doc, node, true, true, &mut out);
+    serialize_into(doc, node, true, true, None, &mut out);
+    out
+}
+
+/// `getHTML`: como [`serialize`], escribiendo tambien las raices de sombra que elija `include`.
+pub fn serialize_shadows(doc: &Document, node: NodeId, include: &dyn Fn(NodeId) -> bool) -> String {
+    let mut out = String::new();
+    serialize_into(doc, node, false, true, Some(include), &mut out);
     out
 }

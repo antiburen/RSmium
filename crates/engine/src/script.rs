@@ -710,6 +710,7 @@ impl w::Host for Bridge {
                 "center" => Align::Center,
                 "end" => Align::End,
                 "nearest" => Align::Nearest,
+                "center-if-needed" => Align::CenterIfNeeded,
                 _ => Align::Start,
             };
             q.reveal.push((node, to));
@@ -717,6 +718,16 @@ impl w::Host for Bridge {
     }
     fn element_from_point(&mut self, doc: &Document, x: f64, y: f64) -> Option<NodeId> {
         self.fresh(doc, None, |v| v.hit_test(doc, x as f32, y as f32).map(|h| h.element))
+    }
+    fn modify_selection(&mut self, doc: &Document, selection: [(NodeId, u32); 2], extend: bool, forward: bool, unit: w::Granularity) -> Option<(NodeId, u32)> {
+        self.fresh(doc, None, |v| v.modify_selection(doc, selection[0], selection[1], extend, forward, unit))
+    }
+    fn caret_from_point(&mut self, doc: &Document, x: f64, y: f64) -> Option<(NodeId, u32, Option<w::Rect>)> {
+        self.fresh(doc, None, |v| {
+            let (node, offset, rect) = v.caret_from_point(doc, x as f32, y as f32)?;
+            let rect = rect.map(|r| w::Rect { x: f64::from(r.x), y: f64::from(r.y), width: 0.0, height: f64::from(r.h) });
+            Some((node, offset, rect))
+        })
     }
     fn svg_geometry(&mut self, doc: &Document, node: NodeId, at: Option<f64>) -> Option<w::SvgGeometry> {
         self.fresh(doc, None, |v| {
@@ -1425,6 +1436,11 @@ pub(crate) fn trusted(e: &DomEvent, m: host::Modifiers, left: bool) -> w::Truste
     match e {
         DomEvent::Mouse { kind, x, y, button, clicks } => {
             let data = mouse(*x, *y, *button, *clicks, None);
+            let mut data = data;
+            // Al moverse sin boton pulsado no hay boton (`which` 0; `PointerEvent.button` -1).
+            if *kind == "pointermove" || (*kind == "mousemove" && !left) {
+                data.button = -1;
+            }
             if matches!(*kind, "click" | "auxclick" | "contextmenu") || kind.starts_with("pointer") {
                 T::Pointer {
                     kind: (*kind).into(),
@@ -1440,9 +1456,21 @@ pub(crate) fn trusted(e: &DomEvent, m: host::Modifiers, left: bool) -> w::Truste
                 T::Mouse { kind: (*kind).into(), data }
             }
         }
-        DomEvent::Hover { kind, x, y, related } => T::Mouse { kind: (*kind).into(), data: mouse(*x, *y, 0, 0, *related) },
+        DomEvent::Hover { kind, x, y, related } => {
+            let mut data = mouse(*x, *y, 0, 0, *related);
+            if kind.starts_with("pointer") {
+                data.button = -1;
+                let pressure = if left { 0.5 } else { 0.0 };
+                let kind = (*kind).into();
+                return T::Pointer { kind, data, pointer_id: 1, pointer_type: "mouse".into(), width: 1.0, height: 1.0, pressure, is_primary: true };
+            }
+            data.button = if left { 0 } else { -1 };
+            T::Mouse { kind: (*kind).into(), data }
+        }
         DomEvent::Wheel { x, y, dx, dy } => {
-            T::Wheel { data: mouse(*x, *y, 0, 0, None), delta_x: f64::from(*dx), delta_y: f64::from(*dy), delta_z: 0.0, delta_mode: 0 }
+            let mut data = mouse(*x, *y, 0, 0, None);
+            data.button = -1;
+            T::Wheel { data, delta_x: f64::from(*dx), delta_y: f64::from(*dy), delta_z: 0.0, delta_mode: 0 }
         }
         DomEvent::Key { kind, key, vk } => {
             let (name, code, key_code) = key_names(*key, *vk, m.shift);

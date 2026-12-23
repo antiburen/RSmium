@@ -94,8 +94,8 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
     let proto = rt.class_prototype(id);
     for (name, code) in CODES {
         let cname = constant_name(name);
-        rt.define_property(ctor, &cname, Value::number(*code as f64), true).map_err(|e| e.value)?;
-        rt.define_property(proto, &cname, Value::number(*code as f64), true).map_err(|e| e.value)?;
+        rt.define_constant(ctor, &cname, Value::number(*code as f64)).map_err(|e| e.value)?;
+        rt.define_constant(proto, &cname, Value::number(*code as f64)).map_err(|e| e.value)?;
     }
     Ok(())
 }

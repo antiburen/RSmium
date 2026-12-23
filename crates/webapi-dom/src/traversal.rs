@@ -533,7 +533,7 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
         ],
     )?;
     let ctor = rt.class_constructor(nf);
-    rt.define_property(ctor, "SHOW_ALL", Value::number(0xFFFF_FFFFu32 as f64), true).map_err(|e| e.value)?;
+    rt.define_constant(ctor, "SHOW_ALL", Value::number(0xFFFF_FFFFu32 as f64)).map_err(|e| e.value)?;
     Ok(())
 }
 

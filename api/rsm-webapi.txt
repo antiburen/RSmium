@@ -73,6 +73,7 @@ Window:: fn perf_layout_shift(&mut self, value: f64, moved: Vec<crate::ShiftedBo
 Window:: fn perf_painted(&mut self, any: bool, contentful: bool, content: Vec<crate::PaintedContent>)
 Window:: fn perf_presented(&mut self)
 Window:: fn permission_reply(&mut self, id: u32, granted: Option<bool>)
+Window:: fn pointer_capture(&mut self, event: crate::TrustedEvent, release: bool) -> Option<NodeId>
 Window:: fn port_message(&mut self, port: u64, data: &[u8], ports: &[(u64, u64)])
 Window:: fn preload_module(&mut self, link: NodeId)
 Window:: fn report_csp(&mut self, directive: &str, blocked: &str, original: &str, report_only: bool)

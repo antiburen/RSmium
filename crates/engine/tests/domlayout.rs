@@ -1,0 +1,195 @@
+//! `caretPositionFromPoint`, `caretRangeFromPoint`, `Selection.modify`, `scrollIntoViewIfNeeded` y
+//! otros miembros antiguos, casi todos con maqueta de por medio.
+//! Las paginas son las que se probaron en Chrome.
+#![forbid(unsafe_code)]
+
+mod common;
+use common::*;
+
+const PAGE: &str = r##"<!DOCTYPE html><body style="margin:0;font:20px/20px monospace"><div id=a style="height:40px">hello <b id=b>world</b></div><div id=c style="height:40px"></div><input id=i value="abcdef" style="display:block;font:20px/20px monospace;width:300px;border:0;padding:0;margin:0;height:20px"><textarea id=t style="display:block;font:20px/20px monospace;width:300px;height:40px;border:0;padding:0;margin:0">ab
+cd</textarea><button id=u style="display:block;font:20px/20px monospace;border:0;padding:0">press</button><img id=m style="display:block;width:40px;height:40px"><div id=h style="height:20px"></div><div id=n style="user-select:none">none</div><div id=p style="height:40px">x<br>y</div>"##;
+const SCRIPT: &str = r##"
+(() => {
+const r = [];
+const sr = document.getElementById('h').attachShadow({mode:'open'}); sr.innerHTML = 'inside';
+const nm = n => !n ? String(n) : n.nodeType === 3 ? '"' + n.data + '"' : n.nodeName + (n.id ? '#' + n.id : '');
+const pt = (label, x, y) => {
+  const c = document.caretPositionFromPoint(x, y), g = document.caretRangeFromPoint(x, y);
+  r.push(label + ' => ' + (c ? nm(c.offsetNode) + ':' + c.offset : c) + ' | ' + (g ? nm(g.startContainer) + ':' + g.startOffset + ':' + g.collapsed : g));
+};
+const at = (id, dx, dy, label) => { const b = document.getElementById(id).getBoundingClientRect(); pt(label || id + ' ' + dx + ',' + dy, b.left + dx, b.top + dy); };
+at('a', 1, 5); at('a', 13, 5); at('a', 30, 5); at('a', 75, 5); at('a', 400, 5); at('a', 5, 30);
+at('c', 5, 5); at('i', 1, 5); at('i', 25, 5); at('i', 200, 5); at('t', 25, 5); at('t', 13, 25); at('u', 25, 5); at('m', 5, 5); at('m', 35, 5); at('h', 25, 5); at('n', 25, 5); at('p', 100, 5); at('p', 100, 25);
+pt('neg', -1, 5); pt('far', 100000, 5); 
+const c = document.caretPositionFromPoint(13, 5, {shadowRoots: [sr]});
+const b = document.getElementById('h').getBoundingClientRect();
+const d = document.caretPositionFromPoint(b.left + 25, b.top + 5, {shadowRoots: [sr]});
+r.push('shadow-listed ' + nm(d.offsetNode) + ':' + d.offset);
+const rc = c.getClientRect(); r.push('rect ' + [rc.x, rc.y, rc.width, rc.height].map(v => Math.round(v)).join());
+r.push(String(c) + ' ' + Object.getOwnPropertyNames(CaretPosition.prototype).sort().join() + ' ' + document.caretPositionFromPoint.length + ' ' + document.caretRangeFromPoint.length);
+try { document.caretPositionFromPoint(1) } catch (e) { r.push(e.message) }
+try { r.push(String(document.caretRangeFromPoint())) } catch (e) { r.push(e.message) }
+try { r.push(String(document.caretPositionFromPoint(NaN, 1))) } catch (e) { r.push(e.message) }
+return r.join('\n');
+})()
+"##;
+
+// La salida de Chrome 159 con el mismo script.
+const EXPECTED: &str = r##"a 1,5 => "hello ":0 | "hello ":0:true
+a 13,5 => "hello ":1 | "hello ":1:true
+a 30,5 => "hello ":3 | "hello ":3:true
+a 75,5 => "world":1 | "world":1:true
+a 400,5 => "world":5 | "world":5:true
+a 5,30 => "hello ":0 | "hello ":0:true
+c 5,5 => DIV#c:0 | DIV#c:0:true
+i 1,5 => INPUT#i:0 | BODY:2:true
+i 25,5 => INPUT#i:2 | BODY:2:true
+i 200,5 => INPUT#i:6 | BODY:2:true
+t 25,5 => TEXTAREA#t:2 | BODY:3:true
+t 13,25 => TEXTAREA#t:4 | BODY:3:true
+u 25,5 => "press":2 | "press":2:true
+m 5,5 => BODY:5 | BODY:5:true
+m 35,5 => BODY:6 | BODY:6:true
+h 25,5 => BODY:6 | BODY:6:true
+n 25,5 => "none":2 | "none":2:true
+p 100,5 => "x":1 | "x":1:true
+p 100,25 => "y":1 | "y":1:true
+neg => null | null
+far => null | null
+shadow-listed "inside":2
+rect 11,-2,0,23
+[object CaretPosition] constructor,getClientRect,offset,offsetNode 2 0
+Failed to execute 'caretPositionFromPoint' on 'Document': 2 arguments required, but only 1 present.
+
+Failed to execute 'caretPositionFromPoint' on 'Document': The provided float value is non-finite."##;
+
+#[test]
+fn caret_from_point_like_chrome() {
+    let mut t = Test::scripted();
+    t.load(PAGE);
+    assert_eq!(t.js(SCRIPT), EXPECTED);
+}
+
+const MODIFY_PAGE: &str = r##"<!DOCTYPE html><body style="margin:0;font:20px/20px monospace"><p id=a style="margin:0">One two, <b id=b>three</b> four. Five six!</p><p id=c style="margin:0">seven eight<br>nine ten</p>"##;
+const MODIFY: &str = r##"
+(() => {
+const r = [];
+const s = getSelection();
+const nm = n => !n ? String(n) : n.nodeType === 3 ? '"' + n.data + '"' : n.nodeName + (n.id ? '#' + n.id : '');
+const show = () => nm(s.anchorNode) + ':' + s.anchorOffset + ' ' + nm(s.focusNode) + ':' + s.focusOffset;
+const a = document.getElementById('a').firstChild, c = document.getElementById('c').firstChild;
+const run = (label, node, off, ...steps) => {
+  s.collapse(node, off);
+  const out = [];
+  for (const [al, d, g] of steps) { try { s.modify(al, d, g); out.push(show()); } catch (e) { out.push('!' + e.name + ': ' + e.message); } }
+  r.push(label + ' => ' + out.join(' / '));
+};
+run('char', a, 0, ['move','forward','character'], ['move','right','character'], ['extend','forward','character'], ['move','forward','character'], ['move','backward','character'], ['move','left','character']);
+run('char-cross', a, 8, ['move','forward','character'], ['move','forward','character'], ['move','forward','character']);
+run('char-block', document.getElementById('a').lastChild, 16, ['move','forward','character'], ['move','forward','character'], ['move','backward','character'], ['move','backward','character']);
+run('word', a, 0, ['move','forward','word'], ['move','forward','word'], ['move','forward','word'], ['move','forward','word'], ['move','backward','word'], ['extend','forward','word']);
+run('line', a, 2, ['move','forward','line'], ['move','forward','line'], ['move','forward','line'], ['move','backward','line']);
+run('lineboundary', a, 4, ['move','forward','lineboundary'], ['move','backward','lineboundary'], ['extend','right','lineboundary']);
+run('sentence', a, 2, ['move','forward','sentence'], ['move','forward','sentence'], ['move','backward','sentence']);
+run('sentenceboundary', a, 2, ['move','forward','sentenceboundary'], ['move','backward','sentenceboundary']);
+run('paragraph', a, 2, ['move','forward','paragraph'], ['move','forward','paragraph'], ['move','backward','paragraph']);
+run('paragraphboundary', c, 2, ['move','forward','paragraphboundary'], ['move','backward','paragraphboundary']);
+run('documentboundary', a, 2, ['move','forward','documentboundary'], ['move','backward','documentboundary']);
+run('bad', a, 2, ['Move','Forward','Character'], ['x','forward','character'], ['move','up','character'], ['move','forward','page']);
+s.removeAllRanges(); try { s.modify('move','forward','character'); r.push('none ' + s.rangeCount) } catch (e) { r.push(e.message) }
+s.collapse(a, 1); try { s.modify(); r.push('noargs ' + show()) } catch (e) { r.push(e.message) }
+r.push('len ' + s.modify.length);
+return r.join('\n');
+})()
+"##;
+
+// La salida de Chrome 159 con el mismo script; el ancla de la ultima extension por palabras la
+// escribe el como el principio de "three", que es el mismo sitio.
+const MODIFY_EXPECTED: &str = r##"char => "One two, ":1 "One two, ":1 / "One two, ":2 "One two, ":2 / "One two, ":2 "One two, ":3 / "One two, ":3 "One two, ":3 / "One two, ":2 "One two, ":2 / "One two, ":1 "One two, ":1
+char-cross => "One two, ":9 "One two, ":9 / "three":1 "three":1 / "three":2 "three":2
+char-block => "seven eight":0 "seven eight":0 / "seven eight":1 "seven eight":1 / "seven eight":0 "seven eight":0 / " four. Five six!":16 " four. Five six!":16
+word => "One two, ":4 "One two, ":4 / "One two, ":7 "One two, ":7 / "One two, ":9 "One two, ":9 / " four. Five six!":1 " four. Five six!":1 / "One two, ":9 "One two, ":9 / "One two, ":9 " four. Five six!":1
+line => "seven eight":2 "seven eight":2 / "nine ten":2 "nine ten":2 / "nine ten":8 "nine ten":8 / "seven eight":2 "seven eight":2
+lineboundary => " four. Five six!":16 " four. Five six!":16 / "One two, ":0 "One two, ":0 / "One two, ":0 " four. Five six!":16
+sentence => " four. Five six!":7 " four. Five six!":7 / " four. Five six!":16 " four. Five six!":16 / " four. Five six!":7 " four. Five six!":7
+sentenceboundary => " four. Five six!":7 " four. Five six!":7 / "One two, ":0 "One two, ":0
+paragraph => "seven eight":2 "seven eight":2 / "nine ten":2 "nine ten":2 / "seven eight":2 "seven eight":2
+paragraphboundary => "seven eight":11 "seven eight":11 / "seven eight":0 "seven eight":0
+documentboundary => "nine ten":8 "nine ten":8 / "One two, ":0 "One two, ":0
+bad => "One two, ":3 "One two, ":3 / "One two, ":3 "One two, ":3 / "One two, ":3 "One two, ":3 / "One two, ":3 "One two, ":3
+none 0
+noargs "One two, ":1 "One two, ":1
+len 0"##;
+
+#[test]
+fn selection_modify_like_chrome() {
+    let mut t = Test::scripted();
+    t.load(MODIFY_PAGE);
+    assert_eq!(t.js(MODIFY), MODIFY_EXPECTED);
+}
+
+const LEGACY_PAGE: &str = r##"<!DOCTYPE html><body text=red bgcolor="#123"><div id=s style="height:100px;width:200px;overflow:auto"><div style="height:1000px"></div><p id=p style="margin:0">x</p><div style="height:1000px"></div></div><div style="height:3000px"></div><p id=q>y</p>"##;
+const LEGACY: &str = r##"
+(() => {
+const r = [];
+const log = (n, f) => { try { r.push(n + ' => ' + JSON.stringify(f())); } catch (e) { r.push(n + ' !! ' + e.name + ': ' + e.message); } };
+const x = new Document(), svg = document.implementation.createDocument('http://www.w3.org/2000/svg', 'svg');
+for (const k of ['xmlEncoding','xmlVersion','xmlStandalone','fgColor','linkColor','vlinkColor','alinkColor','bgColor','wasDiscarded','prerendering','webkitVisibilityState','webkitHidden','rootElement'])
+  log(k, () => [document[k] ?? null, x[k] ?? null, svg[k] ? String(svg[k]) : svg[k] ?? null]);
+log('applets', () => [String(document.applets), document.applets.length]);
+log('set', () => { document.fgColor = null; document.linkColor = 'blue'; x.bgColor = 'red'; document.xmlVersion = '1.1'; return [document.body.getAttribute('text'), document.body.getAttribute('link'), x.bgColor, document.xmlVersion]; });
+log('xmlv', () => { try { x.xmlVersion = '2.0'; return x.xmlVersion } catch (e) { return e.name + ': ' + e.message } });
+log('noop', () => [document.captureEvents(), document.releaseEvents(), document.clear(), document.clear.length]);
+const p = document.getElementById('p');
+log('len', () => [Element.prototype.scrollIntoViewIfNeeded.length]);
+log('sel', () => { const g = getSelection(); g.setBaseAndExtent(p.firstChild, 1, p.firstChild, 0); return [g.baseNode === p.firstChild, g.baseOffset, g.extentNode === p.firstChild, g.extentOffset]; });
+log('sel-none', () => { const g = getSelection(); g.removeAllRanges(); return [g.baseNode, g.baseOffset, g.extentNode, g.extentOffset]; });
+return r.join('\n');
+})()
+"##;
+
+// La salida de Chrome 159, salvo la visibilidad de los documentos sin ventana, que aqui es la de la
+// pagina tambien por sus nombres nuevos.
+const LEGACY_EXPECTED: &str = r##"xmlEncoding => [null,null,null]
+xmlVersion => [null,"1.0","1.0"]
+xmlStandalone => [false,false,false]
+fgColor => ["red","",""]
+linkColor => ["","",""]
+vlinkColor => ["","",""]
+alinkColor => ["","",""]
+bgColor => ["#123","",""]
+wasDiscarded => [false,false,false]
+prerendering => [false,false,false]
+webkitVisibilityState => ["visible","visible","visible"]
+webkitHidden => [false,false,false]
+rootElement => [null,null,"[object SVGSVGElement]"]
+applets => ["[object HTMLCollection]",0]
+set !! NotSupportedError: Failed to set the 'xmlVersion' property on 'Document': This document does not support the XML version '1.1'.
+xmlv => "NotSupportedError: Failed to set the 'xmlVersion' property on 'Document': This document does not support the XML version '2.0'."
+noop => [null,null,null,0]
+len => [0]
+sel => [true,1,true,0]
+sel-none => [null,0,null,0]"##;
+
+#[test]
+fn legacy_members_like_chrome() {
+    let mut t = Test::scripted();
+    t.load(LEGACY_PAGE);
+    assert_eq!(t.js(LEGACY), LEGACY_EXPECTED);
+}
+
+/// Las posiciones son las de Chrome; el desplazamiento llega al terminar el script.
+#[test]
+fn scroll_into_view_if_needed_like_chrome() {
+    let mut t = Test::scripted();
+    t.load(LEGACY_PAGE);
+    t.js("var s = document.getElementById('s'), p = document.getElementById('p'); ''");
+    let mut step = |script: &str| {
+        t.js(&format!("{script}; ''"));
+        t.js("[s.scrollTop, scrollY].join()")
+    };
+    assert_eq!(step("p.scrollIntoViewIfNeeded()"), "959,0");
+    // Si ya se ve entero, no se mueve.
+    assert_eq!(step("s.scrollTop -= 30; p.scrollIntoViewIfNeeded()"), "929,0");
+    assert_eq!(step("s.scrollTop = 0; p.scrollIntoViewIfNeeded(false)"), "918,0");
+}

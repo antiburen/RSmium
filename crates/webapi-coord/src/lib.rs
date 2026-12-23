@@ -84,7 +84,7 @@ pub fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
                dp(p, n, { get() { const a = install(); return a === undefined ? undefined : a[n]; }, set(v) { dp(g, n, { value: v, writable: true, configurable: true }); }, configurable: true }); }\
              if (!secure) return;\
              for (const c of ['Navigator', 'WorkerNavigator']) { const C = g[c]; if (typeof C !== 'function') continue;\
-               dp(C.prototype, 'locks', { get() { const a = install(); return a === undefined ? undefined : a.locks; }, enumerable: true, configurable: true }); } })",
+               dp(C.prototype, 'locks', Object.getOwnPropertyDescriptor({ get locks() { const a = install(); return a === undefined ? undefined : a.locks; } }, 'locks')); } })",
             "rsm:coord-boot",
         )
         .map_err(|e| cx.jerr(e))?;

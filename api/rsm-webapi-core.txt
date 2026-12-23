@@ -111,7 +111,7 @@ areas: Areas.uadata_register: Register
 areas: Areas.wasm_register: Register
 areas: Areas.webgl_context: fn(&Cx, &mut Runtime, Option<NodeId>, Value, Value, Value, Value, bool) -> HostResult
 areas: Areas.webgl_register: Register
-areas: Areas.webgl_snapshot: fn(&Cx, &mut Runtime, Value) -> Res<Option<crate::Bitmap>>, pub webgl_is_global: fn(&str) -> bool, pub lazy_is_global: fn(&str) -> bool, pub lazy_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub cache_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub cache_relay: fn(&Cx, u32, Vec<u8>), pub cache_relay_gone: fn(&Cx, u32), pub media_element: fn(Cls) -> Cls, pub media_video: fn(Cls) -> Cls, pub media_track_element: fn(Cls) -> Cls, pub media_session: fn(&Cx, &mut Runtime, Value) -> HostResult, pub media_audio_ctor: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub is_media_source: fn(&ObjData) -> bool, pub cites_node: fn(&ObjData, &dyn Fn(&NodeId) -> bool) -> bool, pub worker_main: fn(crate::worker::Init), pub crypto_key_of: fn(&Cx, &Runtime, Value) -> Option<Arc<rsm_crypto::Key>>, pub crypto_wrap_key: fn(&Cx, &mut Runtime, Arc<rsm_crypto::Key>) -> Res<Value>, pub perf_register: Register, pub perf_register_observers: Register, pub perf_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub perf_request: fn(&Cx, &mut Runtime, crate::host::RequestId, &str, &'static str) -> Res<()>, pub csp_violation: fn(&Cx, &mut Runtime, &str, &str, &str, &str, bool) -> Res<()>, pub cssom_register: Register, pub cssom_install: fn(&mut Runtime) -> Result<(), rsm_js::JsError>, pub style_mixin: fn(Cls) -> Cls, pub sheet_owner_mixin: fn(Cls) -> Cls, pub style_sheets: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub computed_style: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub sheet_id: fn(&Cx, &Runtime, Value) -> Option<u64>, pub constructed_sheet: fn(&ObjData) -> Option<u64>, pub fonts_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub audio_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub svg_graphics: fn(Cls) -> Cls, pub svg_geometry: fn(Cls) -> Cls, pub svg_text_content: fn(Cls) -> Cls, pub svg_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub traversal_register: Register, pub create_tree_walker: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub create_node_iterator: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub traversal_on_remove: fn(&Cx, &mut Runtime, NodeId) -> Res<()>, pub markup_register: Register, pub serialize_children: fn(&Cx, NodeId) -> String, pub serialize_outer: fn(&Cx, NodeId) -> String, pub parse_xml_fragment: fn(&Cx, &mut Runtime, NodeId, &str) -> Res<NodeId>,
+areas: Areas.webgl_snapshot: fn(&Cx, &mut Runtime, Value) -> Res<Option<crate::Bitmap>>, pub webgl_is_global: fn(&str) -> bool, pub lazy_is_global: fn(&str) -> bool, pub lazy_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub cache_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub cache_relay: fn(&Cx, u32, Vec<u8>), pub cache_relay_gone: fn(&Cx, u32), pub media_element: fn(Cls) -> Cls, pub media_video: fn(Cls) -> Cls, pub media_track_element: fn(Cls) -> Cls, pub media_session: fn(&Cx, &mut Runtime, Value) -> HostResult, pub media_audio_ctor: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub is_media_source: fn(&ObjData) -> bool, pub cites_node: fn(&ObjData, &dyn Fn(&NodeId) -> bool) -> bool, pub worker_main: fn(crate::worker::Init), pub crypto_key_of: fn(&Cx, &Runtime, Value) -> Option<Arc<rsm_crypto::Key>>, pub crypto_wrap_key: fn(&Cx, &mut Runtime, Arc<rsm_crypto::Key>) -> Res<Value>, pub perf_register: Register, pub perf_register_observers: Register, pub perf_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub perf_request: fn(&Cx, &mut Runtime, crate::host::RequestId, &str, &'static str) -> Res<()>, pub csp_violation: fn(&Cx, &mut Runtime, &str, &str, &str, &str, bool) -> Res<()>, pub cssom_register: Register, pub cssom_install: fn(&mut Runtime) -> Result<(), rsm_js::JsError>, pub style_mixin: fn(Cls) -> Cls, pub sheet_owner_mixin: fn(Cls) -> Cls, pub style_sheets: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub computed_style: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub sheet_id: fn(&Cx, &Runtime, Value) -> Option<u64>, pub constructed_sheet: fn(&ObjData) -> Option<u64>, pub fonts_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub audio_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub svg_graphics: fn(Cls) -> Cls, pub svg_geometry: fn(Cls) -> Cls, pub svg_text_content: fn(Cls) -> Cls, pub svg_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub traversal_register: Register, pub create_tree_walker: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub create_node_iterator: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub traversal_on_remove: fn(&Cx, &mut Runtime, NodeId) -> Res<()>, pub markup_register: Register, pub serialize_children: fn(&Cx, NodeId) -> String, pub serialize_outer: fn(&Cx, NodeId) -> String, pub parse_xml_fragment: fn(&Cx, &mut Runtime, NodeId, &str) -> Res<NodeId>, pub dom_element: fn(Cls) -> Cls, pub aria_internals: fn(Cls) -> Cls, pub dom_register: Register, pub dom_members: fn(&str, Cls) -> Cls,
 areas: IdbState.out: RefCell<Vec<u8>>, pub stream: RefCell<Stream>, pub inbox: RefCell<VecDeque<Item>>, pub queued: Cell<bool>, pub woken: Cell<bool>, pub cleanup: Cell<bool>, pub installed: Cell<bool>, pub busy: Cell<bool>, pub activity: Cell<bool>, pub broken: Cell<bool>,
 areas: Pending.cue_serial: u64
 areas: Pending.last_time: HashMap<NodeId, f64>
@@ -134,7 +134,9 @@ areas: struct IdbState
 areas: struct Pending
 areas: struct Session
 areas: struct TrackFetch
+attrs: fn attr_object(cx: &Cx, rt: &mut Runtime, el: NodeId, ns: Option<Atom>, prefix: Option<Atom>, local: Atom) -> HostResult
 attrs: fn attr_of(cx: &Cx, rt: &Runtime, v: Value) -> Option<u64>
+attrs: fn attr_place(cx: &Cx, a: u64) -> Option<(NodeId, Option<Atom>, Atom)>
 attrs: fn attr_value(cx: &Cx, a: u64) -> String
 bind: Cls.b: ClassBuilder
 bind: Reg.by_name: HashMap<String, ClassId>
@@ -252,7 +254,7 @@ custom: CeState.is_value: HashMap<NodeId, String>
 custom: CeState.queues: HashMap<NodeId, VecDeque<Reaction>>, pub stack: Vec<Vec<NodeId>>, pub backup: Vec<NodeId>, pub backup_scheduled: bool, pub defining: bool, pub watermark: usize, pub internals: HashSet<NodeId>, pub undefined: Option<(u64, HashMap<String, Vec<NodeId>>)>,
 custom: Def.disable_internals: bool
 custom: Def.disable_shadow: bool
-custom: Def.has: [bool; 8]
+custom: Def.has: [bool; 9]
 custom: Def.local: String
 custom: Def.name: String
 custom: Def.observed: Vec<String>
@@ -266,6 +268,7 @@ custom: enum Arg
 custom: enum Reaction
 custom: fn candidate_scans() -> u64
 custom: fn catch_up(cx: &Cx, rt: &mut Runtime)
+custom: fn internals_el(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> Res<NodeId>
 custom: fn scoped(cx: &Cx, rt: &mut Runtime, f: impl FnOnce(&mut Runtime) -> HostResult) -> HostResult
 custom: struct Ce
 custom: struct CeState
@@ -351,13 +354,17 @@ domcore: fn check_capacity(cx: &Cx, rt: &mut Runtime, extra: usize) -> Res<()>
 domcore: fn create_element(cx: &Cx, rt: &mut Runtime, ns: Namespace, name: &str) -> Res<NodeId>
 domcore: fn get_attr(doc: &Document, el: NodeId, name: &str) -> Option<String>
 domcore: fn is_inclusive_ancestor(doc: &Document, a: NodeId, n: NodeId) -> bool
+domcore: fn move_before(cx: &Cx, rt: &mut Runtime, node: NodeId, parent: NodeId, child: Option<NodeId>) -> Res<()>
+domcore: fn remove_attribute(cx: &Cx, rt: &mut Runtime, el: NodeId, ns: Option<rsm_dom::Atom>, local: &str) -> Res<Option<String>>
 domcore: fn set_attribute(cx: &Cx, rt: &mut Runtime, el: NodeId, ns: Option<rsm_dom::Atom>, prefix: Option<rsm_dom::Atom>, local: &str, value: &str) -> Res<()>
 element: const HTML_NS: &str
 element: const MATHML_NS: &str
 element: const SVG_NS: &str
+element: fn foreign_names(cx: &Cx, d: &Document, n: NodeId) -> Option<(Option<String>, Option<String>)>
 element: fn mark_scripts_started(cx: &Cx, root: NodeId)
 element: fn namespace_uri(cx: &Cx, d: &Document, n: NodeId) -> Option<String>
 element: fn prefix_of(cx: &Cx, _d: &Document, n: NodeId) -> Option<String>
+element: fn set_html_unsafe(cx: &Cx, rt: &mut Runtime, context: NodeId, target: NodeId, markup: &str) -> Res<()>
 element: fn this_element(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<NodeId>
 eventloop: AbortData.aborted: bool
 eventloop: AbortData.algos: Vec<Algo>
@@ -431,6 +438,8 @@ events: fn anyone_listens(cx: &Cx, rt: &mut Runtime, path: &[Value], ty: &str) -
 events: fn describe(cx: &Cx, rt: &mut Runtime, v: Value) -> (String, String, u32, u32)
 events: fn dispatch(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ev: Value, d: u64) -> Res<bool>
 events: fn dispatch_along(cx: &Cx, rt: &mut Runtime, path: &[Value], ev: Value, d: u64) -> Res<bool>
+events: fn event_ctor(class: &'static str, members: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult
+events: fn event_data(cx: &Cx, rt: &Runtime, v: Value) -> Option<u64>
 events: fn fire(cx: &Cx, rt: &mut Runtime, target: Tgt, ty: &str, bubbles: bool, cancelable: bool, trusted: bool) -> Res<bool>
 events: fn fire_at(cx: &Cx, rt: &mut Runtime, tv: Value, ty: &str, bubbles: bool, cancelable: bool) -> Res<bool>
 events: fn handler_props(mut c: Cls, types: &'static [&'static str]) -> Cls
@@ -745,6 +754,7 @@ net: struct RequestData
 net: struct ResponseData
 net: struct XhrData
 node: fn arg_node(cx: &Cx, rt: &mut Runtime, call: &CallInfo, i: usize, what: &str) -> Res<NodeId>
+node: fn is_foreign_node(cx: &Cx, rt: &mut Runtime, v: Value) -> bool
 node: fn this_node(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<NodeId>
 obj: AttrData.local: Atom
 obj: AttrData.namespace: Option<Atom>
@@ -888,6 +898,7 @@ range: RangeData.end: (NodeId, u32)
 range: RangeData.start: (NodeId, u32)
 range: const MAX_RANGE_DEPTH: usize
 range: fn clear_selection_points(cx: &Cx, rt: &mut Runtime) -> Res<()>
+range: fn new_range(cx: &Cx, rt: &mut Runtime, start: (NodeId, u32), end: (NodeId, u32)) -> Res<Value>
 range: fn selection_points(cx: &Cx) -> Option<((NodeId, u32), (NodeId, u32))>
 range: fn set_selection_points(cx: &Cx, rt: &mut Runtime, anchor: (NodeId, u32), focus: (NodeId, u32)) -> Res<()>
 range: struct RangeData

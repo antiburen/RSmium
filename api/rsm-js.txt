@@ -55,6 +55,9 @@ Runtime:: fn construct_object(&mut self, f: Value, args: &[Value]) -> Result<Val
 Runtime:: fn create_promise(&mut self) -> Value
 Runtime:: fn create_realm(&mut self) -> Option<RealmId>
 Runtime:: fn current_realm(&self) -> RealmId
+Runtime:: fn define_constant(&mut self, obj: Value, name: &str, value: Value) -> Result<(), JsError>
+Runtime:: fn define_getter(&mut self, obj: Value, name: &str, get: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Result<(), JsError>
+Runtime:: fn define_lazy_property(&mut self, obj: Value, name: &str, enumerable: bool, init: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Result<(), JsError>
 Runtime:: fn define_property(&mut self, obj: Value, name: &str, value: Value, enumerable: bool) -> Result<(), JsError>
 Runtime:: fn delete_property(&mut self, obj: Value, name: &str) -> Result<bool, JsError>
 Runtime:: fn detach_array_buffer(&mut self, v: Value) -> Option<Vec<u8>>
@@ -101,6 +104,7 @@ Runtime:: fn new_host_object_for(&mut self, info: &CallInfo, class: ClassId, dat
 Runtime:: fn new_host_slot_key(&mut self) -> Value
 Runtime:: fn object(&mut self) -> Value
 Runtime:: fn on_settled(&mut self, promise: Value, f: impl Fn(&mut Runtime, Result<Value, Value>) + 'static)
+Runtime:: fn own_data_property(&mut self, obj: Value, name: &str) -> Option<Value>
 Runtime:: fn own_property_names(&mut self, obj: Value) -> Result<Vec<String>, JsError>
 Runtime:: fn poll_interrupt(&mut self) -> Result<(), Value>
 Runtime:: fn promise_state(&self, promise: Value) -> Option<Result<Value, Value>>
@@ -122,6 +126,7 @@ Runtime:: fn set_code_for_eval(&mut self, f: crate::runtime::CodeForEval)
 Runtime:: fn set_default_locale(&mut self, tag: &str)
 Runtime:: fn set_dynamic_import_hook(&mut self, f: impl Fn(&mut Runtime, DynamicImport) + 'static)
 Runtime:: fn set_emulates_undefined(&mut self, v: Value)
+Runtime:: fn set_function_length(&mut self, f: Value, length: u32) -> Result<(), JsError>
 Runtime:: fn set_gc_stress(&mut self, on: bool)
 Runtime:: fn set_host_data(&mut self, v: Value, data: u64) -> bool
 Runtime:: fn set_host_extra_bytes(&mut self, v: Value, bytes: u32) -> bool
@@ -136,6 +141,7 @@ Runtime:: fn set_time_budget(&mut self, budget: Option<Duration>)
 Runtime:: fn set_timezone(&mut self, changes: &[(i64, i32)])
 Runtime:: fn set_timezone_offset(&mut self, minutes_east: i32)
 Runtime:: fn settle_async_waits(&mut self) -> bool
+Runtime:: fn shape_interface(&mut self, ctor: Value) -> Result<(), JsError>
 Runtime:: fn shared_array_buffer(&mut self, m: std::sync::Arc<rsm_shmem::SharedMemory>, wasm: bool) -> Value
 Runtime:: fn shared_memory_of(&self, v: Value) -> Option<std::sync::Arc<rsm_shmem::SharedMemory>>
 Runtime:: fn short_ascii<'a>(&mut self, v: Value, buf: &'a mut [u8]) -> Option<&'a str>

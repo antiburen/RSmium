@@ -157,7 +157,9 @@ impl Runtime {
         }
         for k in keys {
             let mut d = Desc { value: Value::UNDEFINED, get: Value::UNDEFINED, set: Value::UNDEFINED, attrs: 0, has: H_C };
-            if frozen {
+            if frozen && self.pending_data(o, k).is_some() {
+                d.has |= H_W;
+            } else if frozen {
                 match self.get_own(o, k)? {
                     None => continue,
                     Some(cur) if cur.is_accessor() => {}

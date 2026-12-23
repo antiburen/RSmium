@@ -392,6 +392,15 @@ host: FrameTree.same_parent: bool
 host: FrameTree.same_top: bool
 host: FrameTree.self_index: u32
 host: FrameTree.top: Vec<String>
+host: Granularity::Character
+host: Granularity::DocumentBoundary
+host: Granularity::Line
+host: Granularity::LineBoundary
+host: Granularity::Paragraph
+host: Granularity::ParagraphBoundary
+host: Granularity::Sentence
+host: Granularity::SentenceBoundary
+host: Granularity::Word
 host: Host: fn abort_fetch(&mut self, id: RequestId)
 host: Host: fn alert(&mut self, message: &str)
 host: Host: fn attribute_changed(&mut self, doc: &Document, node: NodeId, name: &str, old: Option<&str>)
@@ -408,6 +417,7 @@ host: Host: fn can_play_type(&mut self, mime: &str) -> &'static str
 host: Host: fn canvas_backend(&mut self) -> Option<Box<dyn crate::CanvasBackend>>
 host: Host: fn canvas_frame(&mut self, doc: &Document, node: NodeId, frame: Option<crate::Bitmap>)
 host: Host: fn canvas_layer(&mut self, doc: &Document, node: NodeId, layer: Option<crate::gl_backend::CanvasLayer>)
+host: Host: fn caret_from_point(&mut self, doc: &Document, x: f64, y: f64) -> Option<(NodeId, u32, Option<Rect>)>
 host: Host: fn client_rects(&mut self, doc: &Document, node: NodeId) -> Vec<Rect>
 host: Host: fn clipboard_allowed(&mut self, write: bool) -> bool
 host: Host: fn clipboard_read(&mut self, request: u32, image: bool) -> bool
@@ -453,6 +463,7 @@ host: Host: fn media_matches(&mut self, query: &str) -> bool
 host: Host: fn media_ranges(&mut self, doc: &Document, node: NodeId, kind: MediaRanges) -> Vec<(f64, f64)>
 host: Host: fn media_source(&mut self, doc: &Document, node: NodeId, request: MseRequest)
 host: Host: fn media_state(&mut self, doc: &Document, node: NodeId) -> Option<MediaState>
+host: Host: fn modify_selection(&mut self, doc: &Document, selection: [(NodeId, u32); 2], extend: bool, forward: bool, unit: Granularity) -> Option<(NodeId, u32)>
 host: Host: fn modify_style_sheet(&mut self, id: u64, f: &mut dyn FnMut(&mut rsm_css::StyleSheet)) -> bool
 host: Host: fn mse_webm(&mut self, mime: &str) -> bool
 host: Host: fn navigate(&mut self, request: NavigationRequest)
@@ -712,6 +723,7 @@ host: enum CoordOp
 host: enum Destination
 host: enum DigestAlgorithm
 host: enum FrameSel
+host: enum Granularity
 host: enum MediaAction
 host: enum MediaNotice
 host: enum MediaRanges

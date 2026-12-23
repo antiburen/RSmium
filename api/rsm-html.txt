@@ -24,6 +24,7 @@ Tokenizer:: fn state(&self) -> State
 fn parse_bytes(bytes: &[u8], transport_charset: Option<&str>, opts: ParserOptions) -> Document
 fn parse_document(html: &str, opts: ParserOptions) -> Document
 fn parse_fragment(doc: &mut Document, context: NodeId, html: &str, scripting: bool) -> NodeId
+fn parse_fragment_with_shadows(doc: &mut Document, context: NodeId, html: &str, scripting: bool) -> NodeId
 impl Default for ParserOptions
 impl Default for Tokenizer
 impl Parser
@@ -36,6 +37,7 @@ parser: ParseEvent::InsertionPoint
 parser: ParseEvent::Insertions
 parser: ParseEvent::NeedInput
 parser: ParseEvent::Script(NodeId)
+parser: ParserOptions.declarative_shadow: bool
 parser: ParserOptions.detection: Option<Detection>
 parser: ParserOptions.fallback_encoding: Encoding
 parser: ParserOptions.iframe_srcdoc: bool
@@ -47,6 +49,7 @@ parser: struct Parser
 parser: struct ParserOptions
 serialize: fn serialize(doc: &Document, node: NodeId) -> String
 serialize: fn serialize_outer(doc: &Document, node: NodeId) -> String
+serialize: fn serialize_shadows(doc: &Document, node: NodeId, include: &dyn Fn(NodeId) -> bool) -> String
 serialize: fn serialize_with(doc: &Document, node: NodeId, scripting: bool) -> String
 tokenizer: Attr.name: String
 tokenizer: Attr.value: String
@@ -171,7 +174,7 @@ tree_builder: struct Insertion
 use parser::{INSERTION_BATCH, ParseEvent, Parser, ParserOptions}
 use rsm_encoding as encoding
 use rsm_encoding::Encoding
-use serialize::{serialize, serialize_outer, serialize_with}
+use serialize::{serialize, serialize_outer, serialize_shadows, serialize_with}
 use tree_builder::{Insertion, MAX_ACTIVE_FORMATTING, MAX_DEPTH, Notification}
 use work::take as work_taken
 work: fn take() -> u64

@@ -114,5 +114,6 @@
     }
     return out;
   };
-  return { make, seal, read };
+  const is = d => S.has(d);
+  return { make, seal, read, is };
 })();

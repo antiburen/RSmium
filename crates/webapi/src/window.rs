@@ -992,6 +992,12 @@ impl Window {
     pub fn dispatch_event(&mut self, target: Option<NodeId>, event: crate::TrustedEvent) -> bool {
         self.dispatch_queued(target, event, 0.0)
     }
+    /// Antes de un evento de puntero del usuario (`event`): aplica la captura pedida con
+    /// `setPointerCapture`, con sus avisos, y dice que elemento la tiene. Con `release` la suelta,
+    /// como toca tras `pointerup`.
+    pub fn pointer_capture(&mut self, event: crate::TrustedEvent, release: bool) -> Option<NodeId> {
+        self.run(move |cx, rt| rsm_webapi_dom::pointer::process(cx, rt, &event, release).ok().flatten()).flatten()
+    }
     /// Como [`Window::dispatch_event`], con los ms que el evento espero antes de llegar aqui
     /// (Event Timing los cuenta como retraso de entrada).
     pub fn dispatch_queued(&mut self, target: Option<NodeId>, event: crate::TrustedEvent, queued: f64) -> bool {
@@ -1233,6 +1239,10 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     serialize_children: rsm_webapi_dom::markup::serialize_children,
     serialize_outer: rsm_webapi_dom::markup::serialize_outer,
     parse_xml_fragment: rsm_webapi_dom::markup::parse_xml_fragment,
+    dom_element: rsm_webapi_dom::element_members,
+    aria_internals: rsm_webapi_dom::aria::internals_members,
+    dom_register: rsm_webapi_dom::register,
+    dom_members: rsm_webapi_dom::dom_members,
 };
 
 /// El tipo (y si es cancelable) de un evento del usuario que cuenta para Event Timing.

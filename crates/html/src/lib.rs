@@ -29,7 +29,7 @@ pub use parser::{INSERTION_BATCH, ParseEvent, Parser, ParserOptions};
 /// Codificaciones (Encoding Standard): el crate `rsm-encoding`, aqui por compatibilidad.
 pub use rsm_encoding as encoding;
 pub use rsm_encoding::Encoding;
-pub use serialize::{serialize, serialize_outer, serialize_with};
+pub use serialize::{serialize, serialize_outer, serialize_shadows, serialize_with};
 pub use tree_builder::{Insertion, MAX_ACTIVE_FORMATTING, MAX_DEPTH, Notification};
 
 use input::Input;
@@ -68,8 +68,19 @@ pub fn parse_bytes(bytes: &[u8], transport_charset: Option<&str>, opts: ParserOp
 /// que debe ser un elemento de `doc`. Devuelve un `DocumentFragment` nuevo de `doc` con el
 /// resultado. El modo quirks es el de `doc`. Los scripts no se ejecutan.
 pub fn parse_fragment(doc: &mut Document, context: NodeId, html: &str, scripting: bool) -> NodeId {
+    fragment(doc, context, html, scripting, false)
+}
+
+/// Como [`parse_fragment`] pero con raices de sombra declarativas (`setHTMLUnsafe`), salvo en
+/// las plantillas del primer nivel.
+pub fn parse_fragment_with_shadows(doc: &mut Document, context: NodeId, html: &str, scripting: bool) -> NodeId {
+    fragment(doc, context, html, scripting, true)
+}
+
+fn fragment(doc: &mut Document, context: NodeId, html: &str, scripting: bool, shadows: bool) -> NodeId {
     let mut tb = TreeBuilder::new(scripting);
     let (fragment, state) = tb.init_fragment(doc, context);
+    tb.shadows = shadows;
     let mut tok = Tokenizer::new();
     tok.set_state(state);
     let mut input = Input::new();

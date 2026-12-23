@@ -926,7 +926,7 @@ impl Runtime {
         v.as_obj().is_some_and(|o| matches!(self.heap.obj(o).kind, Kind::Array(_)))
     }
 
-    fn api_key(&mut self, name: &str) -> PropKey {
+    pub(crate) fn api_key(&mut self, name: &str) -> PropKey {
         self.key(name)
     }
     /// Lee `obj[name]`.

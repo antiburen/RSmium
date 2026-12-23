@@ -6,7 +6,7 @@
 use crate::cx::{Cx, Res};
 use crate::exc::dom_err;
 use rsm_dom::{Attribute, Document, Element, Namespace, NodeData, NodeId};
-use rsm_js::Runtime;
+use rsm_js::{Runtime, Value};
 
 /// Nodos maximos por ventana (contando todos sus documentos y nodos separados).
 pub const MAX_NODES: usize = 1 << 21;
@@ -332,6 +332,70 @@ pub(crate) fn remove(cx: &Cx, rt: &mut Runtime, node: NodeId, suppress: bool) ->
     Ok(())
 }
 
+/// "move" (`moveBefore`): cambia `node` de sitio en el mismo arbol sin quitarlo, asi que no
+/// pierde el foco ni su documento si es un marco, y sus scripts no vuelven a ejecutarse.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn move_before(cx: &Cx, rt: &mut Runtime, node: NodeId, parent: NodeId, child: Option<NodeId>) -> Res<()> {
+    const INVALID: &str = "State-preserving atomic move cannot be performed on nodes participating in an invalid hierarchy.";
+    let checked = {
+        let d = cx.doc();
+        // Subiendo tambien por los anfitriones de sombra.
+        let up = |n: NodeId| d.get(n).and_then(|x| x.parent()).or_else(|| d.shadow_host(n));
+        let top = |n: NodeId| std::iter::successors(Some(n), |&x| up(x)).last();
+        if top(parent) != top(node) {
+            Err(("HierarchyRequestError", INVALID))
+        } else if std::iter::successors(Some(parent), |&x| up(x)).any(|x| x == node) {
+            Err(("HierarchyRequestError", "The new child element contains the parent."))
+        } else if child.is_some_and(|c| parent_of_checked(&d, c) != Some(parent)) {
+            Err(("NotFoundError", "The node before which the new node is to be inserted is not a child of this node."))
+        } else if d.element(node).is_none() && !is_chardata(&d, node)
+            || d.get(node).is_some_and(|x| x.as_text().is_some()) && matches!(d.get(parent).map(|x| &x.data), Some(NodeData::Document))
+        {
+            Err(("HierarchyRequestError", INVALID))
+        } else {
+            check_pre_insert_in(&d, node, parent, child, None).map_or(Ok(()), Err)
+        }
+    };
+    if let Err((name, message)) = checked {
+        return Err(dom_err(cx, rt, name, message));
+    }
+    let (old_parent, prev, next) = {
+        let d = cx.doc();
+        let Some(n) = d.get(node) else { return Ok(()) };
+        let Some(p) = n.parent() else { return Ok(()) };
+        (p, n.prev_sibling(), n.next_sibling())
+    };
+    let child = if child == Some(node) { next } else { child };
+    let old_root = cx.tree_root(old_parent);
+    if crate::range::has_live(cx) {
+        let index = index_of(&cx.doc(), node);
+        crate::range::on_remove(cx, node, old_parent, index);
+    }
+    (crate::areas::areas().traversal_on_remove)(cx, rt, node)?;
+    cx.doc_mut().detach(node);
+    crate::mutation::queue_child_list(cx, rt, old_parent, &[], &[node], prev, next)?;
+    let before = match child {
+        Some(c) => cx.doc().get(c).and_then(|x| x.prev_sibling()),
+        None => cx.doc().get(parent).and_then(|x| x.last_child()),
+    };
+    crate::range::on_insert(cx, parent, child, 1);
+    if cx.doc_mut().insert_before(parent, node, child).is_err() {
+        return Ok(());
+    }
+    cx.moved(rt, node, old_root)?;
+    // Despues de insertar: la vista no ve desaparecer el nodo y conserva foco y raton encima.
+    cx.with_host(|h, d| {
+        h.node_removed(d, old_parent, node, prev, next);
+        h.node_inserted(d, node);
+    });
+    crate::mutation::queue_child_list(cx, rt, parent, &[node], &[], before, child)?;
+    crate::forms::options_changed(cx, rt, old_parent, node);
+    crate::forms::options_changed(cx, rt, parent, node);
+    crate::custom::after_move(cx, rt, node);
+    crate::shadow::after_mutation(cx, rt);
+    Ok(())
+}
+
 /// "replace" (replaceChild).
 /// Comprobaciones de "replace".
 pub(crate) fn check_replace(cx: &Cx, rt: &mut Runtime, child: NodeId, node: NodeId, parent: NodeId) -> Res<()> {
@@ -425,7 +489,8 @@ pub fn set_attribute(cx: &Cx, rt: &mut Runtime, el: NodeId, ns: Option<rsm_dom::
 }
 
 /// Quita un atributo. Devuelve su valor anterior.
-pub(crate) fn remove_attribute(cx: &Cx, rt: &mut Runtime, el: NodeId, ns: Option<rsm_dom::Atom>, local: &str) -> Res<Option<String>> {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn remove_attribute(cx: &Cx, rt: &mut Runtime, el: NodeId, ns: Option<rsm_dom::Atom>, local: &str) -> Res<Option<String>> {
     let local_atom = rsm_dom::Atom::new(local);
     let old = {
         let d = cx.doc();
@@ -450,6 +515,16 @@ pub(crate) fn remove_attribute(cx: &Cx, rt: &mut Runtime, el: NodeId, ns: Option
 fn attribute_changed(cx: &Cx, rt: &mut Runtime, el: NodeId, local: &str, ns: Option<rsm_dom::Atom>, old: Option<&str>) -> Res<()> {
     if ns.is_none() {
         cx.with_host(|h, d| h.attribute_changed(d, el, local, old));
+    }
+    // El atributo manda sobre los elementos que puso el script (`ariaLabelledByElements`...).
+    if ns.is_none()
+        && local.starts_with("aria-")
+        && let Some(w) = cx.existing_wrapper(rt, el)
+    {
+        let key = format!("aria!{local}");
+        if cx.slot_get(rt, w, &key)?.is_object() {
+            cx.slot_set(rt, w, &key, Value::UNDEFINED)?;
+        }
     }
     crate::insertion::attribute_steps(cx, rt, el, local, ns, old)
 }

@@ -141,7 +141,7 @@ pub fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
                dp(p, n, { get() { install(); return g[n]; }, set(v) { dp(g, n, { value: v, writable: true, configurable: true, enumerable: n === 'caches' }); },\
                  enumerable: n === 'caches', configurable: true }); }\
              const nav = g.navigator, np = nav !== null && typeof nav === 'object' ? Object.getPrototypeOf(nav) : null;\
-             if (np !== null) dp(np, 'storage', { get() { install(); return Reflect.get(np, 'storage', this); }, enumerable: true, configurable: true }); })",
+             if (np !== null) dp(np, 'storage', Object.getOwnPropertyDescriptor({ get storage() { install(); return Reflect.get(np, 'storage', this); } }, 'storage')); })",
             "rsm:cache-boot",
         )
         .map_err(|e| cx.jerr(e))?;

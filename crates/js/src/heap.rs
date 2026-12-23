@@ -2277,6 +2277,30 @@ impl Heap {
     pub fn own_shape_keys(&self, o: ObjId) -> Vec<(PropKey, u8)> {
         self.shape_keys(self.objs.items[o.0 as usize].shape)
     }
+    /// Cambia los atributos de todas las propiedades segun `attrs`. Con una forma compartida se
+    /// rehace por las transiciones desde `scratch`, un objeto vacio, sin pasar a diccionario.
+    pub fn retag(&mut self, o: ObjId, scratch: ObjId, attrs: &[(PropKey, u8)]) {
+        let keys = self.own_shape_keys(o);
+        let dict = self.shapes.items[self.objs.items[o.0 as usize].shape.0 as usize].dict.is_some();
+        if !dict {
+            for &(key, old) in &keys {
+                let new = attrs.iter().find(|a| a.0 == key).map_or(old, |a| a.1);
+                self.add_prop(scratch, key, new, Value::UNDEFINED);
+            }
+            let shape = self.objs.items[scratch.0 as usize].shape;
+            if self.shapes.items[shape.0 as usize].dict.is_none() {
+                self.objs.set_dirty(o.0);
+                for &(key, _) in attrs {
+                    self.touch(o, key);
+                }
+                self.objs.items[o.0 as usize].shape = shape;
+                return;
+            }
+        }
+        for &(key, new) in attrs {
+            self.set_attrs(o, key, new);
+        }
+    }
     /// Anade `key` si la forma del objeto ya tiene esa transicion (una transicion solo existe
     /// para claves que la forma no tiene, asi que no hace falta buscarla antes). `false` si no
     /// la tiene: entonces no cambia nada.

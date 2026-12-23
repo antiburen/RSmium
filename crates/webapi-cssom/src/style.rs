@@ -754,7 +754,7 @@ fn register_declaration(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) {
 pub fn install(rt: &mut Runtime) -> Result<(), rsm_js::JsError> {
     rt.eval(
         "(() => { const d = (o, k, v) => Object.defineProperty(o, k, { value: v, writable: true, configurable: true });\
-         for (const C of [StyleSheetList, CSSRuleList, MediaList]) d(C.prototype, Symbol.iterator, function* () { for (let i = 0; i < this.length; i++) yield this.item(i); });\
+         for (const C of [StyleSheetList, CSSRuleList, MediaList]) d(C.prototype, Symbol.iterator, Array.prototype.values);\
          d(CSSStyleDeclaration.prototype, Symbol.iterator, Array.prototype.values);\
          const natives = CSS, ns = {};\
          for (const k of ['escape', 'registerProperty', 'supports']) Object.defineProperty(ns, k, { value: natives[k], writable: true, enumerable: true, configurable: true });\

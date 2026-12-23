@@ -195,6 +195,7 @@ mod builtins;
 mod eval;
 mod fast;
 mod heap;
+mod idl;
 mod interp;
 mod intl;
 mod lazy;

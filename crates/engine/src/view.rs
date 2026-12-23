@@ -331,6 +331,8 @@ pub(crate) struct View {
     pub selection: Option<Selection>,
     /// Se quito porque sus nodos salieron del arbol: la de la ventana, si la hay, sigue valiendo.
     pub selection_dropped: bool,
+    /// Columna que persigue `Selection.modify` al moverse por lineas: (foco, x).
+    pub(crate) script_goal: Option<((NodeId, u32), f32)>,
     pub find: Find,
     pub canvas: Canvas,
     /// Lista desplegada abierta.
@@ -456,6 +458,7 @@ impl View {
             anims: Animations::default(),
             selection: None,
             selection_dropped: false,
+            script_goal: None,
             find: Find::default(),
             canvas: Canvas::default(),
             popup: None,
@@ -1247,6 +1250,45 @@ impl View {
     /// Lo que hay bajo un punto del viewport, entrando en los `<svg>` en linea hasta sus formas.
     pub(crate) fn hit_test(&self, doc: &Document, x: f32, y: f32) -> Option<rsm_layout::Hit> {
         self.layout.hit_test(x, y).map(|h| svg::hit::refine(self, doc, h))
+    }
+
+    /// El punto del texto bajo una posicion del viewport (`caretPositionFromPoint`) y la caja del
+    /// cursor en el. En un campo de texto, el campo y la posicion en su valor.
+    pub(crate) fn caret_from_point(&self, doc: &Document, x: f32, y: f32) -> Option<(NodeId, u32, Option<rsm_layout::Rect>)> {
+        let (width, height) = self.env.css_size();
+        if x < 0.0 || y < 0.0 || x >= width || y >= height {
+            return None;
+        }
+        let element = self.hit_test(doc, x, y)?.element;
+        let e = doc.element(element)?;
+        let utf16 = |s: &str| s.encode_utf16().count() as u32;
+        if self.shared.forms.borrow().get(element).is_some_and(|c| c.kind.is_text()) {
+            let (content, st) = crate::controls::content_box(self, element)?;
+            let field = crate::controls::field(self, doc, element, content, &st)?;
+            let at = field.hit(x, y);
+            let value = self.shared.forms.borrow().get(element).map(|c| c.edit.text().get(..at).map_or(0, utf16))?;
+            return Some((element, value, Some(field.caret(at))));
+        }
+        // Delante o detras de lo que no tiene texto dentro, segun la mitad pulsada.
+        if ["img", "video", "audio", "canvas", "iframe", "object", "embed", "input", "select", "br", "hr", "svg"].iter().any(|n| e.name == **n) {
+            let parent = doc.get(element).and_then(|n| n.parent())?;
+            let index = doc.children(parent).position(|c| c == element)? as u32;
+            let after = self.layout.bounding_client_rect(element).is_some_and(|r| x > r.x + r.w / 2.0);
+            return Some(self.caret_point(doc, parent, index + u32::from(after)));
+        }
+        // La posicion de texto mas cercana, si es de dentro de lo pulsado.
+        let position =
+            self.layout.position_at(doc, x, y).filter(|p| std::iter::successors(Some(p.node), |&n| doc.shadow_including_parent(n)).any(|n| n == element));
+        let (node, offset) = match position {
+            Some(p) => (p.node, doc.get(p.node).and_then(|n| n.as_text()).and_then(|t| t.get(..p.offset)).map_or(0, utf16)),
+            None => (element, 0),
+        };
+        Some(self.caret_point(doc, node, offset))
+    }
+
+    fn caret_point(&self, doc: &Document, node: NodeId, offset: u32) -> (NodeId, u32, Option<rsm_layout::Rect>) {
+        let rect = rsm_editing::caret::caret_rect(doc, &self.layout, rsm_editing::point::Point::new(node, offset));
+        (node, offset, rect)
     }
 
     pub fn set_hover(&mut self, doc: &Document, n: Option<NodeId>) {

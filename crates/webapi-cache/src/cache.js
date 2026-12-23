@@ -383,6 +383,6 @@
   const manager = new StorageManager(KEY);
   bind(manager, { kind: 'manager' });
   const nav = g.navigator, navP = nav !== null && typeof nav === 'object' ? O.getPrototypeOf(nav) : null;
-  if (navP !== null) dp(navP, 'storage', { get() { if (this !== nav) throw new TE('Illegal invocation'); return manager; }, enumerable: true, configurable: true });
+  if (navP !== null) dp(navP, 'storage', gopd({ get storage() { if (this !== nav) throw new TE('Illegal invocation'); return manager; } }, 'storage'));
   return { receive, broken: fail };
 })

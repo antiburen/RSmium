@@ -708,6 +708,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
     let c = crate::fullscreen::document_extras(c);
     let c = crate::events::handler_props(c, crate::events::GLOBAL_HANDLERS);
     let c = crate::events::handler_props(c, &["readystatechange", "visibilitychange", "DOMContentLoaded_"]);
+    let c = (crate::areas::areas().dom_members)("Document", c);
     let doc_cls = c.node(rt, reg);
     Cls::new(cx, "HTMLDocument").parent(doc_cls).node(rt, reg);
     Cls::new(cx, "XMLDocument").parent(doc_cls).node(rt, reg);

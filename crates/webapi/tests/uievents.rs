@@ -1,0 +1,131 @@
+//! Manejadores `on*`, miembros antiguos de los eventos de usuario, `DragEvent`, las interfaces
+//! tactiles y los tipos antiguos de evento. Lo esperado es lo que da Chrome.
+#![forbid(unsafe_code)]
+
+mod common;
+use common::*;
+use rsm_webapi::TrustedEvent;
+
+#[test]
+fn los_manejadores_cuelgan_de_donde_en_chrome() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+for (const n of ['onclick', 'onload', 'onpointerdown', 'onmousewheel', 'onwebkitanimationend', 'onwebkittransitionend']) {
+  for (const i of [HTMLElement, SVGElement, MathMLElement, Document]) eq(i.prototype.hasOwnProperty(n), true, i.name + n);
+  eq(Element.prototype.hasOwnProperty(n), false, n); eq(n in window, true, n);
+}
+eq('onfocusin' in document.body, false); eq('onfocusout' in window, false); eq('ontouchstart' in window, false);
+const d = document.createElement('div'); d.setAttribute('onwebkitanimationend', 'window.hit = event.type'); eq(typeof d.onwebkitanimationend, 'function');
+d.dispatchEvent(new Event('webkitAnimationEnd')); eq(window.hit, 'webkitAnimationEnd');
+window.hit = ''; d.dispatchEvent(new Event('webkitanimationend')); eq(window.hit, '');
+// Solo los eventos del navegador se ofrecen con su tipo antiguo.
+d.dispatchEvent(new Event('animationend')); eq(window.hit, '');
+"#,
+    );
+}
+
+#[test]
+fn los_eventos_del_navegador_se_ofrecen_con_su_tipo_antiguo_a_quien_solo_escucha_ese() {
+    let (mut w, _) = window();
+    js(
+        &mut w,
+        r#"var d = document.createElement('div'); document.body.append(d); var log = [];
+d.onwebkitanimationend = e => log.push('d ' + e.type);
+document.addEventListener('animationend', e => log.push('doc ' + e.type));
+document.body.addEventListener('webkitAnimationEnd', e => log.push('body ' + e.type));"#,
+    );
+    js(&mut w, "d.id = 'd'");
+    let d = w.document().element_by_id("d").unwrap();
+    w.dispatch_event(Some(d), TrustedEvent::Animation { kind: "animationend".into(), name: "a".into(), elapsed: 1.0 });
+    assert_eq!(js(&mut w, "log.join()"), "d webkitAnimationEnd,body webkitAnimationEnd,doc animationend");
+}
+
+#[test]
+fn which_capas_y_rueda_como_en_chrome() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+eq(new MouseEvent('mousemove').which, 1); eq(new MouseEvent('x', { button: 2 }).which, 3); eq(new MouseEvent('x', { button: -1 }).which, 0);
+eq(new MouseEvent('x', { which: 7 }).which, 1); eq(new UIEvent('x', { which: 4 }).which, 0);
+eq(new KeyboardEvent('keypress', { charCode: 97, keyCode: 65 }).which, 97); eq(new KeyboardEvent('keydown', { keyCode: 65 }).which, 65);
+const w1 = new WheelEvent('wheel', { deltaY: 100, deltaX: -3 }); eq(w1.wheelDelta, 100); eq(w1.wheelDeltaX, -3); eq(w1.wheelDeltaY, 100);
+const w2 = new WheelEvent('wheel', { deltaY: -10.7, deltaX: 2.5 }); eq(w2.wheelDelta, -10); eq(w2.wheelDeltaX, 2);
+eq(new WheelEvent('wheel', { deltaY: 10, wheelDeltaY: 55 }).wheelDelta, 55);
+eq(new PointerEvent('x').altitudeAngle, Math.PI / 2); eq(new MouseEvent('x').fromElement, null);
+const a = document.createElement('a'), b = document.createElement('b'); document.body.append(a, b);
+const over = new MouseEvent('mouseover', { relatedTarget: a }); b.dispatchEvent(over); eq(over.toElement, b); eq(over.fromElement, a);
+const out = new MouseEvent('mouseout', { relatedTarget: a }); b.dispatchEvent(out); eq(out.toElement, a); eq(out.fromElement, b);
+const p = new PointerEvent('pointerover', { relatedTarget: a }); b.dispatchEvent(p); eq(p.toElement, null);
+const q = new MouseEvent('mousemove', { clientX: 9, clientY: 8 }); eq(q.layerX, 9); eq(q.layerY, 8);
+"#,
+    );
+}
+
+#[test]
+fn drag_event_tactil_y_capacidades_de_entrada() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+const d = new DragEvent('drop'); eq(d.dataTransfer, null); eq(d instanceof MouseEvent, true);
+const dt = new DataTransfer(); eq(new DragEvent('dragstart', { dataTransfer: dt }).dataTransfer, dt);
+throws(() => new DragEvent('a', { dataTransfer: 1 }), 'TypeError');
+eq(document.createEvent('DragEvent') instanceof DragEvent, true);
+eq(new ClipboardEvent('copy', { clipboardData: dt }).clipboardData, dt); eq(new ClipboardEvent('copy').clipboardData, null);
+
+throws(() => document.createEvent('TouchEvent'), 'NotSupportedError'); eq('createTouch' in document, false);
+const t = new Touch({ identifier: 1, target: document.body, clientX: 3 });
+eq(t.identifier, 1); eq(t.target, document.body); eq(t.clientX, 3); eq(t.pageY, 0); eq(t.force, 0);
+const e = new TouchEvent('touchstart', { touches: [t], changedTouches: [t], shiftKey: true, bubbles: true });
+eq(e instanceof UIEvent, true); eq(e.bubbles, true); eq(e.shiftKey, true); eq(e.ctrlKey, false);
+eq(e.touches.length, 1); eq(e.touches[0], t); eq(e.touches.item(0), t); eq(e.touches.item(3), null); eq(e.targetTouches.length, 0); eq(e.changedTouches.length, 1);
+eq(Object.prototype.toString.call(e.touches), '[object TouchList]'); eq(new TouchEvent('a').touches.length, 0);
+throws(() => new Touch({ identifier: 1 }), 'TypeError'); throws(() => new TouchEvent('a', { touches: [1] }), 'TypeError');
+throws(() => Object.getOwnPropertyDescriptor(Touch.prototype, 'clientX').get.call(e), 'TypeError');
+
+const c = new InputDeviceCapabilities({ firesTouchEvents: true }); eq(c.firesTouchEvents, true);
+eq(new UIEvent('x', { sourceCapabilities: c }).sourceCapabilities, c); eq(new UIEvent('x').sourceCapabilities, null);
+throws(() => new UIEvent('x', { sourceCapabilities: {} }), 'TypeError');
+"#,
+    );
+}
+
+#[test]
+fn la_captura_pide_un_puntero_conocido_y_un_elemento_en_el_documento() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+const a = document.createElement('div'); document.body.append(a);
+a.setPointerCapture(1); eq(a.hasPointerCapture(1), false);
+throws(() => a.setPointerCapture(77), 'NotFoundError'); throws(() => a.releasePointerCapture(77), 'NotFoundError');
+throws(() => document.createElement('div').setPointerCapture(1), 'InvalidStateError');
+a.releasePointerCapture(1); eq(a.hasPointerCapture(77), false); throws(() => a.setPointerCapture(), 'TypeError');
+"#,
+    );
+}
+
+// Lo esperado es la salida de Chrome 159.
+#[test]
+fn pointer_tilt_and_angles_fill_each_other_like_chrome() {
+    let (mut w, _) = window_with("<!DOCTYPE html>", rsm_webapi::WindowOptions::default());
+    let script = r##"(() => [{tiltX:30,tiltY:20},{tiltX:-30,tiltY:-20},{tiltX:90,tiltY:90},{azimuthAngle:1,altitudeAngle:0.5},{azimuthAngle:4,altitudeAngle:0},{azimuthAngle:7,altitudeAngle:1},{tiltY:45},{altitudeAngle:0.7853981633974483},{tiltX:45,azimuthAngle:1},{},{tiltX:0},{tiltX:200,tiltY:-10}].map(i => { const e = new PointerEvent('x', i); return JSON.stringify(i) + ' ' + [e.tiltX, e.tiltY, e.altitudeAngle, e.azimuthAngle].map(v => Object.is(v, -0) ? '-0' : String(+v.toFixed(12))).join(' '); }).join('\n'))()"##;
+    assert_eq!(
+        js(&mut w, script),
+        r##"{"tiltX":30,"tiltY":20} 30 20 0.971911429634 0.562483730473
+{"tiltX":-30,"tiltY":-20} -30 -20 0.971911429634 3.704076384063
+{"tiltX":90,"tiltY":90} 90 90 0 0
+{"azimuthAngle":1,"altitudeAngle":0.5} 45 57 0.5 1
+{"azimuthAngle":4,"altitudeAngle":0} -90 -90 0 4
+{"azimuthAngle":7,"altitudeAngle":1} 26 23 1 7
+{"tiltY":45} 0 45 0.785398163397 1.570796326795
+{"altitudeAngle":0.7853981633974483} 45 0 0.785398163397 0
+{"tiltX":45,"azimuthAngle":1} 45 0 1.570796326795 1
+{} 0 0 1.570796326795 0
+{"tiltX":0} 0 0 1.570796326795 0
+{"tiltX":200,"tiltY":-10} 200 -10 1.186474797446 5.832051343534"##
+    );
+}

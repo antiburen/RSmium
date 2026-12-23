@@ -748,6 +748,20 @@ pub trait AudioStream: Send {
     fn closed(&self) -> bool;
 }
 
+/// Unidad de `Selection.modify`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Granularity {
+    Character,
+    Word,
+    Sentence,
+    Line,
+    Paragraph,
+    LineBoundary,
+    SentenceBoundary,
+    ParagraphBoundary,
+    DocumentBoundary,
+}
+
 pub trait Host {
     // ---- reloj ----
     /// Milisegundos monotonicos desde el inicio de la navegacion.
@@ -861,6 +875,18 @@ pub trait Host {
         let _ = frame;
     }
     fn element_from_point(&mut self, doc: &Document, x: f64, y: f64) -> Option<NodeId> {
+        let _ = (doc, x, y);
+        None
+    }
+    /// `Selection.modify`: el foco nuevo al mover una unidad el de la seleccion `[ancla, foco]`.
+    fn modify_selection(&mut self, doc: &Document, selection: [(NodeId, u32); 2], extend: bool, forward: bool, unit: Granularity) -> Option<(NodeId, u32)> {
+        let _ = (doc, selection, extend, forward, unit);
+        None
+    }
+    /// Donde caeria el cursor de texto al pulsar en un punto del viewport: nodo y desplazamiento
+    /// en unidades UTF-16. En un campo de texto, el propio campo, el desplazamiento en su valor y
+    /// el rectangulo del cursor.
+    fn caret_from_point(&mut self, doc: &Document, x: f64, y: f64) -> Option<(NodeId, u32, Option<Rect>)> {
         let _ = (doc, x, y);
         None
     }

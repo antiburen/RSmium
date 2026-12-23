@@ -220,7 +220,7 @@
   }
   for (const c of ['Navigator', 'WorkerNavigator']) {
     const C = g[c];
-    if (typeof C === 'function' && gopd(C.prototype, 'locks') !== undefined) dp(C.prototype, 'locks', { get() { return locks; }, enumerable: true, configurable: true });
+    if (typeof C === 'function' && gopd(C.prototype, 'locks') !== undefined) dp(C.prototype, 'locks', gopd({ get locks() { return locks; } }, 'locks'));
   }
 
   return {

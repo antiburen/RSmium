@@ -110,7 +110,7 @@ pub(crate) fn attribute_steps(cx: &Cx, rt: &mut Runtime, el: NodeId, local: &str
         let Some(e) = d.element(el) else { return Ok(()) };
         (e.name.as_str().to_string(), e.namespace == Namespace::Html, crate::domcore::get_attr(&d, el, local), d.is_connected(el))
     };
-    if let Some(ty) = local.strip_prefix("on")
+    if let Some(ty) = local.strip_prefix("on").map(crate::events::handler_type)
         && !ty.is_empty()
         && (crate::events::GLOBAL_HANDLERS.contains(&ty) || crate::events::WINDOW_HANDLERS.contains(&ty) || ty == "readystatechange")
     {

@@ -186,7 +186,8 @@ fn store(cx: &Cx, rt: &mut Runtime, v: Value, d: u64, r: RangeData) -> Res<()> {
 }
 
 /// Crea un rango (vivo) con los extremos dados.
-pub(crate) fn new_range(cx: &Cx, rt: &mut Runtime, start: (NodeId, u32), end: (NodeId, u32)) -> Res<Value> {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn new_range(cx: &Cx, rt: &mut Runtime, start: (NodeId, u32), end: (NodeId, u32)) -> Res<Value> {
     let c = cx.c().get("Range");
     let r = RangeData { start, end };
     let v = cx.new_obj(rt, c, ObjData::Range(Box::new(r)))?;
@@ -861,7 +862,7 @@ fn register_selection(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
         set_selection_range(cx, rt, Some(r))?;
         UNDEF
     };
-    Cls::new(cx, "Selection")
+    (crate::areas::areas().dom_members)("Selection", Cls::new(cx, "Selection"))
         .getter("anchorNode", point(0))
         .getter("anchorOffset", point(1))
         .getter("focusNode", point(2))
