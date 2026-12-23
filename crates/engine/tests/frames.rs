@@ -1829,6 +1829,19 @@ fn a_link_in_a_blank_frame_navigates_by_its_target() {
     assert_eq!(asked(&mut t), [format!("page {url} BackgroundTab gesto")]);
 }
 
+/// El boton central sobre un enlace que no abre nada no cambia donde va lo que pida su oyente.
+#[test]
+fn a_middle_click_that_opens_nothing_leaves_other_navigations_alone() {
+    let mut t = linking("", "<a id=l href=\"javascript:void 0\" style=\"display:block;width:40px;height:20px\">x</a>");
+    t.js("d.getElementById('l').addEventListener('auxclick', () => w.location.href = 'https://example.test/b'); 0");
+    t.click_with(10, 10, MouseButton::Middle, Modifiers::default());
+    assert_eq!(asked(&mut t), ["frame https://example.test/b GET CurrentTab sin gesto opener"]);
+    // El que si abre es un gesto del usuario, sin ninguno anterior.
+    let mut t = linking("", LINK);
+    t.click_with(10, 10, MouseButton::Middle, Modifiers::default());
+    assert_eq!(asked(&mut t), ["page https://example.test/a GET BackgroundTab gesto"]);
+}
+
 /// El referente sigue a quien pide: el del documento, salvo que el enlace diga otra cosa.
 #[test]
 fn a_link_in_a_blank_frame_keeps_the_referrer_rules() {
@@ -1890,6 +1903,35 @@ fn a_blank_frame_inherits_the_form_action_of_its_page() {
         t.paint();
         t.click(10, 10);
         assert_eq!(asked(&mut t).len(), expected, "{action}");
+    }
+}
+
+/// Sin `allow-same-origin` su origen es opaco: la pagina no llega a su documento, asi que no
+/// tiene contenido ni puede salir nada de el con el origen de la pagina. Tampoco uno de mas dentro.
+#[test]
+fn a_sandboxed_blank_frame_without_same_origin_has_nothing_to_send() {
+    let all = "allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-top-navigation";
+    for flags in ["", "allow-scripts", all] {
+        let mut t = Test::scripted();
+        open_with_frames(
+            &mut t,
+            &format!(
+                "<!DOCTYPE html><body style='margin:0'><iframe id=f sandbox='{flags}' style='display:block;border:0;width:200px;height:100px'></iframe>\
+                 <iframe id=h style='display:block;border:0;width:200px;height:100px'></iframe><script></script>"
+            ),
+        );
+        t.js(&format!("h.contentDocument.body.style.margin = '0'; h.contentDocument.body.innerHTML = '<iframe id=g sandbox=\"{flags}\" style=\"display:block;border:0;width:200px;height:100px\"></iframe>'; 0"));
+        t.paint();
+        let reach = "const g = h.contentDocument.getElementById('g'); let w; try { w = typeof f.contentWindow.document } catch (e) { w = e.name } \
+                     [f.contentDocument, g.contentDocument, w].join()";
+        assert_eq!(t.js(reach), ",,SecurityError", "{flags}");
+        for y in [10, 110] {
+            t.click(10, y);
+            t.click_with(10, y, MouseButton::Middle, Modifiers::default());
+        }
+        assert!(t.host.navigations.is_empty() && t.host.frame_navigations.is_empty() && t.host.window_ops.is_empty(), "{flags}");
+        // Solo tiene vista el marco de fuera, que si es del mismo origen.
+        assert_eq!(t.js("%frameviews"), "1", "{flags}");
     }
 }
 

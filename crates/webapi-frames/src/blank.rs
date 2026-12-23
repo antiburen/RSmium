@@ -137,7 +137,7 @@ pub fn child(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<Option<Child>> {
     let me: Rc<RefCell<Weak<Cx>>> = Rc::default();
     let document = NEXT_DOCUMENT.fetch_add(1, Ordering::Relaxed);
     let sandbox = sandbox_of(cx.doc().element(n).and_then(|e| e.attr("sandbox")));
-    let host = Box::new(BlankHost { up: cx.me.borrow().clone(), me: me.clone(), realm, document, viewed: false, sandbox });
+    let host = Box::new(BlankHost { up: cx.me.borrow().clone(), me: me.clone(), realm, document, viewed: false });
     let terminate = cx.hp().terminate;
     // Su `import()` lo atiende el documento de verdad que la contiene.
     let mut owner = cx.self_rc();
@@ -176,6 +176,7 @@ pub fn child(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<Option<Child>> {
     if !sandbox.popups {
         crate::windows::block_popups(&c);
     }
+    rsm_webapi_core::blank::set_sandbox(&c, sandbox);
     *me.borrow_mut() = c.me.borrow().clone();
     let ch = Child { cx: c, realm };
     adopt(cx, n, ch.clone());
@@ -289,8 +290,6 @@ struct BlankHost {
     document: u32,
     /// Ya tiene vista: hay que contarle los cambios del arbol.
     viewed: bool,
-    /// El `sandbox` del elemento cuando se creo.
-    sandbox: BlankSandbox,
 }
 
 impl BlankHost {
@@ -509,7 +508,8 @@ impl Host for BlankHost {
             let link = source.filter(|e| e.is_html("a") || e.is_html("area"));
             (source.and_then(|e| e.attr("rel")).unwrap_or_default().to_string(), link.and_then(|e| e.attr("referrerpolicy")).map(str::to_string))
         };
-        let navigation = BlankNavigation { request, frame: step.element, depth: 0, rel, referrer_policy, sandbox: self.sandbox, background: false };
+        let sandbox = rsm_webapi_core::blank::sandbox(&me);
+        let navigation = BlankNavigation { request, frame: step.element, depth: 0, rel, referrer_policy, sandbox, background: false };
         self.with((), |h| h.navigate_blank(navigation));
     }
     /// La de un documento en blanco de dentro, que sigue subiendo.
@@ -517,7 +517,6 @@ impl Host for BlankHost {
         let Some((_, step)) = self.step() else { return };
         navigation.frame = step.element;
         navigation.depth = navigation.depth.saturating_add(1);
-        navigation.sandbox = navigation.sandbox.and(self.sandbox);
         self.with((), |h| h.navigate_blank(navigation));
     }
     fn scroll_to(&mut self, doc: &Document, node: Option<NodeId>, x: f64, y: f64, behavior: ScrollBehavior) {

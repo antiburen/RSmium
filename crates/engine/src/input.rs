@@ -1101,13 +1101,15 @@ impl Doc {
         // Lo de dentro de un marco (aqui llega con el boton central) lo pide su documento, para
         // que salga con sus reglas.
         if self.in_blank_frame() {
+            let Some(q) = self.dom.script().map(|s| s.q.clone()) else { return };
+            let before = q.borrow().blank_navigations.len();
             let u = url.into_string();
             self.js(move |w| w.open_link(&u, link));
+            // Solo la que acaba de pedirse, si se pidio alguna: la abre el usuario.
             if disposition == Disposition::BackgroundTab
-                && let Some(s) = self.dom.script()
-                && let Some(n) = s.q.borrow_mut().blank_navigations.last_mut()
+                && let Some(n) = q.borrow_mut().blank_navigations.get_mut(before)
             {
-                n.background = true;
+                (n.background, n.request.user_gesture) = (true, true);
             }
             return;
         }
