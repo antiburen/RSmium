@@ -61,6 +61,7 @@ fn is_control(m: &ToRenderer) -> bool {
         | R::FrameFullscreen { .. }
         | R::PointerLock { .. }
         | R::PictureInPicture { .. }
+        | R::MediaMenu { .. }
         | R::SetColorScheme { .. }
         | R::BeforeUnload { .. }
         // Hay script parado esperandola.
@@ -144,6 +145,7 @@ fn page_of(m: &ToRenderer) -> Option<PageId> {
         | R::FrameFullscreen { page, .. }
         | R::PointerLock { page, .. }
         | R::PictureInPicture { page, .. }
+        | R::MediaMenu { page, .. }
         | R::Freeze { page }
         | R::Thaw { page }
         | R::BeforeUnload { page, .. }

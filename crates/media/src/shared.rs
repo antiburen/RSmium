@@ -159,6 +159,7 @@ const C_VIDEO_LIMIT: usize = 96;
 const C_FRAMES_DECODED: usize = 104;
 const C_FRAMES_DROPPED: usize = 108;
 const C_FRAME_SIZE: usize = 112;
+const C_FRAME_TIME: usize = 120;
 
 /// Contadores del bucle del reproductor (diagnostico de CPU): vueltas, vueltas sin esperar,
 /// lecturas de muestras, fotogramas de video decodificados, y microsegundos (de reloj) dentro de
@@ -218,6 +219,15 @@ impl<M: SharedBytes> Control<M> {
     }
 
     /// Lo escribe solo el proceso de medios, antes de publicar el fotograma.
+    /// Posicion del ultimo fotograma publicado, en pasos de [`crate::TICKS`].
+    pub fn frame_time(&self) -> i64 {
+        self.0.load_u64(C_FRAME_TIME) as i64
+    }
+
+    pub fn set_frame_time(&self, time: i64) {
+        self.0.store_u64(C_FRAME_TIME, time as u64);
+    }
+
     pub fn set_frame_size(&self, w: u32, h: u32) {
         self.0.store_u64(C_FRAME_SIZE, u64::from(w) << 32 | u64::from(h));
     }

@@ -32,6 +32,7 @@ use crate::inbox::{Inbox, Waker};
 use crate::storage::LocalStorage;
 pub(crate) use broker::DocContext;
 use rsm_net::Client;
+use rsm_net::permissions_policy::Feature;
 use rsm_protocol::{
     ContextMenuInfo, Cursor, DialogKind, Disposition, DocumentId, InputEvent, LoadState, NetErrorCode, PROTOCOL_VERSION, PageId, PermissionKind, Rect,
     RequestId, StopFindAction, SurfaceLayout, ToBrowser, ToRenderer, limits,
@@ -314,6 +315,8 @@ pub enum PageEvent {
     },
     ContextMenu {
         page: PageId,
+        /// El marco que lo abrio (ver [`Processes::media_menu`]).
+        frame: PageId,
         info: ContextMenuInfo,
     },
     LoadState {
@@ -2249,8 +2252,12 @@ impl Processes {
                 };
                 info.link_url = ok(&info.link_url);
                 info.src_url = ok(&info.src_url);
+                // La politica de permisos del documento tambien vale para el menu.
+                if !self.pages.get(&page).is_some_and(|p| p.ctx.as_ref().is_some_and(|c| c.policy.enabled(Feature::PictureInPicture))) {
+                    info.media_flags &= !rsm_protocol::media_flags::PICTURE_IN_PICTURE;
+                }
                 (info.x, info.y) = self.to_top(page, info.x, info.y);
-                out.push(PageEvent::ContextMenu { page: top, info });
+                out.push(PageEvent::ContextMenu { page: top, frame: page, info });
             }
             B::LoadStateChanged { state, progress, .. } => out.push(PageEvent::LoadState { page, state, progress }),
             B::FindResult { find_id, matches, active, final_update, .. } => out.push(PageEvent::FindResult { page, find_id, matches, active, final_update }),

@@ -142,6 +142,8 @@ wire_enum! {
         PointerLock = 69 { page: PageId, doc: DocumentId, request: u32, result: PointerLockResult },
         /// La ventana flotante del video `player`; `width` y `height`, los de la ventana.
         PictureInPicture = 70 { page: PageId, doc: DocumentId, player: PlayerId, event: PipEvent, width: u32, height: u32 },
+        /// Lo elegido en el menu contextual de un medio, para el marco que lo abrio.
+        MediaMenu = 71 { page: PageId, action: MediaMenuAction },
         /// El marco `frame` del documento termino de cargar (bien o mal: no se dice cual).
         FrameLoaded = 61 { page: PageId, doc: DocumentId, frame: u32 },
         /// `postMessage` de otra ventana. `origin` lo pone el navegador: es el del documento
@@ -659,6 +661,7 @@ impl ToBrowser {
                 info.src_url.as_ref().map_or(Ok(()), |u| check_url(u))?;
                 max_len(&info.link_text, limits::MAX_TITLE, "texto del enlace")?;
                 max_len(&info.selection, limits::MAX_CLIPBOARD_TEXT, "seleccion")?;
+                check(info.media_flags < 16, "banderas de medios")?;
                 check(info.edit_flags < 128, "banderas de edicion")
             }
             LoadStateChanged { progress, .. } => check((0.0..=1.0).contains(progress), "progreso"),

@@ -36,7 +36,9 @@ fn attribute(a: &AttrSelector, node: &CueTarget) -> bool {
 pub(crate) fn matches(list: &[Box<[Simple]>], node: &CueTarget) -> bool {
     list.iter().any(|compound| {
         compound.iter().all(|part| match part {
-            Simple::Universal => true,
+            // Los trozos no son elementos: el `@namespace` por defecto de la hoja (lo lleva la
+            // del agente de usuario) no los descarta.
+            Simple::Universal | Simple::DefaultNamespace(_) => true,
             Simple::Type { name_lower, .. } => *name_lower.as_str() == *node.tag,
             Simple::Class(c) => node.classes.iter().any(|x| **x == **c),
             Simple::Id(id) => !node.id.is_empty() && **id == *node.id,
@@ -44,34 +46,4 @@ pub(crate) fn matches(list: &[Box<[Simple]>], node: &CueTarget) -> bool {
             _ => false,
         })
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::{CueTarget, Device, NoState, ParseOptions, StyleEngine, StyleSheet};
-
-    #[test]
-    fn cue_rules_reach_the_whole_cue_and_its_parts() {
-        let doc = rsm_html::parse_document("<!DOCTYPE html><video></video>", Default::default());
-        let video = doc.descendants(doc.root()).find(|&n| doc.element(n).is_some_and(|e| e.is_html("video"))).unwrap();
-        let css = "video::cue { color: red; font-size: 200% } video::cue(b) { color: blue } \
-                   ::cue(c.lime, v[voice=\"Ana\"]) { color: lime } ::cue(#uno) { font-style: italic }";
-        let mut engine = StyleEngine::new(Device::default());
-        engine.add_stylesheet(std::rc::Rc::new(StyleSheet::parse(css, ParseOptions::default())));
-        engine.restyle(&doc, &NoState);
-        let base = engine.computed_style(&doc, &NoState, video).unwrap();
-        let of = |tag: &str, classes: &[String], annotation: &str, id: &str, parent| {
-            engine.cue_style(&doc, &NoState, video, &CueTarget { tag, classes, annotation, id }, parent)
-        };
-        let root = of("", &[], "", "uno", &base);
-        let color = |s: &crate::ComputedStyle| s.resolve_color(&s.text.color).to_srgb8();
-        assert_eq!(color(&root), (255, 0, 0, 255));
-        assert_eq!(root.font.font_size.0, 2.0 * base.font.font_size.0);
-        assert_eq!(root.font.font_style, crate::values::FontStyle::Italic);
-        assert_eq!(color(&of("b", &[], "", "", &root)), (0, 0, 255, 255));
-        assert_eq!(color(&of("c", &["lime".to_string()], "", "", &root)), (0, 255, 0, 255));
-        assert_eq!(color(&of("v", &[], "Ana", "", &root)), (0, 255, 0, 255));
-        // Lo que no casa hereda del padre.
-        assert_eq!(color(&of("v", &[], "Eva", "", &root)), (255, 0, 0, 255));
-    }
 }

@@ -536,6 +536,7 @@ commands: Cmd::HardReload
 commands: Cmd::Home
 commands: Cmd::KillHung
 commands: Cmd::LastTab
+commands: Cmd::MediaMenu(PageId, MediaMenuAction)
 commands: Cmd::MoveActive(i32)
 commands: Cmd::MoveTab(usize, usize)
 commands: Cmd::MuteTab(usize)
@@ -620,7 +621,7 @@ commands: enum PageAction
 commands: enum SettingChange
 commands: fn accelerator(k: &KeyEvent, content: bool) -> Option<Cmd>
 commands: fn app_menu(incognito: bool, bookmarks_bar: bool) -> Vec<MenuItem>
-commands: fn page_menu(info: &rsm_protocol::ContextMenuInfo, can_back: bool, can_fwd: bool, engine: &str, incognito: bool) -> Vec<MenuItem>
+commands: fn page_menu(info: &rsm_protocol::ContextMenuInfo, frame: PageId, can_back: bool, can_fwd: bool, engine: &str, incognito: bool) -> Vec<MenuItem>
 commands: fn tab_menu(i: usize, pinned: bool, muted: bool, count: usize, can_reopen: bool) -> Vec<MenuItem>
 commands: struct MenuItem
 dates: fn civil(ts: i64) -> (i64, u32, u32, u32, u32)

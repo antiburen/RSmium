@@ -76,7 +76,11 @@ impl WinState {
             }
             WM_SIZING => {
                 let aspect = self.aspect.get()?;
-                // SAFETY: en WM_SIZING lParam apunta al RECT propuesto, que se puede cambiar.
+                if lp == 0 {
+                    return None;
+                }
+                // SAFETY: en WM_SIZING lParam, que no es nulo, apunta al RECT propuesto, que se
+                // puede cambiar.
                 let r = unsafe { &mut *(lp as *mut RECT) };
                 let min = (self.min_size.get().0 as i32).saturating_mul(self.dpi() as i32) / 96;
                 [r.left, r.top, r.right, r.bottom] = keep_aspect([r.left, r.top, r.right, r.bottom], wp, aspect, min);

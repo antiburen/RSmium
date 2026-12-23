@@ -100,6 +100,8 @@ pub(crate) struct Shared {
     pub dirty_images: RefCell<HashSet<NodeId>>,
     pub forms: RefCell<Forms>,
     pub media: RefCell<crate::media::Medias>,
+    /// Estilos de los trozos de los subtitulos, de una pasada de estilo.
+    pub cue_styles: RefCell<crate::cues::Styles>,
     /// Archivos SVG de los que se toman iconos.
     pub sprites: RefCell<crate::svg::sprites::Sprites>,
     /// Contenido actual de cada `<canvas>` con contexto.
@@ -252,7 +254,7 @@ impl Ui {
     }
 }
 
-struct State<'a> {
+pub(crate) struct State<'a> {
     ui: &'a Ui,
     forms: Ref<'a, Forms>,
     doc: &'a Document,
@@ -292,7 +294,7 @@ impl ElementState for State<'_> {
     }
 }
 
-fn state<'a>(ui: &'a Ui, shared: &'a Shared, doc: &'a Document) -> State<'a> {
+pub(crate) fn state<'a>(ui: &'a Ui, shared: &'a Shared, doc: &'a Document) -> State<'a> {
     let within = ui.focus.into_iter().flat_map(|n| std::iter::once(n).chain(doc.ancestors(n))).collect();
     State { ui, forms: shared.forms.borrow(), doc, within }
 }
@@ -437,6 +439,7 @@ impl View {
             nodes: RefCell::default(),
             dirty_images: RefCell::default(),
             forms: RefCell::default(),
+            cue_styles: Default::default(),
             media: {
                 let mut media = crate::media::Medias::new(env.formats.clone());
                 media.activated = env.autoplay;

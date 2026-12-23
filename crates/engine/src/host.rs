@@ -290,6 +290,27 @@ pub struct ContextMenu {
     pub selection: String,
     pub editable: bool,
     pub flags: EditFlags,
+    pub media: Option<ContextMedia>,
+}
+
+/// El `<video>` o `<audio>` sobre el que se abre el menu.
+#[derive(Debug, Clone, Default)]
+pub struct ContextMedia {
+    pub audio: bool,
+    pub url: Option<String>,
+    pub loops: bool,
+    pub controls: bool,
+    /// Puede ir a la ventana flotante.
+    pub pip: bool,
+    pub in_pip: bool,
+}
+
+/// Lo elegido en ese menu (ver [`crate::Page::media_menu`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaMenuAction {
+    Loop,
+    Controls,
+    PictureInPicture,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

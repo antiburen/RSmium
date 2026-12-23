@@ -299,7 +299,8 @@ fn next(backlog: &mut VecDeque<Wake>) -> Option<Wake> {
 }
 
 fn is_input(w: &Wake) -> bool {
-    matches!(w, Wake::Message(ToRenderer::Input { .. } | ToRenderer::Edit { .. }) | Wake::Wheel(..) | Wake::Scrolled(_))
+    let user = |m: &ToRenderer| matches!(m, ToRenderer::Input { .. } | ToRenderer::Edit { .. } | ToRenderer::MediaMenu { .. });
+    matches!(w, Wake::Message(m) if user(m)) || matches!(w, Wake::Wheel(..) | Wake::Scrolled(_))
 }
 
 /// Mensajes en espera que se miran para adelantar la entrada.
@@ -806,6 +807,7 @@ impl Process {
             | T::Zoom { page, .. }
             | T::Stop { page }
             | T::Edit { page, .. }
+            | T::MediaMenu { page, .. }
             | T::ClipboardPixels { page, .. }
             | T::ClipboardReply { page, .. }
             | T::DialogReply { page, .. }
@@ -956,6 +958,7 @@ impl Process {
             }
             T::Fullscreen { doc, request, on, .. } if doc == h.doc => e.fullscreen_reply(h, request, on),
             T::PointerLock { doc, request, result, .. } if doc == h.doc => e.pointer_lock_reply(h, request, result as u8),
+            T::MediaMenu { action, .. } => e.media_menu(h, action),
             T::PictureInPicture { doc, player, event, width, height, .. } if doc == h.doc => e.picture_in_picture(h, player, event, width, height),
             T::FrameFullscreen { doc, frame, on, .. } if doc == h.doc => {
                 e.frame_fullscreen(h, frame, on);

@@ -79,7 +79,7 @@ fn request(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
             return Ok(p);
         }
         let first = !page.media.pip_asked.iter().any(|a| a.0 == n);
-        page.media.pip_asked.push((n, root));
+        page.media.pip_asked.push((n, Some(root)));
         first
     };
     // Como pide la especificacion, el gesto queda gastado.
@@ -180,7 +180,8 @@ fn leave(cx: &Cx, rt: &mut Runtime) -> Res<()> {
     Ok(())
 }
 
-fn asked(cx: &Cx, n: NodeId) -> Vec<Rooted> {
+/// Lo que esperaba la ventana para `n`; `None`, el menu contextual.
+fn asked(cx: &Cx, n: NodeId) -> Vec<Option<Rooted>> {
     let mut page = cx.page.borrow_mut();
     let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut page.media.pip_asked).into_iter().partition(|a| a.0 == n);
     page.media.pip_asked = rest;
@@ -192,7 +193,7 @@ fn entered(cx: &Cx, rt: &mut Runtime, n: NodeId, size: (u32, u32)) -> Res<()> {
     // Sin nadie que lo espere, o con el atributo puesto entretanto, la ventana se devuelve.
     let refused = disabled(cx, n);
     if promises.is_empty() || refused {
-        for p in promises {
+        for p in promises.into_iter().flatten() {
             let v = p.get(rt);
             reject(cx, rt, v, "InvalidStateError", "\"disablePictureInPicture\" attribute is present.")?;
         }
@@ -213,12 +214,25 @@ fn entered(cx: &Cx, rt: &mut Runtime, n: NodeId, size: (u32, u32)) -> Res<()> {
     cx.page.borrow_mut().media.pip = Some(PictureInPicture { node: n, window: held, serial, size });
     publish(cx);
     fire(cx, rt, n, "enterpictureinpicture", &root)?;
-    for p in promises {
+    for p in promises.into_iter().flatten() {
         let v = p.get(rt);
         let window = root.get(rt);
         rt.fulfill_promise(v, window).map_err(|e| cx.jerr(e))?;
     }
     Ok(())
+}
+
+/// «Imagen en imagen» del menu contextual de `n`: entra o sale. El gesto es del usuario sobre
+/// el navegador, asi que no hace falta la activacion de la pagina.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn from_menu(cx: &Cx, n: NodeId) {
+    let held = cx.page.borrow().media.pip.as_ref().map(|s| s.node);
+    if held == Some(n) {
+        cx.with_host(|h, d| h.picture_in_picture(d, n, false));
+    } else if !disabled(cx, n) {
+        cx.page.borrow_mut().media.pip_asked.push((n, None));
+        cx.with_host(|h, d| h.picture_in_picture(d, n, true));
+    }
 }
 
 /// Lo que cuenta el integrador sobre la ventana del video `n`.
@@ -227,7 +241,7 @@ pub fn notice(cx: &Cx, rt: &mut Runtime, n: NodeId, what: PipNotice) -> Res<()> 
     match what {
         PipNotice::Entered { width, height } => entered(cx, rt, n, (width, height)),
         PipNotice::Refused => {
-            for p in asked(cx, n) {
+            for p in asked(cx, n).into_iter().flatten() {
                 let v = p.get(rt);
                 reject(cx, rt, v, "NotSupportedError", "Picture-in-Picture is not available.")?;
             }

@@ -3,7 +3,7 @@
 use crate::app::tab::Internal;
 use crate::strings as s;
 use crate::ui::Icon;
-use rsm_protocol::{EditCommand, InputEvent};
+use rsm_protocol::{EditCommand, InputEvent, MediaKind, MediaMenuAction, PageId, media_flags};
 use rsm_sys::window::{KeyEvent, vk};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -104,6 +104,8 @@ pub enum Cmd {
     Exit,
     CloseWindow,
     Edit(EditCommand),
+    /// Lo elegido en el menu contextual de un medio, para el marco que lo abrio.
+    MediaMenu(PageId, MediaMenuAction),
     PageInput(InputEvent),
     CopyText(String),
     PinTab(usize),
@@ -213,8 +215,27 @@ pub fn tab_menu(i: usize, pinned: bool, muted: bool, count: usize, can_reopen: b
     ]
 }
 
+/// Lo de un `<video>` o un `<audio>`, en el orden de Chrome.
+fn media_menu(v: &mut Vec<MenuItem>, info: &rsm_protocol::ContextMenuInfo, frame: PageId) {
+    let video = info.media == MediaKind::Video;
+    let has = |bit: u8| info.media_flags & bit != 0;
+    let item = |label, action, on| MenuItem::new(label, "", Cmd::MediaMenu(frame, action)).checked(on);
+    v.push(item(s::MEDIA_LOOP, MediaMenuAction::Loop, has(media_flags::LOOP)));
+    v.push(item(s::MEDIA_CONTROLS, MediaMenuAction::Controls, has(media_flags::CONTROLS)));
+    v.push(MenuItem::sep());
+    let url = info.src_url.clone().unwrap_or_default();
+    let (open, copy) = if video { (s::OPEN_VIDEO_TAB, s::COPY_VIDEO_URL) } else { (s::OPEN_AUDIO_TAB, s::COPY_AUDIO_URL) };
+    v.push(MenuItem::new(open, "", Cmd::OpenInNewTab(url.clone(), false)).disabled(url.is_empty()));
+    v.push(MenuItem::new(copy, "", Cmd::CopyText(url.clone())).disabled(url.is_empty()));
+    if video {
+        let shown = has(media_flags::IN_PICTURE_IN_PICTURE);
+        let pip = item(s::PIP_TITLE, MediaMenuAction::PictureInPicture, shown);
+        v.push(pip.disabled(!shown && !has(media_flags::PICTURE_IN_PICTURE)));
+    }
+}
+
 /// Menu contextual de la pagina segun su contexto.
-pub fn page_menu(info: &rsm_protocol::ContextMenuInfo, can_back: bool, can_fwd: bool, engine: &str, incognito: bool) -> Vec<MenuItem> {
+pub fn page_menu(info: &rsm_protocol::ContextMenuInfo, frame: PageId, can_back: bool, can_fwd: bool, engine: &str, incognito: bool) -> Vec<MenuItem> {
     use rsm_protocol::edit_flags as f;
     let mut v = Vec::new();
     if let Some(link) = &info.link_url {
@@ -227,7 +248,11 @@ pub fn page_menu(info: &rsm_protocol::ContextMenuInfo, can_back: bool, can_fwd: 
         v.push(MenuItem::new(s::COPY_LINK, "", Cmd::CopyText(link.clone())));
         v.push(MenuItem::sep());
     }
-    if info.media == rsm_protocol::MediaKind::Image
+    if matches!(info.media, MediaKind::Video | MediaKind::Audio) {
+        media_menu(&mut v, info, frame);
+        return v;
+    }
+    if info.media == MediaKind::Image
         && let Some(src) = &info.src_url
     {
         v.push(MenuItem::new(s::OPEN_IMAGE_TAB, "", Cmd::OpenInNewTab(src.clone(), false)));

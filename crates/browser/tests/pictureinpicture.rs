@@ -117,6 +117,8 @@ struct Out {
     titles: Vec<String>,
     floating: Vec<String>,
     log: String,
+    /// Menus volcados: (archivo, entradas).
+    menus: Vec<(String, Vec<String>)>,
     /// Capturas de la ventana flotante: (nombre, ancho, alto, RGBA).
     shots: Vec<(String, u32, u32, Vec<u8>)>,
 }
@@ -150,15 +152,24 @@ fn run(tag: &str, url: String, script: &str, no_gpu: bool) -> Out {
     assert_eq!(rsmium::app::run(opts, std::time::Instant::now()), 0);
     let lines = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default().lines().map(str::to_string).collect();
     let mut shots = Vec::new();
+    let mut menus = Vec::new();
     for e in std::fs::read_dir(&dir).unwrap().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".txt") && !matches!(name.as_str(), "guion.txt" | "titulos.txt" | "flotante.txt") {
+            menus.push((name.clone(), lines(&name)));
+        }
         if name.ends_with(".png") {
             let img = rsm_image::decode(&std::fs::read(e.path()).unwrap(), &Default::default()).unwrap();
             shots.push((name, img.width, img.height, img.rgba));
         }
     }
-    let out =
-        Out { titles: lines("titulos.txt"), floating: lines("flotante.txt"), log: std::fs::read_to_string(dir.join("prueba.log")).unwrap_or_default(), shots };
+    let out = Out {
+        titles: lines("titulos.txt"),
+        floating: lines("flotante.txt"),
+        menus,
+        log: std::fs::read_to_string(dir.join("prueba.log")).unwrap_or_default(),
+        shots,
+    };
     let _ = std::fs::remove_dir_all(&dir);
     out
 }
@@ -331,4 +342,45 @@ onmessage = e => {{ if (e.data !== 'listo') document.title = e.data; else if (++
     assert!(o.floating[1].starts_with("flotante "), "{:?}", o.floating);
     // Ni al navegar el marco ni al quitarlo queda la ventana.
     assert_eq!(&o.floating[2..], ["sin_flotante", "sin_flotante"], "{:?}", o.floating);
+}
+
+/// Un video y lo que la pagina ve de lo que se elige en su menu contextual.
+const MENU: &str = r#"<!doctype html><title>cargando</title><style>body{margin:0} video{width:320px;height:180px}</style>
+<video id=v src=/clip.mp4 muted autoplay></video>
+<script>
+const say = t => document.title = t;
+v.addEventListener('playing', () => say('listo'), { once: true });
+v.addEventListener('enterpictureinpicture', e => say('dentro ' + (document.pictureInPictureElement === v) + ' ' + e.isTrusted + ' ' + v.matches(':picture-in-picture')));
+v.addEventListener('leavepictureinpicture', () => say('fuera ' + v.matches(':picture-in-picture')));
+new MutationObserver(() => say('bucle ' + v.loop)).observe(v, { attributeFilter: ['loop'] });
+</script>"#;
+
+#[test]
+fn the_video_context_menu_opens_and_closes_the_floating_window() {
+    let port = server("127.0.0.1", |_| MENU.to_string());
+    let open = "clic 100 150 derecho\nesperar_menu\n";
+    let script = format!(
+        "esperar_titulo listo\n{open}menu antes.txt\nclic_menu Loop))\nesperar_titulo bucle\ntitulo titulos.txt\n\
+         {open}menu bucle.txt\nclic_menu PictureInPicture))\nesperar_titulo dentro\ntitulo titulos.txt\n\
+         esperar_flotante_cuadros 3\nflotante flotante.txt\n\
+         {open}menu dentro.txt\nclic_menu PictureInPicture))\nesperar_titulo fuera\ntitulo titulos.txt\nesperar_flotante_fin\n\
+         {open}clic_menu Controls))\n{open}menu controles.txt\nsalir\n"
+    );
+    let o = run("menu", format!("http://127.0.0.1:{port}/"), &script, false);
+    no_timeouts(&o);
+    assert_eq!(o.titles, ["bucle true", "dentro true true true", "fuera false"], "{}", o.log);
+    let menu = |name: &str, entry: &str| {
+        let found = o.menus.iter().find(|m| m.0 == name).and_then(|m| m.1.iter().find(|l| l.contains(entry)));
+        found.cloned().unwrap_or_else(|| panic!("falta {entry} en {name}\n{}", o.log))
+    };
+    // El orden y las marcas de Chrome.
+    assert!(menu("antes.txt", "Loop))").ends_with("marcada=false activa=true"));
+    assert!(menu("antes.txt", "Controls))").ends_with("marcada=false activa=true"));
+    assert!(menu("antes.txt", "PictureInPicture))").ends_with("marcada=false activa=true"));
+    assert!(menu("antes.txt", "OpenInNewTab").ends_with("activa=true"));
+    assert!(menu("antes.txt", "CopyText").contains("/clip.mp4"));
+    assert!(menu("bucle.txt", "Loop))").ends_with("marcada=true activa=true"));
+    assert!(menu("dentro.txt", "PictureInPicture))").ends_with("marcada=true activa=true"));
+    assert!(menu("controles.txt", "Controls))").ends_with("marcada=true activa=true"));
+    assert!(!o.floating.is_empty(), "{}", o.log);
 }

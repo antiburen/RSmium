@@ -423,9 +423,30 @@ fn html(path: &str) -> Option<String> {
              v.currentTime = 1.2; await when('seeked'); await active; say('ACTIVA ' + Array.from(k.activeCues, c => c.id).join());
              addEventListener('mousedown', () => { k.mode = 'disabled'; say('QUITADA'); });",
         ),
+        "/estilos" => page(
+            "<style>video::cue { background-color: rgb(0, 0, 255); color: rgb(255, 0, 0) }</style><video id=v src=/clip.mp4 muted width=320 height=180><track default src=/s.vtt></video>",
+            "const t = v.querySelector('track'), k = t.track; if (t.readyState !== 2) await new Promise(r => t.addEventListener('load', r, { once: true }));
+             await when('canplaythrough'); const active = new Promise(r => k.addEventListener('cuechange', r, { once: true }));
+             v.currentTime = 1.2; await when('seeked'); await active; say('ACTIVA ' + CSS.supports('selector(video::cue(b))'));
+             addEventListener('mousedown', () => { document.querySelector('style').textContent = '::cue { background-color: rgb(0, 255, 0); color: rgb(0, 255, 0) }'; say('CAMBIADA'); });",
+        ),
+        "/elegir" => page(
+            "<style>body{margin:0}</style><video id=v src=/clip.mp4 controls muted width=320 height=180><track src=/s.vtt label=Uno><track src=/s.vtt srclang=en></video>",
+            "const modes = () => Array.from(v.textTracks, t => t.mode).join(); v.textTracks.addEventListener('change', () => say('MODOS ' + modes()));
+             await when('canplaythrough'); v.addEventListener('play', () => say('SUENA')); addEventListener('keydown', e => say('TECLA ' + e.key));
+             requestAnimationFrame(() => requestAnimationFrame(() => say('LISTO ' + modes())));",
+        ),
+        "/pistas-nuevas" => page(
+            "<video id=v src=/clip.mp4 muted width=320 height=180></video>",
+            "const seen = []; v.textTracks.addEventListener('addtrack', e => seen.push('add ' + e.track.mode));
+             const t = document.createElement('track'); t.default = true; t.src = '/s.vtt'; v.append(t);
+             seen.push('ya ' + t.track.mode); await Promise.resolve(); seen.push('micro ' + t.track.mode);
+             const mine = document.createElement('track'); mine.default = true; v.append(mine); mine.track.mode = 'hidden'; mine.track.mode = 'disabled';
+             setTimeout(() => setTimeout(() => say('PISTAS ' + seen.join() + ' luego ' + t.track.mode + ' ' + mine.track.mode), 0), 0);",
+        ),
         "/fotogramas" => page(
             "<video id=v src=/clip.mp4 muted loop width=320 height=180></video>",
-            "const got = []; const each = (now, m) => { got.push(m); if (got.length < 5) v.requestVideoFrameCallback(each); else say('CINCO ' + [got.every(x => x.width === 320 && x.height === 180), got.every((x, i) => !i || x.presentedFrames > got[i - 1].presentedFrames), got.every(x => x.mediaTime >= 0 && x.mediaTime <= v.duration)].join()); };
+            "const got = []; const each = (now, m) => { got.push(m); if (got.length < 5) v.requestVideoFrameCallback(each); else say('CINCO ' + [got.every(x => x.width === 320 && x.height === 180), got.every((x, i) => !i || x.presentedFrames > got[i - 1].presentedFrames), got.every(x => x.mediaTime >= 0 && x.mediaTime <= v.duration), got.every(x => Math.abs(x.mediaTime * 30 - Math.round(x.mediaTime * 30)) < 0.001)].join()); };
              v.requestVideoFrameCallback(each); await when('canplaythrough'); v.play();",
         ),
         "/tono" => page(
@@ -1154,6 +1175,13 @@ impl Run {
 
     /// La luz minima y maxima de una zona, de una sola copia de la pagina: [`Self::light`] copia la
     /// pagina entera cada vez, y pixel a pixel `wait_for` apenas llegaba a atender mensajes.
+    /// Algun punto de la zona cumple `f` con sus tres canales de color.
+    fn any_pixel(&self, xs: std::ops::Range<usize>, ys: std::ops::Range<usize>, f: impl Fn([u8; 3]) -> bool) -> bool {
+        let width = self.p.content(self.page).map_or(0, |c| c.width as usize);
+        let Some(d) = self.p.snapshot(self.page) else { return false };
+        ys.flat_map(|y| xs.clone().map(move |x| (y * width + x) * 4)).any(|at| f([d[at], d[at + 1], d[at + 2]]))
+    }
+
     fn light_ends(&self, xs: std::ops::Range<usize>, ys: std::ops::Range<usize>) -> (u8, u8) {
         let width = self.p.content(self.page).map_or(0, |c| c.width as usize);
         let Some(d) = self.p.snapshot(self.page) else { return (0, 0) };
@@ -1351,12 +1379,80 @@ fn an_active_cue_is_drawn_over_the_video() {
     assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
 }
 
+/// `::cue` pone los colores de la entrada, y un cambio de la hoja repinta con el video parado.
+#[test]
+fn cue_styles_colour_the_cue_and_follow_the_sheet() {
+    let mut r = open("/estilos");
+    let said = r.until("ACTIVA true");
+    assert_eq!(said.last().map(String::as_str), Some("ACTIVA true"));
+    // Que canales tienen algun punto puro en la franja de la entrada: primero, segundo, tercero.
+    let pure = |r: &Run| {
+        let full = |d: [u8; 3], c: usize| (0..3).all(|i| if i == c { d[i] > 200 } else { d[i] < 60 });
+        [0, 1, 2].map(|c| r.any_pixel(100..220, 140..178, |d| full(d, c)))
+    };
+    r.wait_for(|r| pure(r) == [true, false, true]);
+    assert_eq!(pure(&r), [true, false, true], "fondo azul y letras rojas");
+    r.click(10, 300);
+    r.until("CAMBIADA");
+    r.wait_for(|r| pure(r) == [false, true, false]);
+    assert_eq!(pure(&r), [false, true, false], "todo verde");
+    assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
+}
+
+/// El boton de subtitulos de los controles abre la lista de pistas: elegir una la ensena,
+/// «Desactivados» la apaga, y pulsar fuera de la lista solo la cierra.
+#[test]
+fn the_captions_button_lists_and_switches_the_tracks() {
+    let mut r = open("/elegir");
+    let said = r.until("LISTO disabled,disabled");
+    assert_eq!(said.last().map(String::as_str), Some("LISTO disabled,disabled"));
+    // Letras blancas en la fila de «Desactivados», sobre un video gris oscuro.
+    let listed = |r: &Run| r.light_ends(140..300, 60..80).1 > 230;
+    r.wait_for(|r| !listed(r));
+    assert!(!listed(&r), "{:?}", r.light_ends(140..300, 60..80));
+    let button = |r: &mut Run| {
+        r.click(256, 160);
+        r.wait_for(listed);
+        assert!(listed(r), "sin lista");
+    };
+    // Filas: desactivados, «Uno» y «en».
+    button(&mut r);
+    r.click(200, 98);
+    assert_eq!(r.until("MODOS showing,disabled").last().map(String::as_str), Some("MODOS showing,disabled"));
+    r.wait_for(|r| !listed(r));
+    assert!(!listed(&r), "la lista se cierra al elegir");
+    button(&mut r);
+    r.click(200, 126);
+    assert_eq!(r.until("MODOS disabled,showing").last().map(String::as_str), Some("MODOS disabled,showing"));
+    button(&mut r);
+    r.click(200, 70);
+    assert_eq!(r.until("MODOS disabled,disabled").last().map(String::as_str), Some("MODOS disabled,disabled"));
+    // Pulsar la imagen con la lista abierta solo la cierra.
+    button(&mut r);
+    r.click(50, 50);
+    r.wait_for(|r| !listed(r));
+    assert!(!listed(&r), "la lista se cierra al pulsar fuera");
+    assert!(!r.said().iter().any(|s| s == "SUENA"), "{:?}", r.said());
+    assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
+}
+
+/// Como Chrome: un `<track default>` que mete un script entra desactivado y se muestra en una
+/// tarea posterior, salvo que el script ya le pusiera modo; la lista avisa con `addtrack`.
+#[test]
+fn tracks_added_by_scripts_are_selected_later_and_announced() {
+    let mut r = open("/pistas-nuevas");
+    let said = r.until("PISTAS");
+    assert_eq!(said.last().map(String::as_str), Some("PISTAS ya disabled,micro disabled,add disabled,add disabled luego showing disabled"));
+    assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
+}
+
 /// Con fotogramas de verdad, `requestVideoFrameCallback` corre una vez por cada uno que se pide.
 #[test]
 fn video_frame_callbacks_count_real_frames() {
     let mut r = open("/fotogramas");
     let said = r.until("CINCO");
-    assert_eq!(said.last().map(String::as_str), Some("CINCO true,true,true"));
+    // El ultimo: `mediaTime` es la marca de cada fotograma (el video va a 30 por segundo).
+    assert_eq!(said.last().map(String::as_str), Some("CINCO true,true,true,true"));
     assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
 }
 

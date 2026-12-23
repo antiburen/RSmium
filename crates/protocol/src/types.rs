@@ -261,6 +261,20 @@ pub mod edit_flags {
     pub const CAN_SELECT_ALL: u8 = 64;
 }
 
+/// Bits de `ContextMenuInfo::media_flags`, de un `<video>` o un `<audio>`.
+pub mod media_flags {
+    pub const LOOP: u8 = 1;
+    pub const CONTROLS: u8 = 2;
+    /// Puede ir a la ventana flotante.
+    pub const PICTURE_IN_PICTURE: u8 = 4;
+    pub const IN_PICTURE_IN_PICTURE: u8 = 8;
+}
+
+wire_unit_enum! {
+    /// Lo que se eligio en el menu contextual de un medio.
+    pub enum MediaMenuAction { Loop = 0, Controls = 1, PictureInPicture = 2 }
+}
+
 wire_struct! {
     /// Contexto del menu contextual que pide la pagina.
     pub struct ContextMenuInfo {
@@ -273,6 +287,7 @@ wire_struct! {
         pub selection: String,
         pub editable: bool,
         pub edit_flags: u8,
+        pub media_flags: u8,
     }
 }
 

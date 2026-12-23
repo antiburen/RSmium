@@ -55,6 +55,7 @@ Page:: fn input(&mut self, host: &mut dyn Host, event: &InputEvent)
 Page:: fn layout_passes(&self) -> u64
 Page:: fn load_document(&mut self, host: &mut dyn Host, head: &ResponseHead, script: Option<ScriptOptions>)
 Page:: fn media_event(&mut self, host: &mut dyn Host, player: u32, update: crate::media::MediaUpdate)
+Page:: fn media_menu(&mut self, host: &mut dyn Host, action: crate::host::MediaMenuAction)
 Page:: fn memory_bytes(&self) -> usize
 Page:: fn new(o: PageOptions) -> Page
 Page:: fn node_rect(&mut self, node: NodeId) -> Option<[f32; 4]>
@@ -199,11 +200,18 @@ host: ConsoleLevel::Error
 host: ConsoleLevel::Info
 host: ConsoleLevel::Log
 host: ConsoleLevel::Warn
+host: ContextMedia.audio: bool
+host: ContextMedia.controls: bool
+host: ContextMedia.in_pip: bool
+host: ContextMedia.loops: bool
+host: ContextMedia.pip: bool
+host: ContextMedia.url: Option<String>
 host: ContextMenu.editable: bool
 host: ContextMenu.flags: EditFlags
 host: ContextMenu.image_url: Option<String>
 host: ContextMenu.link_text: String
 host: ContextMenu.link_url: Option<String>
+host: ContextMenu.media: Option<ContextMedia>
 host: ContextMenu.selection: String
 host: ContextMenu.x: i32
 host: ContextMenu.y: i32
@@ -370,6 +378,9 @@ host: LoadState::Started
 host: MediaCors::Anonymous
 host: MediaCors::None
 host: MediaCors::UseCredentials
+host: MediaMenuAction::Controls
+host: MediaMenuAction::Loop
+host: MediaMenuAction::PictureInPicture
 host: Modifiers.alt: bool
 host: Modifiers.ctrl: bool
 host: Modifiers.meta: bool
@@ -483,6 +494,7 @@ host: enum InputEvent
 host: enum Key
 host: enum LoadState
 host: enum MediaCors
+host: enum MediaMenuAction
 host: enum MouseButton
 host: enum PictureInPictureAsk
 host: enum PictureInPictureEvent
@@ -494,6 +506,7 @@ host: enum StopFind
 host: enum StorageError
 host: enum StorageOp<'a>
 host: enum StorageReply
+host: struct ContextMedia
 host: struct ContextMenu
 host: struct EditFlags
 host: struct FetchRequest

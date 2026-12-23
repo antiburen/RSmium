@@ -172,7 +172,7 @@ pub fn element(c: Cls) -> Cls {
     })
     .getter("textTracks", |cx, rt, call| {
         let n = this_media(cx, rt, call)?;
-        crate::texttracks::text_tracks(cx, rt, n)
+        crate::texttracks::text_tracks_of(cx, rt, n)
     })
     .method("addTextTrack", 1, |cx, rt, call| {
         let n = this_media(cx, rt, call)?;

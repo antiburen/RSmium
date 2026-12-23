@@ -372,6 +372,7 @@ mod msg
 mod types
 mod types::edit_flags
 mod types::frame_features
+mod types::media_flags
 mod types::sandbox
 mod types::window_base
 mod wire
@@ -429,6 +430,7 @@ msg: ToRenderer::LoadDocument = 6 { page: PageId, doc: DocumentId, response: Res
 msg: ToRenderer::Locks = 411 { page: PageId, doc: DocumentId, ctx: u32, event: LockEvent }
 msg: ToRenderer::MediaEvent = 32 { page: PageId, doc: DocumentId, player: PlayerId, event: MediaEvent }
 msg: ToRenderer::MediaFormats = 33 { formats: Vec<String> }
+msg: ToRenderer::MediaMenu = 71 { page: PageId, action: MediaMenuAction }
 msg: ToRenderer::NetBlocked = 35 { page: PageId, request: RequestId, blocked: String }
 msg: ToRenderer::NetData = 10 { page: PageId, request: RequestId, data: Bytes }
 msg: ToRenderer::NetEnd = 11 { page: PageId, request: RequestId, error: Option<NetErrorCode>, body: Option<BodyTiming> }
@@ -496,6 +498,7 @@ types: ContextMenuInfo.editable: bool
 types: ContextMenuInfo.link_text: String
 types: ContextMenuInfo.link_url: Option<String>
 types: ContextMenuInfo.media: MediaKind
+types: ContextMenuInfo.media_flags: u8
 types: ContextMenuInfo.selection: String
 types: ContextMenuInfo.src_url: Option<String>
 types: ContextMenuInfo.x: i32
@@ -611,6 +614,9 @@ types: MediaKind::Canvas = 4
 types: MediaKind::Image = 1
 types: MediaKind::None = 0
 types: MediaKind::Video = 2
+types: MediaMenuAction::Controls = 1
+types: MediaMenuAction::Loop = 0
+types: MediaMenuAction::PictureInPicture = 2
 types: Modifiers.alt: bool
 types: Modifiers.ctrl: bool
 types: Modifiers.meta: bool
@@ -775,6 +781,7 @@ types: enum MediaCommand
 types: enum MediaCors
 types: enum MediaEvent
 types: enum MediaKind
+types: enum MediaMenuAction
 types: enum MouseButton
 types: enum MseOp
 types: enum NetErrorCode
@@ -828,6 +835,10 @@ types::frame_features: const FULLSCREEN: u32
 types::frame_features: const PICTURE_IN_PICTURE: u32
 types::frame_features: const PUBLICKEY_CREATE: u32
 types::frame_features: const PUBLICKEY_GET: u32
+types::media_flags: const CONTROLS: u8
+types::media_flags: const IN_PICTURE_IN_PICTURE: u8
+types::media_flags: const LOOP: u8
+types::media_flags: const PICTURE_IN_PICTURE: u8
 types::sandbox: const ALL: u32
 types::sandbox: const DOWNLOADS: u32
 types::sandbox: const FORMS: u32

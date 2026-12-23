@@ -66,6 +66,8 @@ pub(crate) struct InputState {
     pub snap_after: Option<(Instant, NodeId, (f32, f32))>,
     /// Parte de los controles de un medio sobre la que se pulso.
     media: Option<(NodeId, Part)>,
+    /// El medio sobre el que se abrio el ultimo menu contextual.
+    pub context_media: Option<NodeId>,
     drag: Drag,
     /// El arrastre cambio la seleccion: al soltar no hay clic.
     pub dragged: bool,
@@ -541,6 +543,7 @@ impl Doc {
         }
         let hit = self.view.hit_test(self.dom.doc(), x, y);
         self.input.media = self.media_at(hit.filter(|h| !h.scrollbar).map(|h| h.element), x, y);
+        self.close_captions_menus(self.input.media.map(|m| m.0));
         if let Some((n, part @ (Part::Track | Part::Volume))) = self.input.media {
             self.input.drag = Drag::Media(n, part);
             self.media_drag(n, part, x);
@@ -1135,15 +1138,19 @@ impl Doc {
             .take(4)
             .find_map(|n| self.view.shared.nodes.borrow().get(&n).map(|i| i.key.to_string()));
         let field = Some(h.element).filter(|n| self.kind(*n).is_some_and(Kind::is_text));
+        let media = self.media_context(h.element);
+        let doc2 = self.dom.doc();
         let mut menu = ContextMenu {
             x: (x * s) as i32,
             y: (y * s) as i32,
             link_text: link.as_ref().map(|l| truncate(&collapse(&doc2.text_content(l.0)), 1024).to_string()).unwrap_or_default(),
             link_url: link.map(|l| l.1.into_string()),
-            image_url: image.filter(|u| !u.starts_with("data:") || u.len() < 65_536),
+            // El `poster` de un video no hace de el una imagen.
+            image_url: image.filter(|u| media.is_none() && (!u.starts_with("data:") || u.len() < 65_536)),
             selection: truncate(&self.selected_text(), 65_536).to_string(),
             editable: false,
             flags: EditFlags { select_all: true, ..EditFlags::default() },
+            media,
         };
         if let Some(n) = field {
             let forms = self.view.shared.forms.borrow();

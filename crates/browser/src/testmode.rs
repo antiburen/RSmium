@@ -47,8 +47,8 @@
 //! le lleguen `n` fotogramas mas, y `esperar_flotante_fin` a que ya no haya ventana.
 
 use crate::app::App;
-use crate::app::cmd::{Cmd, PageAction, SettingChange};
-use crate::app::window::Hit;
+use crate::app::cmd::{Cmd, MenuItem, PageAction, SettingChange};
+use crate::app::window::{BrowserWindow, Hit, Overlay};
 use rsm_sys::window::{EventLoop, HitArea, KeyEvent, Modifiers, MouseButton, WindowEvent, vk};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -133,6 +133,8 @@ pub struct Runner {
     /// Pestana en la que se espera ese dialogo (la activa si no se dijo).
     dialog_tab: Option<usize>,
     wait_held: Option<Instant>,
+    /// `esperar_menu`: el contextual llega del renderer.
+    wait_menu: Option<Instant>,
     /// Archivo donde cada dialogo de salida anota el titulo de su pestana (`anotar_salidas`).
     leave_log: Option<PathBuf>,
     /// `esperar_permiso`: hasta que la pestana tenga estas preguntas de permiso, o el tope.
@@ -186,6 +188,7 @@ impl Runner {
             wait_dialog: None,
             dialog_tab: None,
             wait_held: None,
+            wait_menu: None,
             leave_log: None,
             wait_permission: None,
             last_step: None,
@@ -399,6 +402,16 @@ impl Runner {
                 log(&self.base, "esperar_dialogo: no aparecio ningun dialogo");
             }
         }
+        if let Some(limit) = self.wait_menu {
+            let shown = app.windows.get(self.window).is_some_and(|x| matches!(x.overlay, Some(Overlay::Menu(_))));
+            if !shown && now < limit {
+                return false;
+            }
+            self.wait_menu = None;
+            if !shown {
+                log(&self.base, "esperar_menu: plazo agotado");
+            }
+        }
         if let Some(limit) = self.wait_held {
             let held = app.windows.iter().flat_map(|w| &w.tabs).any(|t| t.nav.as_ref().is_some_and(|n| n.held.is_some()));
             if !held && app.s.downloads.is_empty() && now < limit {
@@ -579,6 +592,11 @@ impl Runner {
                     self.dialog_tab = args.get(1).and_then(|a| a.parse().ok());
                     return false;
                 }
+                "esperar_menu" => {
+                    let secs = args.first().and_then(|a| a.parse::<u64>().ok()).unwrap_or(120).clamp(1, 600);
+                    self.wait_menu = Some(now + Duration::from_secs(secs));
+                    return false;
+                }
                 "esperar_retenida" => {
                     let secs = args.first().and_then(|a| a.parse::<u64>().ok()).unwrap_or(120).clamp(1, 600);
                     self.wait_held = Some(now + Duration::from_secs(secs));
@@ -750,7 +768,7 @@ impl Runner {
                     app.s.clock.advance(Duration::from_millis(num(0) as u64));
                     app.tick_permissions();
                 }
-                "clic" | "clic_pregunta" => {
+                "clic" | "clic_pregunta" | "clic_menu" => {
                     let (x, y) = if cmd == "clic" {
                         (px(num(0)), px(num(1)))
                     } else {
@@ -759,6 +777,8 @@ impl Runner {
                         app.window_event(el, w, WindowEvent::RedrawRequested);
                         let win = &app.windows[w];
                         let wanted = |h: &Hit| match args.first().copied() {
+                            // La entrada del menu abierto cuya orden se escribe asi.
+                            Some(entry) if cmd == "clic_menu" => matches!(h, Hit::MenuItem(i) if menu_entry(win, *i).contains(entry)),
                             Some("permitir") => matches!(h, Hit::PermAllow | Hit::DownloadsAllow | Hit::DialogOk),
                             Some("silenciar") => matches!(h, Hit::DialogMute),
                             _ => matches!(h, Hit::PermBlock | Hit::DownloadsBlock | Hit::DialogCancel),
@@ -781,6 +801,12 @@ impl Runner {
                     app.window_event(el, w, WindowEvent::MouseDown { button, x, y, area: HitArea::Client, clicks, mods: m });
                     if w < app.windows.len() {
                         app.window_event(el, w, WindowEvent::MouseUp { button, x, y, area: HitArea::Client, mods: m });
+                    }
+                    if cmd == "clic_menu" {
+                        // Las zonas de las entradas siguen hasta que se repinta: sin esto, el
+                        // siguiente clic daria en el menu ya cerrado.
+                        app.windows[w].redraw();
+                        app.window_event(el, w, WindowEvent::RedrawRequested);
                     }
                 }
                 "rueda" => app.window_event(
@@ -904,6 +930,19 @@ impl Runner {
                         self.wait_floating = Some((path, now + Duration::from_secs(60)));
                         return false;
                     }
+                }
+                "menu" => {
+                    let mut report = String::new();
+                    for i in 0.. {
+                        let entry = menu_entry(&app.windows[w], i);
+                        if entry.is_empty() {
+                            break;
+                        }
+                        report.push_str(&entry);
+                        report.push('\n');
+                    }
+                    let path = self.path(rest);
+                    let _ = std::fs::write(path, report);
                 }
                 "medios" => {
                     let path = self.path(rest);
@@ -1202,6 +1241,13 @@ pub fn memory_report(app: &App, label: &str) -> String {
     s.push_str(&format!("  indexeddb cargado={:.1} MB\n", app.s.procs.idb.memory() as f64 / 1048576.0));
     s.push_str(&format!("  total privada={:.1} MB\n", total as f64 / 1048576.0));
     s
+}
+
+/// La entrada `i` del menu abierto: su orden y su estado; vacia, no hay tantas.
+fn menu_entry(win: &BrowserWindow, i: usize) -> String {
+    let Some(Overlay::Menu(menu)) = &win.overlay else { return String::new() };
+    let line = |x: &MenuItem| format!("{:?} marcada={} activa={}", x.cmd, x.checked, x.enabled);
+    menu.items.get(i).map(line).unwrap_or_default()
 }
 
 /// Reproductores de la pestana activa y procesos de medios.

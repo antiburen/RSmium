@@ -434,6 +434,13 @@ impl Page {
 
     /// Respuesta del anfitrion a [`Host::pointer_lock`] (la peticion `id`; `result` es el
     /// `PointerLockResult` del protocolo) o, con `id` cero, el raton queda libre.
+    /// Lo elegido en el menu contextual del ultimo medio sobre el que se abrio.
+    pub fn media_menu(&mut self, host: &mut dyn Host, action: crate::host::MediaMenuAction) {
+        if let Some(d) = self.doc.as_mut() {
+            d.media_menu(host, action);
+        }
+    }
+
     pub fn pointer_lock_reply(&mut self, host: &mut dyn Host, id: u32, result: u8) {
         if let Some(d) = &mut self.doc {
             d.pointer_lock_reply(host, id, result);

@@ -71,8 +71,10 @@ impl Doc {
             }
             let changed = self.view.shared.media.borrow_mut().map.get_mut(&n).is_some_and(|m| {
                 m.tracks_watch = state.watch;
-                let changed = m.cues != state.shown;
+                let changed = m.cues != state.shown || m.choices != state.choices;
                 m.cues = state.shown;
+                m.choices = state.choices;
+                m.choosing &= !m.choices.is_empty();
                 changed
             });
             self.view.canvas.stale |= changed;
@@ -96,7 +98,9 @@ impl Doc {
                     m.frame_wait = None;
                     // Los pixeles del fotograma, no el tamano natural (como en Chrome).
                     let (width, height) = m.control.as_ref().and_then(Control::frame_size).unwrap_or((m.el.width, m.el.height));
-                    Some((*n, w::VideoFrame { width, height, media_time: m.time(), presented: seq }))
+                    // `mediaTime` es la marca del propio fotograma, no por donde va el reloj.
+                    let media_time = m.control.as_ref().map_or_else(|| m.time(), |c| c.frame_time().max(0) as f64 / rsm_media::TICKS as f64);
+                    Some((*n, w::VideoFrame { width, height, media_time, presented: seq }))
                 })
                 .collect()
         };

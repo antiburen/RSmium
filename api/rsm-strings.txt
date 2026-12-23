@@ -44,6 +44,8 @@ const BOOKMARK_MANAGER: &Text
 const BOOKMARK_REMOVED: &Text
 const BOOKMARK_THIS: &Text
 const CANCEL: &Text
+const CAPTIONS_OFF: &Text
+const CAPTIONS_UNKNOWN: &Text
 const CERTIFICATE: &Text
 const CERT_TITLE: &Text
 const CHANGE: &Text
@@ -73,9 +75,11 @@ const CONN_SECURE: &Text
 const CONN_SECURE_TEXT: &Text
 const CONTINUE_HTTP: &Text
 const COPY: &Text
+const COPY_AUDIO_URL: &Text
 const COPY_IMAGE_URL: &Text
 const COPY_LINK: &Text
 const COPY_PATH: &Text
+const COPY_VIDEO_URL: &Text
 const CRASH_TITLE: &Text
 const CUT: &Text
 const DIALOG_MUTE: &Text
@@ -141,6 +145,8 @@ const LEAVE_RELOAD: &Text
 const LEAVE_RELOAD_TITLE: &Text
 const LEAVE_TEXT: &Text
 const LEAVE_TITLE: &Text
+const MEDIA_CONTROLS: &Text
+const MEDIA_LOOP: &Text
 const MULTIPLE_DOWNLOADS: &Text
 const MUTE_TAB: &Text
 const NAV_BLOCKED_FRAME: &Text
@@ -150,10 +156,12 @@ const NEW_TAB: &Text
 const NEW_WINDOW: &Text
 const NOT_SECURE: &Text
 const OK: &Text
+const OPEN_AUDIO_TAB: &Text
 const OPEN_IMAGE_TAB: &Text
 const OPEN_LINK_INCOGNITO: &Text
 const OPEN_LINK_TAB: &Text
 const OPEN_LINK_WINDOW: &Text
+const OPEN_VIDEO_TAB: &Text
 const PASSWORDS: &Text
 const PASTE: &Text
 const PDF_DOWNLOAD: &Text

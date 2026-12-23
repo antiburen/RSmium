@@ -959,10 +959,35 @@ impl Window {
         });
     }
 
+    /// «Bucle» del menu contextual del medio `node`: pone o quita el atributo, a la vista de la
+    /// pagina.
+    pub fn media_toggle_loop(&mut self, node: NodeId) {
+        self.run(move |cx, rt| {
+            let looping = cx.doc().element(node).is_some_and(|e| e.attr("loop").is_some());
+            if looping {
+                let _ = rsm_webapi_core::domcore::remove_attribute(cx, rt, node, None, "loop");
+            } else {
+                let _ = rsm_webapi_core::domcore::set_attribute(cx, rt, node, None, None, "loop", "");
+            }
+        });
+    }
+
+    /// «Imagen en imagen» del menu contextual del video `node`.
+    pub fn picture_in_picture_menu(&mut self, node: NodeId) {
+        self.run(move |cx, _| rsm_webapi_media::pip::from_menu(cx, node));
+    }
+
     /// Repasa las pistas de texto de `node` (posicion `time`, `None` sin datos; `playing`: se
     /// llego reproduciendo): sus eventos, sus archivos y lo que se ve.
     pub fn update_text_tracks(&mut self, node: NodeId, time: Option<f64>, playing: bool) -> crate::CueState {
         self.run(move |cx, rt| rsm_webapi_media::texttracks::update(cx, rt, node, time, playing).unwrap_or_default()).unwrap_or_default()
+    }
+
+    /// El usuario eligio en los controles de `node` una pista de subtitulos, o ninguna.
+    pub fn choose_text_track(&mut self, node: NodeId, index: Option<usize>) {
+        self.run(move |cx, rt| {
+            let _ = rsm_webapi_media::texttracks::choose(cx, rt, node, index);
+        });
     }
 
     /// Acaba de salir un fotograma de `node` para sus `requestVideoFrameCallback`.
@@ -1214,6 +1239,7 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     media_document: rsm_webapi_media::pip::document,
     media_shadow_root: rsm_webapi_media::pip::shadow_root,
     media_track_element: rsm_webapi_media::texttracks::track_element,
+    media_track_inserted: rsm_webapi_media::texttracks::track_inserted,
     media_session: rsm_webapi_media::session::navigator_session,
     media_audio_ctor: crate::media::audio_ctor,
     is_media_source: crate::mse::is_media_source,

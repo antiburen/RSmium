@@ -41,9 +41,6 @@ impl Doc {
     /// El anfitrion cuenta algo de la ventana flotante del reproductor `player`; `width` y
     /// `height` son los de la ventana.
     pub(crate) fn picture_in_picture(&mut self, host: &mut dyn Host, player: u32, event: Event, width: u32, height: u32) {
-        if !self.dom.scripted() {
-            return;
-        }
         let (asked, shown) = {
             let g = self.view.shared.media.borrow();
             let node = |f: &dyn Fn(&super::Media) -> bool| g.map.iter().find(|(_, m)| f(m)).map(|(n, _)| *n);
@@ -81,7 +78,17 @@ impl Doc {
             }
         };
         if let Some(n) = n {
-            self.js(move |w| w.picture_in_picture_notice(n, notice));
+            if self.dom.scripted() {
+                self.js(move |w| w.picture_in_picture_notice(n, notice));
+            } else {
+                // Pedida desde el menu: sin scripts solo cambia el estilo.
+                let target = match notice {
+                    PipNotice::Entered { .. } => Some(n),
+                    PipNotice::Left => None,
+                    PipNotice::Refused | PipNotice::Resized { .. } => return,
+                };
+                self.view.set_picture_in_picture(self.dom.doc(), target);
+            }
         }
     }
 }

@@ -12,8 +12,8 @@ use rsm_engine::Commit;
 use rsm_engine::host::{Clipboard, ClipboardOutcome};
 use rsm_protocol::{
     CacheMode, ColorScheme, ConsoleLevel, ContextMenuInfo, Credentials, Cursor, Destination, Disposition, DocumentId, EditCommand, InputEvent, LoadState,
-    MediaCommand, MediaCors, MediaEvent, NetErrorCode, PageId, PermissionKind, PlayerId, Rect, RedirectMode, ReferrerPolicy, RequestId, RequestMode,
-    ResponseHead, StopFindAction, StorageOp, StorageResult,
+    MediaCommand, MediaCors, MediaEvent, MediaMenuAction, NetErrorCode, PageId, PermissionKind, PlayerId, Rect, RedirectMode, ReferrerPolicy, RequestId,
+    RequestMode, ResponseHead, StopFindAction, StorageOp, StorageResult,
 };
 use rsm_text::FontDb;
 use std::sync::Arc;
@@ -350,6 +350,7 @@ pub trait PageEngine {
     /// navegador.
     fn fullscreen_reply(&mut self, host: &mut dyn EngineHost, id: u32, on: bool) {}
     fn pointer_lock_reply(&mut self, host: &mut dyn EngineHost, id: u32, result: u8) {}
+    fn media_menu(&mut self, host: &mut dyn EngineHost, action: MediaMenuAction) {}
     /// Lo que pasa con la ventana flotante del reproductor `player`.
     fn picture_in_picture(&mut self, host: &mut dyn EngineHost, player: PlayerId, event: rsm_protocol::PipEvent, width: u32, height: u32) {}
     /// El elemento del marco `frame` entra o sale de pantalla completa porque su documento lo

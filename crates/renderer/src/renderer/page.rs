@@ -548,13 +548,23 @@ impl e::Host for Bridge<'_> {
             (fl.delete, f::CAN_DELETE),
             (fl.select_all, f::CAN_SELECT_ALL),
         ];
+        use p::media_flags as mf;
+        let mut media = if m.image_url.is_some() { p::MediaKind::Image } else { p::MediaKind::None };
+        let (mut src_url, mut media_flags) = (m.image_url, 0);
+        if let Some(x) = m.media {
+            media = if x.audio { p::MediaKind::Audio } else { p::MediaKind::Video };
+            src_url = x.url;
+            let bits = [(x.loops, mf::LOOP), (x.controls, mf::CONTROLS), (x.pip, mf::PICTURE_IN_PICTURE), (x.in_pip, mf::IN_PICTURE_IN_PICTURE)];
+            media_flags = bits.iter().filter(|b| b.0).fold(0, |a, b| a | b.1);
+        }
         self.0.context_menu(p::ContextMenuInfo {
             x: m.x,
             y: m.y,
             link_url: m.link_url,
             link_text: m.link_text,
-            media: if m.image_url.is_some() { p::MediaKind::Image } else { p::MediaKind::None },
-            src_url: m.image_url,
+            media,
+            media_flags,
+            src_url,
             selection: m.selection,
             editable: m.editable,
             edit_flags: bits.iter().filter(|b| b.0).fold(0, |a, b| a | b.1),
@@ -1306,6 +1316,14 @@ impl PageEngine for Engine {
     fn fullscreen_reply(&mut self, host: &mut dyn EngineHost, id: u32, on: bool) {
         self.page.fullscreen_reply(&mut Bridge(host), id, on);
         self.after(host);
+    }
+    fn media_menu(&mut self, host: &mut dyn EngineHost, action: p::MediaMenuAction) {
+        let action = match action {
+            p::MediaMenuAction::Loop => e::MediaMenuAction::Loop,
+            p::MediaMenuAction::Controls => e::MediaMenuAction::Controls,
+            p::MediaMenuAction::PictureInPicture => e::MediaMenuAction::PictureInPicture,
+        };
+        self.page.media_menu(&mut Bridge(host), action);
     }
     fn pointer_lock_reply(&mut self, host: &mut dyn EngineHost, id: u32, result: u8) {
         self.page.pointer_lock_reply(&mut Bridge(host), id, result);

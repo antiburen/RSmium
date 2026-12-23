@@ -1696,13 +1696,13 @@ impl App {
             PageEvent::Dialog { dialog, kind, message, default_text, origin, embedded, .. } => {
                 self.page_dialog(w, t, page, dialog, kind, &message, &default_text, (origin, embedded))
             }
-            PageEvent::ContextMenu { info, .. } => {
+            PageEvent::ContextMenu { frame, info, .. } => {
                 if !active {
                     return;
                 }
                 let tb = &self.windows[w].tabs[t];
                 let (engine, _) = self.s.profile.settings.engine();
-                let items = cmd::page_menu(&info, tb.can_back(), tb.can_forward(), &engine, incog);
+                let items = cmd::page_menu(&info, frame, tb.can_back(), tb.can_forward(), &engine, incog);
                 let win = &mut self.windows[w];
                 let c = win.layout.content;
                 let (x, y) = (c.x + info.x as f32 / win.scale, c.y + info.y as f32 / win.scale);
@@ -1999,6 +1999,7 @@ impl App {
                     self.s.procs.edit(p, e, None);
                 }
             }
+            Cmd::MediaMenu(frame, action) => self.s.procs.media_menu(frame, action),
             Cmd::Paste => {
                 if let Some(p) = page {
                     let contents = self.s.page_clipboard.read(true);

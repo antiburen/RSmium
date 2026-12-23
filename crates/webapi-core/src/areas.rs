@@ -73,6 +73,8 @@ pub struct Areas {
     pub media_document: fn(Cls) -> Cls,
     pub media_shadow_root: fn(Cls) -> Cls,
     pub media_track_element: fn(Cls) -> Cls,
+    /// Un script metio un `<track>` en su elemento.
+    pub media_track_inserted: fn(&Cx, &mut Runtime, NodeId) -> Res<()>,
     /// `navigator.mediaSession`.
     pub media_session: fn(&Cx, &mut Runtime, Value) -> HostResult,
     pub media_audio_ctor: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult,
@@ -178,6 +180,7 @@ static SIN_AREAS: Areas = Areas {
     media_document: |c| c,
     media_shadow_root: |c| c,
     media_track_element: |c| c,
+    media_track_inserted: |_, _, _| Ok(()),
     media_session: |_, _, _| Ok(Value::UNDEFINED),
     media_audio_ctor: |cx, rt, _| Err(cx.type_error(rt, "Illegal constructor")),
     is_media_source: |_| false,
@@ -236,8 +239,9 @@ pub struct Pending {
     pub video_callbacks: Vec<(NodeId, u32, Rooted)>,
     /// El video de este documento que esta en la ventana flotante.
     pub pip: Option<PictureInPicture>,
-    /// `requestPictureInPicture` sin contestar (el video y su promesa) y `exitPictureInPicture`.
-    pub pip_asked: Vec<(NodeId, Rooted)>,
+    /// Las ventanas pedidas y sin contestar (el video y la promesa de `requestPictureInPicture`;
+    /// sin ella, el menu contextual) y `exitPictureInPicture`.
+    pub pip_asked: Vec<(NodeId, Option<Rooted>)>,
     pub pip_exits: Vec<Rooted>,
 }
 

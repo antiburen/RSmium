@@ -26,6 +26,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod extra;
+mod menu;
 mod pip;
 
 /// Elementos con estado a la vez; los que pasen de aqui no cargan nada.
@@ -97,6 +98,11 @@ pub(crate) struct Media {
     watched: bool,
     /// En la ventana flotante: el reproductor y el tamano natural que sabe el anfitrion.
     pip: Option<(u32, (u32, u32))>,
+    /// El usuario pidio los controles, o quitarlos, en el menu contextual.
+    pub controls: Option<bool>,
+    /// Las pistas de subtitulos y si su menu esta abierto.
+    pub choices: Vec<w::TrackChoice>,
+    pub choosing: bool,
     /// Ultimo movimiento del raton sobre los controles.
     pub touched: Option<Instant>,
     looping: bool,
@@ -276,6 +282,9 @@ impl Medias {
             pool: Vec::new(),
             started: false,
             pip: None,
+            controls: None,
+            choices: Vec::new(),
+            choosing: false,
             connected: false,
             watched: true,
             touched: None,
@@ -432,6 +441,26 @@ impl Medias {
     pub fn user(&mut self, doc: &Document, n: NodeId, base: &Url, f: impl FnOnce(&mut Element, &Markup, Option<i64>)) {
         self.activated = true;
         self.with(doc, n, base, |e, m, _, clock| f(e, m, clock));
+    }
+
+    /// Abre o cierra (sin `open`, al reves) el menu de subtitulos de `n`; `true` si cambio.
+    pub fn choosing(&mut self, n: NodeId, open: Option<bool>) -> bool {
+        self.map.get_mut(&n).is_some_and(|m| {
+            let was = m.choosing;
+            m.choosing = open.unwrap_or(!was);
+            was != m.choosing
+        })
+    }
+
+    /// Cierra los menus de subtitulos abiertos, salvo el de `except`; `true` si habia alguno.
+    pub fn close_menus(&mut self, except: Option<NodeId>) -> bool {
+        let mut any = false;
+        for (&n, m) in &mut self.map {
+            if Some(n) != except {
+                any |= std::mem::take(&mut m.choosing);
+            }
+        }
+        any
     }
 
     pub fn touch(&mut self, n: NodeId, at: Option<Instant>) -> bool {
@@ -696,7 +725,7 @@ impl Doc {
             {
                 host.request_frame();
             }
-            if shown && near && crate::mediaui::has_controls(doc, n, full) {
+            if shown && near && crate::mediaui::has_controls(doc, n, full, m.controls) {
                 // La barra de progreso y la ocultacion de los controles.
                 if m.el.advancing() {
                     let t = now + Duration::from_millis(250);
@@ -792,8 +821,15 @@ impl Doc {
         }
         // Pistas de texto cambiadas desde un script: el siguiente paso las repasa.
         let tracks = self.view.shared.media.borrow().map.values().any(|m| m.tracks_dirty);
-        if (notices.is_empty() && pip.is_empty()) || !self.dom.scripted() {
-            return tracks && self.dom.scripted();
+        if !self.dom.scripted() {
+            // Sin scripts solo queda el estilo de lo que salio de la ventana flotante.
+            if pip.iter().any(|(_, x)| matches!(x, w::PipNotice::Left)) {
+                self.view.set_picture_in_picture(self.dom.doc(), None);
+            }
+            return false;
+        }
+        if notices.is_empty() && pip.is_empty() {
+            return tracks;
         }
         for (n, x) in notices {
             if self.dom.doc().get(n).is_some() {

@@ -298,6 +298,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
                 link_text: "a".into(),
                 src_url: None,
                 media: MediaKind::None,
+                media_flags: 0,
                 selection: String::new(),
                 editable: false,
                 edit_flags: edit_flags::CAN_COPY,

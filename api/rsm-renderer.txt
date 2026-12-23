@@ -191,6 +191,7 @@ renderer::engine: PageEngine: fn idb_message(&mut self, host: &mut dyn EngineHos
 renderer::engine: PageEngine: fn input(&mut self, host: &mut dyn EngineHost, event: &InputEvent)
 renderer::engine: PageEngine: fn load_document(&mut self, host: &mut dyn EngineHost, doc: DocumentId, response: &ResponseHead, secure_context: bool)
 renderer::engine: PageEngine: fn media_event(&mut self, host: &mut dyn EngineHost, player: PlayerId, event: MediaEvent)
+renderer::engine: PageEngine: fn media_menu(&mut self, host: &mut dyn EngineHost, action: MediaMenuAction)
 renderer::engine: PageEngine: fn memory_bytes(&self) -> usize
 renderer::engine: PageEngine: fn permission_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, granted: Option<bool>)
 renderer::engine: PageEngine: fn picture_in_picture(&mut self, host: &mut dyn EngineHost, player: PlayerId, event: rsm_protocol::PipEvent, width: u32, height: u32)

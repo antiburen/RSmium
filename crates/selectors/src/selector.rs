@@ -454,6 +454,10 @@ impl Selector {
     fn write_compounds(&self, n: usize, out: &mut String) {
         for i in (0..n).rev() {
             let c = &self.compounds[i];
+            // Como en CSSOM, `::before` y no `*::before`.
+            if i == 0 && self.pseudo_element.is_some() && c.parts.iter().all(|p| matches!(p, Simple::Universal)) {
+                continue;
+            }
             let start = out.len();
             for p in c.parts.iter() {
                 p.write(out);
