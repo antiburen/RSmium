@@ -48,7 +48,7 @@ crate rsm-gfx        2  rsm-text
 crate rsm-js-compiler 2 rsm-js-base rsm-js-syntax
 
 # Capa 3: layout, maquina virtual de JS y contratos de la API web con el integrador.
-crate rsm-net        3  rsm-sys rsm-codec rsm-url rsm-tls dev:rsm-net
+crate rsm-net        3  rsm-sys rsm-codec rsm-url rsm-tls rsm-idb dev:rsm-net
 crate rsm-layout     3  rsm-dom rsm-css rsm-text dev:rsm-sys
 crate rsm-js         3  rsm-js-base rsm-js-syntax rsm-js-compiler rsm-shmem dev:rsm-sys
 crate rsm-webapi-host 3 rsm-url rsm-dom rsm-css rsm-webgl

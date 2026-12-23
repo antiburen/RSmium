@@ -367,6 +367,8 @@ pub(crate) struct Inner {
     pub accept_ch: crate::client_hints::AcceptCh,
     last_save: Mutex<Instant>,
     persist_dir: Option<PathBuf>,
+    /// La ultima escritura de cookies o HSTS no se pudo.
+    unsaved: AtomicBool,
 }
 
 /// Resultado de un preflight guardado.
@@ -402,18 +404,24 @@ impl Inner {
         }
     }
 
+    /// Guarda cookies y HSTS si cambiaron. Lo que no se pueda escribir sigue pendiente.
     fn persist(&self) -> Result<(), NetError> {
         let Some(dir) = &self.persist_dir else { return Ok(()) };
+        let mut result = Ok(());
         if let Some(snap) = self.cookies.take_dirty_snapshot()
             && let Err(e) = crate::store::save(&dir.join(COOKIE_FILE), COOKIE_ENTROPY, &snap)
         {
             self.cookies.mark_dirty();
-            return Err(e);
+            result = Err(e);
         }
-        if let Some(snap) = self.hsts.take_dirty_snapshot() {
-            crate::store::save(&dir.join(HSTS_FILE), HSTS_ENTROPY, &snap)?;
+        if let Some(snap) = self.hsts.take_dirty_snapshot()
+            && let Err(e) = crate::store::save(&dir.join(HSTS_FILE), HSTS_ENTROPY, &snap)
+        {
+            self.hsts.mark_dirty();
+            result = Err(e);
         }
-        Ok(())
+        self.unsaved.store(result.is_err(), Ordering::Relaxed);
+        result
     }
 
     pub(crate) fn is_http_allowed(&self, host: &str) -> bool {
@@ -489,6 +497,7 @@ impl Client {
                 accept_ch: Default::default(),
                 last_save: Mutex::new(Instant::now()),
                 persist_dir,
+                unsaved: AtomicBool::new(false),
             }),
         })
     }
@@ -604,6 +613,28 @@ impl Client {
     pub fn flush(&self) -> Result<(), NetError> {
         self.inner.persist()
     }
+
+    /// Para llamar de vez en cuando: reintenta lo que no se pudo escribir o borrar.
+    pub fn retry_pending(&self) {
+        if self.inner.unsaved.load(Ordering::Relaxed) {
+            let _ = self.inner.persist();
+        }
+        self.inner.cache.retry_erase();
+    }
+
+    /// Al cerrar: guarda, insistiendo un momento si no se puede, y lo dice si no lo consigue.
+    pub fn close(&self) -> Result<(), NetError> {
+        let mut result = self.inner.persist();
+        for _ in 0..4 {
+            if result.is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            result = self.inner.persist();
+        }
+        self.inner.cache.retry_erase_now();
+        result
+    }
 }
 
 #[cfg(test)]
@@ -632,5 +663,96 @@ mod tests {
         assert!(rx.recv_timeout(Duration::from_secs(60)).is_ok(), "el grupo se quedo sin sitio");
         exec.shutdown.store(true, Ordering::Release);
         exec.cv.notify_all();
+    }
+}
+
+#[cfg(all(test, windows))]
+mod disk_tests {
+    use super::*;
+    use crate::cookies::{CookieContext, SameSiteContext};
+    use rsm_url::{Site, Url};
+    use std::os::windows::fs::OpenOptionsExt;
+
+    /// Como lo tiene un programa que no deja sustituirlo: se comparte leer y escribir, no borrar.
+    fn hold(path: &std::path::Path) -> std::fs::File {
+        std::fs::OpenOptions::new().read(true).share_mode(1 | 2).open(path).unwrap()
+    }
+
+    fn folder(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("rsm-net-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    fn open(d: &std::path::Path) -> Client {
+        Client::new(Config { profile_dir: Some(d.to_path_buf()), ..Config::default() }).unwrap()
+    }
+
+    fn fill(c: &Client) {
+        let url = Url::parse("https://a.example/").unwrap();
+        let top = Site::from_url(&url);
+        let ctx = CookieContext { url: &url, top_level_site: &top, same_site: SameSiteContext::SameSite, http_api: true, storage_access: false };
+        assert!(c.cookies().set_from_script(&ctx, "sid=1; max-age=3600; Secure"));
+        c.hsts().observe("a.example", "max-age=3600");
+    }
+
+    #[test]
+    fn lo_borrado_no_vuelve_aunque_el_archivo_no_se_deje_sustituir() {
+        let d = folder("tomado");
+        let c = open(&d);
+        fill(&c);
+        c.flush().unwrap();
+        let held = [hold(&d.join(COOKIE_FILE)), hold(&d.join(HSTS_FILE))];
+        c.cookies().clear();
+        c.hsts().clear();
+        let _ = c.flush();
+        drop(c);
+        // Con los archivos aun tomados.
+        let c = open(&d);
+        assert_eq!(c.cookies().len(), 0, "vuelven las cookies");
+        assert!(!c.hsts().is_known("a.example"), "vuelve HSTS");
+        drop(c);
+        drop(held);
+        let c = open(&d);
+        assert_eq!((c.cookies().len(), c.hsts().is_known("a.example")), (0, false));
+        drop(c);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn en_incognito_no_se_crea_nada() {
+        let d = folder("incognito");
+        let c = Client::new(Config { incognito: true, profile_dir: Some(d.clone()), ..Config::default() }).unwrap();
+        fill(&c);
+        c.flush().unwrap();
+        c.retry_pending();
+        c.close().unwrap();
+        c.cache().clear();
+        drop(c);
+        assert!(!d.exists(), "incognito escribe en disco");
+    }
+
+    /// Lo que no se pudo escribir (ni en su sitio ni aparte) se reintenta: tambien HSTS cuando las
+    /// cookies si se escribieron.
+    #[test]
+    fn lo_que_no_se_pudo_escribir_se_vuelve_a_intentar() {
+        let d = folder("reintento");
+        let c = open(&d);
+        fill(&c);
+        // Una carpeta donde va el archivo de HSTS y donde iria aparte.
+        let blocked = [d.join(HSTS_FILE), d.join(format!("{HSTS_FILE}.nuevo"))];
+        for b in &blocked {
+            std::fs::create_dir_all(b.join("ocupado")).unwrap();
+        }
+        assert!(c.flush().is_err());
+        for b in &blocked {
+            std::fs::remove_dir_all(b).unwrap();
+        }
+        c.flush().unwrap();
+        drop(c);
+        let c = open(&d);
+        assert_eq!((c.cookies().len(), c.hsts().is_known("a.example")), (1, true));
+        drop(c);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

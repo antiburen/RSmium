@@ -7,6 +7,8 @@
 //!   traves de [`engine::Client`]; tambien las pruebas de `rsm-webapi`, sin procesos.
 //! - [`disk`]: registro de escrituras por origen con compactacion, escritura atomica y
 //!   cifrado opcional (el navegador da DPAPI).
+//! - [`erase`]: borrados que el sistema no deja hacer, anotados y reintentados; tambien lo usan
+//!   los demas almacenes del perfil.
 //!
 //! Los valores son bytes del clonado estructurado de `rsm-webapi`: este crate no los entiende,
 //! y para los indices y las claves en linea recibe una funcion que evalua rutas de claves
@@ -16,6 +18,7 @@
 
 pub mod disk;
 pub mod engine;
+pub mod erase;
 pub mod key;
 pub mod tlv;
 

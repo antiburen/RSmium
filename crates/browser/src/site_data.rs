@@ -43,9 +43,7 @@ impl App {
     /// llego a hacerlo); tambien con «continuar donde lo dejaste», como Chrome.
     pub(crate) fn clear_on_exit(&mut self) {
         self.s.procs.clear_on_exit(&self.s.normal);
-        if let Some(items) = self.s.normal.storage.take_dirty() {
-            self.s.profile.save_storage(items);
-        }
+        self.s.profile.flush_storage(&self.s.normal.storage);
         self.s.procs.idb.flush();
         self.s.procs.cache.flush();
         let _ = self.s.normal.client.flush();

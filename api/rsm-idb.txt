@@ -26,6 +26,16 @@ Disk:: fn load(&mut self, ok: &OriginKey) -> Option<Vec<Item>>
 Disk:: fn modified(&self, ok: &OriginKey) -> i64
 Disk:: fn open(dir: &Path, cipher: Option<Arc<dyn Cipher>>) -> Disk
 Disk:: fn remove(&mut self, ok: &OriginKey)
+Erase:: fn hides(&self, name: &str) -> bool
+Erase:: fn lists(&self, name: &str) -> bool
+Erase:: fn open(root: &Path, cipher: Option<Arc<dyn Cipher>>) -> Erase
+Erase:: fn pending(&self) -> bool
+Erase:: fn remove(&mut self, name: &str)
+Erase:: fn remove_all<'a>(&mut self, names: impl IntoIterator<Item = &'a str>)
+Erase:: fn retry(&mut self)
+Erase:: fn retry_now(&mut self)
+Erase:: fn unread(&self) -> bool
+Erase:: fn written(&mut self, name: &str)
 Item:: fn as_str(&self) -> Option<&[u16]>
 Item:: fn bool(&self) -> Option<bool>
 Item:: fn decode(data: &[u8]) -> Option<Item>
@@ -117,10 +127,13 @@ engine::op: const R_OPENED: u32
 engine::op: const R_UPGRADE: u32
 engine::op: const R_VERSIONCHANGE: u32
 engine::op: const VC_ACK: u32
+erase: struct Erase
 impl Backend
 impl Default for Quota
 impl Disk
+impl Drop for Erase
 impl Eq for Key
+impl Erase
 impl Item
 impl Key
 impl KeyPath
@@ -150,6 +163,7 @@ key: struct Range
 mod disk
 mod engine
 mod engine::op
+mod erase
 mod key
 mod tlv
 tlv: Item::Bool(bool)

@@ -47,14 +47,15 @@ PasswordStore:: fn set_pref(&mut self, bit: u32, on: bool)
 PasswordStore:: fn upsert(&mut self, origin: &Origin, username: &str, password: &str) -> bool
 PasswordStore:: fn used(&mut self, i: usize)
 Profile:: fn download_dir(&self, custom_profile: bool) -> PathBuf
+Profile:: fn flush_storage(&self, storage: &LocalStorage) -> bool
 Profile:: fn is_bookmarked(&self, url: &str) -> bool
 Profile:: fn load_storage(&self) -> Vec<(String, String, String, String)>
 Profile:: fn memory() -> Profile
 Profile:: fn net_dir(&self) -> Option<PathBuf>
 Profile:: fn open(dir: &Path) -> Profile
-Profile:: fn save(&mut self)
+Profile:: fn save(&mut self) -> bool
 Profile:: fn save_session(&mut self, windows: Vec<SessionWindow>)
-Profile:: fn save_storage(&self, items: Vec<(String, String, String, String)>)
+Profile:: fn save_storage(&self, items: Vec<(String, String, String, String)>) -> bool
 Profile:: fn toggle_bookmark(&mut self, url: &str, title: &str) -> bool
 SecretCopy:: fn copy(&mut self, cb: &mut dyn Clipboard, text: &str, now: Instant) -> bool
 SecretCopy:: fn deadline(&self) -> Option<Instant>

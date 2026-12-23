@@ -2,9 +2,11 @@
 //!
 //! Cada archivo: firma `RSMP`, version `u16`, indicador de cifrado y contenido codificado con
 //! `rsm_protocol::wire` (decodificacion validada: el disco tambien puede estar danado).
-//! Todo salvo los ajustes va cifrado con DPAPI. La escritura es atomica. En incognito no hay
-//! perfil en disco: nada de esto se escribe.
+//! Todo salvo los ajustes va cifrado con DPAPI. La escritura es atomica, y si otro programa no deja
+//! sustituir un archivo lo nuevo queda al lado (`rsm_sys::replace`). En incognito no hay perfil en
+//! disco: nada de esto se escribe.
 
+use crate::storage::LocalStorage;
 use rsm_protocol::wire::{DecodeError, Reader, Wire, Writer};
 use rsm_protocol::wire_struct;
 use std::collections::HashMap;
@@ -25,7 +27,8 @@ pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
-/// Escribe un archivo del perfil (atomico; cifrado si `entropy` no es `None`).
+/// Escribe un archivo del perfil (atomico; cifrado si `entropy` no es `None`). `Ok` si queda en
+/// disco, en su sitio o al lado.
 pub fn save_file(path: &Path, entropy: Option<&[u8]>, payload: &[u8]) -> std::io::Result<()> {
     let mut out = Vec::with_capacity(payload.len() + 16);
     out.extend_from_slice(MAGIC);
@@ -41,15 +44,16 @@ pub fn save_file(path: &Path, entropy: Option<&[u8]>, payload: &[u8]) -> std::io
             out.extend_from_slice(payload);
         }
     }
-    rsm_sys::system::write_atomic(path, &out)
+    rsm_sys::replace::write(path, &out)
 }
 
 /// Lee un archivo del perfil; `None` si falta, esta danado, es de otra version o de otro usuario.
 pub fn load_file(path: &Path, entropy: Option<&[u8]>) -> Option<Vec<u8>> {
-    if std::fs::metadata(path).ok()?.len() > MAX_FILE {
-        return None;
-    }
-    let data = std::fs::read(path).ok()?;
+    rsm_sys::replace::read(path, MAX_FILE, |data| open_file(data, entropy))
+}
+
+/// El contenido de un archivo del perfil ya leido.
+fn open_file(data: &[u8], entropy: Option<&[u8]>) -> Option<Vec<u8>> {
     if data.len() < 7 || &data[..4] != MAGIC || u16::from_le_bytes([data[4], data[5]]) != VERSION {
         return None;
     }
@@ -359,6 +363,8 @@ pub struct Profile {
     pub dirty_history: bool,
     pub dirty_bookmarks: bool,
     pub dirty_downloads: bool,
+    /// `session` no se ha podido escribir.
+    dirty_session: bool,
 }
 
 const F_SETTINGS: &str = "ajustes.bin";
@@ -392,6 +398,7 @@ impl Profile {
             dirty_history: false,
             dirty_bookmarks: false,
             dirty_downloads: false,
+            dirty_session: false,
         }
     }
 
@@ -401,9 +408,9 @@ impl Profile {
             return p;
         }
         p.dir = Some(dir.to_path_buf());
-        if let Some(d) = load_file(&dir.join(F_SETTINGS), None)
-            && let Ok(s) = decode::<Settings>(&d)
-        {
+        // Los ajustes no van cifrados: lo que dice si uno vale es poder leerlo entero.
+        let settings = |data: &[u8]| open_file(data, None).and_then(|d| decode::<Settings>(&d).ok());
+        if let Some(s) = rsm_sys::replace::read(&dir.join(F_SETTINGS), MAX_FILE, settings) {
             p.settings = s;
         }
         if let Some(d) = load_file(&dir.join(F_HISTORY), Some(E_HISTORY))
@@ -449,9 +456,9 @@ impl Profile {
         std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Downloads")).unwrap_or_else(std::env::temp_dir)
     }
 
-    /// Guarda lo que haya cambiado.
-    pub fn save(&mut self) {
-        let Some(dir) = self.dir.clone() else { return };
+    /// Guarda lo que haya cambiado; `false` si queda algo sin escribir.
+    pub fn save(&mut self) -> bool {
+        let Some(dir) = self.dir.clone() else { return true };
         if self.dirty_settings && save_file(&dir.join(F_SETTINGS), None, &encode(&self.settings)).is_ok() {
             self.dirty_settings = false;
         }
@@ -467,6 +474,10 @@ impl Profile {
                 self.dirty_downloads = false;
             }
         }
+        if self.dirty_session && save_file(&dir.join(F_SESSION), Some(E_SESSION), &encode(&self.session)).is_ok() {
+            self.dirty_session = false;
+        }
+        !(self.dirty_settings || self.dirty_history || self.dirty_bookmarks || self.dirty_downloads || self.dirty_session)
     }
 
     pub fn save_session(&mut self, windows: Vec<SessionWindow>) {
@@ -476,14 +487,25 @@ impl Profile {
         for w in &mut windows {
             w.tabs.truncate(rsm_protocol::wire::MAX_LIST);
         }
-        let _ = save_file(&dir.join(F_SESSION), Some(E_SESSION), &encode(&windows));
+        self.dirty_session = save_file(&dir.join(F_SESSION), Some(E_SESSION), &encode(&windows)).is_err();
         self.session = windows;
     }
 
-    pub fn save_storage(&self, items: Vec<(String, String, String, String)>) {
-        let Some(dir) = &self.dir else { return };
+    /// `false` si no se pudo escribir.
+    pub fn save_storage(&self, items: Vec<(String, String, String, String)>) -> bool {
+        let Some(dir) = &self.dir else { return true };
         let flat: Vec<((String, String), (String, String))> = items.into_iter().map(|(a, b, c, d)| ((a, b), (c, d))).collect();
-        let _ = save_file(&dir.join(F_STORAGE), Some(E_STORAGE), &encode_chunks(&flat));
+        save_file(&dir.join(F_STORAGE), Some(E_STORAGE), &encode_chunks(&flat)).is_ok()
+    }
+
+    /// Guarda `localStorage` si cambio; lo que no se pueda escribir sigue pendiente.
+    pub fn flush_storage(&self, storage: &LocalStorage) -> bool {
+        let Some(items) = storage.take_dirty() else { return true };
+        let written = self.save_storage(items);
+        if !written {
+            storage.mark_dirty();
+        }
+        written
     }
 
     pub fn load_storage(&self) -> Vec<(String, String, String, String)> {
@@ -558,5 +580,94 @@ mod tests {
     fn search_url_encodes_query() {
         let s = Settings::default();
         assert_eq!(s.search_url("hola mundo & más"), "https://duckduckgo.com/?q=hola+mundo+%26+m%C3%A1s");
+    }
+}
+
+#[cfg(all(test, windows))]
+mod held_tests {
+    use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    /// Como lo tiene un programa que no deja sustituirlo: se comparte leer y escribir, no borrar.
+    fn hold(path: &Path) -> std::fs::File {
+        std::fs::OpenOptions::new().read(true).share_mode(1 | 2).open(path).unwrap()
+    }
+
+    fn folder(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("rsm-profile-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    #[test]
+    fn el_historial_borrado_no_vuelve_con_el_archivo_tomado() {
+        let d = folder("historial");
+        let mut p = Profile::open(&d);
+        p.history.add_visit("https://a.example/", "A", false);
+        p.dirty_history = true;
+        p.save();
+        let held = hold(&d.join(F_HISTORY));
+        p.history.clear_since(0);
+        p.dirty_history = true;
+        p.save();
+        drop(p);
+        assert!(Profile::open(&d).history.entries().is_empty(), "vuelve con el archivo tomado");
+        drop(held);
+        assert!(Profile::open(&d).history.entries().is_empty(), "vuelve");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// `localStorage` que no se pudo escribir ni en su sitio ni aparte sigue pendiente.
+    #[test]
+    fn el_almacenamiento_que_no_se_pudo_escribir_sigue_pendiente() {
+        let d = folder("pendiente");
+        let p = Profile::open(&d);
+        let storage = LocalStorage::new();
+        storage.apply("p", "o", &rsm_protocol::StorageOp::Set { key: "k".into(), value: "v".into() });
+        let blocked = [d.join(F_STORAGE), d.join(format!("{F_STORAGE}.nuevo"))];
+        for b in &blocked {
+            std::fs::create_dir_all(b.join("ocupado")).unwrap();
+        }
+        assert!(!p.flush_storage(&storage));
+        for b in &blocked {
+            std::fs::remove_dir_all(b).unwrap();
+        }
+        assert!(p.flush_storage(&storage));
+        assert_eq!(p.load_storage().len(), 1);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn la_sesion_que_no_se_pudo_escribir_sigue_pendiente() {
+        let d = folder("sesion");
+        let mut p = Profile::open(&d);
+        let blocked = [d.join(F_SESSION), d.join(format!("{F_SESSION}.nuevo"))];
+        for b in &blocked {
+            std::fs::create_dir_all(b.join("ocupado")).unwrap();
+        }
+        let window = SessionWindow { tabs: Vec::new(), active: 0, bounds: (0, 0), size: (1, 1), maximized: false };
+        p.save_session(vec![window]);
+        assert!(!p.save());
+        for b in &blocked {
+            std::fs::remove_dir_all(b).unwrap();
+        }
+        assert!(p.save());
+        assert_eq!(Profile::open(&d).session.len(), 1);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn el_almacenamiento_borrado_no_vuelve_con_el_archivo_tomado() {
+        let d = folder("almacen");
+        let p = Profile::open(&d);
+        let item = ("https://a.example".to_string(), "https://a.example".to_string(), "k".to_string(), "v".to_string());
+        p.save_storage(vec![item]);
+        assert_eq!(p.load_storage().len(), 1);
+        let held = hold(&d.join(F_STORAGE));
+        p.save_storage(Vec::new());
+        assert!(Profile::open(&d).load_storage().is_empty(), "vuelve con el archivo tomado");
+        drop(held);
+        assert!(Profile::open(&d).load_storage().is_empty(), "vuelve");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

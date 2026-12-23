@@ -15,6 +15,11 @@ crece más del doble que los datos. Durabilidad relajada como en Chrome: lo conf
 incógnito nada toca el disco. Se borra desde «Borrar datos de navegación» (cookies y datos de sitios, por intervalo) y desde el
 panel del sitio. Cuotas: 512 MB por origen y 4 GB en total; valores de hasta 128 MB y claves de hasta 1 MB. Todo lo que llega
 del renderer se valida como hostil (identificadores, ámbitos, modos, tamaños); un error de forma expulsa al renderer.
+Si otro programa tiene abierto un archivo y el sistema no deja borrarlo, se anota su nombre (lista sellada `pendientes`, en
+la misma carpeta), no se vuelve a leer, se reintenta espaciando (de un segundo a un minuto) y al salir, y al arrancar se
+borra antes de leer nada. Si la propia lista no se puede leer, no se lee nada de lo que había y «borrar datos» (todo o por
+intervalo) lo borra igual. Lo mismo en Cache Storage, en la caché HTTP y en los registros de service workers
+(`rsm_idb::erase`).
 Las respuestas esperan en una cola por renderer hasta que caben en su canal; con 32 MB sin entregar, sus lecturas quedan en
 la cola de su transacción (en orden) y siguen cuando se vacía. Solo mientras entre todas las transacciones en marcha de ese
 renderer haya menos de 64 MiB de operaciones retenidas: pasado eso se ejecutan, y con 512 MiB de respuestas sin recoger el renderer se expulsa.

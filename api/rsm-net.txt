@@ -24,6 +24,7 @@ Client:: fn allow_local_network(&self, initiator: &rsm_url::Origin)
 Client:: fn cache(&self) -> &HttpCache
 Client:: fn clear_client_hints(&self, filter: &crate::ClearFilter) -> usize
 Client:: fn clear_on_exit(&self)
+Client:: fn close(&self) -> Result<(), NetError>
 Client:: fn close_idle_connections(&self)
 Client:: fn config(&self) -> &Config
 Client:: fn cookies(&self) -> &CookieJar
@@ -33,6 +34,7 @@ Client:: fn flush(&self) -> Result<(), NetError>
 Client:: fn hsts(&self) -> &HstsStore
 Client:: fn new(config: Config) -> Result<Client, NetError>
 Client:: fn preconnect(&self, request: Request, dns_only: bool) -> Preconnect
+Client:: fn retry_pending(&self)
 Client:: fn revoke_http(&self, host: &str)
 Client:: fn websocket(&self, req: WsRequest) -> WebSocket
 Coep:: fn isolates(self) -> bool

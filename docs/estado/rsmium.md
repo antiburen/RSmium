@@ -140,6 +140,11 @@ No soportado o pendiente:
   la misma llamada (antes de que vuelva `location.href = ...`).
 - Otra pestaña no ve los cambios de `localStorage` hasta recargar (no hay evento `storage`).
 - Los enlaces visitados no se guardan entre sesiones.
+- Si otro programa tiene abierto un archivo del perfil y no deja sustituirlo, lo nuevo queda al lado
+  (`<archivo>.nuevo`, siempre entero) y es lo que se lee; lo que se borró no vuelve. El archivo tomado conserva lo viejo
+  en disco hasta el siguiente guardado o arranque que pueda sustituirlo. Si no se puede ni leer, no se pisa y se
+  reintenta. Un corte en mitad de una escritura puede dejar un temporal `.*.tmp` que no se lee ni lo quita «borrar
+  datos».
 - «Continuar donde lo dejaste» vuelve con las ventanas y sus pestañas (URL, título, fijadas, orden y activa), no con su
   historial, scroll ni formularios. Las cookies de sesión sí vuelven con esa opción, cifradas como las demás; nunca las de
   incógnito ni las de sitios que se borran al salir, y al quitar la opción salen del disco (Chrome las guarda siempre y

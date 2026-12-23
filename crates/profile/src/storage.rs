@@ -118,6 +118,11 @@ impl LocalStorage {
         Some(v)
     }
 
+    /// Lo ultimo que se tomo para guardar no se pudo escribir.
+    pub(crate) fn mark_dirty(&self) {
+        self.lock().dirty = true;
+    }
+
     pub fn load(&self, items: Vec<(String, String, String, String)>) {
         let mut g = self.lock();
         for (p, o, k, v) in items {

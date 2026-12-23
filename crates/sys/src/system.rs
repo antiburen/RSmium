@@ -151,6 +151,16 @@ impl SingleInstance {
 /// volcado a disco y sustitucion con un solo renombrado. Ante un fallo, `path` conserva
 /// su contenido anterior.
 pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
+    let tmp = write_temp(path, data)?;
+    let result = rename_over(&tmp, path);
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// Un temporal junto a `path` con `data`, ya en disco.
+pub(crate) fn write_temp(path: &Path, data: &[u8]) -> io::Result<PathBuf> {
     let dir = match path.parent() {
         Some(d) if !d.as_os_str().is_empty() => d,
         _ => Path::new("."),
@@ -160,20 +170,25 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
     tmp_name.push(name);
     tmp_name.push(format!(".{:016x}.tmp", w32::random_u64()?));
     let tmp = dir.join(tmp_name);
-    let result = (|| {
-        let mut f = File::create_new(&tmp)?;
+    let written = File::create_new(&tmp).and_then(|mut f| {
         f.write_all(data)?;
-        f.sync_all()?;
-        drop(f);
-        let from = w32::wide(&tmp)?;
-        let to = w32::wide(path)?;
-        // SAFETY: rutas validas terminadas en NUL.
-        w32::check(unsafe { k32::MoveFileExW(from.as_ptr(), to.as_ptr(), k32::MOVEFILE_REPLACE_EXISTING | k32::MOVEFILE_WRITE_THROUGH) })
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+        f.sync_all()
+    });
+    match written {
+        Ok(()) => Ok(tmp),
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(e)
+        }
     }
-    result
+}
+
+/// Renombra `from` sobre `to`, sustituyendolo, sin volver hasta que esta en disco.
+pub(crate) fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
+    let from = w32::wide(from)?;
+    let to = w32::wide(to)?;
+    // SAFETY: rutas validas terminadas en NUL.
+    w32::check(unsafe { k32::MoveFileExW(from.as_ptr(), to.as_ptr(), k32::MOVEFILE_REPLACE_EXISTING | k32::MOVEFILE_WRITE_THROUGH) })
 }
 
 /// Idiomas maximos que se devuelven.

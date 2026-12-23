@@ -1184,3 +1184,88 @@ fn una_opaca_no_llega_a_un_documento_que_exige_coep() {
     let found = t.find(cl(3), &p, Target::Storage { cache_name: None }, Some("https://b.example/sin"), Options::default(), Mode::First);
     assert_eq!(found.len(), 1);
 }
+
+/// Como lo tiene un programa que no deja borrarlo: se comparte leer y escribir, no borrar.
+#[cfg(windows)]
+fn hold(path: &std::path::Path) -> std::fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new().read(true).share_mode(1 | 2).open(path).unwrap()
+}
+
+/// Una particion guardada con una entrada, y sus dos archivos: indice y cuerpo.
+#[cfg(windows)]
+fn saved(tag: &str, p: &OriginKey) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+    let d = dir(tag);
+    let mut t = disk(&d);
+    let h = t.open(cl(1), p, "v1");
+    t.put(cl(1), p, h, "https://a.example/x", b"guardado");
+    t.e.flush();
+    let f = files(&d);
+    let index = f.iter().find(|f| f.ends_with("index")).unwrap().clone();
+    let body = f.iter().find(|f| f.file_name().unwrap().to_string_lossy().starts_with('b')).unwrap().clone();
+    (d, index, body)
+}
+
+/// Lo borrado no vuelve aunque el sistema no deje borrar el indice, y se quita cuando deja.
+#[cfg(windows)]
+#[test]
+fn lo_borrado_no_vuelve_aunque_el_indice_no_se_deje_borrar() {
+    let p = part("https://a.example");
+    let (d, index, _) = saved("tomado", &p);
+    let held = hold(&index);
+    let mut t = disk(&d);
+    t.e.clear(|_, _, _| true);
+    assert!(index.exists(), "no se ha podido borrar");
+    // Ni en la misma sesion ni al arrancar.
+    assert_eq!(t.call(cl(2), &p, Call::Names), Outcome::Names(vec![]));
+    drop(t);
+    let mut t = disk(&d);
+    assert_eq!(t.call(cl(3), &p, Call::Names), Outcome::Names(vec![]), "vuelve al arrancar");
+    drop(held);
+    t.e.flush();
+    assert!(!index.parent().unwrap().exists(), "se reintenta y no queda la carpeta");
+    assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0, "queda algo en disco");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Con un cuerpo tomado el indice se va y el cuerpo quedaba en disco para siempre.
+#[cfg(windows)]
+#[test]
+fn un_cuerpo_tomado_se_borra_despues() {
+    let p = part("https://a.example");
+    let (d, _, body) = saved("cuerpo", &p);
+    let held = hold(&body);
+    let mut t = disk(&d);
+    t.e.clear(|_, _, _| true);
+    assert!(body.exists(), "no se ha podido borrar");
+    drop(t);
+    drop(held);
+    // El arranque lo borra sin que nadie abra la particion.
+    let mut t = disk(&d);
+    t.e.flush();
+    assert!(!body.exists(), "el cuerpo se queda en disco");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Con la lista de borrados tomada no se lee nada de lo que habia, y aun asi «borrar todo» se
+/// cumple.
+#[cfg(windows)]
+#[test]
+fn borrar_todo_alcanza_a_lo_que_no_se_puede_leer() {
+    let p = part("https://a.example");
+    let (d, index, body) = saved("oculto", &p);
+    std::fs::write(d.join("pendientes"), b"sin leer").unwrap();
+    let exclusive = {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).share_mode(0).open(d.join("pendientes")).unwrap()
+    };
+    let mut t = disk(&d);
+    assert_eq!(t.call(cl(2), &p, Call::Names), Outcome::Names(vec![]));
+    t.e.clear(|_, origin, _| origin == "https://otro.example");
+    assert!(index.exists(), "un borrado de otro sitio no lo toca");
+    t.e.clear(|_, _, _| true);
+    assert!(!index.exists() && !body.exists(), "borrar todo");
+    drop(t);
+    drop(exclusive);
+    let _ = std::fs::remove_dir_all(&d);
+}
