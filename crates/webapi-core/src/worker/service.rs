@@ -26,6 +26,7 @@ pub fn start_service_worker(cx: &Cx, rt: &mut Runtime, url: &str, module: bool, 
         interrupt: Mutex::new(None),
         up_bytes: AtomicUsize::new(0),
         up_count: AtomicUsize::new(0),
+        media_times: AtomicUsize::new(0),
         busy: AtomicBool::new(true),
     });
     let page = cx.page.borrow();

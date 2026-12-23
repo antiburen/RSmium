@@ -544,6 +544,7 @@ impl EngineHost for PageCtx {
         self.out.push(match command {
             C::Traverse { key } => ToBrowser::HistoryTraverse { page, doc, key },
             C::CancelTraverse { key } => ToBrowser::HistoryTraverseCanceled { page, doc, key },
+            C::Stop => ToBrowser::HistoryStop { page, doc },
             C::NavigationState { state } => ToBrowser::HistoryNavigationState { page, doc, state: rsm_protocol::Bytes(state) },
             // La vista la mueve el motor, y el recorrido aplazado ya lo sabe el navegador.
             C::Scroll(_) | C::Traversed { .. } => return,

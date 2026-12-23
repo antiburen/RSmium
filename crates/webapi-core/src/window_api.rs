@@ -1024,7 +1024,10 @@ fn register_window(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
             (crate::areas::areas().window_close)(cx, foreign_caller(cx, rt));
             UNDEF
         })
-        .method("stop", 0, |_, _, _| UNDEF)
+        .method("stop", 0, |cx, rt, _| {
+            (crate::areas::areas().window_stop)(cx, rt)?;
+            UNDEF
+        })
         .method("open", 0, |cx, rt, c| (crate::areas::areas().window_open)(cx, rt, c))
         .method("reportError", 1, |cx, rt, call| {
             need(cx, rt, call, 1, "reportError")?;

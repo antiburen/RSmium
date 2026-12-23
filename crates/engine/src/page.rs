@@ -1001,6 +1001,7 @@ impl Page {
     pub fn stop(&mut self, host: &mut dyn Host) {
         if let Some(d) = &mut self.doc {
             d.cancel_all(host);
+            d.js(|w| w.navigation_stop());
             d.stopped = true;
             d.refresh = None;
             d.finish(host);

@@ -433,6 +433,10 @@ pub enum PageEvent {
         page: PageId,
         key: String,
     },
+    /// `window.stop()` de la pagina.
+    StopNavigation {
+        page: PageId,
+    },
     /// Estado de la Navigation API de la navegacion que la pagina pide a continuacion.
     NavigationState {
         page: PageId,
@@ -2564,6 +2568,7 @@ impl Processes {
             | B::SameDocumentNavigation { page, doc, .. }
             | B::HistoryTraverse { page, doc, .. }
             | B::HistoryTraverseCanceled { page, doc, .. }
+            | B::HistoryStop { page, doc }
             | B::HistoryNavigationState { page, doc, .. }
             | B::Frozen { page, doc, .. }
             | B::BeforeUnloadReply { page, doc, .. }
@@ -2661,6 +2666,7 @@ impl Processes {
                     | B::Navigate { .. }
                     | B::HistoryGo { .. }
                     | B::HistoryTraverse { .. }
+                    | B::HistoryStop { .. }
                     | B::Reload { .. }
                     | B::Window { .. }
             )
@@ -3177,6 +3183,11 @@ impl Processes {
             B::HistoryTraverseCanceled { key, .. } => {
                 if !framed {
                     out.push(PageEvent::HistoryTraverseCanceled { page, key });
+                }
+            }
+            B::HistoryStop { .. } => {
+                if !framed {
+                    out.push(PageEvent::StopNavigation { page });
                 }
             }
             B::HistoryNavigationState { state, .. } => {

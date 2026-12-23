@@ -65,6 +65,9 @@ fn web_platform_tests() {
 }
 
 /// Un arnes minimo, nuestro, con lo que el informe del corredor usa de `testharness.js`.
+/// El `testdriver.js` minimo: el clic lo pone la parte del corredor (`testdriver-vendor.js`).
+const DRIVER: &str = "window.test_driver_internal = {}; window.test_driver = { click: function (e) { var r = e.getBoundingClientRect(); return test_driver_internal.click(e, { x: r.left + r.width / 2, y: r.top + r.height / 2 }); } };";
+
 const HARNESS: &str = r#"
 (function () {
   var tests = [], results = [], completions = [], finished = false, loaded = false, explicit = false;
@@ -117,6 +120,7 @@ fn runner_loads_frames_and_names_hangs() {
     }
     let write = |path: &str, body: &str| std::fs::write(root.join(path), body).unwrap();
     write("resources/testharness.js", HARNESS);
+    write("resources/testdriver.js", DRIVER);
     let head = "<!DOCTYPE html><meta charset=utf-8><script src=/resources/testharness.js></script><script src=/resources/testharnessreport.js></script>";
     write(
         "a/frames.sub.html",
@@ -168,6 +172,38 @@ fn runner_loads_frames_and_names_hangs() {
     let poll = "setInterval(function () { var x = new XMLHttpRequest(); x.open('GET', '/common/dispatcher/dispatcher.py?uuid=nadie'); x.send(); }, 100);";
     write("a/hang.html", &format!("{head}<script>test(function () {{}}, 'bien'); async_test('nunca'); {poll}</script>"));
     write("a/reftest.html", "<!DOCTYPE html><link rel=match href=x.html>");
+    write(
+        "a/gesto.html",
+        &format!(
+            "{head}<script src=/resources/testdriver.js></script><script src=/resources/testdriver-vendor.js></script><body><button id=b>b</button><script>
+            var c = async_test('clic de raton');
+            b.onclick = c.step_func_done(function (e) {{ assert_equals(e.isTrusted + ',' + navigator.userActivation.isActive, 'true,true'); }});
+            var h = async_test('atras en el mismo documento');
+            onload = function () {{
+              test_driver.click(b);
+              setTimeout(function () {{
+                history.pushState(1, '', '#uno');
+                onpopstate = h.step_func_done(function () {{ assert_equals(location.hash, ''); }});
+                history.back();
+              }}, 0);
+            }};
+            </script>"
+        ),
+    );
+    write(
+        "a/vuelta.html",
+        &format!(
+            "{head}<script>
+            if (sessionStorage.getItem('ida')) {{
+              test(function () {{ assert_equals(performance.getEntriesByType('navigation')[0].type, 'back_forward'); }}, 'atras a otro documento');
+            }} else {{
+              async_test('atras a otro documento');
+              onload = function () {{ setTimeout(function () {{ sessionStorage.setItem('ida', '1'); location.href = 'support/vuelve.html'; }}, 0); }};
+            }}
+            </script>"
+        ),
+    );
+    write("a/support/vuelve.html", "<!DOCTYPE html><script>onload = function () { history.back(); };</script>");
     let (results, skipped) = run(&root, &["a".to_string()], &options(2));
     let text = details(&results, &skipped);
     let by = |url: &str| results.iter().find(|r| r.url == url).unwrap_or_else(|| panic!("falta {url}:\n{text}"));
@@ -175,6 +211,10 @@ fn runner_loads_frames_and_names_hangs() {
     assert_eq!((&frames.end, frames.passed(), frames.tests.len()), (&End::Complete, 3, 4), "{text}");
     assert_eq!(frames.tests[0].name, "su nombre, %;, \u{e9} \u{fffd}", "{text}");
     assert_eq!(frames.tests[1].message, "es 1, no 2", "{text}");
+    for (url, passed) in [("/a/gesto.html", 2), ("/a/vuelta.html", 1)] {
+        let r = by(url);
+        assert_eq!((&r.end, r.passed(), r.tests.len()), (&End::Complete, passed, passed), "{text}");
+    }
     let hang = by("/a/hang.html");
     assert_eq!((&hang.end, hang.passed(), hang.tests.len(), hang.tests[1].status), (&End::Quiet, 1, 2, 2), "{text}");
     assert_eq!(skipped.no_harness, ["a/reftest.html"], "{text}");

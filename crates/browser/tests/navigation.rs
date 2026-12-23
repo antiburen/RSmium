@@ -88,6 +88,9 @@ const seen = [];
 onmessage = e => { seen.push(e.data); if (seen.length === 2) document.title = 'marcos ' + seen.sort().join(' '); };
 </script><iframe name=aislado sandbox='allow-scripts' src='/inner'></iframe><iframe name=propio src='/inner'></iframe>";
 
+/// `/lenta` no se contesta hasta que alguien pide `/suelta`.
+static RELEASED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn serve(mut s: TcpStream, ports: (u16, u16)) {
     while let Some(head) = read_request(&mut s) {
         let target = head.split(' ').nth(1).unwrap_or("/").to_string();
@@ -95,6 +98,16 @@ fn serve(mut s: TcpStream, ports: (u16, u16)) {
         let (mut status, mut extra) = ("200 OK", String::new());
         let body = match route {
             "/p" => PAGE,
+            "/lenta" => {
+                while !RELEASED.load(std::sync::atomic::Ordering::Acquire) {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                PAGE
+            }
+            "/suelta" => {
+                RELEASED.store(true, std::sync::atomic::Ordering::Release);
+                ""
+            }
             "/trampa" => TRAP,
             "/inner" => INNER,
             "/frames" => FRAMES,
@@ -378,4 +391,21 @@ fn sandboxed_frames_and_incognito() {
     s.go(&format!("{a}/p?i1"), "listo_/p?i1").go(&format!("{a}/p?i2"), "listo_/p?i2").report("i");
     s.line("orden salir_navegador");
     assert_eq!(run("marcos", &s.0), ["marcos aislado:0:true:false propio:1:false:false", "i_/p?i1,/p?i2 @1 n3"]);
+}
+
+/// `window.stop()` cancela la navegacion que la pagina habia pedido: si siguiera en curso, la
+/// pestana estaria cargando y la respuesta, al soltarla, cambiaria de documento.
+#[test]
+fn window_stop_cancels_the_navigation_the_page_asked_for() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let (a, _) = sites();
+    let mut s = Script::default();
+    s.go(&format!("{a}/p?1"), "listo_/p?1");
+    s.js("location.href = '/lenta'; window.stop(); fetch('/suelta').then(() => document.title = 'soltada')", "soltada");
+    s.line("esperar_carga");
+    s.js("document.title = 'en_' + location.pathname + location.search", "en_").line("titulo res.txt");
+    s.line("salir");
+    assert_eq!(run("stop", &s.0), ["en_/p?1"]);
 }

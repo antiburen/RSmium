@@ -1762,6 +1762,7 @@ impl App {
             | PageEvent::HistoryTraverse { page, .. }
             | PageEvent::HistoryTraverseCanceled { page, .. }
             | PageEvent::NavigationState { page, .. }
+            | PageEvent::StopNavigation { page }
             | PageEvent::Reload { page }
             | PageEvent::Download { page, .. }
             | PageEvent::Audible { page, .. }
@@ -1968,13 +1969,8 @@ impl App {
             }
             PageEvent::Clipboard { data, reply, .. } => self.page_copies(w, t, data, reply),
             PageEvent::SameDocument { url, replace, key, id, state, history_state, .. } => {
-                let tb = &mut self.windows[w].tabs[t];
-                if !replace {
-                    tb.page_adds_entry();
-                }
                 let state = crate::history::EntryState { key, id, state, history_state, ..Default::default() };
-                let entry = tb.same_document_entry(url, replace, state);
-                tb.commit_entry(entry, Transition::Link, replace);
+                self.windows[w].tabs[t].commit_same_document(url, replace, state);
                 self.windows[w].damage_strip();
             }
             PageEvent::HistoryTraverse { key, .. } => {
@@ -1990,6 +1986,14 @@ impl App {
                 }
             }
             PageEvent::NavigationState { state, .. } => self.windows[w].tabs[t].hold_navigation_state(state),
+            // Solo lo que pidio una pagina y aun no ha llegado.
+            PageEvent::StopNavigation { .. } => {
+                if self.windows[w].tabs[t].nav.as_ref().is_some_and(|n| n.from_page && n.doc.is_none()) {
+                    self.cancel_nav(w, t);
+                    self.windows[w].tabs[t].loading = false;
+                    self.windows[w].redraw();
+                }
+            }
             PageEvent::TextInput { editable, caret, .. } => {
                 if active {
                     let win = &self.windows[w];

@@ -344,6 +344,8 @@ wire_enum! {
         HistoryTraverse = 80 { page: PageId, doc: DocumentId, key: String },
         /// La pagina cancelo el recorrido que se le pidio.
         HistoryTraverseCanceled = 76 { page: PageId, doc: DocumentId, key: String },
+        /// `window.stop()`: cancela la navegacion a otro documento que hubiera pedido.
+        HistoryStop = 81 { page: PageId, doc: DocumentId },
         /// Estado de la Navigation API de la navegacion entre documentos que pide a continuacion.
         HistoryNavigationState = 77 { page: PageId, doc: DocumentId, state: Bytes },
         TextInputState = 23 { page: PageId, editable: bool, caret: Rect },
