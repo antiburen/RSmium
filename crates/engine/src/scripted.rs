@@ -87,6 +87,17 @@ impl Doc {
     }
 
     fn with_window(&mut self, f: &mut dyn FnMut(&mut w::Window)) {
+        if !self.in_blank_frame() {
+            return self.with_page_window(&[], f);
+        }
+        // Los scripts ven la pagina como es; la entrada va al documento en el que se estaba.
+        let path = self.surface();
+        self.with_page_window(&path, f);
+        self.sink(&path);
+    }
+
+    /// [`Doc::with_window`] desde la pagina, con la entrada dirigida al final de `path`.
+    fn with_page_window(&mut self, path: &[w::FrameStep], f: &mut dyn FnMut(&mut w::Window)) {
         self.about_to_run();
         let time = self.clock;
         let view = &mut self.view;
@@ -94,7 +105,14 @@ impl Doc {
             s.set_clock(time);
             let loan = s.loan.clone();
             let held = s.hold_clock();
-            view.lend(&loan, || f(&mut s.window));
+            view.lend(&loan, || {
+                if path.is_empty() {
+                    f(&mut s.window);
+                } else if s.window.aim_frame(&path.iter().map(|p| (p.element, p.document)).collect::<Vec<_>>()) {
+                    f(&mut s.window);
+                    s.window.unaim_frame();
+                }
+            });
             s.release_clock(held);
             Changes::read(s)
         }) else {
@@ -291,7 +309,8 @@ impl Doc {
     }
 
     /// Avisa a los scripts de que el raton paso de un elemento a otro.
-    pub(crate) fn hover_events(&mut self, new: Option<NodeId>, x: f32, y: f32) {
+    /// Con `moved`, ademas el `mousemove`.
+    pub(crate) fn hover_events(&mut self, new: Option<NodeId>, x: f32, y: f32, moved: bool) {
         if !self.dom.scripted() {
             return;
         }
@@ -324,7 +343,7 @@ impl Doc {
                 }
             }
         }
-        if let Some(n) = new {
+        if let Some(n) = new.filter(|_| moved) {
             self.dispatch(n, DomEvent::Mouse { kind: "mousemove", x, y, button: 0, clicks: 0 });
         }
     }

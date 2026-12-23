@@ -77,7 +77,7 @@ pub(super) fn paint(p: &mut Painter, n: NodeId, i: &PaintItem, st: &ComputedStyl
 /// El punto `(x, y)` de la ventana de `v`, en px CSS, en las coordenadas del documento del marco
 /// `n`, si cae en su hueco. Deshace las transformaciones abiertas, como la prueba de impacto, que
 /// es la que juzga los recortes y lo que hay encima.
-pub(crate) fn frame_point(v: &View, n: NodeId, x: f32, y: f32) -> Option<(f32, f32)> {
+pub(crate) fn frame_point(v: &View, n: NodeId, x: f32, y: f32, inside: bool) -> Option<(f32, f32)> {
     let mut spaces = vec![Some((x, y))];
     for i in v.layout.paint() {
         let at = spaces.last().copied().flatten();
@@ -85,7 +85,7 @@ pub(crate) fn frame_point(v: &View, n: NodeId, x: f32, y: f32) -> Option<(f32, f
             PaintKind::PushTransform(m) => spaces.push(at.and_then(|p| m.inverse().map(|m| m.apply(p.0, p.1)))),
             PaintKind::PopTransform => drop(spaces.pop()),
             PaintKind::Replaced if v.layout.paint_source(i).is_some_and(|s| s.0 == n) => {
-                return at.filter(|p| i.rect.contains(p.0, p.1)).map(|p| (p.0 - i.rect.x, p.1 - i.rect.y));
+                return at.filter(|p| !inside || i.rect.contains(p.0, p.1)).map(|p| (p.0 - i.rect.x, p.1 - i.rect.y));
             }
             _ => {}
         }

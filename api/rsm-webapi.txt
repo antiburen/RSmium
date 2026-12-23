@@ -3,6 +3,7 @@ Agent:: fn documents(&self) -> usize
 Window:: fn add_csp(&mut self, header: &str)
 Window:: fn add_csp_report_only(&mut self, header: &str)
 Window:: fn age_user_activation(&mut self, ago: std::time::Duration)
+Window:: fn aim_frame(&mut self, path: &[(NodeId, u32)]) -> bool
 Window:: fn before_unload(&mut self) -> bool
 Window:: fn before_unload_within(&mut self, budget: Duration) -> bool
 Window:: fn blank_done(&mut self, id: u32, ok: bool, natural: Option<(u32, u32)>)
@@ -41,6 +42,7 @@ Window:: fn finish_parsing_with(&mut self, last: Vec<rsm_html::Insertion>)
 Window:: fn fire_load(&mut self)
 Window:: fn focused(&self) -> Option<NodeId>
 Window:: fn fragment_navigated(&mut self, url: &str, link: NodeId)
+Window:: fn frame_for_input(&mut self, element: NodeId) -> Option<u32>
 Window:: fn frame_fullscreen(&mut self, node: NodeId, on: bool)
 Window:: fn fullscreen_from_controls(&mut self, node: NodeId)
 Window:: fn fullscreen_reply(&mut self, id: u32, on: bool)
@@ -136,7 +138,9 @@ Window:: fn share(&mut self, page: u32) -> Option<Agent>
 Window:: fn start_service_worker(&mut self, url: &str, module: bool, start: Vec<u8>)
 Window:: fn storage_access_reply(&mut self, id: u32, granted: bool)
 Window:: fn sw_message(&mut self, ctx: u32, data: &[u8])
+Window:: fn swap_frame_tree(&mut self, path: &[(NodeId, u32)], tree: &mut crate::Tree) -> bool
 Window:: fn swap_tree(&mut self, tree: &mut crate::Tree)
+Window:: fn unaim_frame(&mut self)
 Window:: fn unlend(&mut self, agent: &mut Agent)
 Window:: fn unload(&mut self, budget: Duration, pagehide: bool)
 Window:: fn update_text_tracks(&mut self, node: NodeId, time: Option<f64>, playing: bool) -> crate::CueState

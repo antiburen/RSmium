@@ -98,6 +98,9 @@ pub(crate) struct Doc {
     pub base: Url,
     pub default_target: Option<String>,
     pub input: InputState,
+    /// Mientras la entrada se atiende en el documento en blanco de un marco, lo de quien lo
+    /// contiene (ver `input/frame.rs`).
+    pub(crate) levels: Vec<crate::input::frame::Level>,
     /// Con lo que se crean los scripts, por si hay que volver a empezar el documento.
     script_options: Option<ScriptOptions>,
     /// Prestado a su ventana mientras corre otro documento de su agente: el reloj que habia.
@@ -1390,7 +1393,7 @@ impl Page {
             let d = self.doc.as_ref()?;
             let (x, y) = at.split_once(' ')?;
             let (x, y): (f32, f32) = (x.parse().ok()?, y.parse().ok()?);
-            let inside = |n: &NodeId| crate::paint::blankframe::frame_point(&d.view, *n, x, y).map(|p| (*n, p));
+            let inside = |n: &NodeId| crate::paint::blankframe::frame_point(&d.view, *n, x, y, true).map(|p| (*n, p));
             let found = d.view.hit_test(d.dom.doc(), x, y).map(|h| h.element).as_ref().and_then(inside);
             let show = |(n, p): (NodeId, (f32, f32))| format!("{} {} {}", d.dom.doc().attr(n, "id").unwrap_or(""), p.0, p.1);
             return Some(Ok(found.map_or_else(|| "-".to_string(), show)));

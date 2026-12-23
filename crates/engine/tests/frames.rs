@@ -5,6 +5,7 @@
 mod common;
 use common::*;
 use rsm_engine::host::*;
+use std::time::Duration;
 
 #[test]
 fn message_changes_are_painted() {
@@ -1267,4 +1268,304 @@ fn a_painted_blank_frame_animates() {
     assert_eq!([at(&mut t, 20, 20), at(&mut t, 60, 20)], [RED, BLUE]);
     t.tick(2000);
     assert_eq!(at(&mut t, 100, 20), RED);
+}
+
+// --- Entrada en los documentos en blanco ---
+
+/// La pagina de [`painted`] (el `<div id=a>` de 30x20 del marco esta en (16, 16)) y un boton
+/// debajo del marco. Cada documento apunta en `r` lo que oye de los sucesos de `types`.
+fn listening(types: &str) -> Test {
+    let mut t = painted("");
+    t.js(&format!(
+        "var r = []; const note = who => e => r.push(who + ' ' + e.type + ' ' + (e.target.id || e.target.localName) + ' ' + e.clientX + ',' + e.clientY); \
+         for (const type of '{types}'.split(' ')) {{ addEventListener(type, note('page'), true); w.addEventListener(type, note('frame'), true) }} \
+         document.body.insertAdjacentHTML('beforeend', '<button id=b style=\"display:block;width:50px;height:20px\">b</button>'); 0"
+    ));
+    t.paint();
+    t
+}
+
+/// Lo apuntado desde la ultima vez.
+fn heard(t: &mut Test) -> String {
+    t.js("r.splice(0).join('; ')")
+}
+
+/// El clic sobre lo que se ve de un marco lo oye su documento, con sus coordenadas; la pagina no.
+#[test]
+fn a_click_on_a_painted_blank_frame_reaches_its_document() {
+    let mut t = listening("pointerdown mousedown pointerup mouseup click");
+    t.click(20, 22);
+    assert_eq!(heard(&mut t), "frame pointerdown a 4,6; frame mousedown a 4,6; frame pointerup a 4,6; frame mouseup a 4,6; frame click a 4,6");
+    // En el relleno y el borde del `<iframe>` es de la pagina.
+    t.click(13, 13);
+    assert_eq!(heard(&mut t), "page pointerdown f 13,13; page mousedown f 13,13; page pointerup f 13,13; page mouseup f 13,13; page click f 13,13");
+    // Fuera de su contenido, del documento del marco.
+    t.click(100, 50);
+    assert!(heard(&mut t).ends_with("frame click html 84,34"));
+}
+
+/// Al cruzar el borde cada documento ve entrar y salir lo suyo; dentro, la pagina no ve moverse.
+#[test]
+fn crossing_a_blank_frame_fires_enter_and_leave_in_each_document() {
+    let mut t = listening("mouseover mouseout mousemove");
+    t.move_to(300, 300);
+    heard(&mut t);
+    t.move_to(20, 22);
+    assert_eq!(heard(&mut t), "page mouseout body 20,22; page mouseover f 20,22; frame mouseover a 4,6; frame mousemove a 4,6");
+    t.move_to(21, 22);
+    assert_eq!(heard(&mut t), "frame mousemove a 5,6");
+    t.move_to(300, 300);
+    assert_eq!(heard(&mut t), "frame mouseout a 0,0; page mouseout f 300,300; page mouseover body 300,300; page mousemove body 300,300");
+    t.move_to(20, 22);
+    heard(&mut t);
+    t.input(InputEvent::MouseLeave);
+    assert_eq!(heard(&mut t), "frame mouseout a 0,0; page mouseout f 0,0");
+}
+
+/// `:hover` y `:active` en cada documento, el cursor del de dentro y el menu donde esta el raton.
+#[test]
+fn a_blank_frame_has_hover_active_cursor_and_menu() {
+    let mut t = listening("contextmenu");
+    t.js("d.head.appendChild(d.createElement('style')).textContent = '#a { cursor: pointer } #a:hover { background: green !important } #a:active { width: 60px !important }'; \
+          document.head.appendChild(document.createElement('style')).textContent = 'iframe:hover { border-color: red !important }'; 0");
+    t.paint();
+    let state = "getComputedStyle(f).borderTopColor + ' ' + w.getComputedStyle(a).backgroundColor + ' ' + w.getComputedStyle(a).width";
+    t.move_to(20, 22);
+    assert_eq!(t.js(state), "rgb(255, 0, 0) rgb(0, 128, 0) 30px");
+    assert_eq!(at(&mut t, 30, 22), GREEN);
+    assert_eq!(t.host.cursors.last(), Some(&Cursor::Hand));
+    t.input(InputEvent::MouseDown { button: MouseButton::Left, x: 20, y: 22, clicks: 1, mods: Modifiers::default() });
+    assert_eq!(t.js("w.getComputedStyle(a).width"), "60px");
+    t.input(InputEvent::MouseUp { button: MouseButton::Left, x: 20, y: 22, mods: Modifiers::default() });
+    assert_eq!(t.js("w.getComputedStyle(a).width"), "30px");
+    t.click_with(20, 22, MouseButton::Right, Modifiers::default());
+    assert_eq!(heard(&mut t), "frame contextmenu a 4,6");
+    let menu = t.host.menus.last().expect("menu");
+    assert_eq!((menu.x, menu.y, menu.editable, menu.flags.paste), (20, 22, false, false));
+    t.move_to(300, 300);
+    assert_eq!(t.js(state), "rgb(0, 0, 255) rgb(255, 0, 0) 30px");
+    assert_eq!(at(&mut t, 30, 22), RED);
+    assert_eq!(t.host.cursors.last(), Some(&Cursor::Arrow));
+    t.js("a.addEventListener('contextmenu', e => e.preventDefault()); 0");
+    t.click_with(20, 22, MouseButton::Right, Modifiers::default());
+    assert_eq!(t.host.menus.len(), 1);
+}
+
+/// Lo pulsado fuera de un marco sigue siendo de la pagina aunque se suelte dentro, y al reves.
+#[test]
+fn the_document_that_was_pressed_gets_the_release() {
+    let mut t = listening("mousedown mouseup click");
+    let none = Modifiers::default();
+    t.move_to(300, 300);
+    t.input(InputEvent::MouseDown { button: MouseButton::Left, x: 300, y: 300, clicks: 1, mods: none });
+    t.input(InputEvent::MouseMove { x: 20, y: 22, left: true, mods: none });
+    t.input(InputEvent::MouseUp { button: MouseButton::Left, x: 20, y: 22, mods: none });
+    assert_eq!(heard(&mut t), "page mousedown body 300,300; page mouseup f 20,22");
+    t.input(InputEvent::MouseDown { button: MouseButton::Left, x: 20, y: 22, clicks: 1, mods: none });
+    t.input(InputEvent::MouseMove { x: 300, y: 300, left: true, mods: none });
+    t.input(InputEvent::MouseUp { button: MouseButton::Left, x: 300, y: 300, mods: none });
+    assert_eq!(heard(&mut t), "frame mousedown a 4,6");
+}
+
+/// Un marco vacio que nadie midio tambien recibe: puede tener oyentes. Y uno dentro de otro.
+#[test]
+fn empty_and_nested_blank_frames_get_input() {
+    let mut t = Test::scripted();
+    open_with_frames(&mut t, "<!DOCTYPE html><body style='margin:0'><iframe id=f style='border:0;display:block'></iframe><script></script>");
+    t.js("var r = []; f.contentWindow.addEventListener('click', e => r.push('empty ' + e.clientX + ',' + e.clientY)); 0");
+    t.paint();
+    assert_eq!(t.js("%frameviews"), "0");
+    t.click(20, 30);
+    assert_eq!(heard(&mut t), "empty 20,30");
+    t.js("const d = f.contentDocument; d.body.style.margin = '0'; d.body.innerHTML = '<iframe id=g style=\"display:block;border:0;width:50px;height:30px;margin-top:5px\"></iframe>'; \
+          d.getElementById('g').contentWindow.addEventListener('click', e => r.push('deep ' + e.clientX + ',' + e.clientY)); 0");
+    t.paint();
+    t.click(20, 30);
+    assert_eq!(heard(&mut t), "deep 20,25");
+}
+
+/// Nada llega a un marco tapado por la pagina, oculto, que no recibe el puntero o que ya muestra
+/// otra cosa.
+#[test]
+fn hidden_covered_and_navigated_blank_frames_get_no_input() {
+    for hide in [
+        "document.body.insertAdjacentHTML('beforeend', '<div style=\"position:absolute;left:0;top:0;width:300px;height:300px\"></div>')",
+        "f.style.visibility = 'hidden'",
+        "f.style.pointerEvents = 'none'",
+        "f.src = 'https://other.test/x'",
+    ] {
+        let mut t = listening("mousedown click mouseover");
+        t.js(&format!("{hide}; 0"));
+        t.tick(0).paint();
+        t.click(20, 22);
+        let got = heard(&mut t);
+        assert!(!got.contains("frame "), "{hide}: {got}");
+    }
+}
+
+/// Un oyente del marco que lanza, se corta por tiempo o despacha otros sucesos (y mide la pagina)
+/// deja todo en su sitio: sigue llegando la entrada a los dos documentos.
+#[test]
+fn a_blank_frame_listener_may_throw_time_out_or_dispatch() {
+    for (act, extra) in [
+        ("throw new Error('boom')", ""),
+        ("while (true) {}", ""),
+        (
+            "a.dispatchEvent(new f.contentWindow.MouseEvent('click', { bubbles: true })); b.click(); r.push(f.getBoundingClientRect().width + '/' + a.getBoundingClientRect().width)",
+            "click; page; 100/30; ",
+        ),
+    ] {
+        let mut t = Test::scripted();
+        // El plazo cuenta CPU del hilo: un bucle sin fin lo agota en cualquier maquina.
+        t.script.as_mut().unwrap().task_time = Duration::from_millis(300);
+        open_with_frames(
+            &mut t,
+            "<!DOCTYPE html><style>body { margin: 0 } iframe { display: block; border: 0; width: 100px; height: 50px }</style><body><iframe id=f></iframe><button id=b>b</button><script></script>",
+        );
+        t.js(&format!(
+            "var r = [], d = f.contentDocument; d.body.style.margin = '0'; d.body.innerHTML = '<div id=a style=\"width:30px;height:20px\"></div>'; var a = d.getElementById('a'); \
+             a.addEventListener('mousedown', () => {{ r.push('down'); {act} }}, {{ once: true }}); a.addEventListener('click', () => r.push('click')); b.onclick = () => r.push('page'); 0"
+        ));
+        t.paint();
+        t.click(5, 5);
+        assert_eq!(heard(&mut t), format!("down; {extra}click"), "{act} {:?}", t.errors());
+        t.click(5, 5);
+        t.click_on("b");
+        assert_eq!(heard(&mut t), "click; page", "{act}");
+        assert_eq!([t.js("%frameviews"), t.js("f.getBoundingClientRect().width")], ["1", "100"], "{act}");
+    }
+}
+
+/// Un oyente puede quitar o navegar el marco a mitad de cualquiera de los sucesos: lo que quede
+/// por hacer en su documento no toca la pagina (que no oye nada con las coordenadas de dentro, ni
+/// pierde el foco), y la pagina sigue.
+#[test]
+fn a_blank_frame_listener_may_remove_or_navigate_the_frame() {
+    for type_ in ["pointerover", "mouseover", "mousemove", "pointerdown", "mousedown", "pointerup", "mouseup", "click", "contextmenu"] {
+        for act in ["f.remove()", "f.src = 'https://other.test/x'"] {
+            let mut t = listening("pointerover pointermove mouseover mousemove pointerdown mousedown pointerup mouseup click contextmenu");
+            // Los nodos de la pagina comparten numeros con los de dentro: un enfocado delata si algo
+            // de lo que quedaba por hacer cae en ella.
+            t.js(&format!("b.focus(); a.addEventListener('{type_}', () => {{ r.push('act'); {act} }}); 0"));
+            t.click(20, 22);
+            t.click_with(20, 22, MouseButton::Right, Modifiers::default());
+            t.move_to(300, 300);
+            t.tick(0).paint();
+            let got = heard(&mut t);
+            assert!(got.contains("act"), "{type_} {act}");
+            let leaked: Vec<&str> = got.split("; ").filter(|e| e.starts_with("page ") && e.ends_with(" 4,6")).collect();
+            assert!(leaked.is_empty(), "{type_} {act}: {leaked:?}");
+            assert_eq!(t.js("%frameviews"), "0", "{type_} {act}");
+            t.click_on("b");
+            assert!(heard(&mut t).contains("page click b "), "{type_} {act}");
+        }
+    }
+}
+
+/// Un oyente del marco navega la pagina entera: se pide al anfitrion y la accion termina.
+#[test]
+fn a_blank_frame_listener_may_navigate_the_page() {
+    let mut t = listening("click");
+    t.js("a.addEventListener('mousedown', () => location.href = 'https://example.test/otra'); 0");
+    t.click(20, 22);
+    assert_eq!(t.host.navigations.len(), 1);
+    assert_eq!(t.host.navigations[0].url, "https://example.test/otra");
+    assert_eq!(heard(&mut t), "frame click a 4,6");
+    assert_eq!(t.js("%frameviews"), "1");
+}
+
+/// Las ventanas que se piden abrir: (clave, gesto, sin `opener`).
+fn opened(t: &mut Test) -> Vec<(u32, bool, bool)> {
+    let ops = std::mem::take(&mut t.host.window_ops);
+    ops.into_iter()
+        .filter_map(|op| match op {
+            WindowOp::Open { key, user_gesture, noopener, .. } => Some((key, user_gesture, noopener)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Un gesto en el marco vale para una sola ventana en toda la familia, la abra quien la abra.
+#[test]
+fn a_gesture_opens_one_window_for_the_whole_family() {
+    for first in ["w.open('https://example.test/a')", "open('https://example.test/a')"] {
+        let mut t = listening("click");
+        t.js("document.body.insertAdjacentHTML('beforeend', '<iframe id=s></iframe>'); s.contentWindow; 0");
+        let open = format!(
+            "r.push(String(navigator.userActivation.isActive + ' ' + w.navigator.userActivation.isActive + ' ' + s.contentWindow.navigator.userActivation.isActive)); \
+                            {first}; w.open('https://example.test/b'); open('https://example.test/c'); s.contentWindow.open('https://example.test/d'); \
+                            r.push(String(navigator.userActivation.isActive || w.navigator.userActivation.isActive || s.contentWindow.navigator.userActivation.isActive))"
+        );
+        t.js(&format!("a.addEventListener('click', () => {{ {open} }}); 0"));
+        t.click(20, 22);
+        assert_eq!(heard(&mut t), "frame click a 4,6; true true true; false", "{first}");
+        let ops = opened(&mut t);
+        assert_eq!(ops.iter().map(|o| o.1).collect::<Vec<_>>(), [true, false, false, false], "{first}");
+        // Cada una con su clave: son las que conoce el navegador.
+        let mut keys: Vec<u32> = ops.iter().map(|o| o.0).collect();
+        keys.dedup();
+        assert_eq!(keys.len(), 4, "{keys:?}");
+    }
+    // Y el clic en la pagina vale para el marco.
+    let mut t = listening("click");
+    t.js("b.onclick = () => r.push(String(w.navigator.userActivation.isActive)); 0");
+    t.click_on("b");
+    assert!(heard(&mut t).ends_with("; true"));
+}
+
+/// Desde un marco en blanco se abren ventanas como desde la pagina, salvo que su elemento o la
+/// pagina no lo dejen; con `noopener` no queda con que llegar a ellas.
+#[test]
+fn a_blank_frame_opens_windows_only_where_allowed() {
+    let none: &[(u32, bool, bool)] = &[];
+    for (sandbox, blocked_page, opens) in [
+        (None, false, true),
+        (Some("allow-same-origin allow-scripts"), false, false),
+        // Una pestana no hereda el aislamiento: sin salir de el no se abre.
+        (Some("allow-same-origin allow-scripts allow-popups"), false, false),
+        (Some("allow-same-origin allow-scripts allow-popups-to-escape-sandbox"), false, false),
+        (Some("allow-same-origin allow-scripts allow-popups allow-popups-to-escape-sandbox"), false, true),
+        (Some("allow-same-origin allow-scripts allow-popups allow-popups-to-escape-sandbox"), true, false),
+        (None, true, false),
+    ] {
+        let mut t = Test::scripted();
+        let attr = sandbox.map_or(String::new(), |s| format!("sandbox='{s}'"));
+        open_with_frames(
+            &mut t,
+            &format!("<!DOCTYPE html><body style='margin:0'><iframe id=f {attr} style='border:0;display:block'></iframe><script></script>"),
+        );
+        if blocked_page {
+            let state = WindowState::Context { opener: false, script_opened: false, name: String::new(), popups_blocked: true, unblocked: false };
+            t.page.window_state(&mut t.host, state);
+        }
+        t.js(
+            "var r = [], w = f.contentWindow; w.addEventListener('click', () => { r.push(String(w.open('https://example.test/x', '_blank', 'noopener'))) }); 0",
+        );
+        t.paint();
+        t.click(20, 30);
+        assert_eq!(heard(&mut t), "null", "{sandbox:?} {blocked_page}");
+        let ops = opened(&mut t);
+        if opens {
+            assert_eq!(ops.iter().map(|o| (o.1, o.2)).collect::<Vec<_>>(), [(true, true)], "{sandbox:?}");
+        } else {
+            assert_eq!(ops, none, "{sandbox:?} {blocked_page}");
+        }
+    }
+}
+
+/// Pulsar dentro de un marco le quita el foco a la pagina (lo que se teclee ya no va a su campo),
+/// salvo que el documento de dentro cancele la pulsacion.
+#[test]
+fn a_press_inside_a_blank_frame_takes_the_focus_from_the_page() {
+    for cancel in [false, true] {
+        let mut t = listening("click");
+        t.js("document.body.insertAdjacentHTML('beforeend', '<input id=i>'); i.onblur = () => r.push('blur'); i.focus(); 0");
+        if cancel {
+            t.js("a.addEventListener('mousedown', e => e.preventDefault()); 0");
+        }
+        t.click(20, 22);
+        t.text("x");
+        let want = if cancel { ["frame click a 4,6", "i x"] } else { ["blur; frame click a 4,6", "body "] };
+        assert_eq!([heard(&mut t), t.js("(document.activeElement.id || document.activeElement.localName) + ' ' + i.value")], want, "{cancel}");
+    }
 }

@@ -29,6 +29,8 @@ use rsm_layout::{Rect, TextPosition};
 use rsm_url::Url;
 use std::time::{Duration, Instant};
 
+pub(crate) mod frame;
+
 /// Desplazamiento de una muesca de rueda o de una flecha, en px CSS.
 const WHEEL_STEP: f32 = 100.0;
 const ARROW_STEP: f32 = 40.0;
@@ -100,6 +102,12 @@ pub(crate) struct InputState {
     pub field_synced: Option<(NodeId, std::ops::Range<usize>, bool)>,
     /// Columna que conserva el cursor al subir o bajar por un editable.
     pub goal_x: Option<f32>,
+    /// El marco con documento en blanco sobre el que esta el raton.
+    inside: Option<rsm_webapi::FrameStep>,
+    /// Aquel en el que se pulso el boton izquierdo: recibe el raton hasta que se suelte.
+    held: Option<rsm_webapi::FrameStep>,
+    /// El punto del evento en curso en px del dispositivo, para el menu contextual.
+    at: (i32, i32),
 }
 
 /// Control al que se refiere una etiqueta.
@@ -328,7 +336,7 @@ impl Doc {
     fn move_events(&mut self, hit: Option<NodeId>, x: f32, y: f32) {
         let step = DomEvent::Mouse { kind: "pointermove", x, y, button: 0, clicks: 0 };
         let captured = self.capture(script::trusted(&step, self.input.mods, self.input.left), false);
-        self.hover_events(captured.or(hit), x, y);
+        self.hover_events(captured.or(hit), x, y, true);
     }
 
     fn hover(&mut self, host: &mut dyn Host, x: f32, y: f32) {
@@ -338,11 +346,23 @@ impl Doc {
         }
         self.flush();
         let mut hit = self.view.hit_test(self.dom.doc(), x, y);
+        // Con el puntero capturado por la pagina, lo de dentro de un marco no se entera.
+        let free = self.view.popup.is_none() && self.input.captured.is_none();
+        let mut inner = if free { self.frame_under(hit, x, y) } else { None };
+        self.leave_frame(inner.map(|i| i.0));
         if self.dom.scripted() && self.view.popup.is_none() {
-            self.move_events(hit.map(|h| h.element), x, y);
+            match inner {
+                // Dentro de un marco la pagina ve que entro en el `<iframe>`, no moverse.
+                Some(_) => self.hover_events(hit.map(|h| h.element), x, y, false),
+                None => self.move_events(hit.map(|h| h.element), x, y),
+            }
             // Los oyentes pudieron cambiar lo que hay bajo el raton.
             self.flush();
             hit = self.view.hit_test(self.dom.doc(), x, y);
+            if free {
+                inner = self.frame_under(hit, x, y);
+                self.leave_frame(inner.map(|i| i.0));
+            }
         }
         self.media_hover(hit.map(|h| h.element));
         let doc = self.dom.doc();
@@ -355,6 +375,17 @@ impl Doc {
             return self.set_cursor(host, Cursor::Arrow, None);
         }
         self.view.set_hover(doc, hit.map(|h| h.element));
+        if let Some((step, cx, cy)) = inner {
+            self.input.inside = Some(step);
+            // El cursor y el enlace los pone el documento de dentro.
+            if self.in_frame(step, |d| {
+                d.input.mouse = Some((cx, cy));
+                d.hover(host, cx, cy);
+            }) {
+                return;
+            }
+        }
+        let doc = self.dom.doc();
         let Some(h) = hit else { return self.set_cursor(host, Cursor::Arrow, None) };
         let link = self.link_of(h.element).map(|l| l.1);
         let st = self.view.styles.style(h.element);
@@ -409,46 +440,29 @@ impl Doc {
         }
         match event {
             InputEvent::MouseMove { x, y, left, .. } => {
+                self.input.at = (*x, *y);
                 let (x, y) = self.css(*x, *y);
-                self.input.movement = self.input.mouse.map_or((0.0, 0.0), |m| (x - m.0, y - m.1));
-                self.input.mouse = Some((x, y));
-                if *left && !matches!(self.input.drag, Drag::None) {
-                    // La pagina tambien ve moverse el raton mientras arrastra texto o un control.
-                    if matches!(self.input.drag, Drag::Select | Drag::Field(_) | Drag::Editable(_) | Drag::Range(_)) && self.dom.scripted() {
-                        self.flush();
-                        let hit = self.view.hit_test(self.dom.doc(), x, y).map(|h| h.element);
-                        self.move_events(hit, x, y);
-                    }
-                    self.drag(x, y);
-                } else {
-                    self.hover(host, x, y);
-                }
-                self.input.movement = (0.0, 0.0);
+                self.mouse_moved(host, x, y, *left);
             }
             InputEvent::MouseMotion { .. } => {}
             InputEvent::MouseLeave => {
                 self.input.mouse = None;
-                if matches!(self.input.drag, Drag::None) {
-                    self.hover_events(self.input.captured, 0.0, 0.0);
+                if matches!(self.input.drag, Drag::None) && self.input.held.is_none() {
+                    self.leave_frame(None);
+                    self.hover_events(self.input.captured, 0.0, 0.0, true);
                     self.view.set_hover(self.dom.doc(), None);
                     self.set_cursor(host, Cursor::Arrow, None);
                 }
             }
             InputEvent::MouseDown { button, x, y, clicks, mods } => {
-                self.input.cancelled = None;
+                self.input.at = (*x, *y);
                 let (x, y) = self.css(*x, *y);
-                self.input.mouse = Some((x, y));
-                self.hover(host, x, y);
-                match button {
-                    MouseButton::Left => self.press(x, y, *clicks, *mods),
-                    MouseButton::Right => self.context_menu(host, x, y),
-                    _ => {}
-                }
+                self.mouse_down(host, *button, x, y, *clicks, *mods);
             }
             InputEvent::MouseUp { button, x, y, mods } => {
+                self.input.at = (*x, *y);
                 let (x, y) = self.css(*x, *y);
-                self.release(host, *button, x, y, *mods);
-                self.hover(host, x, y);
+                self.mouse_up(host, *button, x, y, *mods);
             }
             InputEvent::Wheel { x, y, dx, dy, precise, mods } => {
                 let (x, y) = self.css(*x, *y);
@@ -506,6 +520,74 @@ impl Doc {
         }
         self.push_selection();
         self.push_field_selection();
+    }
+
+    fn mouse_moved(&mut self, host: &mut dyn Host, x: f32, y: f32, left: bool) {
+        self.input.movement = self.input.mouse.map_or((0.0, 0.0), |m| (x - m.0, y - m.1));
+        self.input.mouse = Some((x, y));
+        if !left {
+            self.input.held = None;
+        }
+        // Lo que se pulso dentro de un marco sigue recibiendo el raton hasta que se suelte.
+        if let Some((step, cx, cy)) = self.held_point(x, y)
+            && self.in_frame(step, |d| d.mouse_moved(host, cx, cy, true))
+        {
+            self.input.movement = (0.0, 0.0);
+            return;
+        }
+        if left && !matches!(self.input.drag, Drag::None) {
+            // La pagina tambien ve moverse el raton mientras arrastra texto o un control.
+            if matches!(self.input.drag, Drag::Select | Drag::Field(_) | Drag::Editable(_) | Drag::Range(_)) && self.dom.scripted() {
+                self.flush();
+                let hit = self.view.hit_test(self.dom.doc(), x, y).map(|h| h.element);
+                self.move_events(hit, x, y);
+            }
+            self.drag(x, y);
+        } else {
+            self.hover(host, x, y);
+        }
+        self.input.movement = (0.0, 0.0);
+    }
+
+    fn mouse_down(&mut self, host: &mut dyn Host, button: MouseButton, x: f32, y: f32, clicks: u8, mods: Modifiers) {
+        self.input.cancelled = None;
+        self.input.mouse = Some((x, y));
+        self.hover(host, x, y);
+        // Una lista desplegada de la pagina se queda con el clic, tambien sobre un marco.
+        if self.view.popup.is_none()
+            && let hit = self.view.hit_test(self.dom.doc(), x, y)
+            && let Some((step, cx, cy)) = self.frame_under(hit, x, y)
+        {
+            if button == MouseButton::Left {
+                (self.input.held, self.input.pressed, self.input.drag) = (Some(step), None, Drag::None);
+            }
+            if self.in_frame(step, |d| d.mouse_down(host, button, cx, cy, clicks, mods)) {
+                return;
+            }
+        }
+        match button {
+            MouseButton::Left => self.press(x, y, clicks, mods),
+            MouseButton::Right => self.context_menu(host, x, y),
+            _ => {}
+        }
+    }
+
+    fn mouse_up(&mut self, host: &mut dyn Host, button: MouseButton, x: f32, y: f32, mods: Modifiers) {
+        // A quien se pulso le llega el soltar; sin pulsacion, a lo que haya debajo.
+        let into = if button == MouseButton::Left && self.input.held.is_some() {
+            let held = self.held_point(x, y);
+            self.input.held = None;
+            held
+        } else if self.input.pressed.is_none() && matches!(self.input.drag, Drag::None) {
+            let hit = self.view.hit_test(self.dom.doc(), x, y);
+            self.frame_under(hit, x, y)
+        } else {
+            None
+        };
+        if !into.is_some_and(|(step, cx, cy)| self.in_frame(step, |d| d.mouse_up(host, button, cx, cy, mods))) {
+            self.release(host, button, x, y, mods);
+        }
+        self.hover(host, x, y);
     }
 
     /// Con el puntero bloqueado el raton no mira lo que hay debajo: todo va a `target`, con las
@@ -576,7 +658,10 @@ impl Doc {
         let Some(h) = hit else { return };
         if h.scrollbar {
             self.input.pressed = None;
-            return self.press_bar(h.element, x, y);
+            if !self.in_blank_frame() {
+                self.press_bar(h.element, x, y);
+            }
+            return;
         }
         if let Some(g) = self.frameset_gap(h.element, x, y) {
             self.input.pressed = None;
@@ -589,6 +674,10 @@ impl Doc {
         }
         let doc = self.dom.doc();
         self.view.set_active(doc, Some(h.element));
+        // Dentro de un marco aun no hay foco, seleccion ni controles.
+        if self.in_blank_frame() {
+            return self.blur_page();
+        }
         // El foco va al primer ancestro que lo admite; una etiqueta lo cede a su control.
         let chain: Vec<NodeId> = std::iter::once(h.element).chain(doc.ancestors(h.element)).collect();
         let target = chain.iter().copied().find(|n| self.focusable(*n));
@@ -954,6 +1043,10 @@ impl Doc {
     }
 
     fn follow(&mut self, host: &mut dyn Host, link: NodeId, url: Url, disposition: Disposition, target: Option<&str>) {
+        // Los enlaces de dentro de un marco aun no navegan.
+        if self.in_blank_frame() {
+            return;
+        }
         if !matches!(url.scheme(), "http" | "https") {
             if url.scheme() != "javascript" {
                 host.warn("enlace con un esquema no soportado", url.scheme());
@@ -1200,6 +1293,12 @@ impl Doc {
             flags: EditFlags { select_all: true, ..EditFlags::default() },
             media,
         };
+        // El menu de dentro de un marco no edita todavia; se abre donde esta el raton en la pagina.
+        if self.in_blank_frame() {
+            (menu.x, menu.y) = self.input.at;
+            menu.flags = EditFlags::default();
+            return host.context_menu(menu);
+        }
         if let Some(n) = field {
             let forms = self.view.shared.forms.borrow();
             if let Some(c) = forms.get(n) {

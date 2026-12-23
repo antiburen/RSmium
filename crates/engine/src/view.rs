@@ -440,6 +440,8 @@ pub(crate) struct View {
     /// documento (ver `script/frameview.rs`).
     pub(crate) frames: HashMap<NodeId, (u32, Box<View>)>,
     pub(crate) blank: crate::paint::blankframe::Blank,
+    /// En la vista de un documento en blanco: su estado de entrada mientras no se atiende.
+    pub(crate) frame_input: Option<Box<crate::input::InputState>>,
 }
 
 fn device(env: &Env, shaper: &Rc<TextShaper>) -> Device {
@@ -554,6 +556,7 @@ impl View {
             goal: None,
             frames: HashMap::new(),
             blank: Default::default(),
+            frame_input: None,
             env,
         };
         v.size_layout();

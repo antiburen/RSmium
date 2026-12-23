@@ -31,7 +31,7 @@ use rsm_webapi_core::global::Install;
 use rsm_webapi_host::csp::Policy;
 use rsm_webapi_host::host::{
     BoxSizes, Computed, ConsoleLevel, Destination, FetchRequest, FrameStep, FrameView, Host, ImageState, NavigationRequest, OffsetBox, Rect, RequestId,
-    ScreenInfo, ScrollMetrics, SheetInfo, SheetRules, StorageError, StorageKind, Viewport, WindowRef,
+    ScreenInfo, ScrollMetrics, SheetInfo, SheetRules, StorageError, StorageKind, Viewport, WindowOp, WindowRef,
 };
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -165,6 +165,13 @@ pub fn child(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<Option<Child>> {
         if cx.doc().element(n).and_then(|e| e.attr("sandbox")).is_some_and(|s| !s.split_ascii_whitespace().any(|t| t.eq_ignore_ascii_case("allow-scripts"))) {
             p.scripts.policies.extend(rsm_webapi_core::CspPolicy::parse_list("script-src 'none'"));
         }
+    }
+    // Con `sandbox` en el elemento solo abre ventanas si puede y ademas salen sin el aislamiento:
+    // una pestana no lo hereda, como en un marco cargado. Las de quien lo contiene se miran al
+    // abrir. Como las demas banderas, quedan las de cuando se creo.
+    let has = |s: &str, flag: &str| s.split_ascii_whitespace().any(|t| t.eq_ignore_ascii_case(flag));
+    if cx.doc().element(n).and_then(|e| e.attr("sandbox")).is_some_and(|s| !has(s, "allow-popups") || !has(s, "allow-popups-to-escape-sandbox")) {
+        crate::windows::block_popups(&c);
     }
     *me.borrow_mut() = c.me.borrow().clone();
     let ch = Child { cx: c, realm };
@@ -371,6 +378,21 @@ impl Host for BlankHost {
     }
     fn frame_content_changed(&mut self) {
         self.with((), |h| h.frame_content_changed());
+    }
+    fn input_frame(&mut self, open: Option<&Document>) -> Option<u32> {
+        if let Some(doc) = open
+            && !self.open(doc, true)
+        {
+            return None;
+        }
+        Some(self.document)
+    }
+    /// Las ventanas que abre salen por quien lo contiene: el navegador ve la pagina, con su origen,
+    /// su CSP y su gesto. `close()` de su propia ventana y `opener` no salen.
+    fn window_op(&mut self, op: WindowOp) {
+        if matches!(op, WindowOp::Open { .. } | WindowOp::Close(Some(WindowRef::Popup(_))) | WindowOp::Focus(WindowRef::Popup(_))) {
+            self.with((), |h| h.window_op(op));
+        }
     }
     fn viewport(&mut self) -> Viewport {
         let hidden = Viewport { width: 0.0, height: 0.0, ..Viewport::default() };

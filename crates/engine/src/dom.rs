@@ -67,6 +67,11 @@ impl Dom {
         }
     }
 
+    /// Cambia el arbol que tiene el motor por otro (el de un documento en blanco).
+    pub fn replace_tree(&mut self, tree: Tree) -> Tree {
+        std::mem::replace(&mut self.tree, tree)
+    }
+
     /// Documento modificable: solo sin scripts; con ellos, los cambios son de la ventana.
     pub fn plain_mut(&mut self) -> Option<&mut Document> {
         match self.script {
@@ -143,6 +148,11 @@ pub(crate) struct Lent<T>(Option<Box<T>>);
 impl<T> Lent<T> {
     pub fn new(v: T) -> Self {
         Lent(Some(Box::new(v)))
+    }
+
+    /// Cambia el valor por otro, sin estar prestado.
+    pub fn replace(&mut self, v: Box<T>) -> Box<T> {
+        self.0.replace(v).expect("la vista solo falta mientras corre un script")
     }
 
     /// Deja el valor en `loan` hasta [`Lent::end`].
