@@ -172,6 +172,9 @@ impl Floating {
                     self.gpu = None;
                     self.gpu_retry = Some(Instant::now() + GPU_RETRY);
                     self.win.request_redraw();
+                } else if g.up_to_date() {
+                    // Lo presenta la GPU: la superficie de GDI queda tapada y no hace falta.
+                    self.win.release_surface(false);
                 }
             }
             None => {

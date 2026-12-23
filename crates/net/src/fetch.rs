@@ -411,7 +411,7 @@ impl Fetcher {
         } else {
             let mut conn = Conn::new(stream);
             conn.unused = true;
-            permit.into_lease(conn).release(None, true);
+            permit.into_idle(conn);
         }
         Ok(())
     }

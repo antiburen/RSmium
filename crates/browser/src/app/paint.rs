@@ -61,8 +61,22 @@ impl BrowserWindow {
         if !self.full_damage && self.damage.is_empty() && self.page_damage.is_empty() && !self.gpu_video_dirty {
             return;
         }
-        self.gpu_video_dirty = false;
         self.sync_gpu(sh);
+        if self.win.is_minimized() || self.minimized {
+            // No se ve, o Windows ya la restauro pero su aviso no ha llegado y la pagina sigue sin
+            // pixeles: el dano queda apuntado y con el aviso se pinta entera.
+            return;
+        }
+        if let Some(since) = self.restoring {
+            // La pagina solto sus pixeles al minimizar: presentar antes de que vuelva a pintar
+            // ensenaria un fotograma en blanco. Con tope, por si no llega a pintar.
+            let waiting = matches!(self.tab().view, View::Web) && self.tab().page.is_some_and(|p| !sh.procs.drawn(p));
+            if waiting && since.elapsed() < sh.procs.config().first_paint_hold {
+                return;
+            }
+            self.restoring = None;
+        }
+        self.gpu_video_dirty = false;
         self.third_party = super::pages::third_party_state(self, sh);
         self.compute_layout(sh.profile.settings.show_bookmarks_bar, sh.profile.settings.show_home_button, sh.has_downloads(self.incognito));
         let full = SRect::new(0, 0, self.w as i32, self.h as i32);
@@ -221,7 +235,25 @@ impl BrowserWindow {
                 let _ = self.win.draw(w, h, &changed, paint);
             }
         }
+        self.release_covered_surface();
         self.last_paint = Some(Instant::now());
+    }
+
+    /// Con la ventana entera ya presentada por la GPU, la superficie de GDI queda tapada y no
+    /// hace falta. La confirmacion puede llegar despues de pintar.
+    pub fn release_covered_surface(&self) {
+        if self.gpu.as_ref().is_some_and(|g| g.has_surface(self.w, self.h) && g.up_to_date()) {
+            self.win.release_surface(false);
+        }
+    }
+
+    /// Con la ventana minimizada, suelta sus pixeles: la superficie de GDI y la copia que se
+    /// sube a la GPU. Al volver se pinta entera.
+    pub fn release_pixels(&mut self) {
+        self.win.release_surface(true);
+        if let Some(g) = &mut self.gpu {
+            g.release_copy();
+        }
     }
 
     /// El proceso de GPU de esta ventana: incognito tiene el suyo.

@@ -38,6 +38,8 @@ BrowserWindow:: fn open_app_menu(&mut self, s: &Shared)
 BrowserWindow:: fn open_find(&mut self)
 BrowserWindow:: fn paint(&mut self, sh: &Shared)
 BrowserWindow:: fn redraw(&mut self)
+BrowserWindow:: fn release_covered_surface(&self)
+BrowserWindow:: fn release_pixels(&mut self)
 BrowserWindow:: fn tab(&self) -> &Tab
 BrowserWindow:: fn tab_mut(&mut self) -> &mut Tab
 BrowserWindow:: fn theme(&self) -> &'static Theme
@@ -368,6 +370,7 @@ app::window: BrowserWindow.last_paint: Option<Instant>
 app::window: BrowserWindow.layout: Layout
 app::window: BrowserWindow.lock_memory: crate::page_pointer::LockMemory
 app::window: BrowserWindow.maximized: bool
+app::window: BrowserWindow.minimized: bool
 app::window: BrowserWindow.mouse: (f32, f32)
 app::window: BrowserWindow.omni: Omnibox
 app::window: BrowserWindow.overlay: Option<Overlay>
@@ -379,6 +382,7 @@ app::window: BrowserWindow.page_fullscreen: Option<PageFullscreen>
 app::window: BrowserWindow.page_lock: Option<PageLock>
 app::window: BrowserWindow.page_ui: PageUi
 app::window: BrowserWindow.pressed: Option<Hit>
+app::window: BrowserWindow.restoring: Option<Instant>
 app::window: BrowserWindow.scale: f32
 app::window: BrowserWindow.tabs: Vec<Tab>
 app::window: BrowserWindow.third_party: Option<bool>

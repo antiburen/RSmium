@@ -1168,6 +1168,18 @@ impl GpuWindow {
         lock(&self.proc.presented).get(&self.id) == Some(&seq)
     }
 
+    /// Suelta la copia propia de la ventana (4 bytes por pixel) mientras no se ve. Lo ya
+    /// presentado sigue en la GPU; el siguiente [`Self::draw`] pinta y sube la ventana entera.
+    pub fn release_copy(&mut self) {
+        self.buf = Vec::new();
+        (self.complete, self.behind) = (false, false);
+    }
+
+    /// Bytes de la copia propia de la ventana.
+    pub fn copy_bytes(&self) -> usize {
+        self.buf.capacity()
+    }
+
     /// El proceso de GPU ya presento todo lo que se le pidio: no hay presentacion sin confirmar
     /// ni cambios sin subir (pruebas: lo que se ve es lo ultimo que se pinto).
     pub fn up_to_date(&self) -> bool {
@@ -1194,6 +1206,11 @@ impl GpuWindow {
         if !self.alive() {
             return Err(std::io::Error::other("proceso de GPU terminado"));
         }
+        let len = width as usize * height as usize * 4;
+        if (self.width, self.height) == (width, height) && self.buf.len() != len {
+            // La copia se solto ([`Self::release_copy`]).
+            self.buf = vec![0; len];
+        }
         if let Some((seq, at)) = self.waiting {
             if self.confirmed(seq) {
                 self.waiting = None;
@@ -1209,7 +1226,6 @@ impl GpuWindow {
             }
         }
         self.behind = false;
-        let len = width as usize * height as usize * 4;
         if (self.width, self.height) != (width, height) || self.shm.is_none() {
             let shm = SharedMemory::create(len)?;
             let h = shm.share_with(self.proc.process.as_handle(), SharedAccess::ReadOnly)?;

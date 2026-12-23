@@ -826,6 +826,9 @@ struct WinState {
     hit: RefCell<HitTestConfig>,
     cursor: Cell<Cursor>,
     surface: RefCell<Option<Dib>>,
+    /// La superficie se solto ([`Window::release_surface`]) y no se ha vuelto a pintar en ella;
+    /// con `true`, hasta entonces no se borra lo que haya en pantalla.
+    released: Cell<Option<bool>>,
     background: Cell<u32>,
     frame: Cell<FrameOptions>,
     dark: Cell<bool>,
@@ -1068,6 +1071,12 @@ impl WinState {
         let u = self.u();
         let g = self.lp.gui.g;
         let h = self.hwnd();
+        if self.released.get().is_some() && !self.is_minimized() {
+            // Sin superficie que copiar (al restaurar, por ejemplo): se pide que pinten antes de
+            // tocar la ventana, para no ensenar ni un fotograma del color de fondo.
+            self.redraw_requested.set(false);
+            self.emit(WindowEvent::RedrawRequested);
+        }
         // SAFETY: PAINTSTRUCT a cero es valido como salida.
         let mut ps: gui::PAINTSTRUCT = unsafe { std::mem::zeroed() };
         // SAFETY: respuesta a WM_PAINT de nuestra ventana.
@@ -1080,6 +1089,9 @@ impl WinState {
                 // SAFETY: DCs validos; el blit se recorta a la superficie.
                 unsafe { (g.BitBlt)(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, s.dc, r.left, r.top, SRCCOPY) };
                 covered = (s.w, s.h);
+            }
+            if self.released.get() == Some(true) {
+                covered = (cw, ch);
             }
             let bg = self.background.get();
             let colorref = ((bg & 0xFF) << 16) | (bg & 0xFF00) | ((bg >> 16) & 0xFF);
@@ -1835,6 +1847,7 @@ impl Window {
         if surf.as_ref().is_none_or(|s| s.w != w || s.h != h) {
             *surf = None;
             *surf = Some(Dib::new(gdi, w, h)?);
+            self.st.released.set(None);
             full = true;
         }
         let Some(dib) = surf.as_mut() else { return Ok(()) };
@@ -1875,6 +1888,21 @@ impl Window {
         self.st.surface.borrow().as_ref().is_some_and(|s| s.w == width && s.h == height)
     }
 
+    /// Suelta la superficie de la ventana (son 4 bytes por pixel): otra cosa presenta su
+    /// contenido (composicion por GPU) o no se ve (minimizada). Lo ya mostrado no cambia; con
+    /// `keep_screen`, tampoco al repintar el sistema, hasta la siguiente [`Self::draw`]. Esta crea
+    /// otra superficie, en negro, y hasta entonces [`Self::has_surface`] dice que no la hay.
+    pub fn release_surface(&self, keep_screen: bool) {
+        if self.st.surface.borrow_mut().take().is_some() || self.st.released.get().is_some() {
+            self.st.released.set(Some(keep_screen));
+        }
+    }
+
+    /// Bytes de la superficie de la ventana (0 si esta suelta).
+    pub fn surface_bytes(&self) -> usize {
+        self.st.surface.borrow().as_ref().map_or(0, |s| s.w as usize * s.h as usize * 4)
+    }
+
     /// Pinta directamente en la superficie de la ventana y muestra lo pintado. `paint` recibe
     /// los pixeles (BGRA, filas seguidas de `width` pixeles); `changed` son las zonas que va a
     /// cambiar. Si la superficie no tenia ese tamano ([`Self::has_surface`]) empieza en negro.
@@ -1884,6 +1912,7 @@ impl Window {
         if surf.as_ref().is_none_or(|s| s.w != width || s.h != height) {
             *surf = None;
             *surf = Some(Dib::new(gdi, width, height)?);
+            self.st.released.set(None);
         }
         let Some(dib) = surf.as_mut() else { return Ok(()) };
         // SAFETY: GdiFlush no tiene argumentos: termina los dibujos pendientes sobre el bufer.
@@ -2041,6 +2070,7 @@ fn new_state(el: &EventLoop, kind: Kind, frame: FrameOptions, min_size: (u32, u3
         hit: RefCell::new(HitTestConfig::default()),
         cursor: Cell::new(Cursor::Arrow),
         surface: RefCell::new(None),
+        released: Cell::new(None),
         background: Cell::new(background),
         frame: Cell::new(frame),
         dark: Cell::new(false),

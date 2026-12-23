@@ -105,6 +105,10 @@ pub struct Runner {
     wait_gpu: Option<Instant>,
     /// Espera a que la GPU quede desactivada (o apagada).
     wait_gpu_off: Option<Instant>,
+    /// `esperar_pixeles`: ventana, si por GPU, y tope.
+    wait_pixels: Option<(usize, bool, Instant)>,
+    /// `esperar_restaurada`: ventana, y tope.
+    wait_restored: Option<(usize, Instant)>,
     /// Espera a que haya este numero de videos decodificandose en el proceso de GPU.
     wait_video_gpu: Option<(usize, Instant)>,
     /// `esperar_lienzos_gpu`: lienzos WebGL que el proceso de GPU compone, y el tope.
@@ -207,6 +211,8 @@ impl Runner {
             wait_load: None,
             wait_gpu: None,
             wait_gpu_off: None,
+            wait_pixels: None,
+            wait_restored: None,
             wait_video_gpu: None,
             wait_gl_layers: None,
             wait_video_shown: None,
@@ -472,6 +478,33 @@ impl Runner {
             }
             self.wait_until = Some(now + Duration::from_millis(300));
             return false;
+        }
+        if let Some((w, limit)) = self.wait_restored {
+            let ready = app.windows.get(w).is_none_or(|x| !x.minimized && x.restoring.is_none());
+            if !ready && now < limit {
+                return false;
+            }
+            self.wait_restored = None;
+            if !ready && self.gave_up("la ventana restaurada no llego a pintarse") {
+                return true;
+            }
+        }
+        if let Some((w, gpu, limit)) = self.wait_pixels {
+            let ready = app.windows.get(w).is_none_or(|x| {
+                let (cw, ch) = x.win.inner_size();
+                let shown = match &x.gpu {
+                    Some(g) => gpu && g.has_surface(cw, ch) && g.up_to_date() && x.win.surface_bytes() == 0,
+                    None => !gpu && x.win.has_surface(cw, ch),
+                };
+                shown && page_drawn(app, w)
+            });
+            if !ready && now < limit {
+                return false;
+            }
+            self.wait_pixels = None;
+            if !ready && self.gave_up("la ventana no llego a pintarse por donde se esperaba") {
+                return true;
+            }
         }
         if let Some((n, limit)) = self.wait_leave {
             if self.leave.1 < n && now < limit {
@@ -1363,6 +1396,10 @@ impl Runner {
                     self.max_gap = Duration::ZERO;
                     out.push_str(&format!("superficies_fallidas {}\nsuperficie_enorme_pedida {:?}\n", self.surfaces_failed, self.huge_asked));
                     out.push_str(&format!("lienzos_gpu {}\n", gl_layers(app)));
+                    for (i, win) in app.windows.iter().enumerate() {
+                        let copy = win.gpu.as_ref().map_or(0, |g| g.copy_bytes());
+                        out.push_str(&format!("pixeles {i} superficie {} copia {copy}\n", win.win.surface_bytes()));
+                    }
                     out.push_str(&format!("presentaciones_lienzo {}\n", crate::app::GL_FRAMES.load(std::sync::atomic::Ordering::Relaxed)));
                     out.push_str(&format!("pinturas_gdi {}\n", crate::app::GDI_FRAMES.load(std::sync::atomic::Ordering::Relaxed)));
                     out.push_str(&format!("contextos_gl {}\n", app.s.procs.gpu.gl_contexts()));
@@ -1382,6 +1419,24 @@ impl Runner {
                         win.show(false);
                     }
                     return false;
+                }
+                "esperar_pixeles" => {
+                    // `esperar_pixeles gdi|gpu`: hasta que la ventana presente por ahi y tenga
+                    // sus pixeles (el tope solo protege de una prueba colgada).
+                    self.wait_pixels = Some((w, rest.trim() == "gpu", now + Duration::from_secs(180)));
+                    return false;
+                }
+                "esperar_restaurada" => {
+                    // Hasta que la ventana se pinte tras restaurarla, pinte o no su pagina.
+                    self.wait_restored = Some((w, now + Duration::from_secs(180)));
+                    return false;
+                }
+                "capturar_tal_cual" => {
+                    // Lo que hay en la ventana, sin repintar antes.
+                    let path = self.path(rest);
+                    if let Err(e) = capture(&app.windows[w].win, &path) {
+                        log(&self.base, &format!("captura {}: {e}", path.display()));
+                    }
                 }
                 "gpu_matar" => {
                     self.lost_at_kill = crate::host::media::gpu_stats()[3];

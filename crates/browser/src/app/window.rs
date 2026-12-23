@@ -256,6 +256,9 @@ pub struct BrowserWindow {
     pub cursor: Cursor,
     pub dark: bool,
     pub last_paint: Option<Instant>,
+    pub minimized: bool,
+    /// Recien restaurada: hasta que la pagina vuelva a pintar (con tope) se deja lo que habia.
+    pub restoring: Option<Instant>,
     /// Elemento de una pagina interna con el foco del teclado.
     pub page_focus: Option<usize>,
     /// Una pagina ocupa toda la ventana (`requestFullscreen`).
@@ -326,6 +329,8 @@ impl BrowserWindow {
             cursor: Cursor::Arrow,
             dark,
             last_paint: None,
+            minimized: false,
+            restoring: None,
             gpu: None,
             gpu_epoch: None,
             gpu_pending: None,
@@ -594,6 +599,10 @@ impl BrowserWindow {
                 self.maximized = *state == SizeState::Maximized;
                 if *state == SizeState::Minimized {
                     self.question = Default::default();
+                    self.release_pixels();
+                    self.minimized = true;
+                } else if std::mem::take(&mut self.minimized) {
+                    self.restoring = Some(std::time::Instant::now());
                 }
                 if *width > 0 && *height > 0 && (*width != self.w || *height != self.h) {
                     self.w = *width;

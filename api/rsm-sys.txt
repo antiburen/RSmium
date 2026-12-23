@@ -277,6 +277,7 @@ Window:: fn outer_rect(&self) -> Rect
 Window:: fn passkey_owner(&self) -> crate::webauthn::Owner
 Window:: fn present(&self, frame: &Frame<'_>, damage: &[Rect]) -> io::Result<()>
 Window:: fn refresh_rate(&self) -> Option<u32>
+Window:: fn release_surface(&self, keep_screen: bool)
 Window:: fn request_redraw(&self)
 Window:: fn restore(&self)
 Window:: fn scale_factor(&self) -> f32
@@ -294,6 +295,7 @@ Window:: fn set_title(&self, title: &str)
 Window:: fn show(&self, activate: bool)
 Window:: fn simulate_mouse_move(&self, x: i32, y: i32)
 Window:: fn state(&self) -> SizeState
+Window:: fn surface_bytes(&self) -> usize
 Window:: fn take_media_buttons(&self) -> Vec<PanelButton>
 Window:: fn unlock_pointer(&self)
 alloc: fn live() -> usize

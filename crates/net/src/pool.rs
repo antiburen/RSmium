@@ -6,7 +6,7 @@
 use crate::error::{NetError, TimeoutPhase};
 use crate::h1::Conn;
 use crate::h2::H2Conn;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -29,8 +29,11 @@ struct State {
     h2: HashMap<PoolKey, Arc<H2Conn>>,
     /// Conexiones HTTP/1.1 abiertas (en uso o en reposo) por clave.
     open: HashMap<PoolKey, usize>,
-    /// Conexiones HTTPS en curso cuyo ALPN aun no se conoce.
+    /// Conexiones HTTPS en curso cuyo ALPN aun no se conoce; sin TLS, la que prepara un
+    /// `preconnect`.
     connecting: HashMap<PoolKey, usize>,
+    /// Claves sin TLS cuya conexion preparada ya espera una peticion.
+    claimed: HashSet<PoolKey>,
     /// Peticiones que esperan plaza, por turno.
     waiting: HashMap<PoolKey, BTreeSet<Rank>>,
 }
@@ -124,6 +127,7 @@ impl Pool {
         ip_ok: &dyn Fn(std::net::SocketAddr) -> bool,
     ) -> Result<Acquired, NetError> {
         let mut st = self.lock();
+        let mut claim = false;
         loop {
             if cancel.load(Ordering::Relaxed) {
                 return Err(NetError::Cancelled);
@@ -172,10 +176,19 @@ impl Pool {
                     c.reused = true;
                     return Ok(Acquired::H1(Lease { pool: self.clone(), key: key.clone(), conn: Some(c) }));
                 }
-                // Si hay una conexion HTTPS en curso, puede acabar en HTTP/2: se espera.
-                if key.https && st.connecting.get(key).copied().unwrap_or(0) > 0 {
-                    st = self.queue(st, key, rank, queued);
-                    continue;
+                if st.connecting.get(key).copied().unwrap_or(0) > 0 {
+                    // Si hay una conexion HTTPS en curso, puede acabar en HTTP/2: se espera.
+                    if key.https {
+                        st = self.queue(st, key, rank, queued);
+                        continue;
+                    }
+                    // Sin TLS no puede: una sola peticion se queda con la que prepara un
+                    // `preconnect` y las demas abren la suya, como en Chrome.
+                    if claim || st.claimed.insert(key.clone()) {
+                        claim = true;
+                        st = self.wait(st);
+                        continue;
+                    }
                 }
             }
             let open = st.open.get(key).copied().unwrap_or(0);
@@ -215,10 +228,9 @@ impl Pool {
             return None;
         }
         *st.open.entry(key.clone()).or_insert(0) += 1;
-        if key.https {
-            *st.connecting.entry(key.clone()).or_insert(0) += 1;
-        }
-        Some(Permit { pool: self.clone(), key: key.clone(), connecting: key.https, released: false })
+        // Tambien sin TLS: quien la pida mientras se abre la espera en vez de abrir otra.
+        *st.connecting.entry(key.clone()).or_insert(0) += 1;
+        Some(Permit { pool: self.clone(), key: key.clone(), connecting: true, released: false })
     }
 
     fn wait<'a>(&self, st: MutexGuard<'a, State>) -> MutexGuard<'a, State> {
@@ -247,8 +259,12 @@ impl Pool {
         }
     }
 
-    fn put_idle(&self, key: PoolKey, mut conn: Conn) {
+    /// Deja `conn` en reposo. Con `connecting`, ademas deja de estar abriendose, todo a la vez.
+    fn put_idle(&self, key: PoolKey, mut conn: Conn, connecting: bool) {
         let mut st = self.lock();
+        if connecting {
+            st.end_connecting(&key);
+        }
         conn.idle_since = Instant::now();
         conn.reused = false;
         st.idle.entry(key).or_default().push(conn);
@@ -273,7 +289,7 @@ impl Pool {
         let mut st = self.lock();
         dec(&mut st.open, key);
         if connecting {
-            dec(&mut st.connecting, key);
+            st.end_connecting(key);
         }
         drop(st);
         self.cv.notify_all();
@@ -281,7 +297,7 @@ impl Pool {
 
     fn done_connecting(&self, key: &PoolKey) {
         let mut st = self.lock();
-        dec(&mut st.connecting, key);
+        st.end_connecting(key);
         drop(st);
         self.cv.notify_all();
     }
@@ -298,6 +314,15 @@ impl Pool {
         }
         st.idle_total = 0;
         st.h2.clear();
+    }
+}
+
+impl State {
+    fn end_connecting(&mut self, key: &PoolKey) {
+        dec(&mut self.connecting, key);
+        if !self.connecting.contains_key(key) {
+            self.claimed.remove(key);
+        }
     }
 }
 
@@ -320,6 +345,13 @@ impl Permit {
         self.released = true;
         Lease { pool: self.pool.clone(), key: self.key.clone(), conn: Some(conn) }
     }
+
+    /// La conexion preparada (`preconnect`) quedo abierta como HTTP/1.1: queda en reposo para
+    /// quien la pida. Quien la espera nunca la ve ni en curso ni en reposo.
+    pub(crate) fn into_idle(mut self, conn: Conn) {
+        self.released = true;
+        self.pool.put_idle(self.key.clone(), conn, self.connecting);
+    }
 }
 
 impl Drop for Permit {
@@ -338,7 +370,7 @@ impl Lease {
         match (c, reusable) {
             (Some(c), true) => {
                 self.conn = None;
-                self.pool.put_idle(self.key.clone(), c);
+                self.pool.put_idle(self.key.clone(), c, false);
                 // La plaza sigue ocupada por la conexion en reposo.
                 std::mem::forget(self);
             }
@@ -396,5 +428,30 @@ mod tests {
         });
         assert_eq!(rx.try_iter().collect::<Vec<_>>(), [(0, 4), (1, 3), (5, 1), (5, 2)]);
         assert!(pool.lock().waiting.is_empty());
+    }
+
+    #[test]
+    fn one_request_waits_for_a_preconnect_in_progress() {
+        let pool = Pool::new(6, 4, Duration::from_secs(60));
+        let key = PoolKey { https: false, host: "a.test".into(), port: 80, partition: "p".into(), credentials: true };
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let cancel = AtomicBool::new(false);
+        // El plazo solo evita que la prueba se cuelgue.
+        let limit = Instant::now() + Duration::from_secs(60);
+        let permit = pool.reserve(&key).expect("nada abierto");
+        std::thread::scope(|s| {
+            let first = s.spawn(|| matches!(pool.acquire(&key, false, (0, 1), &cancel, limit, &|_| true), Ok(Acquired::H1(_))));
+            while !first.is_finished() && !pool.lock().claimed.contains(&key) && Instant::now() < limit {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            // La siguiente no espera: abre la suya, aunque la primera tenga mejor turno.
+            let second = pool.acquire(&key, false, (0, 2), &cancel, limit, &|_| true);
+            assert!(matches!(second, Ok(Acquired::Connect(_))), "la segunda peticion no abrio la suya");
+            drop(second);
+            let stream = std::net::TcpStream::connect(server.local_addr().unwrap()).unwrap();
+            permit.into_idle(Conn::new(crate::connect::Stream::Plain(stream)));
+            assert!(first.join().unwrap(), "la primera no uso la conexion preparada");
+        });
+        assert!(pool.lock().claimed.is_empty());
     }
 }

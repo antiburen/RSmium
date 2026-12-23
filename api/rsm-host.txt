@@ -68,9 +68,11 @@ GpuPending:: fn poll(self, win: &Window) -> PendingState
 GpuPending:: fn request(host: &GpuHost, win: &Window) -> Option<GpuPending>
 GpuPending:: fn request_size(host: &GpuHost, w: u32, h: u32) -> Option<GpuPending>
 GpuWindow:: fn alive(&self) -> bool
+GpuWindow:: fn copy_bytes(&self) -> usize
 GpuWindow:: fn draw(&mut self, width: u32, height: u32, changed: &[SRect], videos: &[VideoLayer], gl: &[GlLayer], paint: impl FnOnce(&mut [u8])) -> std::io::Result<()>
 GpuWindow:: fn has_surface(&self, width: u32, height: u32) -> bool
 GpuWindow:: fn pid(&self) -> u32
+GpuWindow:: fn release_copy(&mut self)
 GpuWindow:: fn up_to_date(&self) -> bool
 GpuWindow:: fn wants_redraw(&self) -> bool
 IdbHub:: fn clear(&mut self, incognito: bool, pred: impl Fn(&str, &str, i64) -> bool)

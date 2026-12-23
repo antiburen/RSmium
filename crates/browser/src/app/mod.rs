@@ -754,6 +754,7 @@ impl App {
         // El proceso de GPU arranco, murio, se relanzo o entrego una superficie: cada ventana
         // afectada se repinta y decide.
         for w in &mut self.windows {
+            w.release_covered_surface();
             if w.gpu_needs_paint(&self.s) {
                 w.full_damage = true;
                 w.win.request_redraw();

@@ -191,6 +191,132 @@ fn assert_always_painted(o: &Outcome) {
     }
 }
 
+/// Una pagina de dos colores: un repintado a medias se nota en la captura.
+const TWO_COLOURS: &str = "data:text/html,<body style='margin:0;background:%23258'><div style='width:50vw;height:50vh;background:%23c62'>";
+
+/// Bytes de la superficie de GDI y de la copia que se sube a la GPU, segun una orden `gpu`.
+fn window_pixels(report: &str) -> (u64, u64) {
+    let line = report.lines().find_map(|l| l.strip_prefix("pixeles 0 superficie ")).unwrap_or_else(|| panic!("sin pixeles en {report}"));
+    let (surface, copy) = line.split_once(" copia ").unwrap();
+    (surface.parse().unwrap(), copy.parse().unwrap())
+}
+
+/// Parte de la ventana en que dos capturas difieren.
+fn difference(o: &Outcome, a: &str, b: &str) -> f64 {
+    let limits = rsm_image::Limits { max_pixels: 1 << 26, max_bytes: 1 << 28, max_dimension: 1 << 14 };
+    let read = |n: &str| rsm_image::decode(&std::fs::read(o.dir.join(n)).unwrap_or_else(|e| panic!("{n}: {e}")), &limits).unwrap();
+    let (a, b) = (read(a), read(b));
+    assert_eq!((a.width, a.height), (b.width, b.height));
+    let pairs = a.rgba.as_chunks::<4>().0.iter().zip(b.rgba.as_chunks::<4>().0);
+    let different = pairs.clone().filter(|(x, y)| x.iter().zip(*y).any(|(x, y)| x.abs_diff(*y) > 16)).count();
+    different as f64 / pairs.count() as f64
+}
+
+/// Minimizada, la ventana suelta sus pixeles; al restaurar se pinta entera, sin que nada se lo
+/// pida aparte, y se ve lo mismo que antes.
+#[test]
+fn minimized_window_releases_its_pixels() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let script = "esperar_carga
+capturar antes.png
+gpu gpu.txt
+minimizar
+gpu gpu.txt
+restaurar
+esperar_pixeles gdi
+capturar_tal_cual restaurada.png
+gpu gpu.txt
+salir
+";
+    let o = run_app_with("minimizada", script, Some("sin-gpu"), None, false, |o| o.urls = vec![TWO_COLOURS.into()]);
+    assert_eq!(o.code, 0);
+    let r = o.reports();
+    assert_eq!(r.len(), 3);
+    assert!(window_pixels(&r[0]).0 > 0, "{}", r[0]);
+    assert_eq!(window_pixels(&r[1]), (0, 0), "{}", r[1]);
+    assert!(window_pixels(&r[2]).0 > 0, "{}", r[2]);
+    assert!(o.painted("antes.png"));
+    let changed = difference(&o, "antes.png", "restaurada.png");
+    assert!(changed < 0.02, "al restaurar cambia {changed} de la ventana: {}", o.dir.display());
+}
+
+/// Con la pagina colgada desde antes de minimizar, la ventana restaurada se vuelve a pintar: el
+/// compositor del renderer atiende la superficie nueva aunque el script no suelte su hilo.
+#[test]
+fn restored_window_with_a_hung_page_is_painted_again() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let script = "esperar_carga
+capturar antes.png
+js for(;;);
+minimizar
+gpu gpu.txt
+restaurar
+esperar_restaurada
+gpu gpu.txt
+salir
+";
+    // De un servidor: los documentos `data:` no ejecutan scripts.
+    let url = format!("http://127.0.0.1:{}/", page_server("<body style='background:#258'>", &[]));
+    let o = run_app_with("restaurar-colgada", script, Some("sin-gpu"), None, false, |o| o.urls = vec![url]);
+    assert_eq!(o.code, 0);
+    let r = o.reports();
+    assert_eq!(r.len(), 2);
+    assert_eq!(window_pixels(&r[0]), (0, 0), "{}", r[0]);
+    assert!(window_pixels(&r[1]).0 > 0, "{}", r[1]);
+}
+
+/// Presentando por GPU no se guarda la superficie de GDI (minimizada, tampoco la copia que se
+/// sube). Si el proceso de GPU cae, GDI la vuelve a crear y la pinta entera: sin forzar un
+/// repintado, la ventana se ve como antes.
+#[test]
+fn gpu_window_keeps_no_gdi_surface_and_repaints_it_whole_on_fallback() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let Some(_) = hardware() else {
+        omitida("sin GPU de hardware");
+        return;
+    };
+    let script = "esperar_gpu
+esperar_carga
+capturar antes.png
+esperar_pixeles gpu
+gpu gpu.txt
+minimizar
+gpu gpu.txt
+restaurar
+esperar_pixeles gpu
+capturar_tal_cual restaurada.png
+gpu gpu.txt
+gpu_matar
+esperar_pixeles gdi
+capturar_tal_cual tras-caida.png
+gpu gpu.txt
+salir
+";
+    let o = run_app_with("sin-superficie", script, None, None, false, |o| o.urls = vec![TWO_COLOURS.into()]);
+    assert_not_hung(&o);
+    let r = o.reports();
+    assert_eq!(r.len(), 4);
+    for (i, copy) in [(0, true), (1, false), (2, true)] {
+        let (surface, bytes) = window_pixels(&r[i]);
+        assert!(r[i].contains("ventana 0 normal gpu"), "{}", r[i]);
+        assert_eq!(surface, 0, "{}", r[i]);
+        assert_eq!(bytes > 0, copy, "{}", r[i]);
+    }
+    assert!(r[3].contains("ventana 0 normal gdi"), "{}", r[3]);
+    assert!(window_pixels(&r[3]).0 > 0, "{}", r[3]);
+    assert!(o.painted("antes.png"));
+    for after in ["restaurada.png", "tras-caida.png"] {
+        let changed = difference(&o, "antes.png", after);
+        assert!(changed < 0.02, "{after} cambia {changed} de la ventana: {}", o.dir.display());
+    }
+}
+
 #[test]
 fn presents_by_gpu_and_falls_back_on_crash() {
     if sandbox::is_sandboxed_child() {
