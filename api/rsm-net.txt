@@ -22,6 +22,7 @@ Client:: fn allow_http(&self, host: &str)
 Client:: fn allow_local_network(&self, initiator: &rsm_url::Origin)
 Client:: fn cache(&self) -> &HttpCache
 Client:: fn clear_client_hints(&self, filter: &crate::ClearFilter) -> usize
+Client:: fn clear_on_exit(&self)
 Client:: fn close_idle_connections(&self)
 Client:: fn config(&self) -> &Config
 Client:: fn cookies(&self) -> &CookieJar
@@ -42,10 +43,14 @@ CookieJar:: fn blocks_third_party(&self) -> bool
 CookieJar:: fn clear(&self)
 CookieJar:: fn clear_blocked_log(&self)
 CookieJar:: fn clear_matching(&self, filter: &crate::ClearFilter) -> usize
+CookieJar:: fn clear_on_exit(&self) -> usize
 CookieJar:: fn clear_site(&self, host: &str)
 CookieJar:: fn clear_site_rules(&self)
 CookieJar:: fn clear_storage_access(&self)
 CookieJar:: fn clear_third_party_exceptions(&self)
+CookieJar:: fn clears_anything(&self) -> bool
+CookieJar:: fn clears_by_default(&self) -> bool
+CookieJar:: fn clears_on_exit(&self, host: &str) -> bool
 CookieJar:: fn cookie_header(&self, ctx: &CookieContext<'_>) -> Option<String>
 CookieJar:: fn inherit_site_rules(&self, parent: &CookieJar)
 CookieJar:: fn is_empty(&self) -> bool
@@ -53,11 +58,12 @@ CookieJar:: fn len(&self) -> usize
 CookieJar:: fn matching(&self, ctx: &CookieContext<'_>) -> Vec<Cookie>
 CookieJar:: fn new(block_third_party: bool) -> CookieJar
 CookieJar:: fn set_block_third_party(&self, block: bool)
+CookieJar:: fn set_clear_by_default(&self, on: bool)
 CookieJar:: fn set_from_script(&self, ctx: &CookieContext<'_>, line: &str) -> bool
-CookieJar:: fn set_site_rule(&self, host: &str, rule: Option<bool>)
+CookieJar:: fn set_site_rule(&self, host: &str, rule: Option<SiteRule>)
 CookieJar:: fn set_storage_access(&self, embedded: &Site, top: &Site, decision: Option<bool>)
-CookieJar:: fn site_rule(&self, host: &str) -> Option<bool>
-CookieJar:: fn site_rules(&self) -> Vec<(String, bool)>
+CookieJar:: fn site_rule(&self, host: &str) -> Option<SiteRule>
+CookieJar:: fn site_rules(&self) -> Vec<(String, SiteRule)>
 CookieJar:: fn storage_access(&self, embedded: &Site, top: &Site) -> Option<bool>
 CookieJar:: fn storage_access_decisions(&self) -> Vec<(String, String, bool)>
 CookieJar:: fn store_response<'h>(&self, ctx: &CookieContext<'_>, set_cookies: impl Iterator<Item = &'h str>) -> usize
@@ -223,6 +229,9 @@ cookies: SameSite::Strict
 cookies: SameSiteContext::CrossSite
 cookies: SameSiteContext::LaxNavigation
 cookies: SameSiteContext::SameSite
+cookies: SiteRule::Allow
+cookies: SiteRule::Block
+cookies: SiteRule::ClearOnExit
 cookies: const MAX_AGE_SECS: i64
 cookies: const MAX_ATTRIBUTE_VALUE: usize
 cookies: const MAX_EXCEPTIONS: usize
@@ -233,6 +242,7 @@ cookies: const MAX_SET_COOKIE_PER_RESPONSE: usize
 cookies: const MAX_TOTAL: usize
 cookies: enum SameSite
 cookies: enum SameSiteContext
+cookies: enum SiteRule
 cookies: fn domain_match(host: &str, domain: &str) -> bool
 cookies: fn path_match(req_path: &str, cookie_path: &str) -> bool
 cookies: fn rule_host(input: &str) -> Option<String>

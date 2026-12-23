@@ -573,7 +573,7 @@ commands: Cmd::ResetPermissions
 commands: Cmd::Search(String)
 commands: Cmd::SelectTab(usize)
 commands: Cmd::Show(Internal)
-commands: Cmd::SiteCookieRule(bool)
+commands: Cmd::SiteCookieRule(rsm_net::cookies::SiteRule)
 commands: Cmd::Stop
 commands: Cmd::StopFind
 commands: Cmd::ToggleBookmark
@@ -592,7 +592,7 @@ commands: MenuItem.icon: Option<Icon>
 commands: MenuItem.label: String
 commands: MenuItem.separator: bool
 commands: MenuItem.zoom_row: bool
-commands: PageAction::AddSiteRule(bool)
+commands: PageAction::AddSiteRule(rsm_net::cookies::SiteRule)
 commands: PageAction::Back
 commands: PageAction::CancelDownload(u64)
 commands: PageAction::ChooseDownloadDir
@@ -616,6 +616,7 @@ commands: PageAction::Setting(SettingChange)
 commands: PageAction::ToggleAdvanced
 commands: SettingChange::AskDownload(bool)
 commands: SettingChange::BookmarksBar(bool)
+commands: SettingChange::ClearOnExit(bool)
 commands: SettingChange::Engine(u8)
 commands: SettingChange::Gpu(bool)
 commands: SettingChange::HomeButton(bool)

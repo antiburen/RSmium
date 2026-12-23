@@ -7,6 +7,7 @@
 //! malformado o imposible expulsa al renderer.
 
 mod autofill;
+mod clear_on_exit;
 mod clipboard;
 mod coord;
 pub(crate) mod delivery;
@@ -729,6 +730,8 @@ pub struct Processes {
     pub(crate) pip: crate::frames::pip::Pip,
     /// Paginas cerradas cuyo documento aun puede enviar lo de un documento retirado.
     closed: storage_access::ClosedPages,
+    /// Avisos de que se espera algo del navegador ([`ToBrowser::Waited`]) recibidos.
+    waited_notices: u64,
     /// Preguntas de `beforeunload` en curso (ver [`frames::before_unload`]).
     pub(crate) leave: frames::before_unload::BeforeUnload,
     pub media: media::MediaHub,
@@ -822,6 +825,7 @@ impl Processes {
             keepalive: keepalive::Keepalive::default(),
             pip: Default::default(),
             closed: Default::default(),
+            waited_notices: 0,
             leave: Default::default(),
             media,
             gpu,
@@ -1648,6 +1652,12 @@ impl Processes {
         self.hosts.values().filter(|h| h.retiring.is_none()).count()
     }
 
+    /// Renderers en retirada, que aun pueden enviar lo de sus paginas cerradas (pruebas).
+    #[doc(hidden)]
+    pub fn retiring_count(&self) -> usize {
+        self.hosts.values().filter(|h| h.retiring.is_some()).count()
+    }
+
     /// Se cierra el perfil (la ultima ventana de incognito): corta sus peticiones con
     /// `keepalive` en vuelo, olvida lo que aun podian enviar sus documentos retirados (ver
     /// [`Self::forget_retired`]) y termina ya sus renderers en retirada, que ninguna pagina de una
@@ -1684,6 +1694,13 @@ impl Processes {
         let p = self.pages.get(&page);
         let h = p.and_then(|p| self.hosts.get(&p.host));
         (p.map_or(0, |p| p.fetch_threads.live()), h.map_or(0, |h| h.fetch_threads.live()))
+    }
+
+    /// Avisos recibidos de renderers parados en algo que les da el navegador (diagnostico y
+    /// pruebas).
+    #[doc(hidden)]
+    pub fn waited_notices(&self) -> u64 {
+        self.waited_notices
     }
 
     /// Peticiones con `keepalive` en vuelo (diagnostico y pruebas).
@@ -2028,6 +2045,7 @@ impl Processes {
             }
             // Parado en algo que le tiene que dar el navegador: nada de eso es culpa de la pagina.
             ToBrowser::Waited {} => {
+                self.waited_notices += 1;
                 h.silence = Silence::new(now);
                 if let Some(s) = &mut h.retiring {
                     *s = Silence::new(now);

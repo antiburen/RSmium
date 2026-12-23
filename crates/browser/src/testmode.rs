@@ -48,9 +48,13 @@
 //! fallidas y esperando turno (y, en otra linea cada una, las que fallaron con motivo).
 //! `ajustes_cookies <archivo>` anota las excepciones y accesos que la pagina de ajustes de la
 //! pestana activa deja quitar, y `quitar_ajuste_cookies <clave>` quita uno como su boton.
-//! `regla_cookies <sitio> permitir|bloquear` usa el campo de los ajustes; `orden
-//! permitir_cookies_sitio|bloquear_cookies_sitio`, los botones de la informacion del sitio, y
-//! `orden terceros_incognito|terceros_permitir`, el ajuste de cookies de terceros.
+//! `regla_cookies <sitio> permitir|bloquear|borrar` usa el campo de los ajustes; `orden
+//! permitir_cookies_sitio|bloquear_cookies_sitio|borrar_al_salir_sitio`, los botones de la
+//! informacion del sitio; `orden terceros_incognito|terceros_permitir`, el ajuste de cookies de
+//! terceros, y `orden borrar_al_cerrar|no_borrar_al_cerrar`, el de borrar al cerrar. `orden
+//! matar_pagina` termina el renderer de la pagina activa, `guardar` deja en disco lo de la sesion
+//! `esperar_aviso [s]` espera a que un renderer diga que esta parado esperando al navegador y
+//! `esperar_retirados [s]`, a que los que se retiran hayan enviado todo lo suyo.
 //! `pantalla <archivo>` anota si una pagina ocupa la ventana, su origen y si se ve el aviso.
 //! Ventana flotante de un video: `flotante <archivo>` la describe, `flotante_clic
 //! cerrar|volver|play` pulsa un boton suyo, `flotante_tamano <ancho> <alto>` la redimensiona y
@@ -60,6 +64,7 @@
 use crate::app::App;
 use crate::app::cmd::{Cmd, MenuItem, PageAction, SettingChange};
 use crate::app::window::{BrowserWindow, Hit, Overlay};
+use rsm_net::cookies::SiteRule;
 use rsm_sys::window::{EventLoop, HitArea, KeyEvent, Modifiers, MouseButton, WindowEvent, vk};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -161,6 +166,10 @@ pub struct Runner {
     wait_session: Option<(String, Instant)>,
     /// `esperar_colgada` y `esperar_respuesta`: si la pestana activa debe quedar avisada o no.
     wait_hung: Option<(bool, Instant)>,
+    /// `esperar_retirados`: hasta que no quede ningun renderer en retirada.
+    wait_retired: Option<Instant>,
+    /// `esperar_aviso`: hasta que algun renderer diga que esta parado esperando al navegador.
+    wait_notice: Option<Instant>,
     /// Mayor hueco entre dos pasos (la interfaz bloqueada), desde la ultima orden `gpu`.
     last_step: Option<Instant>,
     max_gap: Duration,
@@ -217,6 +226,8 @@ impl Runner {
             wait_permission: None,
             wait_session: None,
             wait_hung: None,
+            wait_notice: None,
+            wait_retired: None,
             last_step: None,
             max_gap: Duration::ZERO,
             window: 0,
@@ -637,6 +648,26 @@ impl Runner {
             self.wait_until = Some(now + Duration::from_millis(300));
             return false;
         }
+        if let Some(limit) = self.wait_retired {
+            let left = app.s.procs.retiring_count();
+            if left > 0 && now < limit {
+                return false;
+            }
+            self.wait_retired = None;
+            if left > 0 && self.gave_up("sigue algun renderer en retirada") {
+                return true;
+            }
+        }
+        if let Some(limit) = self.wait_notice {
+            let seen = app.s.procs.waited_notices() > 0;
+            if !seen && now < limit {
+                return false;
+            }
+            self.wait_notice = None;
+            if !seen && self.gave_up("ningun renderer aviso de que esperaba") {
+                return true;
+            }
+        }
         if let Some((hung, limit)) = self.wait_hung {
             let w = self.window.min(app.windows.len().saturating_sub(1));
             let have = app.windows.get(w).is_some_and(|x| x.tab().hung);
@@ -868,6 +899,16 @@ impl Runner {
                     self.wait_until = Some(now + Duration::from_millis(50));
                     return false;
                 }
+                "esperar_retirados" => {
+                    let secs = args.first().and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
+                    self.wait_retired = Some(now + Duration::from_secs(secs));
+                    return false;
+                }
+                "esperar_aviso" => {
+                    let secs = args.first().and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
+                    self.wait_notice = Some(now + Duration::from_secs(secs));
+                    return false;
+                }
                 "esperar_colgada" | "esperar_respuesta" => {
                     let secs = args.first().and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
                     self.wait_hung = Some((cmd == "esperar_colgada", now + Duration::from_secs(secs)));
@@ -993,8 +1034,12 @@ impl Runner {
                         "bloquear" => Some(Cmd::PermissionReply(false)),
                         "cookies_terceros" => Some(Cmd::ToggleThirdPartyCookies),
                         "scripts_sitio" => Some(Cmd::ToggleSiteScripts),
-                        "permitir_cookies_sitio" => Some(Cmd::SiteCookieRule(true)),
-                        "bloquear_cookies_sitio" => Some(Cmd::SiteCookieRule(false)),
+                        "permitir_cookies_sitio" => Some(Cmd::SiteCookieRule(SiteRule::Allow)),
+                        "bloquear_cookies_sitio" => Some(Cmd::SiteCookieRule(SiteRule::Block)),
+                        "borrar_al_salir_sitio" => Some(Cmd::SiteCookieRule(SiteRule::ClearOnExit)),
+                        "borrar_al_cerrar" => Some(Cmd::Page(PageAction::Setting(SettingChange::ClearOnExit(true)))),
+                        "no_borrar_al_cerrar" => Some(Cmd::Page(PageAction::Setting(SettingChange::ClearOnExit(false)))),
+                        "matar_pagina" => Some(Cmd::KillHung),
                         "terceros_incognito" => Some(Cmd::Page(PageAction::Setting(SettingChange::ThirdPartyCookies(1)))),
                         "terceros_permitir" => Some(Cmd::Page(PageAction::Setting(SettingChange::ThirdPartyCookies(2)))),
                         "inicio_continuar" => Some(Cmd::Page(PageAction::Setting(SettingChange::Startup(crate::profile::STARTUP_CONTINUE)))),
@@ -1212,7 +1257,18 @@ impl Runner {
                 "regla_cookies" => {
                     let (site, how) = rest.split_once(' ').unwrap_or((rest, "bloquear"));
                     app.windows[w].page_ui.site = crate::ui::edit::TextEdit::new(site);
-                    app.exec(el, w, Cmd::Page(PageAction::AddSiteRule(how == "permitir")));
+                    let rule = match how {
+                        "permitir" => SiteRule::Allow,
+                        "borrar" => SiteRule::ClearOnExit,
+                        _ => SiteRule::Block,
+                    };
+                    app.exec(el, w, Cmd::Page(PageAction::AddSiteRule(rule)));
+                }
+                "guardar" => {
+                    // Lo de la sesion, ya en disco (para cortarla despues).
+                    app.save(false);
+                    app.s.procs.cache.flush_wait();
+                    let _ = app.s.normal.client.flush();
                 }
                 "salida" => self.leave.0 = rest != "cancelar",
                 "esperar_salida" => {
