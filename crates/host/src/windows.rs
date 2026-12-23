@@ -7,7 +7,7 @@
 use crate::delivery::Payer;
 use crate::host::{PageEvent, PageNavigation, Processes, broker, push_console};
 use rsm_net::headers::Headers;
-use rsm_net::isolation::{Coop, coop};
+use rsm_net::isolation::{Coop, coep, coop, isolated};
 use rsm_protocol::{Disposition, DocumentId, FrameId, PageId, PopupFeatures, ReferrerPolicy, ToRenderer, WindowOp, WindowRef, WindowState, sandbox};
 use rsm_url::{Origin, Url};
 use std::collections::HashMap;
@@ -33,6 +33,10 @@ struct Opened {
     told: Option<String>,
 }
 
+/// La `Cross-Origin-Opener-Policy` de un documento y si con su COEP aisla: el
+/// `same-origin-plus-COEP` del estandar, que no casa con `same-origin`.
+type OpenerPolicy = (Coop, bool);
+
 struct Win {
     /// Pestana de la aplicacion; `None` hasta que la crea.
     tab: Option<u64>,
@@ -44,7 +48,7 @@ struct Win {
     name: String,
     /// La abrio un script o un enlace: ese documento puede cerrarse.
     script_opened: bool,
-    coop: Coop,
+    coop: OpenerPolicy,
     /// Banderas `sandbox` que impone a sus documentos (heredadas de quien la abrio).
     sandbox: u32,
     /// Origen de su documento (el inicial hereda el de quien la abre).
@@ -60,7 +64,7 @@ pub(crate) struct Windows {
     tabs: HashMap<u64, u32>,
     pages: HashMap<PageId, u64>,
     /// COOP del documento de cada pagina de nivel superior.
-    coop: HashMap<PageId, Coop>,
+    coop: HashMap<PageId, OpenerPolicy>,
     /// `window.open` de cada documento, por la clave que el eligio.
     keys: HashMap<(PageId, DocumentId, u32), Opened>,
     /// Documentos que tienen una referencia a una ventana: se enteran de que se cierra.
@@ -78,17 +82,18 @@ impl Windows {
 }
 
 /// HTML, "browsing context group switch required": si el documento nuevo deja el grupo.
-fn leaves_group(old: (Coop, Option<&Origin>), blank: bool, new: (Coop, &Origin)) -> bool {
-    if new.0 == Coop::NoopenerAllowPopups {
+fn leaves_group(old: (OpenerPolicy, Option<&Origin>), blank: bool, new: (OpenerPolicy, &Origin)) -> bool {
+    let (was, now) = (old.0.0, new.0.0);
+    if now == Coop::NoopenerAllowPopups {
         return true;
     }
-    let matches = match (old.0, new.0) {
+    let matches = match (was, now) {
         (Coop::UnsafeNone, Coop::UnsafeNone) => true,
         (Coop::UnsafeNone, _) | (_, Coop::UnsafeNone) => false,
-        (a, b) => a == b && old.1.is_some_and(|o| o.same_origin(new.1)),
+        _ => old.0 == new.0 && old.1.is_some_and(|o| o.same_origin(new.1)),
     };
-    let popups_allowed = matches!(old.0, Coop::SameOriginAllowPopups | Coop::NoopenerAllowPopups);
-    !(matches || blank && popups_allowed && new.0 == Coop::UnsafeNone)
+    let popups_allowed = matches!(was, Coop::SameOriginAllowPopups | Coop::NoopenerAllowPopups);
+    !(matches || blank && popups_allowed && now == Coop::UnsafeNone)
 }
 
 /// Lo que pide una llamada a `window.open`.
@@ -320,6 +325,7 @@ impl Processes {
     /// Un documento de nivel superior va a cargarse en `page`.
     pub(crate) fn window_document(&mut self, page: PageId, doc: DocumentId, origin: &Origin, headers: &Headers, secure: bool) {
         let new = coop(headers, secure);
+        let new = (new, isolated(new, coep(headers, secure)));
         self.windows.coop.insert(page, new);
         let unblocked = self.cfg.popups_without_gesture;
         let popups_blocked = !sandbox::allows(self.frame_sandbox(page), sandbox::POPUPS);

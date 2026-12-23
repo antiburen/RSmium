@@ -10,7 +10,7 @@ use rsm_protocol::{Bytes, FramePlacement, InputEvent, LoadState, Modifiers, Mous
 use rsm_sys::sandbox;
 use rsm_url::Url;
 use rsmium::host::fonts::FontShare;
-use rsmium::host::{HostConfig, NetContext, PageEvent, PageOptions, Processes, SiteKey};
+use rsmium::host::{GoneReason, HostConfig, NetContext, PageEvent, PageOptions, Processes, SiteKey};
 use rsmium::storage::LocalStorage;
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -1069,13 +1069,19 @@ fn a_popup_location_follows_opener_policy_isolation_and_private_browsing() {
     let same = "Cross-Origin-Opener-Policy: same-origin\r\n";
     let allow = "Cross-Origin-Opener-Policy: same-origin-allow-popups\r\n";
     let isolated = "Cross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Embedder-Policy: require-corp\r\n";
+    let restricted = &format!("{isolated}Permissions-Policy: cross-origin-isolated=()\r\n");
     let cases = [
         ("llana", "", "", "", "false /hija"),
         ("politica-en-la-ventana", "", same, "", "true SecurityError"),
         ("permite-emergentes", allow, "", "", "false /hija"),
         ("la-misma-en-las-dos", same, same, "", "false /hija"),
         ("politica-en-quien-abre", same, "", "", "true SecurityError"),
-        ("quien-abre-aislado", isolated, same, "", "false SecurityError"),
+        // `same-origin` y `same-origin-plus-COEP` no casan, en ninguno de los dos sentidos.
+        ("quien-abre-aislado", isolated, same, "", "true SecurityError"),
+        ("ventana-aislada", same, isolated, "", "true SecurityError"),
+        ("aisladas-las-dos", isolated, isolated, "", "false /hija"),
+        // En el grupo, pero sin `crossOriginIsolated` por su `Permissions-Policy`.
+        ("sin-capacidad", isolated, restricted, "", "false SecurityError"),
         ("sin-opener", "", "", "noopener", "nula"),
         ("otra-navegacion", "", "", "", "false SecurityError"),
     ];
@@ -1111,6 +1117,39 @@ fn a_popup_location_follows_opener_policy_isolation_and_private_browsing() {
         assert_eq!(title_starting(&mut p, &mut seen, "estado "), format!("estado {want}"), "{name}");
         assert!(p.violations.is_empty(), "{name}: {:?}", p.violations);
     }
+}
+
+/// Si el renderer de una ventana abierta se cae, quien la abrio deja de leer la direccion que
+/// tenia. La abre un marco de otro sitio, para que la ventana vaya en otro proceso que quien lee.
+#[test]
+fn a_crashed_popup_no_longer_shows_its_location() {
+    let (a, b) = (Site::start("127.0.0.1"), Site::start("127.0.0.2"));
+    a.page(
+        "/",
+        &format!("<!DOCTYPE html><title>espera</title><iframe src='{}'></iframe><script>onmessage = e => document.title = e.data;</script>", b.url("/abre")),
+    );
+    b.page(
+        "/abre",
+        "<!DOCTYPE html><script>const w = window.open('/hija');
+        setInterval(() => { let v; try { v = w.location.pathname; } catch (e) { v = e.name; } parent.postMessage('ve ' + v + ' ' + w.closed, '*'); }, 50);</script>",
+    );
+    b.page("/hija", "<!DOCTYPE html>hija");
+    let net = net();
+    let mut p = popups();
+    let mut seen = Seen::default();
+    load_in_tab(&mut p, &net, &a.url("/"), 1);
+    let mut tab = Tab { id: 2, page: None };
+    let first = opened(&mut p, &mut seen, tab.id);
+    tab.go(&mut p, &net, &first);
+    title_starting(&mut p, &mut seen, "ve /hija false");
+    let popup = tab.page.as_ref().unwrap().0;
+    assert!(p.process_count() >= 3, "{}", p.process_count());
+    seen.titles.clear();
+    let mut out = Vec::new();
+    p.kill_page_renderer(popup, GoneReason::UserKilled, &mut out);
+    assert!(out.iter().any(|e| matches!(e, PageEvent::Gone { page, .. } if *page == popup)), "{out:?}");
+    title_starting(&mut p, &mut seen, "ve SecurityError false");
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
 
 /// Guion que cuenta de que origen se ve el documento y que alcanza de su sitio.

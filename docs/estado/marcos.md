@@ -126,8 +126,7 @@ Pendiente:
 - De la `location` de una ventana del mismo origen no se pueden asignar las partes (`hash = ...`; sí `href`, `assign` y
   `replace`) ni está `ancestorOrigins`, y `popup.document` sigue dando `SecurityError`. La emergente no lee la de su
   `opener`.
-- Quien abre aislado (`crossOriginIsolated`) una ventana con su COOP pero sin COEP no la ve cerrada (Chrome sí): solo no
-  puede leer su dirección.
+- Una ventana del grupo cuya `Permissions-Policy` le quita `crossOriginIsolated` no deja leer su dirección (Chrome sí).
 - La ventana emergente enseña también la tira de pestañas. Un `window.name` cambiado por el script de la ventana abierta no
   cuenta para reutilizarla.
 

@@ -303,6 +303,22 @@ go.onclick = () => {{
 }};
 </script>"#
         ),
+        // Abre una ventana, sondea su direccion y, a cada pulsacion, la manda a un puerto donde
+        // no contesta nadie (`p`) o a otro sitio.
+        "/direccion" => format!(
+            r#"<!doctype html><title>cargando</title><body>{BIG}<button id=go>ir</button><script>
+const roto = new URLSearchParams(location.search).get('p');
+let w, paso = 0;
+const lee = () => {{ try {{ return w.location.pathname; }} catch (e) {{ return e.name; }} }};
+go.onclick = () => {{
+  if (!w) {{ w = window.open('/direccion_hija'); setInterval(() => document.title = 'ver_' + paso + '_' + lee(), 50); return; }}
+  w.location.href = ++paso === 1 ? 'http://127.0.0.1:' + roto + '/x' : '{b}/otra';
+}};
+document.title = 'listo';
+</script>"#
+        ),
+        "/direccion_hija" => "<!doctype html><title>hija</title><script>onpageshow = e => { if (e.persisted) document.title = 'guardada'; };</script>".into(),
+        "/otra" => "<!doctype html><title>otra</title>".into(),
         _ => "<!doctype html><title>nada</title>".into(),
     };
     let more = if name == "/aislada" { "Cross-Origin-Opener-Policy: same-origin\r\n" } else { "" };
@@ -329,10 +345,9 @@ fn sites() -> Sites {
                         let entry = if path.starts_with("/ref") { format!("{path} {}", referrer.map_or("-", |h| h.1.trim())) } else { path.clone() };
                         log.lock().unwrap().push(entry);
                         let (page, more) = page(&path, &a, &b);
-                        let out = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n{more}Content-Length: {}\r\n\r\n",
-                            page.len()
-                        );
+                        // Las de `/direccion` pueden ir a la cache de ida y vuelta.
+                        let store = if path.starts_with("/direccion") { "" } else { "Cache-Control: no-store\r\n" };
+                        let out = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n{store}{more}Content-Length: {}\r\n\r\n", page.len());
                         if s.write_all(out.as_bytes()).and_then(|_| s.write_all(page.as_bytes())).is_err() {
                             return;
                         }
@@ -398,6 +413,40 @@ fn frames_reload_and_navigations_carry_their_referrer() {
     assert_eq!(s.requests("/ref?2"), ["/ref?2 -"], "{log}");
     let answers: Vec<String> = s.answers().into_iter().filter(|a| !a.starts_with("hijo/")).collect();
     assert_eq!(answers, ["ajena/SecurityError/SecurityError".to_string(), format!("referente/1/{origin}/"), "referente/2/".to_string()], "{log}");
+}
+
+/// Quien abrio una ventana deja de leer su direccion cuando ella ensena una pagina de error o va
+/// a otro sitio, y vuelve a leerla al volver atras, se cargue de nuevo o salga de la cache.
+#[test]
+fn an_error_page_hides_the_popup_location_and_going_back_shows_it_again() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let s = sites();
+    // Un puerto en el que no escucha nadie.
+    let dead = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let click = "clic 200 300\n";
+    let see = |title: &str| format!("tecla ctrl+1\nesperar_titulo {title} 120\n");
+    let back = |title: &str, shown: &str| format!("tecla ctrl+2\n{title}\norden volver\nesperar_titulo {shown} 120\n");
+    let script = [
+        open(s.port, &format!("/direccion?p={dead}"), "listo"),
+        format!("{click}esperar_titulo hija 120\n"),
+        see("ver_0_/direccion_hija"),
+        format!("{click}esperar_titulo ver_1_SecurityError 120\n"),
+        // Tras el error se vuelve a cargar.
+        back("esperar_carga", "hija"),
+        see("ver_1_/direccion_hija"),
+        // Una pulsacion en la ventana: sin ella la interfaz se salta, al volver, la entrada que
+        // deja sin que la pagina haya tenido gesto.
+        format!("tecla ctrl+2\n{click}tecla ctrl+1\n{click}esperar_titulo ver_2_SecurityError 120\n"),
+        // Tras otra pagina, el documento sale de la cache de ida y vuelta.
+        back("esperar_titulo otra 120", "guardada"),
+        see("ver_2_/direccion_hija"),
+        "salir\n".into(),
+    ]
+    .concat();
+    let log = run("direccion", &script);
+    assert!(s.requests("/otra").len() == 1, "{log}");
 }
 
 /// El inicio de sesion de una ventana emergente: la que abre la ve cerrada al final y recibe la

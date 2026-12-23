@@ -1256,6 +1256,8 @@ impl Processes {
                 // Sus `keepalive` ya son del navegador: siguen; las demas se cancelan.
                 self.keepalive.release(id, p.net.incognito, &mut p.fetches);
             }
+            // Ya no muestra nada: quien abrio su ventana deja de saber su direccion.
+            self.window_page_closing(page);
             if !frame {
                 out.push(PageEvent::Gone { page, reason: reason.clone() });
             }
@@ -1513,10 +1515,18 @@ impl Processes {
         let isolation = if pdf { Default::default() } else { isolation::Isolation::top(&head.url, &head.headers) };
         let policy = rsm_net::permissions_policy::Policy::top(&head.headers, &origin);
         let (top_site, top_origin, address_space) = (Site::from_url(&url), url.origin(), head.address_space);
+        let shown = origin.clone();
         p.ctx = Some(DocContext { top_site, top_origin, origin, address_space, url, isolation, policy, sandbox });
         // Con un origen opaco, lo decidido para el del sitio no vale.
         let opaque = p.ctx.as_ref().is_some_and(|c| c.origin.is_opaque()) && !pdf;
         let (decided, paste_decided) = if opaque { (Some(false), Some(false)) } else { (decided, paste_decided) };
+        // La ventana ya enseña otro documento: se dice antes de cualquier salida de aqui, y antes
+        // de que ese documento reciba nada. Primero el grupo, que la politica puede cambiar; luego
+        // lo que sabe de su direccion quien la abrio.
+        if !pdf {
+            self.window_document(page, doc, &shown, &head.headers, secure);
+        }
+        self.page_address_changed(page);
         self.set_agent(page, doc);
         if let Some(p) = self.pages.get_mut(&page)
             && let Some(ctx) = &p.ctx
@@ -1550,12 +1560,6 @@ impl Processes {
             *clipboard_read = paste_decided;
             *notifications = decided;
         }
-        if !pdf {
-            let origin = p.ctx.as_ref()?.origin.clone();
-            self.window_document(page, doc, &origin, &head.headers, secure);
-        }
-        // Antes del documento, que no corre hasta que quien abrio la ventana sepa lo que es.
-        self.page_address_changed(page);
         if !pdf && let ToRenderer::ScriptContext { history: view, .. } = &mut context {
             **view = history;
         }
