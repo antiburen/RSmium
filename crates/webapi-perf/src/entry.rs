@@ -101,7 +101,7 @@ pub(crate) fn record(cx: &Cx, rt: &mut Runtime, ty: &str, entry: Value, keep: bo
         let buf = global_array(cx, rt, &format!("perfBuffer:{ty}"))?;
         let n = get(cx, rt, buf, "length")?.as_number().unwrap_or(0.0) as u32;
         if n < capacity(ty) {
-            rt.set_index(buf, n, entry).map_err(|e| cx.jerr(e))?;
+            rt.define_property(buf, &n.to_string(), entry, true).map_err(|e| cx.jerr(e))?;
         } else {
             let lost = dropped(cx, rt, ty)?;
             set_state(cx, rt, &format!("dropped:{ty}"), lost + 1.0)?;

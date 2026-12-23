@@ -114,8 +114,10 @@ fn renderer_has_room(busy: usize) -> bool {
 /// Lo que el proceso de GPU decodifica, para anunciarlo a los renderers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GpuCaps {
-    /// Ya se sabe (arranco, no hay o no puede).
+    /// Ya se sabe (arranco, no hay o no puede), o se recuerda de la sesion anterior.
     pub decided: bool,
+    /// El proceso de GPU ya no esta arrancando ([`rsm_media::mime::GPU_READY`]).
+    pub ready: bool,
     pub hevc: bool,
     pub vp9: Option<(u32, u32)>,
     pub vp9_10: Option<(u32, u32)>,
@@ -129,6 +131,9 @@ pub fn with_gpu(base: &Formats, caps: GpuCaps) -> Formats {
     let mut names = base.names().to_vec();
     if caps.decided {
         names.push(rsm_media::mime::GPU_DECIDED.to_string());
+    }
+    if caps.ready {
+        names.push(rsm_media::mime::GPU_READY.to_string());
     }
     if caps.hevc {
         names.push(rsm_media::mime::codec::HEVC.to_string());
@@ -483,6 +488,8 @@ pub(crate) struct Inner {
     pub hidden: Mutex<Vec<PageId>>,
     /// Proceso de GPU de cada perfil (normal, incognito), para decodificar video con DXVA.
     gpu: Mutex<[Option<GpuHost>; 2]>,
+    /// Lo que decodificaba el proceso de GPU en la sesion anterior ([`MediaHub::remember_gpu`]).
+    remembered_gpu: Mutex<Option<GpuCaps>>,
     /// Alguna ventana del perfil (normal, incognito) se presenta por su proceso de GPU: solo
     /// entonces se decodifica H.264 alli (si no, nadie podria componer esos fotogramas).
     gpu_compositing: [AtomicBool; 2],
@@ -1102,6 +1109,7 @@ impl MediaHub {
                 muted: Mutex::default(),
                 hidden: Mutex::default(),
                 gpu: Mutex::new([None, None]),
+                remembered_gpu: Mutex::default(),
                 gpu_compositing: [AtomicBool::new(false), AtomicBool::new(false)],
                 gpu_waiting: Mutex::default(),
                 mse_threads: Arc::default(),
@@ -1113,6 +1121,14 @@ impl MediaHub {
     /// que sus videos se decodifican igual que los del normal sin mezclar pixeles con el.
     pub fn set_gpu(&self, incognito: bool, gpu: GpuHost) {
         lock(&self.inner.gpu)[usize::from(incognito)] = Some(gpu);
+    }
+
+    /// Lo que decodificaba el proceso de GPU en la sesion anterior: se anuncia mientras el de esta
+    /// arranca, y lo que este conteste lo sustituye. Asi la pagina no espera al arranque para
+    /// saber si hay HEVC o VP9. Solo cambia lo anunciado: abrir un video sigue esperando al
+    /// proceso.
+    pub fn remember_gpu(&self, caps: Option<GpuCaps>) {
+        *lock(&self.inner.remembered_gpu) = caps;
     }
 
     /// Abre los videos que esperaban a que arrancara el proceso de GPU de su perfil, si ya acabo de
@@ -1305,8 +1321,10 @@ impl MediaHub {
             g.ensure_started();
         }
         let caps = match gpu {
-            Some(g) => GpuCaps { decided: g.decided(), hevc: g.dxva_hevc(), vp9: g.dxva_vp9(false), vp9_10: g.dxva_vp9(true) },
-            None => GpuCaps { decided: true, ..GpuCaps::default() },
+            Some(g) if g.decided() => GpuCaps { decided: true, ready: true, hevc: g.dxva_hevc(), vp9: g.dxva_vp9(false), vp9_10: g.dxva_vp9(true) },
+            // Arrancando: lo recordado, sin darlo por arrancado.
+            Some(_) => lock(&self.inner.remembered_gpu).map_or_else(GpuCaps::default, |c| GpuCaps { decided: true, ready: false, ..c }),
+            None => GpuCaps { decided: true, ready: true, ..GpuCaps::default() },
         };
         Some(with_gpu(&f, caps))
     }
@@ -1986,9 +2004,12 @@ mod tests {
         let starting = with_gpu(&base, GpuCaps::default());
         assert_eq!(starting.names(), base.names());
         assert!(!starting.gpu_decided());
-        let caps = GpuCaps { decided: true, hevc: true, vp9: Some((8192, 8192)), vp9_10: None };
+        let caps = GpuCaps { decided: true, ready: true, hevc: true, vp9: Some((8192, 8192)), vp9_10: None };
         let f = with_gpu(&base, caps);
-        assert!(f.gpu_decided() && f.has(rsm_media::mime::codec::HEVC));
+        assert!(f.gpu_decided() && f.gpu_ready() && f.has(rsm_media::mime::codec::HEVC));
+        // Lo recordado dice lo mismo, pero sin dar el proceso por arrancado.
+        let remembered = with_gpu(&base, GpuCaps { ready: false, ..caps });
+        assert!(remembered.gpu_decided() && !remembered.gpu_ready() && remembered.has(rsm_media::mime::codec::HEVC));
         assert_eq!(f.vp9_hardware(false), Some((8192, 8192)));
         assert_eq!(f.vp9_hardware(true), None);
         assert!(f.mse_webm("video/webm; codecs=\"vp9\""));

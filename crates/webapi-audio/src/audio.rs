@@ -326,7 +326,7 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime, primordials: Value) -> Res<()> {
             deliver(&c, &s);
             r
         });
-        rt.set_property(n, name, v).map_err(|e| cx.jerr(e))?;
+        rt.define_property(n, name, v, false).map_err(|e| cx.jerr(e))?;
     }
     call(cx, rt, init, Value::UNDEFINED, &[n, primordials])?;
     drop((keep, keep_p));
