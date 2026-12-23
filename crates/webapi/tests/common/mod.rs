@@ -15,6 +15,8 @@ use std::sync::{Arc, Mutex};
 #[derive(Default)]
 pub struct Shared {
     pub now: Cell<f64>,
+    /// El integrador ofrece service workers.
+    pub service_workers: Cell<bool>,
     /// El cupo de envios de `MediaSource` de esta ventana (con el reloj de la prueba) y lo que
     /// mando a su reproductor.
     pub media_budget: Arc<Mutex<Option<SendBudget>>>,
@@ -427,6 +429,9 @@ impl Host for TestHost {
     }
     fn title_changed(&mut self, title: &str) {
         self.0.titles.borrow_mut().push(title.to_string());
+    }
+    fn service_workers(&mut self) -> bool {
+        self.0.service_workers.get()
     }
     fn thread_services(&mut self) -> Option<Arc<dyn ThreadServices>> {
         Some(self.0.threads.clone())
