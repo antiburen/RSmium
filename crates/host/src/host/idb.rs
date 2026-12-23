@@ -156,6 +156,7 @@ mod tests {
             address_space: rsm_net::AddressSpace::Public,
             isolation: Default::default(),
             policy: Default::default(),
+            sandbox: 0,
         };
         // Marco de otro sitio: particionado por el sitio de nivel superior.
         assert_eq!(origin_key(&c, &net), ("https://blog.example".to_string(), "https://widget.example".to_string()));

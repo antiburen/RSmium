@@ -131,23 +131,21 @@ fn the_policy_of_the_response_rules_the_scripts_and_styles_of_an_svg_file() {
 }
 
 #[test]
-fn an_svg_file_with_a_sandbox_policy_is_only_an_image() {
-    let file = "<svg xmlns=\"http://www.w3.org/2000/svg\"><title>t</title><script>document.title = 'ran'</script></svg>";
-    // Un SVG sin `<title>` recibe uno al ponerlo desde el script.
-    let untitled = "<svg xmlns=\"http://www.w3.org/2000/svg\"><g/><script>document.title = 'new'</script></svg>";
-    for policy in ["sandbox", "default-src *; SandBox allow-scripts", "img-src *, sandbox allow-same-origin"] {
-        let mut t = Test::scripted();
-        t.headers.push(("content-security-policy".into(), policy.into()));
-        svg(&mut t, file);
-        assert!(t.host.titles.is_empty(), "{policy}: {:?}", t.host.titles);
-    }
+fn an_svg_file_with_a_sandbox_policy_is_a_document_under_the_host_sandbox() {
+    // La directiva la aplica el navegador: dice al motor que el origen es opaco.
     let mut t = Test::scripted();
-    svg(&mut t, untitled);
+    t.headers.push(("content-security-policy".into(), "sandbox allow-scripts".into()));
+    t.page.set_sandbox(true, true);
+    svg(&mut t, "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>document.title = origin</script></svg>");
+    assert_eq!(t.host.titles.last().map(String::as_str), Some("null"));
+    // Un SVG sin `<title>` recibe uno al ponerlo desde el script.
+    let mut t = Test::scripted();
+    svg(&mut t, "<svg xmlns=\"http://www.w3.org/2000/svg\"><g/><script>document.title = 'new'</script></svg>");
     assert_eq!(t.js("[document.title, document.documentElement.firstChild.tagName].join(' ')"), "new title");
-    // Sin ella, o solo en la politica que informa, es un documento.
+    // La politica que solo informa no cambia nada.
     let mut t = Test::scripted();
     t.headers.push(("content-security-policy-report-only".into(), "sandbox".into()));
-    svg(&mut t, file);
+    svg(&mut t, "<svg xmlns=\"http://www.w3.org/2000/svg\"><title>t</title><script>document.title = 'ran'</script></svg>");
     assert_eq!(t.host.titles.last().map(String::as_str), Some("ran"));
 }
 

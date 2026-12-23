@@ -234,6 +234,10 @@ fn serve(l: TcpListener, page: String, c2: Arc<Counters>) {
                         "/estado?cola" => reply(&mut s, "text/plain", "", c.queue.load(Ordering::SeqCst).to_string().as_bytes()),
                         "/abrir" => reply(&mut s, "text/plain", "", b"ok"),
                         "/auto" => reply(&mut s, "text/html; charset=utf-8", "", PAGE_AUTO.as_bytes()),
+                        "/aislada" => {
+                            let csp = "Content-Security-Policy: sandbox allow-scripts allow-same-origin allow-popups\r\n";
+                            reply(&mut s, "text/html; charset=utf-8", csp, page.as_bytes())
+                        }
                         "/otra" => reply(&mut s, "text/html; charset=utf-8", "", b"<!doctype html><title>otra</title>"),
                         _ => reply(&mut s, "text/html; charset=utf-8", "", page.as_bytes()),
                     };
@@ -862,5 +866,34 @@ fn a_downloads_prompt_just_shown_ignores_clicks() {
     );
     let (dir, _) = run("pregunta", &script, |_| {});
     assert_eq!(downloaded(&dir).len(), 2, "el clic temprano no la bloqueo");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Un documento con `sandbox` en su CSP y sin `allow-downloads` no descarga nada, tambien el de la
+/// pestana.
+const PAGE_SANDBOXED: &str = r#"<!doctype html><title>lista</title><script>
+const n = async () => +(await (await fetch('/estado?cerradas')).text());
+document.addEventListener('mousedown', async () => {
+  window.open('/dl2');
+  location.href = '/dl1';
+  while (await n() < 2) await new Promise(r => setTimeout(r, 20));
+  document.title = 'hecho';
+});
+document.title = 'cargada';
+</script>"#;
+
+#[test]
+fn a_sandboxed_document_downloads_nothing() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let (port, _) = server(PAGE_SANDBOXED);
+    let script = format!(
+        "navegar http://127.0.0.1:{port}/aislada\nesperar_titulo cargada 120\nclic 450 400\nesperar_pestanas 120 127.0.0.1\ntecla ctrl+1\n\
+         esperar_titulo hecho 120\ntitulo titulos.txt\nsalir\n"
+    );
+    let (dir, titles) = run("aislada", &script, |_| {});
+    assert_eq!(titles, ["hecho"]);
+    assert_eq!(downloaded(&dir), Vec::<String>::new());
     let _ = std::fs::remove_dir_all(&dir);
 }

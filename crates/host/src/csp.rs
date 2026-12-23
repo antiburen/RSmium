@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 /// Cabeceras CSP que se guardan de un documento.
 pub(crate) const MAX_HEADERS: usize = 16;
 /// Lo que se guarda en vez de unas cabeceras que no caben: lo niega todo (quitar una politica
-/// la relajaria).
-const DENY_ALL: &str = "default-src 'none'";
+/// la relajaria), tambien con `sandbox`.
+const DENY_ALL: &str = "default-src 'none'; sandbox";
 
 /// Directiva efectiva (con sus respaldos) de una peticion segun su destino. Un destino que no
 /// tenga la suya cuenta como `connect-src`, nunca como «nada».

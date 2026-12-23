@@ -284,9 +284,9 @@ fn a_page_that_is_a_frame() {
         origin: "https://padre.test".into(),
         base: "https://padre.test/dir/pagina".into(),
         name: "caja".into(),
-        forms_blocked: true,
         ..FrameOptions::default()
     });
+    t.page.set_sandbox(false, true);
     t.load_as("about:srcdoc", "text/html", b"<!DOCTYPE html><a id=a href='rel'>x</a><form id=fo method=post action='/envio'><button id=bo>enviar</button></form><a id=arriba target=_top href='/fuera'>salir</a><script>parent.postMessage('hola', '*'); top.postMessage('arriba', 'https://cima.test');</script>");
     assert_eq!(
         t.js("[origin, name, parent !== window, top !== window, parent !== top, parent.parent === top, top.top === top, frameElement, document.getElementById('a').href, (() => { try { return typeof parent.document } catch (e) { return e.name } })(), parent.closed].join(' ')"),
@@ -343,7 +343,6 @@ fn frames_without_scrollbars() {
             origin: "https://padre.test".into(),
             base: String::new(),
             name: String::new(),
-            forms_blocked: false,
             no_scrollbars,
             ..FrameOptions::default()
         });

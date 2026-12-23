@@ -276,6 +276,9 @@ pub struct PageNavigation {
     pub replace: bool,
     /// Envio de un formulario: `form-action` de sus cabeceras en cada redireccion.
     pub form_check: Option<rsm_net::RedirectCheck>,
+    /// Banderas `sandbox` del documento que la pide: la pestana nueva las hereda (ver
+    /// `Processes::sandbox_tab`) y sin `allow-downloads` no puede acabar en una descarga.
+    pub sandbox: u32,
 }
 
 /// Eventos hacia la interfaz.
@@ -334,6 +337,8 @@ pub enum PageEvent {
     PopupBlocked {
         page: PageId,
         url: Url,
+        /// Banderas `sandbox` que hereda si el usuario la abre.
+        sandbox: u32,
     },
     Dialog {
         page: PageId,
@@ -1361,7 +1366,11 @@ impl Processes {
         self.ports.forget(page);
         self.page_clients_gone(page);
         let old_csp = self.pages.get(&page).map(|p| p.tree.csp.clone()).unwrap_or_default();
-        self.set_csp(page, crate::csp::document_headers(head.headers.get_all("content-security-policy")));
+        let csp = crate::csp::document_headers(head.headers.get_all("content-security-policy"));
+        // Las de la directiva `sandbox` de su respuesta y las que imponga su pestana.
+        let from_csp = rsm_protocol::sandbox::from_csp(csp.iter().map(String::as_str));
+        let sandbox = rsm_protocol::sandbox::inherit(self.tab_sandbox(page), from_csp);
+        self.set_csp(page, csp);
         self.retire_gl(page);
         self.cancel_dialog(page);
         let p = self.pages.get_mut(&page)?;
@@ -1379,13 +1388,17 @@ impl Processes {
         let paste_decided = p.clipboard_permission.take();
         let kind = std::mem::take(&mut p.navigation_kind);
         let url = head.url.clone();
-        let origin = if pdf { Origin::new_opaque() } else { url.origin() };
+        let opaque = pdf || !rsm_protocol::sandbox::allows(sandbox, rsm_protocol::sandbox::SAME_ORIGIN);
+        let origin = if opaque { Origin::new_opaque() } else { url.origin() };
         let secure = url.origin().is_potentially_trustworthy();
         // El visor de PDF no ejecuta scripts: nunca aislado.
         let isolation = if pdf { Default::default() } else { isolation::Isolation::top(&head.url, &head.headers) };
         let policy = rsm_net::permissions_policy::Policy::top(&head.headers, &origin);
-        p.ctx =
-            Some(DocContext { top_site: Site::from_url(&url), top_origin: url.origin(), origin, address_space: head.address_space, url, isolation, policy });
+        let (top_site, top_origin, address_space) = (Site::from_url(&url), url.origin(), head.address_space);
+        p.ctx = Some(DocContext { top_site, top_origin, origin, address_space, url, isolation, policy, sandbox });
+        // Con un origen opaco, lo decidido para el del sitio no vale.
+        let opaque = p.ctx.as_ref().is_some_and(|c| c.origin.is_opaque()) && !pdf;
+        let (decided, paste_decided) = if opaque { (Some(false), Some(false)) } else { (decided, paste_decided) };
         self.set_agent(page, doc);
         if let Some(p) = self.pages.get_mut(&page)
             && let Some(ctx) = &p.ctx
@@ -2548,7 +2561,7 @@ impl Processes {
         let framed = p.tree.link.is_some();
         let top = self.top_of(page);
         let cross = framed && self.cross_site(page);
-        let frame_flags = if framed { self.frame_sandbox(page) } else { 0 };
+        let flags = self.frame_sandbox(page);
         if framed {
             match &m {
                 B::TitleChanged { .. } | B::FaviconChanged { .. } | B::FindResult { .. } => return,
@@ -2701,21 +2714,20 @@ impl Processes {
                 }
                 let Ok(check) = crate::csp::form_action(form, &p.tree.csp, &url, ctx) else { return push_console(p, "CSP form-action".into()) };
                 let gesture = user_gesture && p.last_input.is_some_and(|t| t.elapsed() < self.cfg.user_activation);
-                if framed {
-                    if disposition == Disposition::CurrentTab {
-                        // Un marco que navega se navega a si mismo: la pestana no se entera.
-                        return self.navigate_own_frame(page, frames::Source::Net { url, method, body: body.map(|b| b.0), content_type, check }, gesture);
-                    }
-                    if !rsm_protocol::sandbox::allows(frame_flags, rsm_protocol::sandbox::POPUPS)
-                        || !rsm_protocol::sandbox::allows(frame_flags, rsm_protocol::sandbox::POPUPS_ESCAPE)
-                    {
-                        return;
-                    }
+                if form && !rsm_protocol::sandbox::allows(flags, rsm_protocol::sandbox::FORMS) {
+                    return push_console(p, "sandbox sin allow-forms".into());
+                }
+                if framed && disposition == Disposition::CurrentTab {
+                    // Un marco que navega se navega a si mismo: la pestana no se entera.
+                    return self.navigate_own_frame(page, frames::Source::Net { url, method, body: body.map(|b| b.0), content_type, check }, gesture);
+                }
+                if disposition != Disposition::CurrentTab && !rsm_protocol::sandbox::allows(flags, rsm_protocol::sandbox::POPUPS) {
+                    return;
                 }
                 if disposition != Disposition::CurrentTab {
                     // Una pulsacion, una ventana: las demas de la misma se bloquean (y se avisa).
                     if !gesture || p.popup_input == p.last_input {
-                        out.push(PageEvent::PopupBlocked { page: top, url });
+                        out.push(PageEvent::PopupBlocked { page: top, url, sandbox: rsm_protocol::sandbox::inherited_by_popup(flags) });
                         return;
                     }
                     p.popup_input = p.last_input;
@@ -2737,6 +2749,7 @@ impl Processes {
                     user_gesture: gesture,
                     replace,
                     form_check: check,
+                    sandbox: flags,
                 };
                 out.push(PageEvent::Navigate { page: top, nav: Box::new(nav) });
             }
@@ -2805,6 +2818,11 @@ impl Processes {
             }
             B::PermissionRequest { request, kind, .. } => {
                 let Some(c) = &p.ctx else { return };
+                // Un origen opaco no tiene permisos.
+                if c.origin.is_opaque() {
+                    let _ = self.send(host_id, ToRenderer::PermissionReply { page, request, granted: Some(false) });
+                    return;
+                }
                 out.push(PageEvent::Permission { page, request, kind, origin: c.origin.clone() });
             }
             B::Fetch {
@@ -3015,7 +3033,8 @@ impl Processes {
             B::Reload { .. } => out.push(PageEvent::Reload { page }),
             B::SaveDocument { .. } => {
                 // Solo el visor lo pide, y solo tras una pulsacion real del usuario.
-                let gesture = p.last_input.is_some_and(|t| t.elapsed() < self.cfg.user_activation);
+                let gesture = p.last_input.is_some_and(|t| t.elapsed() < self.cfg.user_activation)
+                    && rsm_protocol::sandbox::allows(flags, rsm_protocol::sandbox::DOWNLOADS);
                 let pdf = self.hosts.get(&host_id).is_some_and(|h| h.key.is_pdf());
                 if let Some(url) = p.ctx.as_ref().map(|c| c.url.clone()).filter(|u| gesture && pdf && matches!(u.scheme(), "http" | "https" | "file" | "data"))
                 {

@@ -18,15 +18,6 @@ use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-/// La respuesta pide `sandbox` en alguna de sus politicas que se aplican.
-fn csp_sandboxed(headers: &[(String, String)]) -> bool {
-    headers
-        .iter()
-        .filter(|h| h.0.eq_ignore_ascii_case("content-security-policy"))
-        .flat_map(|h| h.1.split([',', ';']))
-        .any(|d| d.split_ascii_whitespace().next().is_some_and(|name| name.eq_ignore_ascii_case("sandbox")))
-}
-
 impl Doc {
     pub(crate) fn new(
         mut env: Env,
@@ -41,9 +32,7 @@ impl Doc {
         let mime = head.mime();
         let kind = match &*mime {
             "" | "text/html" | "application/xhtml+xml" => DocKind::Html,
-            // Sin la directiva `sandbox` de CSP (no la aplicamos), un SVG servido con ella se
-            // queda como imagen: sin script, formularios ni marcos.
-            "image/svg+xml" if !csp_sandboxed(&head.headers) => DocKind::Svg,
+            "image/svg+xml" => DocKind::Svg,
             m if m.starts_with("image/") => DocKind::Image,
             _ => DocKind::Text,
         };
@@ -82,7 +71,7 @@ impl Doc {
                 csp.clone(),
                 (now, clock),
                 frame.as_ref(),
-                (env.waker.clone(), env.fonts.clone(), agent),
+                (env.waker.clone(), env.fonts.clone(), agent, env.opaque_origin),
             )
             .ok()
         });
@@ -102,7 +91,6 @@ impl Doc {
             script_options: script,
             frames: Default::default(),
             peer: None,
-            frame,
             csp,
             csp_report_only,
             csp_policies,

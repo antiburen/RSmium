@@ -88,6 +88,7 @@ Page:: fn set_manual_clock_step(&mut self, step: std::time::Duration)
 Page:: fn set_media_formats(&mut self, formats: rsm_media::mime::Formats)
 Page:: fn set_reduced_motion(&mut self, host: &mut dyn Host, reduced: bool)
 Page:: fn set_rendered(&mut self, host: &mut dyn Host, rendered: bool)
+Page:: fn set_sandbox(&mut self, opaque_origin: bool, forms_blocked: bool)
 Page:: fn set_screen(&mut self, host: &mut dyn Host, screen: rsm_webapi::ScreenInfo)
 Page:: fn set_video_overlay(&mut self, on: bool)
 Page:: fn set_visible(&mut self, host: &mut dyn Host, visible: bool)
@@ -287,7 +288,6 @@ host: FetchRequest.url: String
 host: FetchRequest.worker: u32
 host: FrameOptions.base: String
 host: FrameOptions.depth: u8
-host: FrameOptions.forms_blocked: bool
 host: FrameOptions.margin: (Option<u32>, Option<u32>)
 host: FrameOptions.name: String
 host: FrameOptions.no_scrollbars: bool

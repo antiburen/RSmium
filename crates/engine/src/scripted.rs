@@ -840,8 +840,8 @@ impl Doc {
                 self.js(|w| w.before_unload());
             }
             let body = n.body.filter(|b| b.len() <= MAX_FORM_BODY);
-            if method == "POST" && self.frame.as_ref().is_some_and(|f| f.forms_blocked) {
-                host.warn("envio de formulario bloqueado: el marco esta aislado sin allow-forms", "");
+            if method == "POST" && self.view.env.forms_blocked {
+                host.warn("envio de formulario bloqueado: documento aislado sin allow-forms", "");
                 continue;
             }
             let req = NavigationRequest {

@@ -71,6 +71,9 @@ pub struct DocContext {
     pub isolation: crate::host::isolation::Isolation,
     /// Lo que la politica de permisos le deja usar.
     pub policy: rsm_net::permissions_policy::Policy,
+    /// Banderas `sandbox` efectivas del documento: las de su contexto de navegacion (marco o
+    /// ventana emergente) unidas a las de la directiva de CSP de su respuesta.
+    pub sandbox: u32,
 }
 
 impl DocContext {
@@ -810,6 +813,7 @@ mod tests {
             address_space: rsm_net::AddressSpace::Public,
             isolation: Default::default(),
             policy: Default::default(),
+            sandbox: 0,
         }
     }
 

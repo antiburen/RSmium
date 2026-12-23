@@ -1339,6 +1339,7 @@ impl App {
             click,
             initiator,
             held: None,
+            sandbox: 0,
         });
         tab.loading = true;
         tab.progress = 0.05;
@@ -1551,6 +1552,14 @@ impl App {
             return;
         }
         if Self::should_download(&head, self.s.procs.scripts.pdf_viewer) {
+            // La pidio un documento aislado sin `allow-downloads`: como en Chrome, no pasa nada.
+            if !rsm_protocol::sandbox::allows(n.sandbox, rsm_protocol::sandbox::DOWNLOADS) {
+                let _ = decide.send(Decision::Cancel);
+                tb.nav = None;
+                tb.loading = false;
+                self.windows[w].redraw();
+                return;
+            }
             return self.automatic_download(w, t, head, decide);
         }
         // El documento que se deja, a la cache de ida y vuelta si puede (no al recargar ni al
@@ -1854,8 +1863,8 @@ impl App {
             }
             PageEvent::Navigate { nav, .. } => self.page_navigate(el, (w, t), *nav, None),
             PageEvent::Window { .. } | PageEvent::CloseWindow { .. } | PageEvent::FocusWindow { .. } => self.script_window_event(el, (w, t), e),
-            PageEvent::PopupBlocked { url, .. } => {
-                self.windows[w].tabs[t].opener_popup_blocked = Some(url);
+            PageEvent::PopupBlocked { url, sandbox, .. } => {
+                self.windows[w].tabs[t].opener_popup_blocked = Some((url, sandbox));
                 self.windows[w].damage_strip();
             }
             PageEvent::Dialog { dialog, kind, message, default_text, origin, embedded, .. } => {
@@ -2332,8 +2341,9 @@ impl App {
             Cmd::Autofill(i) => self.autofill_pick(el, w, i),
             Cmd::PasswordBubble(a) => self.password_bubble(w, a),
             Cmd::OpenPopup => {
-                if let Some(u) = self.windows[w].tab_mut().opener_popup_blocked.take() {
+                if let Some((u, sandbox)) = self.windows[w].tab_mut().opener_popup_blocked.take() {
                     let t = self.new_tab(w, active + 1, true);
+                    self.s.procs.sandbox_tab(self.windows[w].tabs[t].id, sandbox);
                     self.navigate(w, t, u, Transition::Link, None);
                 }
             }

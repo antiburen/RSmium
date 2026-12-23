@@ -472,8 +472,9 @@ pub mod frame_features {
     pub const ALL: u32 = 127;
 }
 
-/// Bits del atributo `sandbox` de un marco. Sin [`sandbox::ON`] el marco no esta aislado y
-/// el resto de bits no cuenta; con el, cada bit es un permiso concedido.
+/// Bits del atributo `sandbox` de un marco y de la directiva `sandbox` de CSP. Sin
+/// [`sandbox::ON`] el documento no esta aislado y el resto de bits no cuenta; con el, cada bit
+/// es un permiso concedido.
 pub mod sandbox {
     pub const ON: u32 = 1;
     pub const SCRIPTS: u32 = 1 << 1;
@@ -523,7 +524,32 @@ pub mod sandbox {
         flags & ON == 0 || flags & bit != 0
     }
 
-    /// Un marco no puede tener mas permisos que quien lo contiene.
+    /// Banderas que impone la directiva `sandbox` de CSP en las cabeceras
+    /// `Content-Security-Policy` de un documento (ni `<meta>` ni `-Report-Only`). En cada
+    /// politica (separadas por comas) cuenta la primera; las de todas se unen.
+    pub fn from_csp<'a>(headers: impl IntoIterator<Item = &'a str>) -> u32 {
+        let space = |c: char| c.is_ascii_whitespace();
+        headers
+            .into_iter()
+            .flat_map(|h| h.split(','))
+            .filter_map(|policy| {
+                policy.split(';').find_map(|d| {
+                    let d = d.trim_matches(space);
+                    let (name, value) = d.split_once(space).unwrap_or((d, ""));
+                    name.eq_ignore_ascii_case("sandbox").then(|| parse(Some(value)))
+                })
+            })
+            .fold(0, inherit)
+    }
+
+    /// Lo que hereda la ventana que abre un documento con `flags`: todo, salvo con
+    /// `allow-popups-to-escape-sandbox`.
+    pub fn inherited_by_popup(flags: u32) -> u32 {
+        if allows(flags, POPUPS_ESCAPE) { 0 } else { flags }
+    }
+
+    /// Un marco no puede tener mas permisos que quien lo contiene. Une dos juegos de
+    /// restricciones cualesquiera.
     pub fn inherit(parent: u32, own: u32) -> u32 {
         match (parent & ON != 0, own & ON != 0) {
             (false, _) => own,
