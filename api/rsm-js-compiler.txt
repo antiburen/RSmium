@@ -1,7 +1,9 @@
 # Interfaz publica de rsm-js-compiler (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Compiler:: fn add_resource(&mut self, kind: VarKind, v: R) -> CResult<()>
 Compiler:: fn at(&mut self, n: N)
 Compiler:: fn bind(&mut self, target: N, value: R, decl: Option<VarKind>) -> CResult<()>
 Compiler:: fn class(&mut self, c: &Class, dst: R, name: Option<Name>) -> CResult<()>
+Compiler:: fn close_disposal(&mut self, d: Disposal) -> CResult<()>
 Compiler:: fn closure(&mut self, id: FuncId, dst: R, name: Option<Name>) -> CResult<()>
 Compiler:: fn cond_jump(&mut self, n: N, when: bool) -> CResult<Vec<usize>>
 Compiler:: fn cstr(&mut self, name: Name) -> u32
@@ -31,6 +33,7 @@ Compiler:: fn load_str(&mut self, dst: R, name: Name)
 Compiler:: fn mark(&mut self) -> R
 Compiler:: fn move_to(&mut self, dst: R, r: R)
 Compiler:: fn named(&mut self, n: N, dst: R, name: Option<Name>) -> CResult<()>
+Compiler:: fn open_disposal(&mut self, is_async: bool) -> CResult<Disposal>
 Compiler:: fn operand(&mut self, n: N) -> CResult<(R, bool)>
 Compiler:: fn operand_before(&mut self, n: N, rhs: N) -> CResult<R>
 Compiler:: fn patch(&mut self, at: usize)
@@ -44,6 +47,7 @@ Compiler:: fn resolve_from(&mut self, name: Name, upto: usize) -> CResult<Res>
 Compiler:: fn safe_direct(&self, n: N) -> bool
 Compiler:: fn set_ref(&mut self, res: &Res, name: Name, src: R) -> CResult<()>
 Compiler:: fn stmt(&mut self, n: N) -> CResult<()>
+Compiler:: fn stmt_list(&mut self, stmts: &[N]) -> CResult<()>
 Compiler:: fn tmp(&mut self) -> CResult<R>
 Compiler:: fn tmps(&mut self, n: usize) -> CResult<R>
 Compiler:: fn unwind(&mut self, exit: Exit) -> CResult<()>
@@ -279,6 +283,14 @@ bytecode: Op::TypeOf(R, R)
 bytecode: Op::TypeofGlobal(R, R)
 bytecode: Op::UShr(R, R, R)
 bytecode: Op::UShrI(R, R, i16)
+bytecode: Op::UsingAdd(R, R)
+bytecode: Op::UsingAddAsync(R, R)
+bytecode: Op::UsingBegin(R, R)
+bytecode: Op::UsingDispose(R, R)
+bytecode: Op::UsingEnd(R, R)
+bytecode: Op::UsingFail(R, R)
+bytecode: Op::UsingNext(R, R)
+bytecode: Op::UsingOpen(R)
 bytecode: Op::WithGet(R, R, R)
 bytecode: Op::WithHas(R, R, R)
 bytecode: Op::WithSet(R, R, R)
@@ -381,6 +393,7 @@ compiler: enum Ref
 compiler: fn compile(p: &Parsed, goal: &Goal, env: Option<Arc<EvalEnv>>, base: u32, max_depth: u32) -> CResult<Unit>
 compiler: struct CScope
 compiler: struct Compiler<'a>
+compiler: struct Disposal
 compiler: struct FnState
 compiler: struct Res
 compiler: struct Var

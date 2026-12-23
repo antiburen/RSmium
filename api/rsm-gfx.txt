@@ -14,6 +14,7 @@ Builder:: fn image(&mut self, img: &Arc<Image>) -> ImageId
 Builder:: fn is_empty(&self) -> bool
 Builder:: fn len(&self) -> usize
 Builder:: fn line(&mut self, a: Point, b: Point, width: f32, color: Color) -> &mut Self
+Builder:: fn mark(&self) -> usize
 Builder:: fn new() -> Builder
 Builder:: fn pop_clip(&mut self) -> &mut Self
 Builder:: fn pop_layer(&mut self) -> &mut Self
@@ -26,6 +27,7 @@ Builder:: fn push_layer(&mut self, opacity: f32, blend: BlendMode, filters: Vec<
 Builder:: fn push_opacity(&mut self, opacity: f32) -> &mut Self
 Builder:: fn push_transform(&mut self, t: Transform) -> &mut Self
 Builder:: fn rect(&mut self, rect: Rect, paint: impl Into<Paint>) -> &mut Self
+Builder:: fn replay(&mut self, from: usize, to: usize)
 Builder:: fn rounded_rect(&mut self, rect: Rect, radii: Radii, paint: impl Into<Paint>) -> &mut Self
 Builder:: fn shaped_run(&mut self, run: &rsm_text::ShapedRun, origin: Point, color: Color) -> &mut Self
 Builder:: fn stroke_path(&mut self, path: Path, stroke: Stroke, paint: impl Into<Paint>) -> &mut Self

@@ -487,6 +487,53 @@ pub fn to_uint64(n: f64) -> u64 {
     if n < 0.0 { v.wrapping_neg() } else { v }
 }
 
+/// binary16 (`Float16Array`, `Math.f16round`) mas cercano a `x`, al par, redondeando una sola vez
+/// desde el double (pasar antes por f32 redondearia dos). Todos los NaN dan el mismo.
+pub fn f64_to_f16(x: f64) -> u16 {
+    let b = x.to_bits();
+    let sign = ((b >> 48) & 0x8000) as u16;
+    let e = ((b >> 52) & 0x7ff) as i32;
+    let m = b & 0x000f_ffff_ffff_ffff;
+    if e == 0x7ff {
+        return if m == 0 { sign | 0x7c00 } else { 0x7e00 };
+    }
+    let e16 = e - 1023 + 15;
+    if e16 >= 31 {
+        return sign | 0x7c00;
+    }
+    // Bits de la mantisa (con el 1 implicito) que no caben.
+    let full = if e == 0 { m } else { m | (1 << 52) };
+    let shift = if e16 <= 0 { 43 - e16 } else { 42 };
+    if shift > 63 {
+        return sign;
+    }
+    let kept = full >> shift;
+    let rem = full & ((1 << shift) - 1);
+    let half = 1 << (shift - 1);
+    let v = kept + u64::from(rem > half || (rem == half && kept & 1 == 1));
+    // En los normales `kept` lleva el 1 implicito (bit 10), que suma uno al exponente.
+    let out = if e16 <= 0 { v } else { ((e16 as u64 - 1) << 10) + v };
+    sign | out.min(0x7c00) as u16
+}
+
+/// El double igual a un binary16.
+pub fn f16_to_f64(h: u16) -> f64 {
+    let e = i32::from((h >> 10) & 31);
+    let m = f64::from(h & 1023);
+    let v = match e {
+        0 => m * 2f64.powi(-24),
+        31 => {
+            if m == 0.0 {
+                f64::INFINITY
+            } else {
+                f64::NAN
+            }
+        }
+        _ => (1024.0 + m) * 2f64.powi(e - 25),
+    };
+    if h & 0x8000 != 0 { -v } else { v }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

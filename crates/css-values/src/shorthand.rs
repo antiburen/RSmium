@@ -124,6 +124,9 @@ shorthands! {
     PlaceItems "place-items" [align_items justify_items];
     PlaceSelf "place-self" [align_self justify_self];
     Overflow "overflow" [overflow_x overflow_y];
+    WebkitTextStroke "-webkit-text-stroke" [webkit_text_stroke_width webkit_text_stroke_color];
+    TextEmphasis "text-emphasis" [text_emphasis_style text_emphasis_color];
+    ContainIntrinsicSize "contain-intrinsic-size" [contain_intrinsic_width contain_intrinsic_height];
     OverscrollBehavior "overscroll-behavior" [overscroll_behavior_x overscroll_behavior_y];
     GridTemplate "grid-template"
         [grid_template_rows grid_template_columns grid_template_areas];
@@ -665,6 +668,8 @@ pub fn parse(sh: ShorthandId, p: &mut Parser, cx: &Ctx) -> Option<Expanded> {
         | S::Columns
         | S::FlexFlow
         | S::TextDecoration
+        | S::WebkitTextStroke
+        | S::TextEmphasis
         | S::TextWrap => any_order(ids, p, cx)?,
         S::Border | S::BorderBlock | S::BorderInline => {
             let side = any_order(&ids[..3], p, cx)?;
@@ -741,7 +746,7 @@ pub fn parse(sh: ShorthandId, p: &mut Parser, cx: &Ctx) -> Option<Expanded> {
             ]
         }
         S::Flex => flex(p, cx)?,
-        S::Gap | S::PlaceContent | S::PlaceItems | S::PlaceSelf | S::Overflow | S::OverscrollBehavior => pair(ids, p, cx)?,
+        S::Gap | S::PlaceContent | S::PlaceItems | S::PlaceSelf | S::Overflow | S::OverscrollBehavior | S::ContainIntrinsicSize => pair(ids, p, cx)?,
         S::GridTemplate => grid_template(p, cx)?,
         S::Grid => grid(p, cx)?,
         S::GridRow | S::GridColumn => {
@@ -839,7 +844,8 @@ pub(crate) fn serialize(sh: ShorthandId, get: &dyn Fn(LonghandId) -> Option<Prop
         | S::PlaceItems
         | S::PlaceSelf
         | S::Overflow
-        | S::OverscrollBehavior => {
+        | S::OverscrollBehavior
+        | S::ContainIntrinsicSize => {
             if css[0] == css[1] {
                 css[0].clone()
             } else {
@@ -857,6 +863,14 @@ pub(crate) fn serialize(sh: ShorthandId, get: &dyn Fn(LonghandId) -> Option<Prop
         | S::Outline
         | S::ColumnRule => non_initial(0..3, 0),
         S::Columns | S::FlexFlow | S::TextWrap => non_initial(0..2, 0),
+        // Como en Chrome: el primero siempre, el color si no es el inicial.
+        S::WebkitTextStroke | S::TextEmphasis => {
+            if is_initial(1) {
+                css[0].clone()
+            } else {
+                css.join(" ")
+            }
+        }
         S::TextDecoration => non_initial(0..4, 0),
         S::Border | S::BorderBlock | S::BorderInline => {
             let same = (3..ids.len().min(12)).all(|i| css[i] == css[i % 3]);

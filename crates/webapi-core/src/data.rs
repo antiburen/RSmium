@@ -117,8 +117,15 @@ pub(crate) fn utf8_decode(b: &[u8]) -> String {
 // ---- Flujos ----
 // Los pone rsm-webapi-streams; aqui, los que alimenta el anfitrion (cuerpos).
 
-fn stream_hook(cx: &Cx, rt: &mut Runtime, name: &str, args: &[Value]) -> HostResult {
-    let f = cx.misc(rt, name);
+/// Llama a un enganche del area, que se carga si aun no lo estaba. El cuerpo leido sin mirar
+/// `body` (`fetch().text()`) no pasa por aqui.
+pub(crate) fn stream_hook(cx: &Cx, rt: &mut Runtime, name: &str, args: &[Value]) -> HostResult {
+    let mut f = cx.misc(rt, name);
+    if f.is_undefined() {
+        let load = cx.misc(rt, "loadStreams");
+        call(cx, rt, load, Value::UNDEFINED, &[])?;
+        f = cx.misc(rt, name);
+    }
     call(cx, rt, f, Value::UNDEFINED, args)
 }
 /// Crea un `ReadableStream` de bytes alimentado desde Rust: devuelve el flujo.
@@ -1100,7 +1107,11 @@ pub(crate) fn install(cx: &Cx, rt: &mut Runtime) -> Res<()> {
     }
     (crate::areas::areas().streams_install)(&cx.self_rc(), rt)?;
     if !crate::worker::is_worker(cx) {
-        rt.eval(include_str!("datatransfer.js"), "rsm:datatransfer").map_err(|e| cx.jerr(e))?;
+        let clip = rt.eval(include_str!("datatransfer.js"), "rsm:datatransfer").map_err(|e| cx.jerr(e))?;
+        for (name, key) in [("make", "clipMake"), ("seal", "clipSeal"), ("read", "clipRead")] {
+            let v = rt.get_property(clip, name).map_err(|e| cx.jerr(e))?;
+            cx.set_misc(rt, key, v);
+        }
     }
     Ok(())
 }

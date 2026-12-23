@@ -98,6 +98,24 @@ pub struct SvgGeometry {
     pub point: Option<(f64, f64)>,
 }
 
+/// Un caracter (una unidad UTF-16) de un texto de SVG, en unidades de usuario del `<text>`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SvgChar {
+    /// Donde empieza y acaba su avance sobre la linea base.
+    pub start: (f64, f64),
+    pub end: (f64, f64),
+    /// Caja de su celda, ya girada.
+    pub extent: Rect,
+    /// Grados.
+    pub rotate: f64,
+    pub advance: f64,
+    /// Segunda unidad de un par sustituto: repite la anterior.
+    pub trailing: bool,
+}
+
+/// Una transformacion 2D como [a, b, c, d, e, f].
+pub type Matrix2d = [f64; 6];
+
 /// Tamanos que observa `ResizeObserver`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct BoxSizes {
@@ -173,6 +191,8 @@ pub struct MseTrackInfo {
     pub a: u32,
     pub b: u32,
     pub config: Vec<u8>,
+    /// Proporcion de los pixeles (video) segun el contenedor: ancho, alto.
+    pub par: (u32, u32),
 }
 
 /// Muestra codificada de un `MediaSource`, en unidades de 100 ns.
@@ -221,6 +241,8 @@ pub struct MediaState {
     pub volume: f64,
     pub rate: f64,
     pub default_rate: f64,
+    /// `preservesPitch` esta apagado.
+    pub varies_pitch: bool,
     pub current_src: String,
     /// Codigo y mensaje de `MediaError`.
     pub error: Option<(u8, String)>,
@@ -242,6 +264,7 @@ impl Default for MediaState {
             current_time: 0.0,
             duration: f64::NAN,
             volume: 1.0,
+            varies_pitch: false,
             rate: 1.0,
             default_rate: 1.0,
             current_src: String::new(),
@@ -279,6 +302,7 @@ pub enum MediaAction {
     DefaultRate(f64),
     Volume(f64),
     Muted(bool),
+    PreservesPitch(bool),
 }
 
 /// Lo que el integrador cuenta a los scripts de un elemento multimedia (ver
@@ -468,6 +492,58 @@ pub enum WindowRef {
     /// Marco de otra ventana por su nombre o su posicion (`w.frames[x]`). Existe o no segun el
     /// arbol en el momento de usarla.
     Named(NamedBase, FrameSel),
+    /// La que abrio la ventana de este documento.
+    Opener,
+    /// La que este documento abrio, por la clave que eligio.
+    Popup(u32),
+    /// Otra ventana, por el identificador que le dio el navegador.
+    Window(u32),
+}
+
+/// Tamano y sitio que pide `window.open` para una ventana emergente, en px CSS.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PopupFeatures {
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub left: Option<i32>,
+    pub top: Option<i32>,
+}
+
+/// Lo que un documento pide hacer con las ventanas que abre o que lo abrieron
+/// ([`Host::window_op`]); el navegador decide.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WindowOp {
+    /// `window.open`: `key` nombra despues la ventana ([`WindowRef::Popup`]); `user_gesture`,
+    /// como lo ve la pagina.
+    Open {
+        key: u32,
+        url: String,
+        name: String,
+        features: Option<PopupFeatures>,
+        noopener: bool,
+        noreferrer: bool,
+        user_gesture: bool,
+    },
+    /// `close()` de la propia ventana (`None`) o de otra.
+    Close(Option<WindowRef>),
+    Focus(WindowRef),
+    /// `window.opener = null`.
+    Disown,
+}
+
+/// Lo que el navegador dice de la ventana del documento y de las que conoce
+/// ([`crate::Window::window_state`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WindowState {
+    /// `unblocked`: abrir ventanas no pide una pulsacion (solo en pruebas).
+    Context {
+        opener: bool,
+        script_opened: bool,
+        name: String,
+        popups_blocked: bool,
+        unblocked: bool,
+    },
+    Closed(WindowRef),
 }
 
 /// Nombres de los marcos que hay en las ventanas ajenas que este documento puede tocar, en el
@@ -615,6 +691,32 @@ pub struct ImageState {
 pub enum Permission {
     /// `Notification.requestPermission()`.
     Notifications,
+    /// `navigator.clipboard.read()` y `readText()` (solo se consulta: se pide al leer).
+    ClipboardRead,
+}
+
+/// Contenido del portapapeles tal como lo ven los scripts.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClipboardData {
+    pub text: Option<String>,
+    pub html: Option<String>,
+    /// Imagen como archivo PNG.
+    pub png: Option<Vec<u8>>,
+}
+
+/// Como acaba una peticion de `navigator.clipboard`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClipboardOutcome {
+    /// Escrito, o leido lo que va dentro.
+    Ok(ClipboardData),
+    /// El usuario no lo permite.
+    Blocked,
+    /// No se admite (politica de permisos, contexto, falta de una pulsacion).
+    NotAllowed,
+    /// El documento no tiene el foco.
+    NotFocused,
+    /// El portapapeles del sistema fallo.
+    Failed,
 }
 
 /// Animacion de `Element.animate()`, tal como la describe el script en este instante.
@@ -731,6 +833,11 @@ pub trait Host {
     fn scroll_to(&mut self, doc: &Document, node: Option<NodeId>, x: f64, y: f64, behavior: ScrollBehavior) {
         let _ = (doc, node, x, y, behavior);
     }
+    /// `scrollBy`: como [`Host::scroll_to`], pero con direccion (`scroll-snap` pasa a la
+    /// siguiente posicion en ese sentido).
+    fn scroll_relative(&mut self, doc: &Document, node: Option<NodeId>, x: f64, y: f64, behavior: ScrollBehavior) {
+        self.scroll_to(doc, node, x, y, behavior);
+    }
     /// `scrollIntoView`: `block` e `inline` son `start`, `center`, `end` o `nearest`.
     fn scroll_into_view(&mut self, doc: &Document, node: NodeId, block: &str, inline: &str, behavior: ScrollBehavior) {
         let _ = (doc, node, block, inline, behavior);
@@ -767,6 +874,22 @@ pub trait Host {
         let _ = (doc, node, at);
         None
     }
+    /// Caracteres de un `<text>` o `<tspan>` ya colocados; vacio si no se dibuja.
+    fn svg_text(&mut self, doc: &Document, node: NodeId) -> Vec<SvgChar> {
+        let _ = (doc, node);
+        Vec::new()
+    }
+    /// `getCTM()` y `getScreenCTM()`. `None` si no se dibuja.
+    fn svg_ctm(&mut self, doc: &Document, node: NodeId) -> Option<(Matrix2d, Matrix2d)> {
+        let _ = (doc, node);
+        None
+    }
+    /// Ancho y alto del viewport de SVG de `node` y su tamano de letra, para las longitudes
+    /// relativas.
+    fn svg_viewport(&mut self, doc: &Document, node: NodeId) -> (f64, f64, f64) {
+        let _ = (doc, node);
+        (0.0, 0.0, 16.0)
+    }
     /// `root` es `None` para el viewport. `margin` son los margenes ya en px
     /// (arriba, derecha, abajo, izquierda).
     fn intersection(&mut self, doc: &Document, target: NodeId, root: Option<NodeId>, margin: [f64; 4]) -> Option<Intersection> {
@@ -800,6 +923,15 @@ pub trait Host {
     fn media_action(&mut self, doc: &Document, node: NodeId, action: MediaAction) -> bool {
         let _ = (doc, node, action);
         true
+    }
+    /// Las pistas de texto de `node` cambiaron: el integrador vuelve a repasarlas
+    /// (`Window::update_text_tracks`).
+    fn text_tracks_changed(&mut self, doc: &Document, node: NodeId) {
+        let _ = (doc, node);
+    }
+    /// Hay un `requestVideoFrameCallback` esperando el siguiente fotograma de `node`.
+    fn video_frame_requested(&mut self, doc: &Document, node: NodeId) {
+        let _ = (doc, node);
     }
     /// Datos o cambios del `MediaSource` adjunto a `node`.
     fn media_source(&mut self, doc: &Document, node: NodeId, request: MseRequest) {
@@ -859,6 +991,11 @@ pub trait Host {
     }
 
     // ---- estilos ----
+    /// `CSS.registerProperty`. `false` si la propiedad ya estaba registrada asi.
+    fn register_property(&mut self, registration: rsm_css::Registration) -> bool {
+        let _ = registration;
+        false
+    }
     /// Estilo computado (resolviendo `restyle` si hace falta). `pseudo` es
     /// `before`, `after`, `marker`...
     fn computed_style(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>) -> Option<Rc<rsm_css::ComputedStyle>> {
@@ -941,6 +1078,10 @@ pub trait Host {
     fn post_message(&mut self, target: WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>) {
         let _ = (target, target_origin, data, ports);
     }
+    /// Abrir, cerrar o enfocar una ventana.
+    fn window_op(&mut self, op: WindowOp) {
+        let _ = op;
+    }
     /// Mensaje para el puerto `port`, que esta en otra ventana.
     fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>) {
         let _ = (port, data, ports);
@@ -1008,6 +1149,15 @@ pub trait Host {
     fn coord_send(&mut self, ctx: u32, op: CoordOp) {
         let _ = (ctx, op);
     }
+    /// El integrador ofrece claves de acceso (WebAuthn) a este documento: sin ellas,
+    /// `navigator.credentials` y `PublicKeyCredential` no existen.
+    fn passkeys(&mut self) -> bool {
+        false
+    }
+    /// Una peticion de claves de acceso; contesta con `Window::credentials_event`.
+    fn credentials_send(&mut self, op: crate::credentials::CredentialsOp) {
+        let _ = op;
+    }
     /// `document.cookie` (solo cookies no `HttpOnly`, decididas por el navegador).
     fn cookie_get(&mut self) -> String {
         String::new()
@@ -1037,6 +1187,26 @@ pub trait Host {
     }
     fn cookie_set(&mut self, cookie: &str) {
         let _ = cookie;
+    }
+
+    // ---- portapapeles ----
+    /// La politica de permisos concede `clipboard-write` (`write`) o `clipboard-read` al documento.
+    fn clipboard_allowed(&mut self, write: bool) -> bool {
+        let _ = write;
+        true
+    }
+    /// Escribe en el portapapeles. Con `request` distinto de 0 (`navigator.clipboard`) la respuesta
+    /// llega con `Window::clipboard_reply`; con 0 (`execCommand`, evento `copy`) no hay respuesta.
+    /// `false`: la imagen no es un PNG valido o el contenido no cabe.
+    fn clipboard_write(&mut self, request: u32, data: ClipboardData) -> bool {
+        let _ = (request, data);
+        false
+    }
+    /// Lee el portapapeles (con la imagen solo si `image`): la respuesta, con el permiso del
+    /// usuario, llega con `Window::clipboard_reply(request, ..)`. `false`: no hay quien conteste.
+    fn clipboard_read(&mut self, request: u32, image: bool) -> bool {
+        let _ = (request, image);
+        false
     }
 
     // ---- pagina ----

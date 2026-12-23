@@ -40,7 +40,7 @@ pub(super) fn tex_image(cx: &Cx, rt: &mut Runtime, call: &CallInfo, sub: bool) -
             }
             None
         } else {
-            let Some((view, bytes)) = view_bytes(rt, pv) else {
+            let Some(view) = rt.allow_shared_len(pv).map(|_| rt.typed_array_type(pv).unwrap_or("ArrayBuffer")) else {
                 return Err(cx.type_error(rt, &format!("Failed to execute '{what}' on 'WebGLRenderingContext': parameter is not of type 'ArrayBufferView'.")));
             };
             if view == "ArrayBuffer" {
@@ -54,6 +54,8 @@ pub(super) fn tex_image(cx: &Cx, rt: &mut Runtime, call: &CallInfo, sub: bool) -
                 return err(cx, GlError::InvalidValue);
             }
             let row = tb as usize * w as usize;
+            let need = rows_len(row, h as usize, align as usize).unwrap_or(usize::MAX);
+            let bytes = rt.allow_shared_range(pv, 0, need).unwrap_or_default();
             match unpack_rows(&bytes, row, h as usize, align as usize, flip) {
                 Some(mut v) => {
                     if premul {

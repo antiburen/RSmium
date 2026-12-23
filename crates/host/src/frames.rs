@@ -40,7 +40,7 @@ pub(crate) mod ports;
 pub mod storage_access;
 
 use crate::host::isolation::Isolation;
-use crate::host::{GoneReason, HostMsg, PageEvent, PageNavigation, PageOptions, Processes, SiteKey, USER_ACTIVATION, embed, image_bytes_mut, push_console};
+use crate::host::{GoneReason, HostMsg, PageEvent, PageNavigation, PageOptions, Processes, SiteKey, embed, image_bytes_mut, push_console};
 use crate::network::broker::{self, DocContext};
 use rsm_net::permissions_policy::Container;
 use rsm_net::{Canceller, Event, Fetch, Request};
@@ -298,7 +298,7 @@ impl Processes {
     }
 
     /// Origen de los documentos que contienen a `page`, del padre al de nivel superior.
-    fn ancestor_origins(&self, mut page: PageId) -> Vec<Origin> {
+    pub(crate) fn ancestor_origins(&self, mut page: PageId) -> Vec<Origin> {
         let mut out = Vec::new();
         for _ in 0..=limits::MAX_FRAME_DEPTH {
             if let Some(c) = self.pages.get(&page).and_then(|p| p.ctx.as_ref()) {
@@ -439,9 +439,9 @@ impl Processes {
             if let Some((_, c)) = f.nav.take() {
                 c.cancel();
             }
-            f.pending_load = true;
         }
         self.forget_page(top, page);
+        // Solo si se esperaba su carga: un marco ya cargado no vuelve a disparar `load`.
         self.notify_loaded(id);
         if let Some(t) = self.pages.get_mut(&top) {
             // El motivo en la consola: sin el no hay forma de saber por que fallo un marco ajeno.
@@ -813,7 +813,7 @@ impl Processes {
         let old_csp = p.tree.csp.clone();
         p.retired = storage_access::retire(p, cross_before, old_csp);
         p.doc = doc;
-        p.pending_edit = None;
+        p.pending_edits.clear();
         p.tree.csp = csp;
         p.ctx = Some(ctx);
         let p = self.pages.get(&page)?;
@@ -839,6 +839,7 @@ impl Processes {
         self.send_page(page, context);
         let name: String = name.chars().take(256).collect();
         self.send_page(page, ToRenderer::FrameContext { page, doc, tab: top, depth, origin, base, sandbox: flags, name, cookies_blocked: third_party, look });
+        self.window_frame_document(page, doc, flags);
         let sent = self.send_page(page, ToRenderer::LoadDocument { page, doc, response, secure_context: secure });
         self.sync_frame_trees(top);
         sent.then_some((page, doc))
@@ -860,9 +861,13 @@ impl Processes {
             if unchanged {
                 continue;
             }
-            p.tree.sent_tree = Some((doc, view.clone()));
-            let TreeView { self_index, top, parent, children, same_top, same_parent, same_children } = view;
-            self.send_page(page, ToRenderer::FrameTree { page, doc, self_index, top, parent, children, same_top, same_parent, same_children });
+            let TreeView { self_index, top, parent, children, same_top, same_parent, same_children } = view.clone();
+            // Lo que no sale no se da por dicho: se repite en el siguiente cambio.
+            if self.send_page(page, ToRenderer::FrameTree { page, doc, self_index, top, parent, children, same_top, same_parent, same_children })
+                && let Some(p) = self.pages.get_mut(&page)
+            {
+                p.tree.sent_tree = Some((doc, view));
+            }
         }
     }
 
@@ -1021,13 +1026,14 @@ impl Processes {
                 (f.top == self.top_of(page)).then_some(f.page).flatten()
             }
             WindowRef::Named { .. } => self.frames.get(&self.named_frame(page, w)?)?.page,
+            WindowRef::Opener {} | WindowRef::Popup { .. } | WindowRef::Window { .. } => self.window_ref_page(page, w),
         }
     }
 
     /// La direccion de la que sale el `Referer` de lo que pide el documento de `page`: la suya,
     /// o la de quien lo contiene si es un `about:srcdoc` (Referrer Policy, "determine request's
     /// referrer").
-    fn referrer_source(&self, mut page: PageId) -> Option<Url> {
+    pub(crate) fn referrer_source(&self, mut page: PageId) -> Option<Url> {
         for _ in 0..=limits::MAX_FRAME_DEPTH {
             let url = &self.pages.get(&page)?.ctx.as_ref()?.url;
             if url.as_str() != "about:srcdoc" {
@@ -1067,7 +1073,11 @@ impl Processes {
     fn resolve_frame(&self, page: PageId, w: &WindowRef) -> Option<FrameId> {
         match w {
             WindowRef::Child { frame } => self.child_frame(page, *frame),
-            WindowRef::Frame { id } => self.frames.get(id).filter(|f| f.top == self.top_of(page)).map(|_| *id),
+            // De otra pestana solo si es de una ventana del mismo grupo.
+            WindowRef::Frame { id } => {
+                self.frames.get(id).filter(|f| f.top == self.top_of(page) || f.page.is_some_and(|p| self.same_group(page, p))).map(|_| *id)
+            }
+            WindowRef::Opener {} | WindowRef::Popup { .. } | WindowRef::Window { .. } => self.window_frame_ref(page, w),
             WindowRef::Parent {} => self.frame_of(self.frame_of(page)?.1.parent).map(|f| f.0),
             WindowRef::Top {} => None,
             WindowRef::Named { .. } => self.named_frame(page, w),
@@ -1078,6 +1088,8 @@ impl Processes {
     /// conoce del remitente, y el destino solo lo recibe si su origen es el exigido.
     pub(crate) fn on_post_message(&mut self, page: PageId, target: &WindowRef, target_origin: &str, data: Bytes, ports: &[(u64, u64)]) {
         let Some(to) = self.resolve(page, target) else { return };
+        // Si esta en otra ventana, como la conoce el destino.
+        let other = self.window_source(page, to);
         let (Some(from), Some(dest)) = (self.pages.get(&page).and_then(|p| p.ctx.as_ref()), self.pages.get(&to)) else { return };
         let Some(dctx) = dest.ctx.as_ref() else { return };
         if target_origin != "*" {
@@ -1099,9 +1111,12 @@ impl Processes {
             }
             (Some((id, _)), _) => WindowRef::Frame { id },
         };
+        // De otra pestana, como la conoce el destino.
+        let source = other.unwrap_or(source);
         let (doc, origin) = (dest.doc, from.origin.serialize());
         let Some(ports) = self.ports.translate(page, to, ports) else { return };
-        self.send_page(to, ToRenderer::FrameMessage { page: to, doc, source, origin, data, ports });
+        let Some(sender_host) = self.pages.get(&page).map(|p| p.host) else { return };
+        self.send_page_from(sender_host, to, ToRenderer::FrameMessage { page: to, doc, source, origin, data, ports });
     }
 
     /// Mensaje para un puerto que esta en otra ventana. Solo llega si el navegador dio ese
@@ -1110,7 +1125,8 @@ impl Processes {
         let Some((to, port)) = self.ports.target(page, port) else { return };
         let Some(doc) = self.pages.get(&to).map(|p| p.doc) else { return };
         let Some(ports) = self.ports.translate(page, to, ports) else { return };
-        self.send_page(to, ToRenderer::PortMessage { page: to, doc, port, data, ports });
+        let Some(sender_host) = self.pages.get(&page).map(|p| p.host) else { return };
+        self.send_page_from(sender_host, to, ToRenderer::PortMessage { page: to, doc, port, data, ports });
     }
 
     // ---- sonido ----
@@ -1166,14 +1182,22 @@ impl Processes {
         }
     }
 
-    fn find_named(&self, top: PageId, name: &str) -> Option<FrameId> {
+    pub(crate) fn frame_page(&self, frame: FrameId) -> Option<PageId> {
+        self.frames.get(&frame)?.page
+    }
+
+    pub(crate) fn frame_id(&self, page: PageId) -> Option<FrameId> {
+        self.frame_of(page).map(|f| f.0)
+    }
+
+    pub(crate) fn find_named(&self, top: PageId, name: &str) -> Option<FrameId> {
         let mut ids: Vec<FrameId> = self.frames.iter().filter(|(_, f)| f.top == top && f.name == name).map(|(id, _)| *id).collect();
         ids.sort_unstable();
         ids.first().copied()
     }
 
     /// `page` es `ancestor` o esta dentro de alguno de sus marcos.
-    fn page_within(&self, mut page: PageId, ancestor: PageId) -> bool {
+    pub(crate) fn page_within(&self, mut page: PageId, ancestor: PageId) -> bool {
         for _ in 0..=limits::MAX_FRAME_DEPTH {
             if page == ancestor {
                 return true;
@@ -1206,14 +1230,14 @@ impl Processes {
         method: String,
         body: Option<Vec<u8>>,
         content_type: Option<String>,
-        (user_gesture, replace, form, referrer_policy): (bool, bool, bool, ReferrerPolicy),
+        (user_gesture, replace, form, opener, referrer_policy): (bool, bool, bool, bool, ReferrerPolicy),
         out: &mut Vec<PageEvent>,
     ) {
         let Ok(url) = Url::parse(url) else { return };
         let Some(p) = self.pages.get(&page) else { return };
         let Some(ctx) = p.ctx.as_ref() else { return };
         let form_check = crate::csp::form_action(form, &p.tree.csp, &url, ctx);
-        let gesture = user_gesture && p.last_input.is_some_and(|t| t.elapsed() < USER_ACTIVATION);
+        let gesture = user_gesture && p.last_input.is_some_and(|t| t.elapsed() < self.cfg.user_activation);
         let (initiator, referrer) = (ctx.origin.clone(), self.referrer_source(page).unwrap_or_else(|| ctx.url.clone()));
         let own = self.frame_of(page).map(|f| (f.0, f.1.sandbox));
         let top = self.top_of(page);
@@ -1227,9 +1251,17 @@ impl Processes {
             Tab,
             Frame(FrameId),
             NewTab,
+            Window(u32),
         }
         let to = match &window {
             Some(WindowRef::Top {}) => To::Tab,
+            Some(w @ (WindowRef::Opener {} | WindowRef::Popup { .. } | WindowRef::Window { .. })) => match self.window_refs(page, w) {
+                Some(w) => To::Window(w),
+                None => match self.window_frame_ref(page, w) {
+                    Some(f) => To::Frame(f),
+                    None => return,
+                },
+            },
             Some(w) => match self.resolve_frame(page, w) {
                 Some(f) => To::Frame(f),
                 None if matches!(w, WindowRef::Parent {}) => To::Tab,
@@ -1257,17 +1289,21 @@ impl Processes {
                     return;
                 }
                 let new_tab = matches!(to, To::NewTab);
-                if new_tab {
+                let named = (new_tab && opener).then(|| self.named_window(page, name)).flatten().filter(|w| self.may_navigate(page, *w));
+                if new_tab && named.is_none() {
                     // Una ventana nueva desde un marco aislado heredaria su aislamiento, que no
                     // existe para pestanas: solo se abre si puede salir de el.
                     if !sandbox::allows(flags, sandbox::POPUPS) || !sandbox::allows(flags, sandbox::POPUPS_ESCAPE) {
                         return blocked(self, "sandbox sin allow-popups");
                     }
-                    if self.pages.get_mut(&page).filter(|p| gesture && p.popup_input != p.last_input).map(|p| p.popup_input = p.last_input).is_none() {
+                    let unblocked = self.cfg.popups_without_gesture;
+                    if !unblocked
+                        && self.pages.get_mut(&page).filter(|p| gesture && p.popup_input != p.last_input).map(|p| p.popup_input = p.last_input).is_none()
+                    {
                         out.push(PageEvent::PopupBlocked { page: top, url });
                         return;
                     }
-                } else if own.is_some() {
+                } else if !new_tab && own.is_some() {
                     // Un marco solo saca a la pestana de su pagina si su sandbox lo permite y,
                     // siendo de otro origen, si el usuario acaba de actuar en el.
                     let by_user = flags & sandbox::TOP_NAVIGATION_BY_USER != 0 && gesture;
@@ -1292,7 +1328,36 @@ impl Processes {
                     replace,
                     form_check: check,
                 };
-                out.push(PageEvent::Navigate { page: top, nav: Box::new(nav) });
+                if let Some(window) = named {
+                    let nav = Box::new(PageNavigation { disposition: Disposition::CurrentTab, ..nav });
+                    out.push(PageEvent::Window { page: top, window, nav: Some(nav), features: None });
+                } else if new_tab {
+                    self.open_window(page, name, !opener, Some(nav), None, out);
+                } else {
+                    out.push(PageEvent::Navigate { page: top, nav: Box::new(nav) });
+                }
+            }
+            To::Window(window) => {
+                if !matches!(url.scheme(), "http" | "https") {
+                    return;
+                }
+                if !self.may_navigate(page, window) {
+                    return blocked(self, "la ventana no es de quien la quiere navegar");
+                }
+                let nav = PageNavigation {
+                    url,
+                    initiator,
+                    referrer,
+                    referrer_policy: broker::referrer_policy(referrer_policy),
+                    body: if method == "POST" { body } else { None },
+                    method,
+                    content_type,
+                    disposition: Disposition::CurrentTab,
+                    user_gesture: gesture,
+                    replace,
+                    form_check: check,
+                };
+                out.push(PageEvent::Window { page: top, window, nav: Some(Box::new(nav)), features: None });
             }
             To::Frame(id) => {
                 let Some(f) = self.frames.get(&id) else { return };
@@ -1565,15 +1630,15 @@ impl Processes {
         let now = Instant::now();
         let send = |s: &mut Self, page: PageId, event: InputEvent| {
             if matches!(event, InputEvent::MouseDown { .. } | InputEvent::Key { pressed: true, .. } | InputEvent::Text { .. })
-                && let Some(p) = s.pages.get_mut(&page)
+                && let Some(p) = s.pages.get_mut(&page).filter(|p| p.sees_current())
             {
                 (p.last_input, p.activated) = (Some(now), Some(p.doc));
             }
-            s.send_page(page, ToRenderer::Input { page, event });
+            s.send_input(page, event);
         };
         let enter = |s: &mut Self, page: PageId, out: &mut Vec<PageEvent>| {
             if page != pointer {
-                s.send_page(pointer, ToRenderer::Input { page: pointer, event: InputEvent::MouseLeave {} });
+                s.send_input(pointer, InputEvent::MouseLeave {});
                 if let Some(t) = s.pages.get_mut(&top) {
                     t.tree.pointer = Some(page);
                 }

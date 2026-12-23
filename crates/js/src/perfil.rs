@@ -172,7 +172,7 @@ impl Runtime {
             for (depth, f) in self.frames[..upto.min(self.frames.len())].iter().rev().take(MAX_STACK).enumerate() {
                 let Some(d) = self.heap.func(f.func) else { continue };
                 let code = &d.code;
-                let key = Rc::as_ptr(code) as usize;
+                let key = Rc::as_ptr(code).cast::<()>() as usize;
                 let i = match p.index.get(&key) {
                     Some(&i) => i,
                     None => {

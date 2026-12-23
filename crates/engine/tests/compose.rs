@@ -250,3 +250,19 @@ fn hidden_viewport_is_not_scrolled_by_the_user() {
     assert_eq!(t.js("scrollY"), "0");
     assert_eq!(t.js("scrollTo(0, 300); scrollY"), "300");
 }
+
+#[test]
+fn wheel_on_a_snapping_document_goes_to_the_page() {
+    // Con `scroll-snap` en el documento, la rueda la mueve la pagina, que sabe donde ajustar.
+    let html = "<!DOCTYPE html><style>html{scroll-snap-type:y mandatory} body{margin:0} div{height:600px;scroll-snap-align:start}</style><div></div><div></div><div></div>";
+    let mut t = Test::scripted_composited();
+    t.load(html);
+    let mut s = Screen::new();
+    s.commit(&mut t);
+    assert!(!s.c.wheel(400, 300, (0.0, 50.0), false, Instant::now()), "le toca a la pagina");
+    t.input(rsm_engine::host::InputEvent::Wheel { x: 400, y: 300, dx: 0.0, dy: -1.0, precise: false, mods: Default::default() });
+    // El desplazamiento lo anima el compositor a la orden de la pagina.
+    s.commit(&mut t);
+    s.c.animate(Instant::now() + Duration::from_secs(3));
+    assert_eq!(s.c.position().0.1, 600.0);
+}

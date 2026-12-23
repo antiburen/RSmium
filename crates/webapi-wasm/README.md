@@ -29,9 +29,10 @@ is internal to rsm-webapi.
   handles of tables, memories, globals, tags, functions and exceptions that JS has received, of the type
   the module asks for.
 - Compiling and instantiating follow the CSP (`'wasm-unsafe-eval'` or `'unsafe-eval'` in `script-src`, or in
-  `default-src` if there is none; `script-src-elem` does not count), in workers too. Shared memory only with
-  `crossOriginIsolated`: its `buffer` is a `SharedArrayBuffer` (the same one until it grows) and it is sent to the
-  workers; `memory.atomic.wait` on the main thread traps. A `Module` without shared memory (with or without
+  `default-src` if there is none; `script-src-elem` does not count), in workers too. The `buffer` of a shared
+  memory is a `SharedArrayBuffer` (the same one until it grows), with or without `crossOriginIsolated`; only with it
+  can the memory or that buffer be posted or cloned (`DataCloneError` for the sender otherwise, as Chrome);
+  `memory.atomic.wait` on the main thread traps. A `Module` without shared memory (with or without
   atomics) does not need isolation; while it travels in a message it is charged separately, even if whoever sent
   it dies, and if it does not fit it is a `DataCloneError`. Both the creator and, separately, the receiver (the
   core and the area) check it.

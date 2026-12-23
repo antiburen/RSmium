@@ -305,3 +305,81 @@ fn svg_references_use_the_id_index() {
     px!(p, 20, 40, RED);
     px!(p, 20, 80, BLUE);
 }
+
+/// Imagen de 30 x 30 con nueve cuadros: rojo, verde y azul arriba; negro en el centro de la fila
+/// de en medio; el resto, de otros tonos.
+fn nine_squares() -> String {
+    let cells = ["#f00", "#008000", "#00f", "#ff0", "#000", "#0ff", "#f0f", "#808080", "#800000"];
+    let rects: String =
+        cells.iter().enumerate().map(|(k, c)| format!("<rect x='{}' y='{}' width='10' height='10' fill='{c}'/>", k % 3 * 10, k / 3 * 10)).collect();
+    format!("<svg xmlns='http://www.w3.org/2000/svg' width='30' height='30'>{rects}</svg>")
+}
+
+#[test]
+fn border_images_replace_the_borders() {
+    let mut t = Test::sized(300, 200, 1.0);
+    t.resource("https://example.test/dir/n.svg", "image/svg+xml", nine_squares());
+    t.load(
+        "<!DOCTYPE html><style>body{margin:0;background:white} div{position:absolute;width:80px;height:60px;border:10px solid gray;border-radius:20px}</style>
+         <div style='left:0;top:0;border-image:url(n.svg) 10'></div>
+         <div style='left:110px;top:0;border-image:url(n.svg) 10 fill / 10px / 5px'></div>
+         <div style='left:0;top:100px;border-image:url(falta.png) 10;border-radius:0'></div>
+         <div style='left:100px;top:100px;width:40px;height:20px;border:0;border-image:linear-gradient(blue,blue) fill 0 / / 0 30px;border-radius:0'></div>
+         <div style='left:250px;top:150px;width:0;height:0;border:0;border-image:linear-gradient(blue,blue) fill 0 / / 20px'></div>",
+    );
+    t.settle();
+    let p = raster(&t.paint(), 300, 200);
+    // Esquinas y lados, sin que las esquinas redondeadas los recorten; el centro queda vacio.
+    px!(p, 1, 1, RED);
+    px!(p, 50, 5, GREEN);
+    px!(p, 95, 5, BLUE);
+    px!(p, 5, 40, (255, 255, 0));
+    px!(p, 50, 40, WHITE);
+    // Con `fill` el centro se pinta, y `outset` saca la imagen de la caja.
+    px!(p, 160, 40, (0, 0, 0));
+    px!(p, 207, 40, (0, 255, 255));
+    px!(p, 213, 40, (0, 255, 255));
+    px!(p, 217, 40, WHITE);
+    // Sin imagen, los bordes de siempre.
+    px!(p, 5, 130, (128, 128, 128));
+    // Un degradado con `outset` rellena tambien a los lados de la caja.
+    px!(p, 75, 110, BLUE);
+    px!(p, 165, 110, BLUE);
+    px!(p, 175, 110, WHITE);
+    // Una caja sin tamano tambien la pinta, hacia fuera.
+    px!(p, 265, 165, BLUE);
+    px!(p, 275, 150, WHITE);
+}
+
+/// `backface-visibility: hidden` mira la cara segun las transformaciones del contexto 3D: la
+/// propia y, con `preserve-3d`, las de los ancestros.
+#[test]
+fn hidden_back_faces_are_not_painted() {
+    let mut t = Test::sized(300, 200, 1.0);
+    t.load(
+        "<!DOCTYPE html><style>body{margin:0;background:white} .c{position:absolute;width:40px;height:40px;top:0}
+         .c>div{position:absolute;inset:10px} .h{backface-visibility:hidden} .y{transform:rotateY(180deg)} .p{transform-style:preserve-3d}</style>
+         <div class='c h y' style='left:0;background:red'></div>
+         <div class='c y' style='left:50px;background:gray'><div class=h style='background:green'></div></div>
+         <div class='c y p' style='left:100px;background:gray'><div class=h style='background:green'></div></div>
+         <div class='c p y' style='left:150px;background:gray'><div class=h style='background:green'></div><div class='h y' style='background:blue'></div></div>
+         <div class='c p' style='left:200px;background:gray'><div class=h style='background:green'></div><div class='h' style='background:blue;transform:rotate3d(1,0,0,180deg)'></div></div>
+         <div class='c y p' style='left:250px;background:gray;opacity:.99'><div class=h style='background:green'></div></div>
+         <div class='c h' style='left:0;top:50px;background:red;transform:scaleX(-1)'></div>
+         <div class='c h' style='left:50px;top:50px;background:red;transform:rotateX(180deg) rotateY(180deg)'></div>
+         <div class='c h y p' style='left:100px;top:50px;background:red'><div style='background:green'></div></div>
+         <div class='c h y p' style='left:150px;top:50px;background:red'><div class=y style='background:green'></div></div>",
+    );
+    let p = raster(&t.paint(), 300, 200);
+    let at = |x: u32, y: u32| pixel(&p, 300, x, y);
+    assert_eq!(at(5, 5), WHITE, "girada y oculta");
+    assert_eq!(at(70, 20), GREEN, "padre plano: cuenta solo la propia");
+    assert!(near(at(120, 20), (128, 128, 128)), "en 3D hereda el giro del padre");
+    assert_eq!(at(170, 20), BLUE, "dos giros dejan la cara de delante");
+    assert_eq!(at(220, 20), GREEN);
+    assert!(near(at(270, 20), GREEN), "la opacidad aplana");
+    assert_eq!(at(20, 70), RED, "reflejar en 2D no vuelve la cara");
+    assert_eq!(at(70, 70), RED);
+    assert_eq!(at(120, 70), WHITE, "sin transformacion propia se oculta con su padre");
+    assert_eq!(at(170, 70), GREEN, "con ella decide su cara");
+}

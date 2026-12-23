@@ -8,6 +8,8 @@
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
 
+mod intrinsics;
+
 use rsm_codec::{Decoder, Format, deflate};
 use rsm_js::{CallInfo, HostResult, Runtime, Value};
 use rsm_webapi_core::{bind, cx};
@@ -83,8 +85,48 @@ fn finish(codec: &mut Codec) -> Result<Vec<u8>, &'static str> {
 /// Una funcion nativa de las que recibe `streams.js`.
 type NativeFn = Box<dyn Fn(&mut Runtime, &CallInfo) -> HostResult>;
 
-/// Evalua `streams.js` en la ventana o el worker y guarda lo que el nucleo usa de el.
+/// Los nombres globales del area (tambien existen en los workers).
+const CLASSES: [&str; 17] = [
+    "ByteLengthQueuingStrategy",
+    "CompressionStream",
+    "CountQueuingStrategy",
+    "DecompressionStream",
+    "ReadableByteStreamController",
+    "ReadableStream",
+    "ReadableStreamBYOBReader",
+    "ReadableStreamBYOBRequest",
+    "ReadableStreamDefaultController",
+    "ReadableStreamDefaultReader",
+    "TextDecoderStream",
+    "TextEncoderStream",
+    "TransformStream",
+    "TransformStreamDefaultController",
+    "WritableStream",
+    "WritableStreamDefaultController",
+    "WritableStreamDefaultWriter",
+];
+
+/// Pone los nombres globales y `loadStreams`; el modulo se evalua al primer uso.
 pub fn install(cx: &Rc<cx::Cx>, rt: &mut Runtime) -> cx::Res<()> {
+    let intrinsics = intrinsics::capture(cx, rt)?;
+    cx.set_misc(rt, "streamIntrinsics", intrinsics);
+    let c = cx.clone();
+    let loader = rt.new_function("", 0, move |rt, _| load(&c, rt));
+    cx.set_misc(rt, "loadStreams", loader);
+    let boot = rt.eval(include_str!("boot.js"), "rsm:streams-boot").map_err(|e| cx.jerr(e))?;
+    let names = CLASSES.iter().map(|n| rt.string(n)).collect::<Result<Vec<_>, _>>().map_err(|e| cx.jerr(e))?;
+    let names = rt.array(&names).map_err(|e| cx.jerr(e))?;
+    bind::call(cx, rt, boot, Value::UNDEFINED, &[loader, names])?;
+    Ok(())
+}
+
+/// Evalua `streams.js` la primera vez que hace falta (en el realm de la ventana o el worker),
+/// guarda lo que el nucleo usa de el y devuelve sus enganches.
+fn load(cx: &Rc<cx::Cx>, rt: &mut Runtime) -> cx::Res<Value> {
+    let loaded = cx.misc(rt, "streamHooks");
+    if !loaded.is_undefined() {
+        return Ok(loaded);
+    }
     let codecs: Rc<RefCell<Codecs>> = Rc::default();
     let native = rt.object();
     let add = |rt: &mut Runtime, name: &str, f: NativeFn| {
@@ -169,10 +211,12 @@ pub fn install(cx: &Rc<cx::Cx>, rt: &mut Runtime) -> cx::Res<()> {
         }),
     )?;
     let factory = rt.eval(include_str!("streams.js"), "rsm:streams").map_err(|e| cx.jerr(e))?;
-    let hooks = bind::call(cx, rt, factory, Value::UNDEFINED, &[native])?;
+    let intrinsics = cx.misc(rt, "streamIntrinsics");
+    let hooks = bind::call(cx, rt, factory, Value::UNDEFINED, &[native, intrinsics])?;
+    cx.set_misc(rt, "streamHooks", hooks);
     for name in ["hostStream", "hostEnqueue", "hostClose", "hostError", "streamState", "tee", "boxStream", "consumeStream", "streamTransfer"] {
         let v = rt.get_property(hooks, name).map_err(|e| cx.jerr(e))?;
         cx.set_misc(rt, name, v);
     }
-    Ok(())
+    Ok(hooks)
 }

@@ -86,6 +86,10 @@ pub const MAX_STORES: usize = 10_000;
 pub const MAX_INDEXES: usize = 1000;
 /// Bytes de operaciones en cola de transacciones que aun no empezaron, por cliente.
 pub const MAX_QUEUED_BYTES: usize = 512 << 20;
+/// Con tantos bytes de operaciones detras, una lectura deja de retenerse aunque su renderer no tenga
+/// margen: seguir acumulando lo acercaria a [`MAX_QUEUED_BYTES`] sin que haya dejado de recoger. Lo
+/// que ella vuelque cuenta como salida sin recoger.
+const HELD_BEHIND: usize = 64 << 20;
 /// Valor maximo de un registro.
 pub const MAX_VALUE: usize = 128 << 20;
 /// Respuesta maxima (`getAll` de mucho): por encima, la peticion falla.
@@ -536,9 +540,14 @@ impl Backend {
         of(&self.pending_out).saturating_add(of(&self.backlog)) >= self.output_limit
     }
 
+    /// Las lecturas de la transaccion ya no esperan.
+    fn may_read(&self, t: &Txn) -> bool {
+        !self.over(t.client.host) || t.queued >= HELD_BEHIND
+    }
+
     /// Hay operaciones retenidas que [`Backend::resume`] ya puede ejecutar.
     pub fn resumable(&self) -> bool {
-        self.stalled.iter().any(|t| self.txns.get(t).is_some_and(|t| !self.over(t.client.host)))
+        self.stalled.iter().any(|t| self.txns.get(t).is_some_and(|t| self.may_read(t)))
     }
 
     /// Sigue con las operaciones retenidas de los renderers que ya tienen margen. Devuelve los
@@ -547,11 +556,12 @@ impl Backend {
         let mut bad = Vec::new();
         let ids: Vec<u64> = self.stalled.iter().copied().collect();
         for tid in ids {
-            let Some(client) = self.txns.get(&tid).map(|t| t.client) else {
+            let Some(t) = self.txns.get(&tid) else {
                 self.stalled.remove(&tid);
                 continue;
             };
-            if !self.over(client.host)
+            let client = t.client;
+            if self.may_read(t)
                 && let Err(v) = self.run_queue(tid)
             {
                 self.stalled.remove(&tid);
@@ -570,7 +580,7 @@ impl Backend {
                 return Ok(());
             };
             let Some(front) = t.queue.front() else { break };
-            if is_read(front.list().unwrap_or_default()) && self.over(t.client.host) {
+            if is_read(front.list().unwrap_or_default()) && !self.may_read(t) {
                 self.stalled.insert(tid);
                 return Ok(());
             }
@@ -761,9 +771,13 @@ impl Backend {
                     }
                     t.queue.push_back(Item::List(l));
                     t.queued += size;
-                    let info = self.clients.get_mut(&client).expect("cliente");
-                    info.queued += size;
-                    if info.queued > MAX_QUEUED_BYTES {
+                    let behind = t.running && t.queued >= HELD_BEHIND;
+                    self.clients.get_mut(&client).expect("cliente").queued += size;
+                    // Sin esperar a `resume`: en una vuelta del navegador caben muchos trozos.
+                    if behind {
+                        self.run_queue(tid)?;
+                    }
+                    if self.clients.get(&client).is_some_and(|i| i.queued > MAX_QUEUED_BYTES) {
                         return Err("demasiadas operaciones en cola");
                     }
                 }

@@ -1,20 +1,28 @@
-//! HEVC por hardware de extremo a extremo, sin procesos: el codificador HEVC de la GPU genera un
-//! video cuya imagen cambia de gris en cada fotograma; el demultiplexador del sistema lo lee; el
+//! HEVC por hardware de extremo a extremo, sin procesos: de un video guardado cuya imagen cambia
+//! de gris en cada fotograma, el demultiplexador del sistema lo lee; el
 //! analizador propio (`rsm-media::hevc`) decide; el decodificador de Direct3D 11 decodifica; y se
 //! comprueba cada fotograma, en orden de presentacion, leyendo la textura. Tambien con muestras
 //! mutadas: nada se rompe y el dispositivo sigue sano.
 //!
-//! Se omite (y lo dice) sin GPU, sin codificador HEVC de hardware o sin decodificador HEVC.
+//! Se omite (y lo dice) sin GPU o sin decodificador HEVC.
 #![forbid(unsafe_code)]
 
 use rsm_media::hevc;
 use rsm_sys::gpu::{Compositor, Device, Driver, HwCodec, HwDecoder, Quad, Source, hw_buffer, yuv_matrix};
-use rsm_sys::media::{ByteSource, Codec, Container, Demuxed, Demuxer, MediaWriter, StreamKind, TICKS_PER_SECOND};
+use rsm_sys::media::{ByteSource, Codec, Container, Demuxed, Demuxer, StreamKind, TICKS_PER_SECOND};
 use std::sync::Arc;
 use std::time::Duration;
 
-const W: u32 = 320;
-const H: u32 = 180;
+/// Dice que la prueba (o parte de ella) se omite. Por `stderr` directo: lo de `println!` y
+/// `eprintln!` lo retiene el arnes y una omitida pasaria por verde. `cargo x probar` las lista.
+fn omitida(motivo: impl std::fmt::Display) {
+    let prueba = std::thread::current().name().unwrap_or("?").to_string();
+    let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("OMITIDA {prueba}: {motivo}\n"));
+}
+
+/// MP4 HEVC de 320x180 y 40 fotogramas a 30 fps, el fotograma `f` del gris [`gray`]: hecho una vez
+/// con el codificador HEVC de una GPU y sin fechas ni datos del equipo.
+const CLIP: &[u8] = include_bytes!("data/hevc-gris-40.mp4");
 const FRAMES: u32 = 40;
 
 struct Mem(Vec<u8>);
@@ -34,27 +42,6 @@ impl ByteSource for Mem {
 /// Gris del fotograma `f`.
 fn gray(f: u32) -> u8 {
     (40 + (f * 4) % 180) as u8
-}
-
-/// MP4 HEVC con el codificador de la GPU, o `None` si no hay.
-fn make() -> Option<Vec<u8>> {
-    let dir = std::env::temp_dir().join(format!("rsmium-hevc-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).ok()?;
-    let path = dir.join("v.mp4");
-    let r = (|| -> std::io::Result<()> {
-        let mut w = MediaWriter::create_with_hardware(&path)?;
-        let v = w.add_hevc(W, H, 30, 800_000)?;
-        let dur = TICKS_PER_SECOND / 30;
-        for f in 0..FRAMES {
-            let mut frame = vec![128u8; (W * H * 3 / 2) as usize];
-            frame[..(W * H) as usize].fill(gray(f));
-            w.write(v, &frame, i64::from(f) * dur, dur)?;
-        }
-        w.finish()
-    })();
-    let data = r.ok().and_then(|_| std::fs::read(&path).ok());
-    let _ = std::fs::remove_dir_all(&dir);
-    data
 }
 
 struct Out {
@@ -129,19 +116,15 @@ fn setup() -> Option<(Device, Vec<u8>, Packets)> {
     let dev = match Device::create(Driver::Hardware, true) {
         Ok(d) if !d.adapter().is_ok_and(|a| a.software) => d,
         _ => {
-            println!("OMITIDA: sin GPU de hardware");
+            omitida("sin GPU de hardware");
             return None;
         }
     };
     if !dev.supports_hw_codec(HwCodec::HevcMain) {
-        println!("OMITIDA: la GPU no decodifica HEVC");
+        omitida("la GPU no decodifica HEVC");
         return None;
     }
-    let Some(file) = make() else {
-        println!("OMITIDA: no hay codificador HEVC de hardware para generar el video");
-        return None;
-    };
-    let demux = Demuxer::open(Arc::new(Mem(file)), Container::Mp4, Duration::from_secs(10)).unwrap();
+    let demux = Demuxer::open(Arc::new(Mem(CLIP.to_vec())), Container::Mp4, Duration::from_secs(10)).unwrap();
     let v = demux.streams().iter().find(|s| s.kind == StreamKind::Video).unwrap().index;
     let (codec, _, _, config) = demux.video_config(v).unwrap();
     assert_eq!(codec, Codec::Hevc);

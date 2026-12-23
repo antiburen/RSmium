@@ -28,10 +28,16 @@ internas no pasan por el renderer y nunca ejecutan scripts. Lo que los scripts n
   `beforeunload` solo pregunta con activación del usuario y nunca retiene (ver abajo).
 - Permisos: cerrar tres veces la pregunta de un origen sin contestarla lo bloquea una semana (como Chrome), hasta que se
   restablecen sus permisos.
+- Portapapeles: que una página lo lea pregunta y la decisión se recuerda para su origen; las preguntas de lectura de
+  un marco salen con el origen de la pestaña. En modo de prueba las páginas usan un portapapeles en memoria.
 - Zona horaria: tabla de cambios de hora de 40 años antes y después del actual; fuera de ahí, el desplazamiento del extremo.
 - Enlaces visitados: cada sitio solo ve los que él mismo llevó a seguir (por sitio de nivel superior y origen, en memoria).
 - Aleatoriedad y resúmenes: CNG dentro del renderer, comprobado en el sandbox real.
-- Un script colgado se corta a los 20 s, y la consola dice dónde estaba; a los 8 s el navegador ya ofrece esperar o salir.
+- Un script colgado se corta a los 20 s, y la consola dice dónde estaba; a los 8 s el navegador ya ofrece esperar o salir
+  (y cierra sin preguntar el proceso que solo aloja marcos). Esos 8 s solo cuentan mientras corre el navegador (no el
+  tiempo dormido ni parado), y pasados se mira si el proceso tuvo CPU: se da por colgado si gastó 8 s sin contestar o
+  no gasta nada; uno sin turno en un equipo saturado tiene más, hasta seis plazos. Lo mismo al esperar que un renderer
+  sin páginas se cierre, que una página se congele o conteste a `beforeunload`, y con el proceso de GPU.
   Heap de 384 MB por página. Los errores sin capturar llegan a la consola con su traza, como en Chrome.
 
 Cookies de terceros (bloqueadas por defecto), como en Chrome:
@@ -96,7 +102,7 @@ Historial y cache de ida y vuelta:
   el usuario, lo que pida la página sale sin preguntar hasta otra entrada suya: Chrome la deja preguntar otra vez en
   seguida (medido), y así una página no encadena diálogos.
 - Entrada: el renderer atiende la entrada del usuario antes que la red y los avisos de sus hilos (como las tareas de
-  entrada de Chrome). Un clic en Wikipedia tras cargar se atendía en 0,6-1,1 s; ahora en 16-60 ms.
+  entrada de Chrome); las órdenes de edición (Copiar, Pegar, Deshacer...) van con ella, en orden. Un clic en Wikipedia tras cargar se atendía en 0,6-1,1 s; ahora en 16-60 ms.
 
 No soportado o pendiente:
 - `document.referrer` sale de la navegación con su política (vacío al volver atrás o recargar); `history.length` es el

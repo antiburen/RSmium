@@ -5,6 +5,7 @@ use crate::declaration::{Declaration, DeclarationBlock, ParseOptions, descriptor
 use crate::limits::*;
 use crate::media::{ContainerCondition, MediaList};
 use crate::parser::Parser;
+use crate::registered::{Registration, Syntax};
 use crate::selector::{SelectorList, SelectorParser};
 use crate::supports::condition;
 use crate::token::{Token, close_open_constructs, preprocess, tokenize};
@@ -48,6 +49,7 @@ pub enum CssRule {
         url: Box<str>,
     },
     FontFace(Rc<FontFaceRule>),
+    Property(Rc<PropertyRule>),
     Keyframes(Rc<KeyframesRule>),
     Page {
         selector: Box<str>,
@@ -114,6 +116,14 @@ pub struct FontFaceRule {
     pub display: FontDisplay,
     /// Descriptores tal como se escribieron.
     pub descriptors: Vec<(Box<str>, Box<str>)>,
+}
+
+/// Una regla `@property` valida.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PropertyRule {
+    pub registration: Rc<Registration>,
+    /// El descriptor `syntax` tal como se escribio.
+    pub syntax: Box<str>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -395,6 +405,7 @@ impl SheetParser<'_> {
                 Some(CssRule::LayerStatement(names))
             }
             ("font-face", Some(b)) if !in_style => Some(CssRule::FontFace(font_face(b, self.opts).into())),
+            ("property", Some(b)) if !in_style => property_rule(pre, b, self.opts).map(|r| CssRule::Property(r.into())),
             ("keyframes" | "-webkit-keyframes" | "-moz-keyframes", Some(b)) if !in_style => {
                 let name: Rc<str> = match pre.next()? {
                     Token::Ident(i) if !i.eq_ignore_ascii_case("none") => (&**i).into(),
@@ -468,6 +479,40 @@ fn unicode_range(text: &str) -> Option<Vec<(u32, u32)>> {
             (a <= b && b <= 0x10ffff).then_some((a, b))
         })
         .collect()
+}
+
+/// Los descriptores invalidos se ignoran; sin los obligatorios, o con un inicial que no sigue la
+/// sintaxis, no hay regla.
+fn property_rule(prelude: &mut Parser, block: &mut Parser, opts: &ParseOptions) -> Option<PropertyRule> {
+    let name = prelude.ident()?;
+    prelude.finish()?;
+    let (mut syntax, mut inherits, mut initial) = (None, None, None);
+    for (descriptor, mut v) in descriptors(block) {
+        match &*lower(descriptor) {
+            "syntax" => {
+                if let Some(s) = v.string().filter(|s| v.at_end() && Syntax::parse(s).is_some()) {
+                    syntax = Some(s);
+                }
+            }
+            "inherits" => {
+                let value = v.ident().filter(|_| v.at_end());
+                match value.map(lower).as_deref() {
+                    Some("true") => inherits = Some(true),
+                    Some("false") => inherits = Some(false),
+                    _ => {}
+                }
+            }
+            "initial-value" => {
+                let text = v.rest();
+                if !text.contains('!') {
+                    initial = Some(text);
+                }
+            }
+            _ => {}
+        }
+    }
+    let registration = Registration::new(name, syntax?, inherits?, initial, opts.base.as_ref()).ok()?;
+    Some(PropertyRule { registration: registration.into(), syntax: syntax?.into() })
 }
 
 fn font_face(p: &mut Parser, opts: &ParseOptions) -> FontFaceRule {
@@ -961,6 +1006,17 @@ fn write_rule(rule: &CssRule, indent: usize, out: &mut String) {
             out.push_str("@font-face {");
             for (name, value) in &f.descriptors {
                 out.push_str(&format!(" {name}: {value};"));
+            }
+            out.push_str(" }");
+        }
+        CssRule::Property(p) => {
+            out.push_str("@property ");
+            write_ident(&p.registration.name, out);
+            out.push_str(" { syntax: ");
+            write_string(&p.syntax, out);
+            out.push_str(&format!("; inherits: {};", p.registration.inherits));
+            if let Some(v) = &p.registration.initial {
+                out.push_str(&format!(" initial-value: {};", close_open_constructs(v)));
             }
             out.push_str(" }");
         }

@@ -22,6 +22,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+/// Dice que la prueba (o parte de ella) se omite. Por `stderr` directo: lo de `println!` y
+/// `eprintln!` lo retiene el arnes y una omitida pasaria por verde. `cargo x probar` las lista.
+fn omitida(motivo: impl std::fmt::Display) {
+    let prueba = std::thread::current().name().unwrap_or("?").to_string();
+    let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("OMITIDA {prueba}: {motivo}\n"));
+}
+
 /// Proceso de GPU real en estas pruebas: el navegador lo lleva activado por defecto.
 #[test]
 fn gpu_child_entry() {
@@ -310,8 +317,8 @@ fn end_to_end_local_server() {
     p.edit(page, rsm_protocol::EditCommand::Copy, None);
     let mut copied = String::new();
     pump_until(&mut p, Duration::from_secs(10), |e| {
-        if let PageEvent::Clipboard { text, .. } = e {
-            copied = text.clone();
+        if let PageEvent::Clipboard { data, .. } = e {
+            copied = data.text.clone().unwrap_or_default();
             return true;
         }
         false
@@ -1082,7 +1089,8 @@ fn hostile_main() -> ! {
             send(&fetch(page, doc, 2, &format!("http://127.0.0.1:{port2}/secreto"), headers));
             send(&fetch(page, doc, 3, &format!("http://127.0.0.1:{port2}/dato.txt"), vec![]));
             // Escribir en el portapapeles sin orden del navegador.
-            send(&ToBrowser::ClipboardWrite { page, command_id: 1, text: "malicioso".into() });
+            let data = rsm_protocol::ClipboardData { text: Some("malicioso".into()), ..Default::default() };
+            send(&ToBrowser::ClipboardWrite { page, doc, command_id: 1, request: 0, data });
             let mut done = 0;
             while done < 3 {
                 let Ok(b) = chan.recv() else { break };
@@ -1315,7 +1323,7 @@ fn empty_gl_orders_do_not_kill_the_gpu() {
     let joined = p.console(page).join("\n");
     println!("{joined} {:?}", p.gpu_incognito.crash_log());
     if !p.gpu_incognito.webgl_available() {
-        println!("OMITIDA: sin GPU");
+        omitida("sin GPU");
         return;
     }
     // Si el proceso debiera la respuesta de la orden vacia, la del contexto 2 (que llega detras)
@@ -2032,6 +2040,12 @@ fn retired_keepalive_cannot_starve_the_profile() {
         p.document_end(page, doc, None);
         pump_until(&mut p, Duration::from_millis(300), |_| false);
     }
+    // Se espera a la primera (con el equipo cargado tarda en salir) y un rato mas, por si salieran
+    // mas de las que caben. El plazo solo protege de un cuelgue.
+    let end = Instant::now() + Duration::from_secs(60);
+    while p.keepalive_in_flight() == 0 && Instant::now() < end {
+        pump_until(&mut p, Duration::from_millis(100), |_| false);
+    }
     pump_until(&mut p, Duration::from_secs(1), |_| false);
     let in_flight = p.keepalive_in_flight();
     assert!((1..=8).contains(&in_flight), "en vuelo: {in_flight}");
@@ -2040,9 +2054,15 @@ fn retired_keepalive_cannot_starve_the_profile() {
     let t = Instant::now();
     let (head, _, _) = net.client.fetch(Request::navigate(Url::parse(&format!("{url}dato.txt")).unwrap())).collect().unwrap();
     assert_eq!(head.status, 200);
-    assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
+    // No ha esperado a que venzan las retenidas: siguen en vuelo. El tope solo protege de un
+    // cuelgue.
+    assert!(p.keepalive_in_flight() >= 1, "la navegacion espero a las retenidas ({:?})", t.elapsed());
+    assert!(t.elapsed() < Duration::from_secs(60), "{:?}", t.elapsed());
     p.close_page(page);
-    pump_until(&mut p, Duration::from_secs(2), |_| false);
+    let end = Instant::now() + Duration::from_secs(60);
+    while p.process_count() != 0 && Instant::now() < end {
+        pump_until(&mut p, Duration::from_millis(100), |_| false);
+    }
     assert_eq!(p.process_count(), 0);
     let left = p.keepalive_in_flight();
     assert!((1..=8).contains(&left), "en vuelo: {left}");
@@ -2463,5 +2483,60 @@ fn cancelled_fetches_count_until_their_threads_end() {
     p.test_eval(pages[0], "otra");
     let after = said(&mut p, "despues");
     assert!(after.contains("despues None"), "{after}");
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Lo tecleado mientras se veia un documento no le llega al siguiente, que aun no se ha pintado.
+#[test]
+fn una_tecla_no_llega_a_un_documento_que_no_se_ha_visto() {
+    use rsm_protocol::{InputEvent, Modifiers};
+    let (port, _log) = server();
+    let net = net();
+    let mut p = processes("engine_child_entry", vec![]);
+    let (head, _, _) = net.client.fetch(Request::navigate(Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap())).collect().unwrap();
+    let page = p
+        .create_page(PageOptions { key: SiteKey::for_url(&head.url, true), net: net.clone(), width: 320, height: 200, scale: 1.0, zoom: 1.0, visible: true })
+        .unwrap();
+    let show = |p: &mut Processes, name: &str| {
+        let body = format!(
+            "<!DOCTYPE html><body>{name}<script>onkeydown = e => document.title = '{name} ' + e.key; onbeforeunload = () => 1; document.title = '{name}'</script>"
+        );
+        let doc = p.load_document(page, &head, String::new(), 1).unwrap();
+        assert!(p.document_data(page, doc, body.as_bytes()));
+        p.document_end(page, doc, None);
+        doc
+    };
+    let key = |key| InputEvent::Key { key, scancode: 0, pressed: true, repeat: false, mods: Modifiers::default() };
+    // El plazo solo protege de un cuelgue.
+    let seen = |p: &mut Processes, doc| {
+        let end = Instant::now() + Duration::from_secs(60);
+        let mut evs = Vec::new();
+        while p.painted_doc(page) != Some(doc) && Instant::now() < end {
+            evs.extend(pump_until(p, Duration::from_millis(100), |e| matches!(e, PageEvent::Frame { .. })));
+        }
+        assert_eq!(p.painted_doc(page), Some(doc), "sin fotograma del documento");
+        evs
+    };
+    let first = show(&mut p, "uno");
+    seen(&mut p, first);
+    // Oculta no pinta: «dos» carga y corre su script, pero lo ultimo que se vio es «uno».
+    p.set_visible(page, false);
+    let second = show(&mut p, "dos");
+    let is = |what: &'static str| move |e: &PageEvent| matches!(e, PageEvent::Title { title, .. } if title == what);
+    let evs = pump_until(&mut p, Duration::from_secs(30), is("dos"));
+    assert!(evs.iter().any(is("dos")), "{evs:?}");
+    p.set_visible(page, true);
+    // Aun no se ha leido ningun fotograma de «dos»: se teclea viendo «uno».
+    assert_eq!(p.painted_doc(page), Some(first));
+    p.input(page, key(0x41));
+    let mut evs = seen(&mut p, second);
+    // Ni es un gesto para «dos»: con solo eso, cerrar no le pregunta.
+    assert!(!p.before_unload(page));
+    p.input(page, key(0x42));
+    evs.extend(pump_until(&mut p, Duration::from_secs(30), is("dos b")));
+    assert!(evs.iter().any(is("dos b")), "{evs:?}");
+    assert!(!evs.iter().any(is("dos a")), "{evs:?}");
+    // La de despues si (y confirma que el navegador sabe de sus oyentes).
+    assert!(p.before_unload(page));
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }

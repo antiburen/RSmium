@@ -17,7 +17,8 @@ fn elementos_con_nombre_en_la_ventana() {
         eq(caja, document.getElementById('caja'));
         eq(window.foto.localName, 'img');
         eq(typeof alert, 'function', 'los globales reales ganan');
-        eq(window.addEventListener.localName, 'div', 'antes que EventTarget.prototype, como el estandar');
+        eq(typeof window.addEventListener, 'function', 'lo heredado tapa al id (WebIDL; comprobado en Chrome 159)');
+        eq(Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Window.prototype), 'addEventListener'), undefined);
         assert('caja' in window);
         assert(!Object.keys(window).includes('caja'));
         const d = document.createElement('div'); d.id = 'nueva'; document.body.appendChild(d);
@@ -283,11 +284,12 @@ fn la_entrada_de_navegacion_tiene_los_tiempos_de_recurso() {
     );
 }
 
-/// `document.queryCommandSupported` existe y no admite ninguna orden (sin `execCommand`).
+/// `document.queryCommandSupported` admite las ordenes que `execCommand` ejecuta y solo esas.
 #[test]
 fn query_command_supported() {
     let (mut w, _) = window();
-    assert_eq!(js(&mut w, "[typeof document.queryCommandSupported, document.queryCommandSupported('copy')].join()"), "function,false");
+    let r = js(&mut w, "['copy', 'insertText', 'paste', 'indent', 'undo', 'redo'].map(c => document.queryCommandSupported(c)).join()");
+    assert_eq!(r, "true,true,false,true,true,true");
 }
 
 /// `performance.memory` como Chrome sin `--enable-precise-memory-info`: `MemoryInfo` no es un

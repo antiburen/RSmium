@@ -9,6 +9,13 @@ use common::fonts;
 use common::raster::{Pixels, raster, render_page, system_fonts};
 use rsm_pdf::{Document, Error, FontSource, Limits, NoFonts};
 
+/// Dice que la prueba (o parte de ella) se omite. Por `stderr` directo: lo de `println!` y
+/// `eprintln!` lo retiene el arnes y una omitida pasaria por verde. `cargo x probar` las lista.
+fn omitida(motivo: impl std::fmt::Display) {
+    let prueba = std::thread::current().name().unwrap_or("?").to_string();
+    let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("OMITIDA {prueba}: {motivo}\n"));
+}
+
 const RED: (u8, u8, u8) = (255, 0, 0);
 const GREEN: (u8, u8, u8) = (0, 255, 0);
 const BLUE: (u8, u8, u8) = (0, 0, 255);
@@ -350,7 +357,7 @@ fn font_available(family: &str) -> bool {
 #[test]
 fn standard_fonts_are_substituted() {
     if !font_available("Arial") {
-        eprintln!("sin Arial en el sistema: se omite");
+        omitida("sin Arial en el sistema");
         return;
     }
     let pdf = doc_with(b"BT /F 40 Tf 5 30 Td (Hola) Tj ET", "/Font << /F << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>", "", &[], &[]);

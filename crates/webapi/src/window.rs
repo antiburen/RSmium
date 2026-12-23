@@ -2,9 +2,10 @@
 //! `Document` (propio o prestado al parser) y el [`Host`] del integrador.
 
 use crate::cx::{Cx, DocSlot};
+use crate::editing::UserEdit;
 use crate::forms::ControlState;
 use crate::global::WindowOptions;
-use crate::host::Host;
+use crate::host::{ClipboardData, ClipboardOutcome, Host};
 use rsm_dom::{Document, NodeId};
 use rsm_html::Parser;
 use rsm_js::{Runtime, Value};
@@ -127,6 +128,7 @@ impl Window {
             }
             crate::idb::after_task(&cx2, rt);
             rsm_webapi_cache::after_task(&cx2);
+            crate::eventloop::task_ended();
         }));
         let t = self.cx.hp().trampoline.get(&self.rt);
         let r = self.rt.call_function(t, Value::UNDEFINED, &[]);
@@ -425,7 +427,10 @@ impl Window {
         }
         let ct = head.headers.iter().find(|h| h.0.eq_ignore_ascii_case("content-type")).map(|h| h.1.clone());
         let final_url = head.redirected.then_some(head.url.as_str()).filter(|u| !u.is_empty());
-        if crate::scripts::fetch_head(&self.cx, id, head.status, ct.as_deref(), final_url) || crate::modules::fetch_head(&self.cx, id, head) {
+        if crate::scripts::fetch_head(&self.cx, id, head.status, ct.as_deref(), final_url)
+            || crate::modules::fetch_head(&self.cx, id, head)
+            || rsm_webapi_media::texttracks::fetch_head(&self.cx, id, head)
+        {
             return;
         }
         let head = head.clone();
@@ -487,7 +492,10 @@ impl Window {
         if crate::worker::route_data(&self.cx, id, data) {
             return;
         }
-        if crate::scripts::fetch_data(&self.cx, id, data) || crate::modules::fetch_data(&self.cx, id, data) {
+        if crate::scripts::fetch_data(&self.cx, id, data)
+            || crate::modules::fetch_data(&self.cx, id, data)
+            || rsm_webapi_media::texttracks::fetch_data(&self.cx, id, data)
+        {
             return;
         }
         let data = data.to_vec();
@@ -503,7 +511,10 @@ impl Window {
         self.run(move |cx, rt| {
             // La entrada de Resource Timing existe antes de que los scripts sepan del fin.
             let _ = rsm_webapi_perf::resource::finished(cx, rt, id, ok);
-            if !crate::scripts::fetch_done(cx, rt, id, ok).unwrap_or(true) && !crate::modules::fetch_done(cx, rt, id, ok).unwrap_or(true) {
+            if !crate::scripts::fetch_done(cx, rt, id, ok).unwrap_or(true)
+                && !crate::modules::fetch_done(cx, rt, id, ok).unwrap_or(true)
+                && !rsm_webapi_media::texttracks::fetch_done(cx, rt, id, ok).unwrap_or(true)
+            {
                 let _ = crate::net::on_finished(cx, rt, id, ok);
             }
         });
@@ -531,16 +542,24 @@ impl Window {
     /// Proximo instante (reloj de [`Host::now`]) en el que hay trabajo: 0 si hay
     /// tareas ya listas, `None` si no hay nada pendiente.
     pub fn next_wakeup(&self) -> Option<f64> {
+        let waits = self.rt.async_wait_timeout();
         if crate::worker::has_pending(&self.cx)
             || crate::canvas::has_fresh_frames(&self.cx)
             || crate::scripts::has_compiled(&self.cx)
             || crate::subtle::ready(&self.cx)
+            || waits.is_some_and(|d| d.is_zero())
         {
             return Some(0.0);
         }
+        // El plazo de un `Atomics.waitAsync`.
+        let waits = waits.map(|d| self.cx.now() + d.as_secs_f64() * 1000.0);
         // Tambien lo de los documentos en blanco de sus marcos.
         let kids = crate::blank::descendants(&self.cx).into_iter().filter_map(|c| crate::eventloop::next_wakeup(&c.cx));
-        crate::eventloop::next_wakeup(&self.cx).into_iter().chain(kids).reduce(f64::min)
+        crate::eventloop::next_wakeup(&self.cx).into_iter().chain(kids).chain(waits).reduce(f64::min)
+    }
+    /// Encola una tarea (lo que llega al hilo de un worker).
+    pub(crate) fn queue_task(&mut self, f: Box<dyn FnOnce(&Cx, &mut Runtime) -> crate::cx::Res<()>>) {
+        crate::eventloop::queue_task(&self.cx, f);
     }
     /// Ejecuta como mucho `max` tareas listas (cada una con su presupuesto de
     /// tiempo y su punto de control de microtareas). Devuelve cuantas corrio.
@@ -550,26 +569,38 @@ impl Window {
             crate::worker::pump(&self.cx) | crate::canvas::has_fresh_frames(&self.cx) | crate::scripts::pump_compiled(&self.cx) | crate::subtle::pump(&self.cx);
         crate::canvas::poll_placeholders(&self.cx);
         let mut n = 0;
-        while n < max {
-            let now = self.cx.now();
-            let Some(task) = crate::eventloop::take_task(&self.cx, now) else { break };
-            self.run(move |cx, rt| {
-                let _ = task(cx, rt);
+        // Las esperas de `Atomics.waitAsync` contestadas o vencidas son una tarea.
+        if max > 0 && self.rt.async_wait_timeout().is_some_and(|d| d.is_zero()) {
+            self.run(|_, rt| {
+                rt.settle_async_waits();
             });
             n += 1;
         }
-        for c in crate::blank::descendants(&self.cx) {
-            while n < max {
-                let now = self.cx.now();
-                let Some(task) = crate::eventloop::take_task(&c.cx, now) else { break };
-                let (ccx, realm) = (c.cx.clone(), c.realm);
-                self.run(move |_, rt| {
-                    crate::blank::in_realm(rt, realm, |rt| {
-                        let _ = task(&ccx, rt);
+        while n < max {
+            let now = self.cx.now();
+            // Esta ventana y los documentos en blanco de sus marcos comparten bucle: la tarea
+            // que lleve mas tiempo lista, sea de quien sea.
+            let kids = crate::blank::descendants(&self.cx);
+            let mine = crate::eventloop::next_turn(&self.cx, now).map(|t| (t, None));
+            let theirs = kids.iter().enumerate().filter_map(|(i, c)| crate::eventloop::next_turn(&c.cx, now).map(|t| (t, Some(i))));
+            let Some((_, at)) = mine.into_iter().chain(theirs).min() else { break };
+            match at.map(|i| kids[i].clone()) {
+                None => {
+                    let Some(task) = crate::eventloop::take_task(&self.cx, now) else { break };
+                    self.run(move |cx, rt| {
+                        let _ = task(cx, rt);
                     });
-                });
-                n += 1;
+                }
+                Some(c) => {
+                    let Some(task) = crate::eventloop::take_task(&c.cx, now) else { break };
+                    self.run(move |_, rt| {
+                        crate::blank::in_realm(rt, c.realm, |rt| {
+                            let _ = task(&c.cx, rt);
+                        });
+                    });
+                }
             }
+            n += 1;
         }
         if n == 0 && pumped { 1 } else { n }
     }
@@ -633,6 +664,10 @@ impl Window {
         self.run(move |cx, rt| {
             let _ = crate::eventloop::run_idle(cx, rt, deadline);
         });
+    }
+    /// Si el documento esta a la vista: solo entonces sus workers afinan sus esperas.
+    pub fn set_on_screen(&self, on_screen: bool) {
+        self.cx.wk.on_screen.store(on_screen, std::sync::atomic::Ordering::Relaxed);
     }
     /// Cambio de visibilidad: `visibilitychange` y estrangulado de temporizadores.
     pub fn set_hidden(&mut self, hidden: bool) {
@@ -701,7 +736,10 @@ impl Window {
     /// tiene workers vivos.
     pub fn blocks_back_forward_cache(&self) -> bool {
         let unload = self.cx.s.borrow().listeners.get(&0).is_some_and(|v| v.iter().any(|l| &*l.ty == "unload"));
-        let areas = rsm_webapi_cache::busy(&self.cx) || rsm_webapi_coord::busy(&self.cx) || rsm_webapi_audio::running(&self.cx);
+        let areas = rsm_webapi_cache::busy(&self.cx)
+            || rsm_webapi_coord::busy(&self.cx)
+            || rsm_webapi_audio::running(&self.cx)
+            || rsm_webapi_credentials::busy(&self.cx);
         unload || self.worker_threads() > 0 || self.cx.idb.busy.get() || areas
     }
     /// Antes de descartar la pagina, como Chrome: `pagehide` (sin `persisted`), `visibilitychange`
@@ -812,6 +850,10 @@ impl Window {
     pub fn set_frame_tree(&mut self, tree: crate::FrameTree) {
         self.cx.page.borrow_mut().frame.tree = Some(tree);
     }
+    /// Lo que el navegador dice de esta ventana y de las que conoce.
+    pub fn window_state(&mut self, state: crate::WindowState) {
+        crate::windows::state(&self.cx, state);
+    }
     /// Mensaje de otra ventana (`postMessage`). `origin` es el del remitente segun el
     /// navegador y `data`, lo que serializo [`Host::post_message`] en su ventana.
     /// `ports`, los puertos que lleva, con los identificadores que valen aqui.
@@ -848,6 +890,10 @@ impl Window {
         } else {
             crate::worker::coord_to_worker(&self.cx, ctx, ev);
         }
+    }
+    /// Respuesta a una peticion de claves de acceso (ver [`Host::credentials_send`]).
+    pub fn credentials_event(&mut self, ev: crate::credentials::CredentialsEvent) {
+        rsm_webapi_credentials::receive(&self.cx, ev);
     }
     /// Mensaje de otra ventana para un puerto que esta aqui (ver [`Host::port_message`]).
     pub fn port_message(&mut self, port: u64, data: &[u8], ports: &[(u64, u64)]) {
@@ -905,6 +951,24 @@ impl Window {
         self.run(move |cx, rt| {
             let _ = crate::fullscreen::from_controls(cx, rt, node);
         });
+    }
+
+    /// Repasa las pistas de texto de `node` (posicion `time`, `None` sin datos; `playing`: se
+    /// llego reproduciendo): sus eventos, sus archivos y lo que se ve.
+    pub fn update_text_tracks(&mut self, node: NodeId, time: Option<f64>, playing: bool) -> crate::CueState {
+        self.run(move |cx, rt| rsm_webapi_media::texttracks::update(cx, rt, node, time, playing).unwrap_or_default()).unwrap_or_default()
+    }
+
+    /// Acaba de salir un fotograma de `node` para sus `requestVideoFrameCallback`.
+    pub fn run_video_frame_callbacks(&mut self, node: NodeId, now: f64, frame: crate::VideoFrame) {
+        self.run(move |cx, rt| {
+            let _ = crate::media::run_video_callbacks(cx, rt, node, now, frame);
+        });
+    }
+
+    /// El usuario pide `action` con una tecla multimedia. `false` si la pagina no la atiende.
+    pub fn media_session_action(&mut self, action: &'static str) -> bool {
+        self.run(move |cx, rt| rsm_webapi_media::session::run_action(cx, rt, action)).unwrap_or(false)
     }
 
     pub fn media_notice(&mut self, node: NodeId, notice: crate::MediaNotice) {
@@ -998,6 +1062,18 @@ impl Window {
     pub fn control_state(&self, node: NodeId) -> Option<ControlState> {
         crate::forms::control_state(&self.cx, node)
     }
+    /// Contesta una peticion de `navigator.clipboard` (ver [`Host::clipboard_read`]).
+    pub fn clipboard_reply(&mut self, id: u32, outcome: ClipboardOutcome) {
+        self.run(move |cx, rt| {
+            let _ = crate::clipboard::reply(cx, rt, id, outcome);
+        });
+    }
+    /// Un `copy`, `cut` o `paste` del usuario en `target` (ver `clipboard::event`): si lo
+    /// cancelaron y, al copiar o cortar, lo que pusieron en `clipboardData`.
+    pub fn clipboard_event(&mut self, target: Option<NodeId>, kind: &str, data: &ClipboardData) -> (bool, ClipboardData) {
+        let (kind, data) = (kind.to_string(), data.clone());
+        self.run(move |cx, rt| crate::clipboard::event(cx, rt, target, &kind, &data).unwrap_or_default()).unwrap_or_default()
+    }
     /// Elemento con el foco.
     pub fn focused(&self) -> Option<NodeId> {
         self.cx.page.borrow().focused
@@ -1010,6 +1086,32 @@ impl Window {
     pub fn set_selection(&mut self, anchor: (NodeId, u32), focus: (NodeId, u32)) {
         self.run(move |cx, rt| {
             let _ = crate::range::set_selection_points(cx, rt, anchor, focus);
+        });
+    }
+    /// Cursor o seleccion que el usuario dejo en un campo de texto, en unidades UTF-16.
+    pub fn set_field_selection(&mut self, node: NodeId, start: u32, end: u32, backward: bool) {
+        self.run(move |cx, rt| {
+            let _ = crate::forms::set_selection_from_user(cx, rt, node, start, end, backward);
+        });
+    }
+    /// El usuario quito la seleccion.
+    pub fn clear_selection(&mut self) {
+        self.run(|cx, rt| {
+            let _ = crate::range::clear_selection_points(cx, rt);
+        });
+    }
+    /// El usuario escribe, borra, pega o deshace en el editable de la seleccion.
+    pub fn user_edit(&mut self, edit: UserEdit) {
+        let c = self.cx.clone();
+        self.run(move |_, rt| {
+            let _ = crate::editing::user(&c, rt, &edit);
+        });
+    }
+    /// Composicion con IME en el editable: texto provisional o, con `done`, definitivo.
+    pub fn compose(&mut self, text: &str, done: bool) {
+        let (c, text) = (self.cx.clone(), text.to_string());
+        self.run(move |_, rt| {
+            let _ = crate::editing::compose(&c, rt, &text, done);
         });
     }
 
@@ -1078,6 +1180,7 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     wasm_register: crate::wasm::register,
     uadata_register: crate::uadata::register,
     permissions_register: crate::permissions::register,
+    credentials_register: rsm_webapi_credentials::register,
     trusted_register: crate::trusted::register,
     trusted_types: crate::trusted::trusted_types,
     compat_register: crate::compat::register,
@@ -1095,10 +1198,11 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     cache_relay_gone: rsm_webapi_cache::relay_gone,
     media_element: crate::media::element,
     media_video: crate::media::video,
-    media_track_element: crate::media::track_element,
+    media_track_element: rsm_webapi_media::texttracks::track_element,
+    media_session: rsm_webapi_media::session::navigator_session,
     media_audio_ctor: crate::media::audio_ctor,
     is_media_source: crate::mse::is_media_source,
-    cites_node: |o, cites| crate::media::cites_node(o, cites) || rsm_webapi_cssom::cites_node(o, cites),
+    cites_node: |o, cites| crate::media::cites_node(o, cites) || rsm_webapi_cssom::cites_node(o, cites) || rsm_webapi_dom::traversal::cites_node(o, cites),
     cssom_register: rsm_webapi_cssom::register,
     cssom_install: rsm_webapi_cssom::install,
     style_mixin: rsm_webapi_cssom::style_mixin,
@@ -1118,6 +1222,18 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     csp_violation: crate::violation::fire,
     fonts_install: rsm_webapi_fonts::install,
     audio_install: rsm_webapi_audio::install,
+    svg_graphics: rsm_webapi_svg::graphics,
+    svg_geometry: rsm_webapi_svg::geometry,
+    svg_text_content: rsm_webapi_svg::text_content,
+    svg_install: rsm_webapi_svg::install,
+    traversal_register: rsm_webapi_dom::traversal::register,
+    create_tree_walker: rsm_webapi_dom::traversal::create_tree_walker,
+    create_node_iterator: rsm_webapi_dom::traversal::create_node_iterator,
+    traversal_on_remove: rsm_webapi_dom::traversal::on_remove,
+    markup_register: rsm_webapi_dom::markup::register,
+    serialize_children: rsm_webapi_dom::markup::serialize_children,
+    serialize_outer: rsm_webapi_dom::markup::serialize_outer,
+    parse_xml_fragment: rsm_webapi_dom::markup::parse_xml_fragment,
 };
 
 /// El tipo (y si es cancelable) de un evento del usuario que cuenta para Event Timing.

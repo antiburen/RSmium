@@ -253,9 +253,10 @@ fn handshake_rejections() {
 #[test]
 fn handshake_times_out() {
     let srv = serve(|mut s| {
+        // No contesta nunca: se queda leyendo hasta que el cliente se rinde y cierra.
+        let _ = s.set_read_timeout(Some(Duration::from_secs(60)));
         let mut b = [0u8; 4096];
-        let _ = s.read(&mut b);
-        std::thread::sleep(Duration::from_millis(1500));
+        while matches!(s.read(&mut b), Ok(n) if n > 0) {}
     });
     let c = Client::new(Config { incognito: true, response_timeout: Duration::from_millis(300), ..Config::default() }).unwrap();
     let mut ws = c.websocket(WsRequest::new(srv.url()));

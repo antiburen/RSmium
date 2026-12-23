@@ -57,6 +57,11 @@ impl Cls {
         self
     }
     /// Lee y escribe un atributo de contenido.
+    /// El getter con nombre se consulta antes que el prototipo (`[LegacyOverrideBuiltIns]`).
+    pub fn named_properties_first(mut self) -> Self {
+        self.b = self.b.named_properties_first();
+        self
+    }
     pub fn named_getter(mut self, f: impl Fn(&Cx, &mut Runtime, u64, &str) -> Result<Option<Value>, Value> + 'static) -> Self {
         let cx = self.cx.clone();
         self.b = self.b.named_getter(move |rt, d, n| f(&cx, rt, d, n));
@@ -227,7 +232,7 @@ pub fn to_i32(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<i32> {
 pub fn to_u32(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<u32> {
     Ok(modulo_int(to_num(cx, rt, v)?, 32, false) as u32)
 }
-pub(crate) fn to_u16(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<u16> {
+pub fn to_u16(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<u16> {
     Ok(modulo_int(to_num(cx, rt, v)?, 16, false) as u16)
 }
 #[doc(hidden)] // interno de rsm-webapi

@@ -8,10 +8,15 @@ Window:: fn blocking_script_ready(&self) -> bool
 Window:: fn blocks_back_forward_cache(&self) -> bool
 Window:: fn body_timing(&mut self, id: crate::RequestId, body: &crate::BodyTiming)
 Window:: fn cache_message(&mut self, ctx: u32, data: &[u8])
+Window:: fn clear_selection(&mut self)
+Window:: fn clipboard_event(&mut self, target: Option<NodeId>, kind: &str, data: &ClipboardData) -> (bool, ClipboardData)
+Window:: fn clipboard_reply(&mut self, id: u32, outcome: ClipboardOutcome)
 Window:: fn clone_to_for_tests(&mut self, to: &mut Window, expr: &str, claim_isolated: Option<bool>) -> Result<(), String>
 Window:: fn collect_garbage(&mut self)
+Window:: fn compose(&mut self, text: &str, done: bool)
 Window:: fn control_state(&self, node: NodeId) -> Option<ControlState>
 Window:: fn coord_event(&mut self, ctx: u32, ev: crate::host::CoordEvent)
+Window:: fn credentials_event(&mut self, ev: crate::credentials::CredentialsEvent)
 Window:: fn deliver_for_tests(&mut self, message: HeldMessage, claim_isolated: Option<bool>) -> Result<(), String>
 Window:: fn dispatch_event(&mut self, target: Option<NodeId>, event: crate::TrustedEvent) -> bool
 Window:: fn dispatch_queued(&mut self, target: Option<NodeId>, event: crate::TrustedEvent, queued: f64) -> bool
@@ -49,6 +54,7 @@ Window:: fn layer_entry(&self, node: NodeId) -> u32
 Window:: fn listens_to(&self, types: &[&str]) -> bool
 Window:: fn media_changed(&mut self)
 Window:: fn media_notice(&mut self, node: NodeId, notice: crate::MediaNotice)
+Window:: fn media_session_action(&mut self, action: &'static str) -> bool
 Window:: fn media_source_attach(&mut self, url: &str, node: NodeId) -> bool
 Window:: fn media_source_detach(&mut self, node: NodeId)
 Window:: fn media_undelivered(&self) -> usize
@@ -82,25 +88,36 @@ Window:: fn run_idle_callbacks(&mut self, deadline: f64)
 Window:: fn run_intersection_observers(&mut self)
 Window:: fn run_resize_observers(&mut self)
 Window:: fn run_tasks(&mut self, max: usize) -> usize
+Window:: fn run_video_frame_callbacks(&mut self, node: NodeId, now: f64, frame: crate::VideoFrame)
 Window:: fn runtime(&mut self) -> &mut Runtime
 Window:: fn selection(&mut self) -> Option<((NodeId, u32), (NodeId, u32))>
 Window:: fn serialize_for_tests(&mut self, expr: &str) -> Result<HeldMessage, String>
 Window:: fn set_control_value(&mut self, node: NodeId, value: &str)
+Window:: fn set_field_selection(&mut self, node: NodeId, start: u32, end: u32, backward: bool)
 Window:: fn set_focus(&mut self, node: Option<NodeId>)
 Window:: fn set_frame_tree(&mut self, tree: crate::FrameTree)
 Window:: fn set_hidden(&mut self, hidden: bool)
+Window:: fn set_on_screen(&self, on_screen: bool)
 Window:: fn set_selection(&mut self, anchor: (NodeId, u32), focus: (NodeId, u32))
 Window:: fn set_timezone(&mut self, changes: &[(i64, i32)])
 Window:: fn storage_access_reply(&mut self, id: u32, granted: bool)
 Window:: fn swap_tree(&mut self, tree: &mut crate::Tree)
 Window:: fn unload(&mut self, budget: Duration, pagehide: bool)
+Window:: fn update_text_tracks(&mut self, node: NodeId, time: Option<f64>, playing: bool) -> crate::CueState
+Window:: fn user_edit(&mut self, edit: UserEdit)
 Window:: fn wants_animation_frame(&self) -> bool
 Window:: fn wants_idle(&self) -> bool
 Window:: fn wheel_blockers(&self) -> Vec<NodeId>
+Window:: fn window_state(&mut self, state: crate::WindowState)
 Window:: fn with_parser(host: Box<dyn Host>, options: WindowOptions, parser: Parser) -> Result<Window, String>
 Window:: fn worker_threads(&self) -> usize
 Window:: fn wrapper_count(&self) -> usize
 Window:: fn ws_notice(&mut self, id: crate::WsId, notice: crate::WsNotice)
+editing: UserEdit.data: Option<String>
+editing: UserEdit.html: Option<String>
+editing: UserEdit.kind: &'static str
+editing: UserEdit.target: Option<((NodeId, u32), (NodeId, u32))>
+editing: struct UserEdit
 impl Window
 uadata: UaData.brands: Vec<(String, String, String)>
 uadata: UaData.full_version: String
@@ -113,6 +130,7 @@ use canvas_path::MAX_PATH_POINTS
 use csp::Policy as CspPolicy
 use custom::candidate_scans
 use cx::DocSlot as Tree
+use editing::UserEdit
 use forms::ControlState
 use frames::frame_key
 use gl_backend::{CanvasLayer, GlPixelFormat, GlPixels, RemoteGl, WebGlBackend}
@@ -123,10 +141,13 @@ use input::{Modifiers, MouseData, TrustedEvent}
 use message::{MAX_MESSAGE_PORTS, validate as validate_message}
 use rsm_webapi_cache::set_in_flight_limit_for_tests as cache_in_flight_limit_for_tests
 use rsm_webapi_core::limits
+use rsm_webapi_host::credentials
 use rsm_webapi_host::csp::redirect_allowed as csp_redirect_allowed
 use rsm_webapi_host::csp::{ CONNECT as CSP_CONNECT, FONT as CSP_FONT, IMG as CSP_IMG, MEDIA as CSP_MEDIA, SCRIPT as CSP_SCRIPT, STYLE as CSP_STYLE, STYLE_ATTR as CSP_STYLE_ATTR, WORKER as CSP_WORKER, violation_message as csp_violation_message }
 use rsm_webapi_host::csp::{Disposition as CspDisposition, enforced_lists as csp_enforced_lists, evaluate as csp_evaluate}
 use rsm_webapi_host::netinfo
+use rsm_webapi_media::media::VideoFrame
+use rsm_webapi_media::texttracks::{CueState, ShownCue}
 use scripts::ScriptOutcome
 use uadata::{UaData, set_ua_data}
 use wasm::{keep_natives_for_tests as wasm_keep_natives_for_tests, natives_for_tests as wasm_natives_for_tests}

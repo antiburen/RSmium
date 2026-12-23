@@ -1,7 +1,7 @@
 //! IndexedDB de las paginas: la corriente de cada documento va al motor de su perfil con la
 //! particion y el origen que fijo el navegador, y las respuestas vuelven troceadas.
 
-use super::{DocContext, NetContext, PageEvent, Processes, storage_out};
+use super::{DocContext, NetContext, PageEvent, Processes};
 use rsm_cache::Embedder;
 use rsm_net::isolation::Coep;
 use rsm_protocol::{DocumentId, PageId};
@@ -22,6 +22,9 @@ impl Processes {
         let origin = origin_key(c, &p.net);
         let incognito = p.net.incognito;
         let client = rsm_idb::Client { host, page, doc, ctx };
+        // Lo que ya recogio deja de contar antes de decidir si sus lecturas esperan: en una vuelta
+        // del navegador caben muchos trozos.
+        self.flush_queues(host);
         if let Err(e) = self.idb.receive(incognito, client, &origin, data) {
             return self.violation(host, e, out);
         }
@@ -70,7 +73,7 @@ impl Processes {
         hosts.sort_unstable();
         hosts.dedup();
         for host in hosts {
-            self.flush_storage(host);
+            self.flush_queues(host);
         }
     }
 
@@ -88,7 +91,7 @@ impl Processes {
         hosts.sort_unstable();
         hosts.dedup();
         for host in hosts {
-            self.flush_storage(host);
+            self.flush_queues(host);
             if self.hosts.get(&host).is_some_and(|h| h.storage.idb() > self.idb.max_unsent()) {
                 self.violation(host, "IndexedDB: demasiadas respuestas sin recoger".into(), out);
             }
@@ -100,28 +103,11 @@ impl Processes {
         self.pages.get(&c.page).is_some_and(|p| p.host == c.host && p.doc == c.doc)
     }
 
-    /// Da al canal de `host` lo que quepa de su cola; si queda algo, pide aviso para seguir cuando
-    /// se vacie.
-    pub(super) fn flush_storage(&mut self, host: u32) {
-        let Some(h) = self.hosts.get_mut(&host) else { return };
-        h.storage.pump(&h.chan);
-        if !h.storage.is_empty() {
-            let inbox = self.inbox.clone();
-            h.chan.when_below(storage_out::CHANNEL_SHARE / 2, move || inbox.wake());
-        }
-        self.idb.set_backlog(host, h.storage.idb());
-        // Lo que ya tiene margen sigue en la vuelta siguiente, no aqui: la interfaz no se queda
-        // ejecutando lecturas al ritmo de un renderer.
-        if self.idb.resumable() {
-            self.inbox.wake();
-        }
-    }
-
     /// Sigue con las respuestas que no cupieron y con las lecturas que esperaban por ellas.
     pub(super) fn pump_storage(&mut self, out: &mut Vec<PageEvent>) {
-        let pending: Vec<u32> = self.hosts.iter().filter(|(_, h)| !h.storage.is_empty()).map(|(&id, _)| id).collect();
+        let pending: Vec<u32> = self.hosts.iter().filter(|(_, h)| !h.storage.is_empty() || !h.ordered.is_empty()).map(|(&id, _)| id).collect();
         for host in pending {
-            self.flush_storage(host);
+            self.flush_queues(host);
         }
         for (host, e) in self.idb.resume() {
             self.violation(host, e, out);

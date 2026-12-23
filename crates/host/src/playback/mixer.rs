@@ -8,7 +8,7 @@
 //! abre: un sumidero nulo consume las muestras al mismo ritmo.
 
 use crate::media::Shm;
-use rsm_media::audio::{Resampler, apply_gain, energy};
+use rsm_media::audio::{Resampler, Stretcher, apply_gain, energy};
 use rsm_media::shared::{Control, MEDIA_AUDIO_DONE, MEDIA_FINISHED, MEDIA_STARVING, RingReader};
 use rsm_media::{TICKS, to_ticks};
 use rsm_sys::media::audio::{AudioOutput, device_lost};
@@ -23,6 +23,8 @@ const QUEUE_SECONDS: f64 = 0.12;
 const DEVICE_BUFFER_MS: u32 = 300;
 /// Audio que debe haber para reanudar tras quedarse sin datos.
 const RESUME_SECONDS: f64 = 0.2;
+/// Lo que el estirado (`preservesPitch`) lee y produce de mas para tener donde buscar.
+const STRETCH_AHEAD: f64 = 0.05;
 /// Silencio tras el cual deja de indicarse que suena.
 const QUIET: Duration = Duration::from_secs(2);
 /// Espera antes de volver a intentar abrir un dispositivo que fallo.
@@ -78,6 +80,11 @@ struct Voice {
     started: bool,
     gain: f32,
     resampler: Resampler,
+    /// `preservesPitch`: a otra velocidad, el tono no cambia. Lo ya estirado espera en `stretched`
+    /// a pasar a la frecuencia del sumidero.
+    preserve_pitch: bool,
+    stretcher: Stretcher,
+    stretched: Vec<f32>,
     input: Vec<f32>,
     last: Instant,
     heard: Option<Instant>,
@@ -114,6 +121,9 @@ impl Voice {
             started: false,
             gain: 0.0,
             resampler: Resampler::default(),
+            preserve_pitch: true,
+            stretcher: Stretcher::default(),
+            stretched: Vec::new(),
             input: Vec::new(),
             last: now,
             heard: None,
@@ -229,6 +239,34 @@ impl Voice {
         (was != self.starved).then_some(!self.starved)
     }
 
+    /// Olvida lo leido y sin sonar (cambio de tramo).
+    fn forget_input(&mut self) {
+        self.resampler.reset();
+        self.stretcher.reset();
+        self.stretched.clear();
+        self.input.clear();
+    }
+
+    /// Pasa la entrada por el estirado y despues a la frecuencia del sumidero. Devuelve las
+    /// tramas del medio consumidas.
+    fn stretch(&mut self, hz: f64, ohz: f64, room: usize, cap: Option<usize>, out: &mut Vec<f32>) -> usize {
+        let need = (room as f64 * hz / ohz) as usize + 8;
+        let missing = need.saturating_sub(self.stretched.len() / 2);
+        let mut used = 0;
+        if missing > 0 {
+            // Lo que se va a consumir y el margen en el que el estirado busca.
+            let want = (missing as f64 * self.rate + hz * STRETCH_AHEAD * self.rate.max(1.0)) as usize;
+            let have = self.input.len() / 2;
+            self.ring.read(&mut self.input, want.saturating_sub(have));
+            let usable = cap.map_or(self.input.len(), |c| self.input.len().min(c * 2));
+            used = self.stretcher.process(&self.input[..usable], self.sample_rate, self.rate, &mut self.stretched, missing + (hz * STRETCH_AHEAD) as usize);
+            self.input.drain(..used * 2);
+        }
+        let taken = self.resampler.process(&self.stretched, hz / ohz, out, room);
+        self.stretched.drain(..taken * 2);
+        used
+    }
+
     /// Adopta el tramo de audio actual. `true` si es nuevo.
     fn segment(&mut self) -> bool {
         let (seg, changed) = self.ring.segment();
@@ -236,12 +274,10 @@ impl Voice {
             // La cabecera la escribe la pagina: de ella solo vale donde empieza a leer (que el
             // lector ya acota). La frecuencia es la de la apertura y el reloj no salta; tampoco
             // se reabre el dispositivo, por muchos tramos nuevos que se anuncien.
-            self.resampler.reset();
-            self.input.clear();
+            self.forget_input();
         } else if changed {
             self.stop(false);
-            self.resampler.reset();
-            self.input.clear();
+            self.forget_input();
             self.sample_rate = if (8000..=192_000).contains(&seg.rate) { seg.rate } else { 48_000 };
             if matches!(self.sink, Sink::Device(_)) {
                 self.sink = Sink::Closed;
@@ -285,13 +321,21 @@ impl Voice {
         // Tramas de entrada que caben antes del tope.
         let cap = limit.map(|l| ((l - self.fed) * hz).max(0.0) as usize);
         if room > 0 && cap != Some(0) {
-            let speed = self.rate * hz / ohz;
-            let need = (room as f64 * speed) as usize + 8;
-            let have = self.input.len() / 2;
-            self.ring.read(&mut self.input, need.saturating_sub(have));
-            let usable = cap.map_or(self.input.len(), |c| self.input.len().min(c * 2));
-            let used = self.resampler.process(&self.input[..usable], speed, &mut out, room);
-            self.input.drain(..used * 2);
+            let used = if self.preserve_pitch && (self.rate - 1.0).abs() > 1e-9 {
+                self.stretch(hz, ohz, room, cap, &mut out)
+            } else {
+                let speed = self.rate * hz / ohz;
+                let need = (room as f64 * speed) as usize + 8;
+                let have = self.input.len() / 2;
+                self.ring.read(&mut self.input, need.saturating_sub(have));
+                let usable = cap.map_or(self.input.len(), |c| self.input.len().min(c * 2));
+                let used = self.resampler.process(&self.input[..usable], speed, &mut out, room);
+                self.input.drain(..used * 2);
+                // Lo que quedo estirado al dejar de estirar no llega a sonar.
+                self.stretcher.reset();
+                self.stretched.clear();
+                used
+            };
             self.fed += used as f64 / hz;
         }
         let made = out.len() / 2;
@@ -338,7 +382,8 @@ impl Voice {
             self.starved = !finished;
         }
         // Nunca hacia atras: un cambio de velocidad o de sumidero no rebobina.
-        self.clock = self.clock.max(self.fed - queued / ohz * self.rate);
+        let waiting = queued / ohz + (self.stretched.len() / 2) as f64 / hz;
+        self.clock = self.clock.max(self.fed - waiting * self.rate);
     }
 }
 
@@ -514,6 +559,10 @@ impl Mixer {
         self.with(player, |v| v.rate = f64::from(rate).clamp(0.0625, 16.0));
     }
 
+    pub fn set_preserves_pitch(&self, player: u32, on: bool) {
+        self.with(player, |v| v.preserve_pitch = on);
+    }
+
     pub fn set_volume(&self, player: u32, volume: f32, muted: bool) {
         self.with(player, |v| (v.volume, v.muted) = (volume.clamp(0.0, 1.0), muted));
     }
@@ -557,19 +606,25 @@ fn run(weak: &std::sync::Weak<Inner>) {
             return;
         }
         let now = Instant::now();
-        let mut active = false;
+        let (mut active, mut on_screen) = (false, false);
         for (&player, v) in g.iter_mut() {
             if let Some(enough) = v.tick(inner.null_audio, now) {
                 notices.push(Notice::Data { player, enough });
             }
             active |= v.playing;
+            on_screen |= v.playing && v.has_video && !v.hidden;
             let audible = v.playing && v.heard.is_some_and(|t| now.duration_since(t) < QUIET);
             if audible != v.audible {
                 v.audible = audible;
                 notices.push(Notice::Audible { player, audible });
             }
         }
-        if notices.is_empty() {
+        if notices.is_empty() && on_screen {
+            // Con un video a la vista el reloj avanza a su paso: la espera con plazo de la
+            // variable de condicion va a saltos de unos 15,6 ms y los fotogramas con el.
+            drop(g);
+            std::thread::sleep(STEP);
+        } else if notices.is_empty() {
             // Sin nada en marcha se duerme hasta que cambie algo.
             let wait = if active { STEP } else { Duration::from_millis(250) };
             drop(inner.cv.wait_timeout(g, wait));
@@ -730,6 +785,35 @@ mod tests {
             // 1 s de pared: el reloj sigue lo que sono, como mucho 0,12 s por detras.
             assert!(v.clock > 0.75 && v.clock <= 1.0 + 1e-9, "{rate} Hz: reloj {}", v.clock);
             assert!(v.clock <= written / hz + 1e-9, "{rate} Hz: no pasa de lo escrito: {} {}", v.clock, written / hz);
+        }
+    }
+
+    /// Al doble de velocidad se consume el doble de medio y se entrega una vez el tiempo de pared,
+    /// conservando el tono o no; al volver a 1 no queda nada estirado.
+    #[test]
+    fn preserving_the_pitch_keeps_the_clock_and_the_output_rate() {
+        for preserve in [true, false] {
+            let t0 = Instant::now();
+            let (control, ring) = (SharedMemory::create(CONTROL_LEN).unwrap(), SharedMemory::create(ring_len(48_000 * 4)).unwrap());
+            let mut w = RingWriter::new(twin(&ring)).unwrap();
+            let mut v = Voice::new(Arc::new(Shm(control)), Shm(ring), t0).unwrap();
+            (v.has_audio, v.playing, v.rate, v.preserve_pitch) = (true, true, 2.0, preserve);
+            w.begin(48_000, 0);
+            let sound: Vec<f32> = (0..48_000 * 2 * 3).map(|i| ((i / 2) as f32 * 0.0576).sin() * 0.5).collect();
+            assert_eq!(w.write(&sound), 48_000 * 3);
+            let mut at = t0;
+            for _ in 0..100 {
+                at += Duration::from_millis(10);
+                v.tick(true, at);
+            }
+            let made = v.total_samples as f64 / 2.0 / 48_000.0;
+            assert!((0.9..=1.4).contains(&made), "conserva {preserve}: entregados {made} s");
+            assert!((1.8..=2.05).contains(&v.clock), "conserva {preserve}: reloj {}", v.clock);
+            assert_eq!(v.stretched.is_empty(), !preserve);
+            v.rate = 1.0;
+            at += Duration::from_millis(200);
+            v.tick(true, at);
+            assert!(v.stretched.is_empty());
         }
     }
 

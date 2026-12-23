@@ -15,22 +15,25 @@ Composer:: fn videos(&self) -> Vec<VideoLayer>
 Composer:: fn wheel(&mut self, x: i32, y: i32, by: (f32, f32), smooth: bool, now: Instant) -> bool
 Frame:: fn memory(&self) -> usize
 Frame:: fn still(list: Arc<DisplayList>, width: u32, height: u32) -> Frame
+Page:: fn allow_autoplay(&mut self)
 Page:: fn autofill(&mut self, host: &mut dyn Host, field: u32, values: &[(crate::autofill::Role, String)]) -> usize
 Page:: fn before_unload(&mut self, host: &mut dyn Host) -> bool
 Page:: fn body_timing(&mut self, id: RequestId, b: rsm_webapi::BodyTiming)
 Page:: fn boxes_laid_out(&self) -> u64
 Page:: fn cache_message(&mut self, host: &mut dyn Host, ctx: u32, data: &[u8])
+Page:: fn clipboard_reply(&mut self, host: &mut dyn Host, request: u32, outcome: &ClipboardOutcome)
 Page:: fn collect_garbage(&mut self)
 Page:: fn commit(&mut self, host: &mut dyn Host) -> Option<Commit>
 Page:: fn computed(&mut self, node: NodeId, property: &str) -> Option<String>
 Page:: fn control_value(&self, node: NodeId) -> Option<String>
 Page:: fn coord_event(&mut self, host: &mut dyn Host, ctx: u32, ev: rsm_webapi::CoordEvent)
+Page:: fn credentials_event(&mut self, host: &mut dyn Host, ev: rsm_webapi::credentials::CredentialsEvent)
 Page:: fn csp_allows(&mut self, host: &mut dyn Host, directive: &'static str, names: &[&str], url: &str) -> bool
 Page:: fn document(&self) -> Option<&Document>
 Page:: fn document_data(&mut self, host: &mut dyn Host, data: &[u8])
 Page:: fn document_end(&mut self, host: &mut dyn Host, failed: bool)
 Page:: fn document_timing(&mut self, b: rsm_webapi::BodyTiming)
-Page:: fn edit(&mut self, host: &mut dyn Host, command: EditCommand, command_id: u32, text: Option<&str>)
+Page:: fn edit(&mut self, host: &mut dyn Host, command: EditCommand, command_id: u32, data: Option<&Clipboard>)
 Page:: fn eval(&mut self, host: &mut dyn Host, source: &str) -> Option<Result<String, String>>
 Page:: fn fetch_blocked(&mut self, host: &mut dyn Host, id: RequestId, blocked: &str)
 Page:: fn fetch_data(&mut self, _host: &mut dyn Host, id: RequestId, data: &[u8])
@@ -55,6 +58,7 @@ Page:: fn media_event(&mut self, host: &mut dyn Host, player: u32, update: crate
 Page:: fn memory_bytes(&self) -> usize
 Page:: fn new(o: PageOptions) -> Page
 Page:: fn node_rect(&mut self, node: NodeId) -> Option<[f32; 4]>
+Page:: fn observer_passes(&self) -> u64
 Page:: fn paint(&mut self, host: &mut dyn Host) -> Painted
 Page:: fn permission_reply(&mut self, host: &mut dyn Host, id: u32, granted: Option<bool>)
 Page:: fn port_message(&mut self, host: &mut dyn Host, port: u64, data: &[u8], ports: &[(u64, u64)])
@@ -70,6 +74,7 @@ Page:: fn set_dark(&mut self, host: &mut dyn Host, dark: bool)
 Page:: fn set_frame(&mut self, frame: FrameOptions)
 Page:: fn set_gl_overlay(&mut self, host: &mut dyn Host, on: bool)
 Page:: fn set_manual_clock(&mut self, now: Instant)
+Page:: fn set_manual_clock_step(&mut self, step: std::time::Duration)
 Page:: fn set_media_formats(&mut self, formats: rsm_media::mime::Formats)
 Page:: fn set_reduced_motion(&mut self, host: &mut dyn Host, reduced: bool)
 Page:: fn set_rendered(&mut self, host: &mut dyn Host, rendered: bool)
@@ -77,6 +82,7 @@ Page:: fn set_screen(&mut self, host: &mut dyn Host, screen: rsm_webapi::ScreenI
 Page:: fn set_video_overlay(&mut self, on: bool)
 Page:: fn set_visible(&mut self, host: &mut dyn Host, visible: bool)
 Page:: fn set_visited_links(&mut self, urls: Vec<String>)
+Page:: fn set_window_context(&mut self, context: Option<WindowState>)
 Page:: fn set_zoom(&mut self, host: &mut dyn Host, zoom: f32)
 Page:: fn stop(&mut self, host: &mut dyn Host)
 Page:: fn stop_find(&mut self, host: &mut dyn Host, action: StopFind)
@@ -85,8 +91,10 @@ Page:: fn style_installs(&self) -> u64
 Page:: fn style_scans(&self) -> (usize, usize)
 Page:: fn thaw(&mut self, host: &mut dyn Host)
 Page:: fn tick(&mut self, host: &mut dyn Host, now: Instant) -> Option<Instant>
+Page:: fn timer_due(&self) -> Option<Instant>
 Page:: fn unload_document(&mut self, host: &mut dyn Host)
 Page:: fn wheel_seen(&mut self, host: &mut dyn Host, event: &InputEvent)
+Page:: fn window_state(&mut self, host: &mut dyn Host, state: WindowState)
 Page:: fn ws_notice(&mut self, host: &mut dyn Host, socket: u32, notice: rsm_webapi::WsNotice)
 ReferrerPolicy:: fn parse(s: &str) -> Option<ReferrerPolicy>
 ResponseHead:: fn charset(&self) -> Option<String>
@@ -132,6 +140,20 @@ autofill: fn submitted(fields: &[FieldInfo]) -> Option<Submitted>
 autofill: struct FieldInfo
 autofill: struct FocusedField
 autofill: struct Submitted
+clipboard: Clipboard.html: Option<String>
+clipboard: Clipboard.image: Option<ClipboardImage>
+clipboard: Clipboard.text: Option<String>
+clipboard: ClipboardImage.bgra: Vec<u8>
+clipboard: ClipboardImage.height: u32
+clipboard: ClipboardImage.width: u32
+clipboard: ClipboardOutcome::Blocked
+clipboard: ClipboardOutcome::Failed
+clipboard: ClipboardOutcome::NotAllowed
+clipboard: ClipboardOutcome::NotFocused
+clipboard: ClipboardOutcome::Ok(Clipboard)
+clipboard: enum ClipboardOutcome
+clipboard: struct Clipboard
+clipboard: struct ClipboardImage
 compose: Composition.damage: Vec<IRect>
 compose: Composition.frame: Arc<Frame>
 compose: Composition.moves: Vec<(u32, Point)>
@@ -262,10 +284,12 @@ host: Host: fn audio_open(&mut self, player: u32, sample_rate: u32)
 host: Host: fn autofill_focus(&mut self, field: Option<crate::autofill::FocusedField>)
 host: Host: fn cache_send(&mut self, ctx: u32, data: Vec<u8>)
 host: Host: fn cancel_fetch(&mut self, id: RequestId)
-host: Host: fn clipboard_write(&mut self, command_id: u32, text: &str)
+host: Host: fn clipboard_read(&mut self, request: u32, image: bool)
+host: Host: fn clipboard_write(&mut self, command_id: u32, request: u32, data: Clipboard)
 host: Host: fn console(&mut self, level: ConsoleLevel, message: &str, source: &str, line: u32)
 host: Host: fn context_menu(&mut self, menu: ContextMenu)
 host: Host: fn coord_send(&mut self, ctx: u32, op: rsm_webapi::CoordOp)
+host: Host: fn credentials_send(&mut self, op: rsm_webapi::credentials::CredentialsOp)
 host: Host: fn digest(&mut self, alg: HashAlg, data: &[u8]) -> Option<Vec<u8>>
 host: Host: fn fetch(&mut self, req: FetchRequest) -> RequestId
 host: Host: fn fetch_csp(&mut self, req: FetchRequest, csp_src: Vec<Vec<String>>) -> RequestId
@@ -301,6 +325,7 @@ host: Host: fn set_hover_link(&mut self, url: Option<&str>)
 host: Host: fn set_title(&mut self, title: &str)
 host: Host: fn text_input_state(&mut self, editable: bool, caret: IRect)
 host: Host: fn warn(&mut self, message: &str, source: &str)
+host: Host: fn window_op(&mut self, op: WindowOp, referrer_policy: Option<ReferrerPolicy>)
 host: Host: fn ws_abort(&mut self, socket: u32)
 host: Host: fn ws_close(&mut self, socket: u32, code: Option<u16>, reason: &str)
 host: Host: fn ws_open(&mut self, socket: u32, url: &str, protocols: &[String])
@@ -348,7 +373,7 @@ host: MouseButton::Left
 host: MouseButton::Middle
 host: MouseButton::Other
 host: MouseButton::Right
-host: NavigationRequest.body: Option<Vec<u8>>, pub content_type: Option<String>, pub disposition: Disposition, pub user_gesture: bool, pub replace: bool, pub form: bool, pub referrer_policy: Option<ReferrerPolicy>,
+host: NavigationRequest.body: Option<Vec<u8>>, pub content_type: Option<String>, pub disposition: Disposition, pub user_gesture: bool, pub replace: bool, pub form: bool, pub opener: bool, pub referrer_policy: Option<ReferrerPolicy>,
 host: NavigationRequest.method: &'static str
 host: NavigationRequest.url: String
 host: PageOptions.composited: bool
@@ -389,12 +414,14 @@ host: ScriptDialog::Alert
 host: ScriptDialog::Confirm
 host: ScriptDialog::Prompt(&'a str)
 host: ScriptOptions.services: std::rc::Rc<std::cell::RefCell<dyn ScriptServices>>, pub referrer: String, pub languages: Vec<String>, pub cookies_allowed: bool, pub heap_bytes: usize, pub task_time: std::time::Duration, pub budget_clock: Option<rsm_js::BudgetClock>, pub time_origin_ms: f64, pub navigation: rsm_webapi::NavigationTiming, pub cross_origin_isolated: bool, pub time_zone: Vec<TimeChange>, pub budget: PageBudget, pub canvas_noise: bool, pub pdf_viewer: bool, pub audio_thread: Option<fn()>,
+host: ScriptServices: fn clipboard_allowed(&mut self, write: bool) -> bool
 host: ScriptServices: fn cookies(&mut self) -> String
 host: ScriptServices: fn decided_media_formats(&mut self) -> Option<rsm_media::mime::Formats>
 host: ScriptServices: fn dialog(&mut self, kind: ScriptDialog<'_>, message: &str) -> Option<String>
 host: ScriptServices: fn digest(&mut self, alg: DigestAlg, data: &[u8]) -> Option<Vec<u8>>
 host: ScriptServices: fn fullscreen_allowed(&mut self) -> bool
 host: ScriptServices: fn history_length(&mut self) -> u32
+host: ScriptServices: fn passkeys(&mut self) -> bool
 host: ScriptServices: fn permission_state(&mut self, what: Permission) -> Option<bool>
 host: ScriptServices: fn random_bytes(&mut self, out: &mut [u8])
 host: ScriptServices: fn request_permission(&mut self, what: Permission, id: u32) -> Option<bool>
@@ -468,7 +495,8 @@ host: trait ThreadCrypto: Send + Sync
 host: trait ThreadWebGl: Send + Sync
 host: type RequestId = u32
 host: type Waker = Arc<dyn Fn() + Send + Sync>
-host: use rsm_webapi::{FrameSel, FrameTree, NamedBase, PageBudget, Permission, WindowRef, WsNotice, validate_message}
+host: use crate::clipboard::{Clipboard, ClipboardImage, ClipboardOutcome}
+host: use rsm_webapi::{FrameSel, FrameTree, NamedBase, PageBudget, Permission, PopupFeatures, WindowOp, WindowRef, WindowState, WsNotice, validate_message}
 host: use rsm_webapi::{MseCodec, MseRequest}
 impl Composer
 impl Composition
@@ -483,6 +511,10 @@ limits: const IMAGE_DATA_BUDGET: usize
 limits: const IMAGE_IDLE_BUDGET: usize
 limits: const IMAGE_PIXEL_BUDGET: usize
 limits: const LIST_BUDGET: usize
+limits: const MAX_CLIPBOARD_OPS: usize
+limits: const MAX_CLIPBOARD_PIXELS: usize
+limits: const MAX_CLIPBOARD_SIDE: u32
+limits: const MAX_CLIPBOARD_TEXT: usize
 limits: const MAX_DOCUMENT: usize
 limits: const MAX_FETCHES: usize
 limits: const MAX_FONT_BYTES: usize
@@ -512,7 +544,7 @@ limits: const MAX_VISITED: usize
 limits: const MAX_WEB_FONTS: usize
 limits: const UNLOAD_BUDGET: std::time::Duration
 limits: use rsm_anim::limits::MAX_ANIMATIONS
-limits: use rsm_editing::limits::{MAX_COPY, MAX_FIELD, MAX_FORM_BODY, MAX_MATCHES, MAX_UNDO}
+limits: use rsm_editing::limits::{MAX_CARET_UNITS, MAX_COPY, MAX_FIELD, MAX_FORM_BODY, MAX_MATCHES, MAX_UNDO}
 media: MediaUpdate::AudioRing(Box<dyn SharedBytes + Send>)
 media: MediaUpdate::Control(Box<dyn SharedBytes + Send>)
 media: MediaUpdate::Decoder { gpu: bool }

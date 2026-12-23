@@ -254,6 +254,8 @@ pub struct Cx {
     pub audio: std::cell::OnceCell<Box<dyn std::any::Any>>,
     /// Estado de `BroadcastChannel` y Web Locks; lo maneja `rsm-webapi-coord`.
     pub coord: RefCell<Option<Box<dyn std::any::Any>>>,
+    /// Promesas de claves de acceso en espera; las maneja `rsm-webapi-credentials`.
+    pub credentials: RefCell<Option<Box<dyn std::any::Any>>>,
 }
 
 impl Cx {
@@ -298,6 +300,7 @@ impl Cx {
             cache: std::cell::OnceCell::new(),
             audio: std::cell::OnceCell::new(),
             coord: RefCell::new(None),
+            credentials: RefCell::new(None),
         }
     }
 
@@ -932,7 +935,7 @@ pub(crate) fn keeper_finalizer(fin: Rc<RefCell<Finalized>>) -> impl FnMut(u64) +
 pub const UNDEF: HostResult = Ok(Value::UNDEFINED);
 
 /// Tipo de nodo DOM (`nodeType`).
-pub(crate) fn node_type(doc: &Document, n: NodeId) -> u16 {
+pub fn node_type(doc: &Document, n: NodeId) -> u16 {
     match doc.get(n).map(|x| &x.data) {
         Some(NodeData::Element(_)) => 1,
         Some(NodeData::Text(_)) => 3,

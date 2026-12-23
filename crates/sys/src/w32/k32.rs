@@ -40,6 +40,8 @@ pub const WAIT_OBJECT_0: u32 = 0;
 pub const WAIT_TIMEOUT: u32 = 258;
 pub const WAIT_FAILED: u32 = 0xFFFF_FFFF;
 pub const INFINITE: u32 = 0xFFFF_FFFF;
+pub const CREATE_WAITABLE_TIMER_HIGH_RESOLUTION: u32 = 0x0000_0002;
+pub const TIMER_MODIFY_STATE: u32 = 0x0002;
 
 pub const DUPLICATE_CLOSE_SOURCE: u32 = 1;
 pub const DUPLICATE_SAME_ACCESS: u32 = 2;
@@ -47,6 +49,13 @@ pub const HANDLE_FLAG_INHERIT: u32 = 1;
 
 pub const PAGE_READONLY: u32 = 0x02;
 pub const PAGE_READWRITE: u32 = 0x04;
+pub const PAGE_WRITECOPY: u32 = 0x08;
+pub const PAGE_EXECUTE_READ: u32 = 0x20;
+pub const PAGE_EXECUTE_READWRITE: u32 = 0x40;
+pub const PAGE_EXECUTE_WRITECOPY: u32 = 0x80;
+pub const PAGE_GUARD: u32 = 0x100;
+pub const MEM_COMMIT: u32 = 0x1000;
+pub const ERROR_MOD_NOT_FOUND: u32 = 126;
 pub const SEC_COMMIT: u32 = 0x0800_0000;
 pub const FILE_MAP_WRITE: u32 = 0x0002;
 pub const FILE_MAP_READ: u32 = 0x0004;
@@ -182,6 +191,15 @@ pub struct SECURITY_ATTRIBUTES {
 }
 
 #[repr(C)]
+#[derive(Default)]
+pub struct MODULEINFO {
+    pub lpBaseOfDll: *mut c_void,
+    pub SizeOfImage: u32,
+    pub EntryPoint: *mut c_void,
+}
+
+#[repr(C)]
+#[derive(Default)]
 pub struct MEMORY_BASIC_INFORMATION {
     pub BaseAddress: *mut c_void,
     pub AllocationBase: *mut c_void,
@@ -393,6 +411,10 @@ unsafe extern "system" {
     pub fn GetProcAddress(module: HMODULE, name: *const u8) -> *mut c_void;
     pub fn CloseHandle(h: HANDLE) -> BOOL;
     pub fn FreeLibrary(module: HMODULE) -> BOOL;
+    pub safe fn SetLastError(code: u32);
+    pub fn OutputDebugStringW(text: *const u16);
+    pub fn K32GetModuleInformation(process: HANDLE, module: HMODULE, info: *mut MODULEINFO, len: u32) -> BOOL;
+    pub fn VirtualProtect(addr: *const c_void, size: usize, protect: u32, old: *mut u32) -> BOOL;
     pub safe fn SetErrorMode(mode: u32) -> u32;
     pub safe fn GetErrorMode() -> u32;
     pub fn GetProcessTimes(p: HANDLE, creation: *mut FILETIME, exit: *mut FILETIME, kernel: *mut FILETIME, user: *mut FILETIME) -> BOOL;
@@ -416,6 +438,9 @@ unsafe extern "system" {
     pub fn WriteFile(h: HANDLE, buf: *const u8, len: u32, written: *mut u32, ov: *mut OVERLAPPED) -> BOOL;
     pub fn GetOverlappedResult(h: HANDLE, ov: *mut OVERLAPPED, n: *mut u32, wait: BOOL) -> BOOL;
     pub fn CancelIoEx(h: HANDLE, ov: *mut OVERLAPPED) -> BOOL;
+    pub fn CreateWaitableTimerExW(sa: *const SECURITY_ATTRIBUTES, name: *const u16, flags: u32, access: u32) -> HANDLE;
+    pub fn SetWaitableTimer(timer: HANDLE, due: *const i64, period_ms: i32, routine: *const c_void, arg: *const c_void, resume: BOOL) -> BOOL;
+    pub fn CancelWaitableTimer(timer: HANDLE) -> BOOL;
     pub fn CreateEventW(sa: *const SECURITY_ATTRIBUTES, manual: BOOL, initial: BOOL, name: *const u16) -> HANDLE;
     pub fn SetEvent(h: HANDLE) -> BOOL;
     pub fn ResetEvent(h: HANDLE) -> BOOL;

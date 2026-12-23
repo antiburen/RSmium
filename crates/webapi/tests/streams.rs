@@ -4,7 +4,7 @@
 
 mod common;
 use common::*;
-use rsm_webapi::{FetchRequest, RequestId, ResponseHead, Window};
+use rsm_webapi::{FetchRequest, RequestId, ResponseHead, Window, WindowOptions};
 
 fn respond(w: &mut Window, id: RequestId, body: &[u8]) {
     let head = ResponseHead {
@@ -228,4 +228,98 @@ fn transfer_through_the_own_window() {
         js(&mut w, "1");
     }
     assert_eq!(js(&mut w, "log.sort().join('|')"), "closed|held:a|pair:holatrue");
+}
+
+/// Las etiquetas del serializado (flujos, `DOMException`, buffers redimensionables, memoria
+/// compartida) no se pisan: todo junto en un mensaje y por dentro de un flujo transferido.
+#[test]
+fn transferred_streams_with_resizable_and_shared_buffers() {
+    let (mut w, _) = window_with(
+        "<!DOCTYPE html><body></body>",
+        WindowOptions { url: "https://example.test/dir/page.html".into(), cross_origin_isolated: true, ..Default::default() },
+    );
+    check(
+        &mut w,
+        r#"
+        window.log = [];
+        const ab = new ArrayBuffer(4, { maxByteLength: 31 }), moved = new ArrayBuffer(2, { maxByteLength: 33 });
+        const shared = new SharedArrayBuffer(3);
+        const chunk = () => ({ ab, track: new Uint8Array(ab), shared, error: new DOMException('m', 'DataError') });
+        const stream = new ReadableStream({ start(c) { c.enqueue(chunk()); c.close(); } });
+        const { port1, port2 } = new MessageChannel(), other = new MessageChannel();
+        const describe = v => [v.ab.resizable, v.ab.maxByteLength, v.track.length, v.shared instanceof SharedArrayBuffer, v.shared.byteLength, v.error.name].join();
+        port2.onmessage = async e => {
+          const d = e.data;
+          log.push('message:' + describe(d.chunk) + ',' + d.moved.resizable + d.moved.maxByteLength + ',ports:' + e.ports.length);
+          d.chunk.ab.resize(8);
+          log.push('tracks:' + d.chunk.track.length);
+          const x = await d.stream.getReader().read();
+          log.push('chunk:' + describe(x.value));
+        };
+        port1.postMessage({ chunk: chunk(), stream, moved, port: other.port2 }, [moved, stream, other.port2]);
+        log.push('detached:' + moved.detached + stream.locked);
+        "#,
+    );
+    for _ in 0..3 {
+        w.run_tasks(100);
+        js(&mut w, "1");
+    }
+    assert_eq!(js(&mut w, "log.join('|')"), "detached:truetrue|message:true,31,4,true,3,DataError,true33,ports:1|tracks:8|chunk:true,31,4,true,3,DataError");
+}
+
+/// El modulo de flujos no se evalua hasta que algo lo usa, y leer un cuerpo sin mirar `body` no
+/// cuenta. Lo que la pagina cambie antes de cargarlo (`Promise`, `WeakMap`) no ve su interior.
+#[test]
+fn the_module_loads_on_first_use() {
+    let (mut w, sh) = window();
+    check(
+        &mut w,
+        r#"
+        window.log = [];
+        window.lazy = () => Object.getOwnPropertyDescriptor(window, 'ReadableStream').get !== undefined;
+        assert(lazy() && Object.getOwnPropertyNames(window).includes('CompressionStream'));
+        window.TransformStream = 'mine';
+        fetch('cuerpo').then(async r => {
+          log.push('text:' + await r.text() + lazy());
+          log.push('native:' + await new Response('{"a":1}').json().then(j => j.a) + await new Blob(['b']).text() + lazy());
+          const Real = WeakMap, then = Promise.prototype.then;
+          let seen = 0;
+          WeakMap.prototype.get = WeakMap.prototype.set = () => { seen++; };
+          window.Promise.prototype.then = function (...a) { seen++; return then.apply(this, a); };
+          const before = seen;
+          const stream = new Response('cuerpo').body;
+          const reader = stream.getReader();
+          const own = seen;
+          Promise.prototype.then = then;
+          log.push('stream:' + (await reader.read()).value.length + lazy() + (own - before));
+          log.push('kept:' + TransformStream);
+        });
+        "#,
+    );
+    let reqs: Vec<(RequestId, FetchRequest)> = sh.fetches.borrow().clone();
+    respond(&mut w, reqs[0].0, b"abc");
+    w.run_tasks(20);
+    js(&mut w, "1");
+    assert_eq!(js(&mut w, "log.join('|')"), "text:abctrue|native:1btrue|stream:6false0|kept:mine");
+}
+
+/// El modulo se carga con la pagina ya en marcha: lo que ella haya puesto en `Object.prototype` no
+/// puede romper su definicion.
+#[test]
+fn a_polluted_object_prototype_does_not_break_the_late_load() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        window.log = [];
+        Object.prototype.get = Object.prototype.set = Object.prototype.extra = () => 0;
+        Object.prototype.__defineGetter__('then', () => { delete Object.prototype.then; return undefined; });
+        const stream = new ReadableStream({ start(c) { c.enqueue('a'); c.close(); } });
+        delete Object.prototype.get; delete Object.prototype.set; delete Object.prototype.extra;
+        log.push(Object.prototype.toString.call(stream), typeof new TransformStream().readable.pipeTo);
+        stream.getReader().read().then(r => log.push(r.value));
+        "#,
+    );
+    js(&mut w, "1");
+    assert_eq!(js(&mut w, "log.join()"), "[object ReadableStream],function,a");
 }

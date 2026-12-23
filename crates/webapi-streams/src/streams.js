@@ -2,24 +2,29 @@
 // TransformStream, las estrategias de colas y los flujos de texto y de compresion. Las funciones
 // llevan los nombres de los algoritmos de la norma. `native` son las pocas cosas que solo puede
 // hacer el anfitrion.
-(native => {
+((native, I) => {
   'use strict';
-  const g = globalThis, P = Promise, apply = Reflect.apply, TE = TypeError, RE = RangeError;
-  const then = P.prototype.then, define = Object.defineProperty, gopd = Object.getOwnPropertyDescriptor, proto = Object.getPrototypeOf;
-  const create = Object.create, ownKeys = Reflect.ownKeys, symAsync = Symbol.asyncIterator;
-  const U8 = Uint8Array, AB = ArrayBuffer, DV = DataView, TA = proto(U8.prototype);
-  const getter = (o, k) => gopd(o, k).get;
-  const taTag = getter(TA, Symbol.toStringTag), taBuffer = getter(TA, 'buffer'), taOffset = getter(TA, 'byteOffset');
-  const taBytes = getter(TA, 'byteLength'), taSet = TA.set;
-  const dvBuffer = getter(DV.prototype, 'buffer'), dvOffset = getter(DV.prototype, 'byteOffset'), dvBytes = getter(DV.prototype, 'byteLength');
-  const abBytes = getter(AB.prototype, 'byteLength');
-  const AbortCtl = g.AbortController, abortCtl = AbortCtl.prototype.abort, ctlSignal = getter(AbortCtl.prototype, 'signal');
-  const sigAborted = getter(g.AbortSignal.prototype, 'aborted'), sigReason = getter(g.AbortSignal.prototype, 'reason');
-  const listen = g.EventTarget.prototype.addEventListener, unlisten = g.EventTarget.prototype.removeEventListener;
-  const Decoder = g.TextDecoder, Encoder = g.TextEncoder;
-  const Finalization = g.FinalizationRegistry;
-  const ctors = { __proto__: null, DataView: DV };
-  for (const n of ['Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array', 'Int32Array', 'Uint32Array', 'Float16Array', 'Float32Array', 'Float64Array', 'BigInt64Array', 'BigUint64Array']) if (g[n]) ctors[n] = g[n];
+  // Las primitivas son las que habia antes de la pagina (`intrinsics.rs`): este modulo se carga despues.
+  const { Promise, TypeError, RangeError, Symbol, Uint8Array, ArrayBuffer, DataView, ctors } = I;
+  // `WeakMap` y `WeakSet` con los metodos de entonces como propios: la pagina no ve las marcas.
+  const brand = (C, methods) => {
+    class B extends C {}
+    for (const k in methods) I.defineProperty(B.prototype, k, { __proto__: null, value: methods[k] });
+    return B;
+  };
+  const WeakMap = brand(I.WeakMap, { __proto__: null, get: I.wmGet, set: I.wmSet, has: I.wmHas });
+  const WeakSet = brand(I.WeakSet, { __proto__: null, add: I.wsAdd, has: I.wsHas });
+  const Object = { __proto__: null, create: I.create, defineProperty: I.defineProperty, getOwnPropertyDescriptor: I.getOwnPropertyDescriptor, getPrototypeOf: I.getPrototypeOf, setPrototypeOf: I.setPrototypeOf };
+  const Math = { __proto__: null, min: I.min, max: I.max, trunc: I.trunc };
+  const Number = { __proto__: null, isNaN: I.isNaN, isFinite: I.isFinite, MAX_SAFE_INTEGER: I.maxSafe };
+  Object.setPrototypeOf(ctors, null);
+  const g = globalThis, P = Promise, apply = I.apply, TE = TypeError, RE = RangeError;
+  const then = I.then, define = Object.defineProperty, gopd = Object.getOwnPropertyDescriptor, proto = Object.getPrototypeOf;
+  const create = Object.create, ownKeys = I.ownKeys, symAsync = Symbol.asyncIterator;
+  const U8 = Uint8Array, AB = ArrayBuffer, DV = DataView;
+  const { taTag, taBuffer, taOffset, taBytes, taSet, dvBuffer, dvOffset, dvBytes, abBytes } = I;
+  const { AbortController: AbortCtl, abortCtl, ctlSignal, sigAborted, sigReason, listen, unlisten } = I;
+  const { TextDecoder: Decoder, TextEncoder: Encoder, FinalizationRegistry: Finalization } = I;
 
   // ---- Promesas ----
   const noop = () => {};
@@ -910,6 +915,7 @@
   };
   const ReadableStreamAsyncIteratorPrototype = create(AsyncIteratorPrototype, {
     next: {
+      __proto__: null,
       value: { next() {
         const it = IT.get(this);
         if (it === undefined) return rejected(new TE('Illegal invocation'));
@@ -920,6 +926,7 @@
       writable: true, enumerable: true, configurable: true,
     },
     return: {
+      __proto__: null,
       value: { return(value) {
         const it = IT.get(this);
         if (it === undefined) return rejected(new TE('Illegal invocation'));
@@ -929,7 +936,7 @@
       } }.return,
       writable: true, enumerable: true, configurable: true,
     },
-    [Symbol.toStringTag]: { value: 'ReadableStreamAsyncIterator', configurable: true },
+    [Symbol.toStringTag]: { __proto__: null, value: 'ReadableStreamAsyncIterator', configurable: true },
   });
 
   // Sin `ReadableStream.from`: Chrome 159 no lo tiene.
@@ -1717,7 +1724,10 @@
   }
 
   // ---- Exposicion, como las interfaces de WebIDL ----
+  // Esto corre al primer uso, con la pagina ya en marcha: ni los descriptores ni la tabla de clases
+  // heredan de `Object.prototype`, donde ella puede haber puesto un `get` o un `then`.
   const classes = {
+    __proto__: null,
     ByteLengthQueuingStrategy, CompressionStream, CountQueuingStrategy, DecompressionStream, ReadableByteStreamController,
     ReadableStream, ReadableStreamBYOBReader, ReadableStreamBYOBRequest, ReadableStreamDefaultController,
     ReadableStreamDefaultReader, TextDecoderStream, TextEncoderStream, TransformStream, TransformStreamDefaultController,
@@ -1726,19 +1736,21 @@
   const enumerable = (o, skip) => {
     for (const k of ownKeys(o)) {
       if (typeof k !== 'string' || skip.includes(k)) continue;
-      const d = gopd(o, k);
+      const d = Object.setPrototypeOf(gopd(o, k), null);
       d.enumerable = true;
       define(o, k, d);
     }
   };
   for (const name in classes) {
     const C = classes[name];
-    define(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
+    define(C.prototype, Symbol.toStringTag, { __proto__: null, value: name, configurable: true });
     enumerable(C.prototype, ['constructor']);
     enumerable(C, ['length', 'name', 'prototype']);
-    define(g, name, { value: C, writable: true, configurable: true, enumerable: false });
+    // Si la pagina ya puso otra cosa en ese nombre (o lo borro), se queda.
+    const shown = gopd(g, name);
+    if (shown !== undefined && Object.setPrototypeOf(shown, null).get !== undefined) define(g, name, { __proto__: null, value: C, writable: true, configurable: true, enumerable: false });
   }
-  define(ReadableStream.prototype, symAsync, { value: ReadableStream.prototype.values, writable: true, configurable: true, enumerable: false });
+  define(ReadableStream.prototype, symAsync, { __proto__: null, value: ReadableStream.prototype.values, writable: true, configurable: true, enumerable: false });
 
   // ---- Transferencia: cada extremo del flujo habla con el otro por un `MessagePort` ----
   // Los metodos del puerto se toman al usarlos la primera vez (un realm puede recibir sin haber enviado).
@@ -1855,6 +1867,7 @@
   };
   let Resp = null;
   return {
+    classes,
     streamTransfer: transfers,
     // Un flujo de bytes que alimenta el anfitrion.
     hostStream: () => createByteReadable(() => resolved(undefined), () => resolved(undefined)).obj,
@@ -1884,7 +1897,7 @@
     consumeStream: (stream, method, headers) => {
       Resp = Resp || g.Response;
       const f = Resp.prototype[method];
-      return readAll(stream).then(bytes => apply(f, new Resp(bytes, { headers }), []));
+      return upon(readAll(stream), bytes => apply(f, new Resp(bytes, { headers }), []));
     },
   };
 })

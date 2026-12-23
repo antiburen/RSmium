@@ -186,3 +186,78 @@ fn recoleccion_en_cada_reserva() {
     "#;
     assert_eq!(ev_in(&mut rt, src), "aaaa,bbcc,ccq | aa2,bb1,bb2 | aabbccz | xx,yy,zz,xx,yy,xx,zz | \"\\\"s\\\"\",{\"t\":\"ww\"} | k1,k1k1");
 }
+
+#[test]
+fn modificadores_y_nombres_repetidos() {
+    check(&[
+        ("/(?i:a)b/.test('Ab') + ',' + /(?i:a)b/.test('aB') + ',' + /(?-i:a)b/i.test('aB') + ',' + /(?-i:a)b/i.test('Ab')", "true,false,true,false"),
+        ("/(?s:.)/.test('\\n') + ',' + /(?-s:.)/s.test('\\n') + ',' + /(?m:^a)/.test('\\na') + ',' + /(?-m:a$)/m.test('a\\n')", "true,false,true,false"),
+        ("/(?i:\\b)./u.exec('\\u017f')[0].length + ',' + /\\b/u.test('\\u017f') + ',' + /(?i:[a-z])[a-z]/.exec('Aa')[0]", "1,false,Aa"),
+        ("/(?i:(a))\\1/.test('aA') + ',' + /(a)(?i:\\1)/.test('aA')", "false,true"),
+        ("try { new RegExp('(?ii:a)') } catch (e) { e.name }", "SyntaxError"),
+        ("try { new RegExp('(?i-i:a)') } catch (e) { e.name }", "SyntaxError"),
+        ("try { new RegExp('(?-:a)') } catch (e) { e.name }", "SyntaxError"),
+        ("try { new RegExp('(?g:a)') } catch (e) { e.name }", "SyntaxError"),
+        // El mismo nombre en alternativas distintas.
+        ("const m = 'b'.match(/(?<x>a)|(?<x>b)/d); [m.groups.x, Object.keys(m.groups), m.indices.groups.x].join(';')", "b;x;0,1"),
+        ("'2024-12 12/2025'.replace(/(?<y>\\d{4})-\\d\\d|\\d\\d\\/(?<y>\\d{4})/g, '$<y>')", "2024 2025"),
+        ("/^(?:(?<c>a)|(?<c>b))\\k<c>$/.test('bb') + ',' + /^(?:(?<c>a)|(?<c>b))\\k<c>$/.test('ab')", "true,false"),
+        ("Object.keys(/(?<y>a)(?<x>b)|(?<x>c)(?<y>d)/.exec('cd').groups).join()", "y,x"),
+        ("try { new RegExp('(?<x>a)(?<x>b)') } catch (e) { e.name }", "SyntaxError"),
+        ("try { new RegExp('(?<x>a)|(?<x>b)(?<x>c)') } catch (e) { e.name }", "SyntaxError"),
+        ("try { new RegExp('(?:(?<x>a)|b)(?<x>c)') } catch (e) { e.name }", "SyntaxError"),
+        ("try { new RegExp('(?<x>(?<x>a))') } catch (e) { e.name }", "SyntaxError"),
+    ]);
+}
+
+#[test]
+fn informacion_del_idioma() {
+    check(&[
+        (
+            "const l = new Intl.Locale('en-US'); [l.getCalendars(), l.getHourCycles(), l.getNumberingSystems(), l.getCollations()].join(';')",
+            "gregory;h12;latn;emoji,eor",
+        ),
+        (
+            "JSON.stringify([new Intl.Locale('en-US').getWeekInfo(), new Intl.Locale('fa').getWeekInfo(), new Intl.Locale('hi').getWeekInfo()])",
+            "[{\"firstDay\":7,\"weekend\":[6,7]},{\"firstDay\":6,\"weekend\":[5]},{\"firstDay\":7,\"weekend\":[7]}]",
+        ),
+        (
+            "new Intl.Locale('ar-EG').getCalendars().join() + ';' + new Intl.Locale('ar').getTextInfo().direction + ';' + new Intl.Locale('es').getTextInfo().direction",
+            "gregory,coptic,islamic,islamic-civil,islamic-tbla;rtl;ltr",
+        ),
+        ("new Intl.Locale('es-ES').getTimeZones().join() + ';' + new Intl.Locale('es').getTimeZones()", "Africa/Ceuta,Atlantic/Canary,Europe/Madrid;undefined"),
+        (
+            "const d = new Intl.Locale('de-u-co-phonebk-hc-h11-nu-arab-ca-buddhist'); [d.getCollations(), d.getHourCycles(), d.getNumberingSystems(), d.getCalendars()].join()",
+            "phonebk,h11,arab,buddhist",
+        ),
+        // La region de `rg` manda sobre la de la etiqueta, y la de `sd` suple a la que falta.
+        ("new Intl.Locale('en-US-u-rg-dezzzz').getHourCycles() + ',' + new Intl.Locale('en-u-sd-inka').getCalendars()", "h23,gregory,indian"),
+        (
+            "const f = new Intl.Locale('en', {firstDayOfWeek: 3}); f.toString() + ' ' + f.firstDayOfWeek + ' ' + f.getWeekInfo().firstDay + ' ' + new Intl.Locale('en').firstDayOfWeek",
+            "en-u-fw-wed wed 3 undefined",
+        ),
+        ("try { new Intl.Locale('en', {firstDayOfWeek: 8}) } catch (e) { e.name }", "RangeError"),
+    ]);
+}
+
+#[test]
+fn formato_de_duraciones() {
+    check(&[
+        ("new Intl.DurationFormat('es', {style: 'long'}).format({hours: 1, minutes: 2, seconds: 3})", "1 hora, 2 minutos y 3 segundos"),
+        ("new Intl.DurationFormat('es', {style: 'digital'}).format({days: 2, hours: 1, minutes: 2, seconds: 3, milliseconds: 5})", "2 d y 1:02:03,005"),
+        ("new Intl.DurationFormat('en').format({hours: -1, minutes: -30})", "-1 hr, 30 min"),
+        ("new Intl.DurationFormat('es', {hours: '2-digit'}).format({hours: 1, minutes: 2, seconds: 3})", "01:02:03"),
+        // Sin perder precision al juntar las fracciones.
+        ("new Intl.DurationFormat('en', {style: 'digital'}).format({seconds: 10000000, nanoseconds: 1})", "0:00:10000000.000000001"),
+        (
+            "new Intl.DurationFormat('en').formatToParts({minutes: 5}).map(p => p.type + ':' + p.value + ':' + p.unit).join('|')",
+            "integer:5:minute|literal: :minute|unit:min:minute",
+        ),
+        ("try { new Intl.DurationFormat('en').format({}) } catch (e) { e.name }", "TypeError"),
+        ("try { new Intl.DurationFormat('en').format({hours: 1, minutes: -1}) } catch (e) { e.name }", "RangeError"),
+        ("try { new Intl.DurationFormat('en').format({seconds: 2 ** 53}) } catch (e) { e.name }", "RangeError"),
+        ("try { new Intl.DurationFormat('en').format('PT1H') } catch (e) { e.name }", "RangeError"),
+        ("try { new Intl.DurationFormat('en', {hours: 'numeric', minutes: 'long'}) } catch (e) { e.name }", "RangeError"),
+        ("try { Intl.DurationFormat() } catch (e) { e.name }", "TypeError"),
+    ]);
+}

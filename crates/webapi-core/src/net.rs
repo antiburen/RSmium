@@ -444,13 +444,11 @@ fn consume(cx: &Cx, rt: &mut Runtime, this: Value, how: u8) -> HostResult {
     if let Some((s, _)) = taken {
         // Se lee el flujo entero; el resultado sale como el de una respuesta con esos bytes.
         if how == BOXED {
-            let f = cx.misc(rt, "boxStream");
-            return crate::bind::call(cx, rt, f, Value::UNDEFINED, &[s]);
+            return data::stream_hook(cx, rt, "boxStream", &[s]);
         }
-        let f = cx.misc(rt, "consumeStream");
         let m = rt.string(["text", "arrayBuffer", "json", "blob", "bytes", "formData"][usize::from(how.min(5))])?;
         let h = cx.slot_get(rt, this, "headers")?;
-        return crate::bind::call(cx, rt, f, Value::UNDEFINED, &[s, m, h]);
+        return data::stream_hook(cx, rt, "consumeStream", &[s, m, h]);
     }
     match body {
         Body::None => {
@@ -1636,10 +1634,7 @@ fn xhr_send(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         let args = rt.array(&[])?;
         let args = rt.root(args);
         let now = cx.now();
-        let mut p = cx.page.borrow_mut();
-        p.ev.next_timer = p.ev.next_timer.wrapping_add(1).max(1);
-        let tid = p.ev.next_timer;
-        p.ev.timers.insert(tid, crate::eventloop::Timer { due: now + timeout as f64, interval: None, nesting: 0, cb, args });
+        cx.page.borrow_mut().ev.add_timer(now, now + timeout as f64, None, 0, cb, args);
     }
     UNDEF
 }
@@ -1860,8 +1855,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             }
             if let Some((s, _)) = taken {
                 // Ya se tomo `body` sin leerlo: el flujo se bifurca, como dice el estandar.
-                let f = cx.misc(rt, "tee");
-                let pair = crate::bind::call(cx, rt, f, Value::UNDEFINED, &[s])?;
+                let pair = data::stream_hook(cx, rt, "tee", &[s])?;
                 let (a, b) = (get(cx, rt, pair, "0")?, get(cx, rt, pair, "1")?);
                 cx.slot_set(rt, call.this, "stream", a)?;
                 let rd = with_resp(cx, d, |r| ResponseData {

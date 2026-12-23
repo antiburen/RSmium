@@ -121,9 +121,18 @@ impl Runtime {
         let mut chain = [o; MAX_CHAIN];
         let mut n = 0;
         let mut cur = o;
+        // Se paso por un objeto del anfitrion cuyos interceptores solo miran lo que no esta en
+        // su cadena: lo encontrado vale para cualquiera de su forma, lo que falta no.
+        let mut hooked = false;
         let hit = loop {
-            if n == MAX_CHAIN || self.exotic_for(cur, key) {
+            if n == MAX_CHAIN {
                 return Found::Other;
+            }
+            if self.exotic_for(cur, key) {
+                match self.heap.obj(cur).kind {
+                    Kind::Host(class, ..) if matches!(key, PropKey::Str(_)) && !self.named_first(class) => hooked = true,
+                    _ => return Found::Other,
+                }
             }
             chain[n] = cur;
             n += 1;
@@ -139,8 +148,12 @@ impl Runtime {
         };
         let ob = self.heap.obj(o);
         let (shape, proto) = (ob.shape, ob.proto);
-        // Los arrays comparten forma con los objetos, pero su longitud es propia.
-        let cacheable = key != atom::LENGTH || n == 1 && hit.is_some();
+        if hooked && hit.is_none() {
+            return Found::Other;
+        }
+        // Los arrays comparten forma con los objetos, pero su longitud es propia; no asi la de
+        // los objetos con interceptores.
+        let cacheable = key != atom::LENGTH || n == 1 && hit.is_some() || matches!(self.heap.obj(o).kind, Kind::Host(class, ..) if self.host_hooks(class));
         // Un diccionario tiene forma propia, que cambia con su estructura si algun cache la nombra.
         if cacheable {
             self.heap.observe(shape);
@@ -1476,21 +1489,11 @@ impl Runtime {
         let t = target.as_obj()?;
         let fp = self.proto(P::Function);
         // El metodo de Function.prototype no es configurable ni modificable: basta con que
-        // nadie antes en la cadena del constructor lo tape.
-        let mut cur = t;
-        let mut n = 0;
-        while cur != fp {
-            let ob = self.heap.obj(cur);
-            if n == MAX_CHAIN || !matches!(ob.kind, Kind::Func(_) | Kind::Native(..) | Kind::NativeData(..) | Kind::HostFn(_) | Kind::Plain) {
-                return None;
-            }
-            let shape = ob.shape;
-            let proto = ob.proto.as_obj()?;
-            if self.heap.lookup(shape, sym::HAS_INSTANCE).is_some() {
-                return None;
-            }
-            cur = proto;
-            n += 1;
+        // nadie antes en la cadena del constructor lo tape. Comprobado una vez, lo recuerda el
+        // cache comun, que caduca si algun objeto de la cadena cambia.
+        let (m, e) = self.heap.mega_get(t, sym::HAS_INSTANCE);
+        if m.is_empty() || e.holder != fp {
+            self.plain_has_instance(t, fp)?;
         }
         let ob = self.heap.obj(t);
         if ob.flags & oflags::CALLABLE == 0 || !matches!(ob.kind, Kind::Func(_) | Kind::Native(..) | Kind::NativeData(..) | Kind::HostFn(_)) {
@@ -1516,6 +1519,41 @@ impl Runtime {
             }
         }
         None
+    }
+
+    /// La cadena de prototipos de `t` llega a `fp` sin ningun `Symbol.hasInstance` por medio
+    /// ni objetos exoticos; lo anota en el cache comun. None si no es asi.
+    #[inline(never)]
+    fn plain_has_instance(&mut self, t: ObjId, fp: ObjId) -> Option<()> {
+        let mut chain = [t; MAX_CHAIN];
+        let mut cur = t;
+        let mut n = 0;
+        while cur != fp {
+            let ob = self.heap.obj(cur);
+            if n == MAX_CHAIN || !matches!(ob.kind, Kind::Func(_) | Kind::Native(..) | Kind::NativeData(..) | Kind::HostFn(_) | Kind::Plain) {
+                return None;
+            }
+            let shape = ob.shape;
+            let proto = ob.proto.as_obj()?;
+            if self.heap.lookup(shape, sym::HAS_INSTANCE).is_some() {
+                return None;
+            }
+            chain[n] = cur;
+            cur = proto;
+            n += 1;
+        }
+        let (slot, _) = self.heap.lookup(self.heap.obj(fp).shape, sym::HAS_INSTANCE)?;
+        if n > 0 {
+            let ob = self.heap.obj(t);
+            let (shape, proto) = (ob.shape, ob.proto);
+            self.heap.observe(shape);
+            for &c in chain[1..n].iter().chain([&fp]) {
+                self.heap.obj_mut(c).flags |= oflags::WATCHED;
+            }
+            let epoch = self.heap.epoch_of(sym::HAS_INSTANCE);
+            self.heap.mega_put(Mega { shape, key: sym::HAS_INSTANCE, proto, holder: fp, slot, epoch, kind: IcKind::Proto });
+        }
+        Some(())
     }
 
     /// Deja la pila con la ventana exacta del marco superior.

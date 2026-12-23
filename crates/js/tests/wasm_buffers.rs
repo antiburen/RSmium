@@ -110,6 +110,9 @@ fn no_cuenta_en_el_monton_de_js_y_sobrevive_al_recolector() {
 #[test]
 fn poll_interrupt_termina_el_script() {
     let mut rt = runtime();
+    // En la pasada con estres (`RSM_JS_ESTRES`) la recoleccion completa hace que el primer paso
+    // ya mire la interrupcion, antes de llegar al anfitrion, que es quien la consulta aqui.
+    rt.set_gc_stress(false);
     let polls = Rc::new(RefCell::new(0u32));
     let p = polls.clone();
     // Una funcion del anfitrion que trabaja mucho (como WebAssembly) y consulta la interrupcion.

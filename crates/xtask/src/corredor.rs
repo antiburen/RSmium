@@ -171,6 +171,7 @@ fn ejecutar_binario(t: &Tarea, extra: &[String], hilos: Option<usize>) -> Result
     }
     let inicio = Instant::now();
     let (mut ok, mut salida) = capturar_combinado(c);
+    crate::omitidas::anotar(&salida);
     let (pruebas, fallos) = leer_resultado(&salida, ok);
     // Con el binario entero, cada prueba que declara ha de aparecer en el resumen: ninguna se queda sin ejecutar.
     if extra.is_empty() {

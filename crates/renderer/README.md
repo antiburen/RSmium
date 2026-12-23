@@ -29,5 +29,5 @@ broker, the profile or the media and GPU processes (`prohibido rsm-renderer` in 
 
 ## Key files
 `src/renderer/mod.rs`, `src/renderer/page.rs`, `src/renderer/compositor.rs`, `src/renderer/engine.rs`,
-`src/renderer/webgl.rs`, `src/renderer/pdf_view.rs` (visor de PDF: sustituye al motor de paginas cuando
+`src/renderer/webgl.rs`, `src/pdf_view.rs` (visor de PDF: sustituye al motor de paginas cuando
 la respuesta es un PDF; pinta con `rsm-pdf`, sin JavaScript), `src/identity.rs`, `src/media.rs`.

@@ -2,7 +2,8 @@
 //! si su documento pide confirmar y tiene activacion del usuario, el navegador muestra su propio
 //! dialogo, con texto fijo. Pasa por aqui lo que hace el usuario (barra de direcciones,
 //! historial, recargar, cerrar la pestana o la ventana, salir del navegador) y lo que la propia
-//! pagina pide para la pestana entera (`location`, enlaces, formularios, `history`, recargar).
+//! pagina pide para la pestana entera (`location`, enlaces, formularios, `history`, recargar) y lo
+//! que otra ventana pide para ella (navegarla por su nombre o su `location`, o cerrarla).
 //! La carga de un marco la retiene el anfitrion, y aqui solo se pregunta.
 //!
 //! Uno por pestana: mientras esta, otra accion del usuario sobre ella espera a la respuesta, lo
@@ -12,10 +13,12 @@
 //!
 //! Chrome deja que una pagina vuelva a preguntar enseguida tras quedarse el usuario (medido); aqui
 //! no: tras quedarse, lo que pida la pagina sale sin preguntar hasta que el usuario vuelva a
-//! tocarla. Asi una pagina no puede encadenar dialogos sin una accion suya entre medias.
+//! tocarla. Asi una pagina no puede encadenar dialogos sin una accion suya entre medias. Lo que
+//! pida otra ventana, en cambio, se descarta: no decide ella sobre lo que el usuario no quiso
+//! perder.
 
 use super::{App, Cmd, Focus, Internal, Transition, View, tab};
-use crate::host::PageEvent;
+use crate::host::{PageEvent, PageNavigation};
 use crate::strings as s;
 use rsm_protocol::{DialogKind, DocumentId};
 use rsm_sys::window::EventLoop;
@@ -28,6 +31,9 @@ pub enum Leave {
     Cmd(Cmd),
     /// Lo que pidio la pagina para la pestana, desde ese documento de la pagina de arriba.
     Page(Box<PageEvent>, Option<DocumentId>),
+    /// Lo que pide para esta pestana la de `from`: navegarla (`nav`) o cerrarla; `doc` es el
+    /// documento que habia al pedirlo.
+    Window { from: u64, nav: Option<Box<PageNavigation>>, doc: Option<DocumentId> },
     /// La carga de un marco, que retiene el anfitrion.
     Frame,
 }
@@ -35,7 +41,7 @@ pub enum Leave {
 impl Leave {
     /// La provoco la pagina.
     fn by_page(&self) -> bool {
-        matches!(self, Leave::Page(..) | Leave::Frame)
+        matches!(self, Leave::Page(..) | Leave::Window { .. } | Leave::Frame)
     }
 
     /// Recarga el documento.
@@ -86,7 +92,7 @@ impl App {
         }
         match &mut tab.leaving {
             // Lo que pidio el usuario manda.
-            Some(Leave::Cmd(_) | Leave::Frame) => return true,
+            Some(Leave::Cmd(_) | Leave::Window { .. } | Leave::Frame) => return true,
             // La pregunta en curso vale para la ultima peticion de la pagina.
             Some(Leave::Page(old, _)) => {
                 **old = e.clone();
@@ -96,6 +102,27 @@ impl App {
         }
         let doc = tab.page.and_then(|p| self.s.procs.page_doc(p));
         self.leave_asks(w, t, Leave::Page(Box::new(e.clone()), doc))
+    }
+
+    /// La pestana `from` quiere navegar la `t` con `nav`, o cerrarla (tambien la propia, con
+    /// `close()`): `true` si no hay que hacerlo ya (espera a `beforeunload`, o se descarta).
+    pub(super) fn window_leave_asks(&mut self, w: usize, t: usize, from: u64, nav: Option<&PageNavigation>) -> bool {
+        let tab = &mut self.windows[w].tabs[t];
+        if tab.dialog.as_ref().is_some_and(|d| d.kind == DialogKind::BeforeUnload) {
+            return true;
+        }
+        let nav = nav.cloned().map(Box::new);
+        match &mut tab.leaving {
+            // La pregunta en curso vale para la ultima peticion.
+            Some(Leave::Window { from: old_from, nav: old, .. }) => {
+                (*old_from, *old) = (from, nav);
+                return true;
+            }
+            Some(_) => return true,
+            None => {}
+        }
+        let doc = tab.page.and_then(|p| self.s.procs.page_doc(p));
+        self.leave_asks(w, t, Leave::Window { from, nav, doc })
     }
 
     /// Cierra la ventana preguntando antes a sus pestanas desde `from`, en orden.
@@ -147,6 +174,20 @@ impl App {
                 }
                 return;
             }
+            Leave::Window { from, nav, doc } => {
+                // Solo si sigue el documento al que se le pregunto.
+                let tab = &self.windows[w].tabs[t];
+                if tab.page.is_some_and(|p| self.s.procs.page_doc(p) == doc && doc.is_some()) {
+                    match nav {
+                        Some(nav) => {
+                            let from = self.find_tab(from).unwrap_or((w, t));
+                            self.page_navigate(el, from, *nav, Some((w, t)));
+                        }
+                        None => self.close_tab(w, t),
+                    }
+                }
+                return;
+            }
             Leave::Frame => return,
         };
         match c {
@@ -184,8 +225,13 @@ impl App {
         }
         let Some(l) = self.windows[w].tabs[t].leaving.clone() else { return };
         let tb = &self.windows[w].tabs[t];
-        // Sin una entrada del usuario desde que se quedo, la pagina no vuelve a preguntar.
-        let ask = ask && !(l.by_page() && tb.leave_refused == Some(tb.input_seq));
+        // Sin una entrada del usuario desde que se quedo, la pagina no vuelve a preguntar, y lo
+        // que pida otra ventana no se hace.
+        let refused = tb.leave_refused == Some(tb.input_seq);
+        if ask && refused && matches!(l, Leave::Window { .. }) {
+            return self.leave_answered(el, w, t, false);
+        }
+        let ask = ask && !(l.by_page() && refused);
         // En el modo de prueba el dialogo ni se pinta ni espera: contesta el guion.
         let answer = if ask {
             let title = tb.title().to_string();

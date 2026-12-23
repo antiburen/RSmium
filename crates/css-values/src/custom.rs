@@ -19,6 +19,8 @@ pub struct CustomMap {
     /// Resumen de todo lo anterior: dos mapas iguales tienen el mismo, asi que dos distintos
     /// se distinguen sin recorrerlos.
     digest: u64,
+    /// Capa de propiedades registradas que no se heredan: solo la ve este elemento.
+    local: bool,
 }
 
 impl PartialEq for CustomMap {
@@ -72,7 +74,7 @@ impl CustomMap {
         seen.into_iter().filter(|e| e.1).map(|e| e.0.clone()).collect()
     }
 
-    fn new(parent: Option<Rc<CustomMap>>, own: HashMap<Rc<str>, Option<Rc<str>>>, depth: u16) -> Self {
+    fn new(parent: Option<Rc<CustomMap>>, own: HashMap<Rc<str>, Option<Rc<str>>>, depth: u16, local: bool) -> Self {
         // Sumando los resumenes de cada entrada no importa el orden en que salen del mapa.
         let hash = |v: &dyn Fn(&mut DefaultHasher)| {
             let mut h = DefaultHasher::new();
@@ -81,17 +83,43 @@ impl CustomMap {
         };
         let entries = own.iter().fold(0u64, |sum, e| sum.wrapping_add(hash(&|h| e.hash(h))));
         let above = parent.as_ref().map(|p| p.digest);
-        let digest = hash(&|h| (above, depth, own.len(), entries).hash(h));
-        Self { parent, own, depth, digest }
+        let digest = hash(&|h| (above, depth, own.len(), entries, local).hash(h));
+        Self { parent, own, depth, digest, local }
+    }
+
+    /// Mapa sin padre.
+    pub(crate) fn root(own: HashMap<Rc<str>, Option<Rc<str>>>) -> Self {
+        Self::new(None, own, 0, false)
+    }
+
+    /// Mapa de un elemento con las propiedades `own` que sus hijos no heredan.
+    #[doc(hidden)] // interno de rsm-css
+    pub fn layer(parent: &Rc<CustomMap>, own: HashMap<Rc<str>, Option<Rc<str>>>) -> Self {
+        let above = Self::heritable(parent);
+        let depth = above.depth.saturating_add(1);
+        Self::new((!above.is_empty()).then_some(above), own, depth, true)
+    }
+
+    /// Los valores que sus hijos no heredan, si tiene alguno.
+    #[doc(hidden)] // interno de rsm-css
+    pub fn locals(&self) -> Option<&HashMap<Rc<str>, Option<Rc<str>>>> {
+        self.local.then_some(&self.own)
+    }
+
+    /// La parte del mapa que heredan los hijos.
+    #[doc(hidden)] // interno de rsm-css
+    pub fn heritable(map: &Rc<CustomMap>) -> Rc<CustomMap> {
+        if map.local { map.parent.clone().unwrap_or_default() } else { map.clone() }
     }
 
     /// Mapa hijo con las entradas indicadas. Las cadenas largas de herencia se aplanan.
     #[doc(hidden)] // interno de rsm-css
     pub fn child(parent: &Rc<CustomMap>, own: HashMap<Rc<str>, Option<Rc<str>>>) -> Self {
+        let parent = &Self::heritable(parent);
         if parent.depth < MAX_CUSTOM_CHAIN {
             let parent = (!parent.is_empty()).then(|| parent.clone());
             let depth = parent.as_ref().map_or(0, |p| p.depth + 1);
-            return Self::new(parent, own, depth);
+            return Self::new(parent, own, depth, false);
         }
         let mut flat: HashMap<Rc<str>, Option<Rc<str>>> = HashMap::new();
         let mut chain = Vec::new();
@@ -105,7 +133,7 @@ impl CustomMap {
         }
         flat.extend(own);
         flat.retain(|_, v| v.is_some());
-        Self::new(None, flat, 0)
+        Self::new(None, flat, 0, false)
     }
 
     fn is_empty(&self) -> bool {
@@ -407,7 +435,7 @@ mod changed_tests {
         let own: HashMap<Rc<str>, Option<Rc<str>>> = own.iter().map(|(k, v)| (Rc::from(*k), v.map(Rc::from))).collect();
         Rc::new(match parent {
             Some(p) => CustomMap::child(p, own),
-            None => CustomMap::new(None, own, 0),
+            None => CustomMap::new(None, own, 0, false),
         })
     }
 

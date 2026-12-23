@@ -560,6 +560,16 @@ impl Builder {
     pub fn pop_layer(&mut self) -> &mut Self {
         self.close(2)
     }
+    /// Posicion actual, para repetir despues lo que se dibuje desde ella.
+    pub fn mark(&self) -> usize {
+        self.list.items.len()
+    }
+    /// Repite las ordenes entre dos marcas, que han de tener sus pilas equilibradas.
+    pub fn replay(&mut self, from: usize, to: usize) {
+        if from <= to && to <= self.list.items.len() {
+            self.list.items.extend_from_within(from..to);
+        }
+    }
     /// Cierra lo que quede abierto y devuelve la lista.
     pub fn finish(mut self) -> DisplayList {
         while let Some(&k) = self.stack.last() {

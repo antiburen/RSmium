@@ -13,7 +13,7 @@ use std::rc::Rc;
 // ---- Attr ----
 
 /// Dato del objeto si es un `Attr`.
-pub(crate) fn attr_of(cx: &Cx, rt: &Runtime, v: Value) -> Option<u64> {
+pub fn attr_of(cx: &Cx, rt: &Runtime, v: Value) -> Option<u64> {
     let d = cx.obj_data(rt, v)?;
     matches!(cx.s.borrow().objs.get(d), Some(ObjData::Attr(_))).then_some(d)
 }
@@ -33,7 +33,7 @@ pub(crate) fn attr_qname(cx: &Cx, a: u64) -> String {
     })
     .unwrap_or_default()
 }
-pub(crate) fn attr_value(cx: &Cx, a: u64) -> String {
+pub fn attr_value(cx: &Cx, a: u64) -> String {
     let Some((owner, ns, local, own)) = with_attr(cx, a, |x| (x.owner, x.namespace, x.local, x.value.clone())) else { return String::new() };
     if let Some(o) = owner {
         let d = cx.doc();
@@ -674,6 +674,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         )
         .obj(rt, reg);
     Cls::new(cx, "DOMStringMap")
+        .named_properties_first()
         .named_getter(|cx, rt, d, name| {
             let Some(n) = dataset_el(cx, d) else { return Ok(None) };
             let Some(attr) = data_attr_name(name) else { return Ok(None) };

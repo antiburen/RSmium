@@ -29,7 +29,7 @@ fn focusable(cx: &Cx, n: NodeId) -> bool {
     {
         return false;
     }
-    crate::domcore::has_attr(&d, n, "tabindex") || crate::elements::default_focusable(&d, n) || e.is_html("dialog") || crate::elements::is_editable(&d, n)
+    crate::domcore::has_attr(&d, n, "tabindex") || crate::elements::default_focusable(&d, n) || e.is_html("dialog") || crate::elements::is_editing_host(&d, n)
 }
 
 /// Mueve el foco con sus eventos (`blur`, `focusout`, `focus`, `focusin`).
@@ -50,6 +50,13 @@ pub fn set_focus(cx: &Cx, rt: &mut Runtime, new: Option<NodeId>, trusted: bool) 
     {
         fire_focus(cx, rt, n, "focus", false, old, trusted)?;
         fire_focus(cx, rt, n, "focusin", true, old, trusted)?;
+    }
+    // Al enfocar un editable el cursor va a su principio, si no estaba ya dentro.
+    if let Some(n) = new
+        && cx.page.borrow().focused == Some(n)
+        && crate::elements::is_editing_host(&cx.doc(), n)
+    {
+        crate::range::caret_into(cx, rt, n)?;
     }
     Ok(())
 }

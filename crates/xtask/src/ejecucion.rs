@@ -294,6 +294,7 @@ pub fn probar(raiz: &Path, nombre: &str, args: &[String], hilos: Option<usize>, 
         let etiqueta = if op.repetir > 1 { format!("{nombre} ({i} de {})", op.repetir) } else { nombre.to_string() };
         eprintln!("==> {etiqueta}");
         let (ok, salida) = ejecutar_capturando(c);
+        crate::omitidas::anotar(&salida);
         let fallos = analizar_salida(&salida);
         if !ok {
             fallidas.push((format!("ejecucion {i} de {}", op.repetir), salida.clone()));

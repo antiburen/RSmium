@@ -3,18 +3,20 @@
 //!
 //! El estado es el que da Chrome con un perfil sin decisiones, salvo el de `notifications`, que se
 //! calcula como `Notification.permission` (la decision guardada del origen del documento, que el
-//! navegador le manda al cargarlo; en un marco, la que ve ahi). El resto no lo pide hoy ninguna
+//! navegador le manda al cargarlo; en un marco, la que ve ahi), y los del portapapeles, que miran
+//! la politica de permisos y, para leer, la decision guardada. El resto no lo pide hoy ninguna
 //! API de la pagina (la de Storage Access se contesta aparte); el que empiece a pedirse tendra
 //! que leer tambien la decision guardada. El documento no recibe decisiones de otros origenes.
 //!
-//! En un marco se contesta como Chrome en uno de otro origen sin atributo `allow` (no se lee la
-//! politica de permisos del marco ni si es del mismo origen que la ventana superior). En los
-//! workers no existe todavia.
+//! En un marco se contesta como Chrome en uno de otro origen sin atributo `allow` (salvo con el
+//! portapapeles, no se lee la politica de permisos del marco ni si es del mismo origen que la
+//! ventana superior). En los workers no existe todavia.
 
 use rsm_js::{CallInfo, HostResult, Runtime, Value};
 use rsm_webapi_core::bind::*;
 use rsm_webapi_core::cx::{Cx, Res};
 use rsm_webapi_core::obj::ObjData;
+use rsm_webapi_host::host::Permission;
 use std::rc::Rc;
 
 /// Estado de un `PermissionStatus` (fijo: `change` no llega nunca).
@@ -115,6 +117,23 @@ fn answer(name: &str, flag: bool, c: Context) -> Answer {
     Answer::Status(reported, state)
 }
 
+/// `clipboard-read` y `clipboard-write` en un contexto seguro.
+fn clipboard_state(cx: &Cx, write: bool, frame: bool, opaque: bool) -> &'static str {
+    if opaque || !cx.host().clipboard_allowed(write) {
+        return "denied";
+    }
+    if write {
+        return "granted";
+    }
+    // Un marco no recibe la decision guardada de la ventana superior.
+    let saved = if frame { None } else { cx.host().permission_state(Permission::ClipboardRead) };
+    match saved {
+        Some(true) => "granted",
+        Some(false) => "denied",
+        None => "prompt",
+    }
+}
+
 fn settle(cx: &Cx, rt: &mut Runtime, r: Res<Value>) -> HostResult {
     let p = rt.create_promise();
     match r {
@@ -161,6 +180,10 @@ fn query(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         let storage_access = frame && !opaque && name == "storage-access" && secure && cx.host().has_storage_access();
         match answer(&name, flag, Context { secure, frame, opaque, storage_access }) {
             Answer::Status(name, state) => {
+                let state = match name {
+                    "clipboard_read" | "clipboard_write" if secure => clipboard_state(cx, name == "clipboard_write", frame, opaque),
+                    _ => state,
+                };
                 let c = cx.c().get("PermissionStatus");
                 cx.new_obj(rt, c, ObjData::area_new(Status { name, state }))
             }

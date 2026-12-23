@@ -6,6 +6,13 @@ use rsm_text::shape::{ShapeParams, shape};
 use rsm_text::unicode::Script;
 use std::path::PathBuf;
 
+/// Dice que la prueba (o parte de ella) se omite. Por `stderr` directo: lo de `println!` y
+/// `eprintln!` lo retiene el arnes y una omitida pasaria por verde. `cargo x probar` las lista.
+fn omitida(motivo: impl std::fmt::Display) {
+    let prueba = std::thread::current().name().unwrap_or("?").to_string();
+    let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("OMITIDA {prueba}: {motivo}\n"));
+}
+
 fn font_path(name: &str) -> Option<PathBuf> {
     let win = std::env::var_os("WINDIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("C:\\Windows"));
     let p = win.join("Fonts").join(name);
@@ -23,7 +30,7 @@ macro_rules! need {
         match $e {
             Some(v) => v,
             None => {
-                eprintln!("omitida: falta la fuente");
+                omitida("falta la fuente");
                 return;
             }
         }
