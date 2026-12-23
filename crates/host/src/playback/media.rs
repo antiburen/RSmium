@@ -486,6 +486,8 @@ pub(crate) struct Inner {
     mixer: Mutex<Option<Arc<Mixer>>>,
     pub muted: Mutex<Vec<PageId>>,
     pub hidden: Mutex<Vec<PageId>>,
+    /// El video de la ventana flotante ([`Media::set_floating`]).
+    floating: Mutex<Option<(PageId, PlayerId)>>,
     /// Proceso de GPU de cada perfil (normal, incognito), para decodificar video con DXVA.
     gpu: Mutex<[Option<GpuHost>; 2]>,
     /// Lo que decodificaba el proceso de GPU en la sesion anterior ([`MediaHub::remember_gpu`]).
@@ -1108,6 +1110,7 @@ impl MediaHub {
                 mixer: Mutex::new(None),
                 muted: Mutex::default(),
                 hidden: Mutex::default(),
+                floating: Mutex::default(),
                 gpu: Mutex::new([None, None]),
                 remembered_gpu: Mutex::default(),
                 gpu_compositing: [AtomicBool::new(false), AtomicBool::new(false)],
@@ -1234,6 +1237,22 @@ impl MediaHub {
     /// Reproductores cuyo video se decodifica ahora en el proceso de GPU.
     pub fn gpu_players(&self) -> usize {
         lock(&self.inner.players).values().filter(|p| p.gpu_active.load(Ordering::Acquire)).count()
+    }
+
+    /// Si el reproductor esta reproduciendo (no en pausa).
+    pub fn playing(&self, page: PageId, id: PlayerId) -> bool {
+        self.find(page, id).is_some_and(|p| self.inner.mixer().playing(p.key))
+    }
+
+    /// El video que ensena la ventana flotante: se ve aunque su pagina no, asi que su reloj sigue.
+    pub fn set_floating(&self, shown: Option<(PageId, PlayerId)>) {
+        let old = std::mem::replace(&mut *lock(&self.inner.floating), shown);
+        for (page, id) in old.into_iter().chain(shown) {
+            let hidden = shown != Some((page, id)) && lock(&self.inner.hidden).contains(&page);
+            if let Some(p) = self.find(page, id) {
+                self.inner.mixer().set_hidden(p.key, hidden);
+            }
+        }
     }
 
     /// Fotograma en la GPU que hay que componer para este video: (flujo, fotograma).
@@ -1737,9 +1756,10 @@ impl MediaHub {
                 g.push(page);
             }
         }
-        let keys: Vec<u32> = lock(&self.inner.players).values().filter(|p| p.page == page).map(|p| p.key).collect();
-        for k in keys {
-            self.inner.mixer().set_hidden(k, !visible);
+        let floating = *lock(&self.inner.floating);
+        let keys: Vec<(u32, bool)> = lock(&self.inner.players).values().filter(|p| p.page == page).map(|p| (p.key, floating == Some((page, p.id)))).collect();
+        for (k, floating) in keys {
+            self.inner.mixer().set_hidden(k, !visible && !floating);
         }
     }
 

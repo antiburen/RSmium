@@ -367,6 +367,7 @@ impl PageEngine for Provisional {
                     link_text: String::new(),
                     src_url: if image { self.doc.as_ref().map(|d| d.url.clone()) } else { None },
                     media: if image { MediaKind::Image } else { MediaKind::None },
+                    media_flags: 0,
                     selection,
                     editable: false,
                     edit_flags: flags,

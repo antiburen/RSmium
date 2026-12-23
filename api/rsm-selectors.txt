@@ -9,7 +9,7 @@ Names:: fn classes_of(self, e: &Element) -> impl Iterator<Item = &str>
 Names:: fn get() -> Self
 Names:: fn id_of(self, e: &Element) -> Option<&str>
 Names:: fn is_link(self, e: &Element) -> bool
-PseudoElement:: const ALL: [PseudoElement; 9] = [Self::Before, Self::After, Self::Marker, Self::Placeholder, Self::Selection, Self::FirstLine, Self::FirstLetter, Self::Backdrop, Self::FileSelectorButton]
+PseudoElement:: const ALL: [PseudoElement; 10] = [Self::Before, Self::After, Self::Marker, Self::Placeholder, Self::Selection, Self::FirstLine, Self::FirstLetter, Self::Backdrop, Self::FileSelectorButton, Self::Cue]
 PseudoElement:: fn from_name(name: &str) -> Option<Self>
 PseudoElement:: fn name(self) -> &'static str
 Selector:: fn ancestor_hashes(&self) -> [u32; 4]
@@ -38,6 +38,7 @@ StateFlags:: const INVALID: Self = Self(1 <<12)
 StateFlags:: const MODAL: Self = Self(1 <<16)
 StateFlags:: const NONE: Self = Self(0)
 StateFlags:: const OUT_OF_RANGE: Self = Self(1 <<13)
+StateFlags:: const PICTURE_IN_PICTURE: Self = Self(1 <<21)
 StateFlags:: const PLAYING: Self = Self(1 <<19)
 StateFlags:: const POPOVER_OPEN: Self = Self(1 <<17)
 StateFlags:: const TARGET: Self = Self(1 <<5)
@@ -124,6 +125,7 @@ selector: NthKind::OfType
 selector: PseudoElement::After
 selector: PseudoElement::Backdrop
 selector: PseudoElement::Before
+selector: PseudoElement::Cue
 selector: PseudoElement::FileSelectorButton
 selector: PseudoElement::FirstLetter
 selector: PseudoElement::FirstLine
@@ -134,8 +136,8 @@ selector: PseudoElement::Unknown
 selector: RelativeSelector.combinator: Combinator
 selector: RelativeSelector.selector: Selector
 selector: Selector.compounds: Box<[Compound]>
+selector: Selector.cue: Option<Rc<[Box<[Simple]>]>>, pub specificity: u32,
 selector: Selector.pseudo_element: Option<PseudoElement>
-selector: Selector.specificity: u32
 selector: SelectorParser.namespaces: &'a [(Box<str>, Option<Namespace>)]
 selector: SelectorParser.nested: bool
 selector: SelectorParser.parent: Option<&'a SelectorList>

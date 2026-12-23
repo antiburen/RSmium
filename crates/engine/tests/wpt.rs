@@ -92,6 +92,41 @@ fn serve_fullscreen(t: &mut Test) -> usize {
     asked.len()
 }
 
+/// Hace de navegador: concede el bloqueo del puntero tras un gesto, y lo suelta.
+fn serve_pointer_lock(t: &mut Test) {
+    // Lo que se pide al atender una respuesta se atiende en la misma vuelta, con un tope.
+    for _ in 0..8 {
+        let asked = std::mem::take(&mut t.host.pointer_lock);
+        if asked.is_empty() {
+            return;
+        }
+        for (id, on, _) in asked {
+            let active = on && t.page.eval(&mut t.host, "navigator.userActivation.isActive").and_then(|r| r.ok()).is_some_and(|v| v == "true");
+            // `PointerLockResult`: soltado, concedido o sin gesto.
+            let result = match (on, active) {
+                (false, _) => 0,
+                (true, true) => 1,
+                (true, false) => 2,
+            };
+            t.page.pointer_lock_reply(&mut t.host, id, result);
+            // Sus eventos llegan a la pagina antes que la siguiente entrada.
+            t.tick(10);
+        }
+    }
+}
+
+/// Hace de navegador: abre la ventana flotante (del tamano del video) y la cierra cuando se pide.
+fn serve_picture_in_picture(t: &mut Test) {
+    use rsm_engine::host::{PictureInPictureAsk as Ask, PictureInPictureEvent as Event};
+    for (player, ask, width, height) in std::mem::take(&mut t.host.pip) {
+        match ask {
+            Ask::Request => t.page.picture_in_picture(&mut t.host, player, Event::Entered, width, height),
+            Ask::Exit => t.page.picture_in_picture(&mut t.host, player, Event::Left, 0, 0),
+            Ask::Update => {}
+        }
+    }
+}
+
 /// Da los clics que pidio `test_driver`, uno por vuelta.
 fn serve_clicks(t: &mut Test) {
     let next = t.page.eval(&mut t.host, "self.__clicks && __clicks.length ? __clicks[0].x + ',' + __clicks[0].y : ''");
@@ -310,8 +345,11 @@ fn run_one(root: &Path, url_path: &str, html: Option<&str>, extra: &[(String, St
             break;
         }
         serve(&mut t, &server, &mut served);
+        // Antes que los clics: con el raton aun bloqueado, el clic iria al elemento bloqueado.
+        serve_pointer_lock(&mut t);
         serve_clicks(&mut t);
         serve_fullscreen(&mut t);
+        serve_picture_in_picture(&mut t);
         passkeys.serve(&mut t);
         t.tick(if i < 100 { 10 } else { 100 });
         if i.is_multiple_of(10) {

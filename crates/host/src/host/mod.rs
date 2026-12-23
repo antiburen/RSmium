@@ -12,6 +12,7 @@ mod coord;
 pub(crate) mod delivery;
 mod dialogs;
 pub use crate::embed;
+pub use crate::frames::pip::PipVideo;
 pub use crate::frames::storage_access;
 use crate::frames::{self, ports};
 pub use crate::graphics::gpu;
@@ -31,6 +32,7 @@ use crate::inbox::{Inbox, Waker};
 use crate::storage::LocalStorage;
 pub(crate) use broker::DocContext;
 use rsm_net::Client;
+use rsm_net::permissions_policy::Feature;
 use rsm_protocol::{
     ContextMenuInfo, Cursor, DialogKind, Disposition, DocumentId, InputEvent, LoadState, NetErrorCode, PROTOCOL_VERSION, PageId, PermissionKind, Rect,
     RequestId, StopFindAction, SurfaceLayout, ToBrowser, ToRenderer, limits,
@@ -328,6 +330,8 @@ pub enum PageEvent {
     },
     ContextMenu {
         page: PageId,
+        /// El marco que lo abrio (ver [`Processes::media_menu`]).
+        frame: PageId,
         info: ContextMenuInfo,
     },
     LoadState {
@@ -440,6 +444,25 @@ pub enum PageEvent {
     /// La pestana `page` deja la pantalla completa porque la pagina o su documento lo decidieron.
     FullscreenEnded {
         page: PageId,
+    },
+    /// Un documento de la pestana `page` pide bloquear el puntero (`origin` es el que hay que
+    /// ensenar): se contesta con [`Processes::pointer_lock_reply`].
+    PointerLockRequest {
+        page: PageId,
+        origin: String,
+        unadjusted: bool,
+    },
+    /// Un documento de la pestana `page` pide la ventana flotante para un video
+    /// ([`Processes::picture_in_picture_asked`]): se contesta con
+    /// [`Processes::picture_in_picture_reply`].
+    PictureInPictureRequest {
+        page: PageId,
+    },
+    /// La pestana `page` suelta el puntero porque la pagina o su documento lo decidieron.
+    PointerLockEnded {
+        page: PageId,
+        /// Lo solto la propia pagina (`exitPointerLock`), no un cambio de documento.
+        by_page: bool,
     },
     /// El foco del teclado paso a un campo rellenable del documento `doc` de `frame` (la propia
     /// pestana o uno de sus marcos), o salio de el. `origin` lo fijo el navegador; la caja ya
@@ -597,6 +620,7 @@ pub(crate) struct PageState {
     pub(crate) popup_input: Option<Instant>,
     /// Pulsacion (su `last_input`) que ya uso la pantalla completa (ver `frames/fullscreen.rs`).
     pub(crate) fullscreen_input: Option<Instant>,
+    pub(crate) pointer_lock: crate::frames::pointerlock::Page,
     /// Pulsacion que ya sirvio para registrar una clave de acceso desde un marco.
     pub(crate) passkey_input: Option<Instant>,
     /// Documento que recibio entrada del usuario, y el que tiene oyentes de `beforeunload`.
@@ -692,6 +716,7 @@ pub struct Processes {
     pub(crate) deferred: Vec<PageEvent>,
     /// Peticiones con `keepalive` de documentos retirados, en vuelo.
     pub(crate) keepalive: keepalive::Keepalive,
+    pub(crate) pip: crate::frames::pip::Pip,
     /// Paginas cerradas cuyo documento aun puede enviar lo de un documento retirado.
     closed: storage_access::ClosedPages,
     /// Preguntas de `beforeunload` en curso (ver [`frames::before_unload`]).
@@ -785,6 +810,7 @@ impl Processes {
             ports: ports::Ports::default(),
             deferred: Vec::new(),
             keepalive: keepalive::Keepalive::default(),
+            pip: Default::default(),
             closed: Default::default(),
             leave: Default::default(),
             media,
@@ -955,6 +981,7 @@ impl Processes {
                 popup_input: None,
                 passkey_input: None,
                 fullscreen_input: None,
+                pointer_lock: Default::default(),
                 activated: None,
                 before_unload: None,
                 pending_edits: VecDeque::new(),
@@ -998,6 +1025,7 @@ impl Processes {
     /// Cierra una pagina; si el renderer se queda sin paginas, termina.
     pub fn close_page(&mut self, page: PageId) {
         let cross = self.cross_site(page);
+        self.pip_lost(page);
         self.page_closing(page);
         self.cancel_dialog(page);
         let Some(mut p) = self.pages.remove(&page) else { return };
@@ -1657,7 +1685,8 @@ impl Processes {
                     }
                 }
                 HostMsg::Media(media::HubEvent::Frame { page }) => {
-                    if self.pages.get(&page).is_some_and(|p| p.visible && !p.videos.is_empty()) {
+                    // La ventana flotante se pinta aunque la pagina no se vea.
+                    if self.pages.get(&page).is_some_and(|p| p.visible && !p.videos.is_empty()) || self.pip.shows(page) {
                         out.push(PageEvent::VideoFrame { page });
                     }
                 }
@@ -2117,6 +2146,8 @@ impl Processes {
             | B::Gl { page, doc, .. }
             | B::FrameRendered { page, doc, .. }
             | B::Fullscreen { page, doc, .. }
+            | B::PointerLock { page, doc, .. }
+            | B::PictureInPicture { page, doc, .. }
             | B::FrameFullscreen { page, doc, .. }
             | B::WsOpen { page, doc, .. }
             | B::WsSend { page, doc, .. }
@@ -2241,6 +2272,10 @@ impl Processes {
             B::FrameRendered { frame, rendered, .. } => return self.on_frame_rendered(page, frame, rendered),
             B::Fullscreen { doc, request, on, .. } => return self.on_fullscreen(page, doc, request, on, out),
             B::FrameFullscreen { frame, on, .. } => return self.on_frame_fullscreen(page, frame, on),
+            B::PointerLock { doc, request, on, unadjusted, .. } => return self.on_pointer_lock(page, doc, request, on, unadjusted, out),
+            B::PictureInPicture { doc, player, ask, width, height, .. } => {
+                return self.on_picture_in_picture((page, doc, player), ask, (width, height), out);
+            }
             B::NavigateFrame { window, name, url, method, body, content_type, user_gesture, replace, form, opener, referrer_policy, .. } => {
                 return self.on_navigate_frame(
                     page,
@@ -2383,8 +2418,12 @@ impl Processes {
                 };
                 info.link_url = ok(&info.link_url);
                 info.src_url = ok(&info.src_url);
+                // La politica de permisos del documento tambien vale para el menu.
+                if !self.pages.get(&page).is_some_and(|p| p.ctx.as_ref().is_some_and(|c| c.policy.enabled(Feature::PictureInPicture))) {
+                    info.media_flags &= !rsm_protocol::media_flags::PICTURE_IN_PICTURE;
+                }
                 (info.x, info.y) = self.to_top(page, info.x, info.y);
-                out.push(PageEvent::ContextMenu { page: top, info });
+                out.push(PageEvent::ContextMenu { page: top, frame: page, info });
             }
             B::LoadStateChanged { state, progress, .. } => out.push(PageEvent::LoadState { page, state, progress }),
             B::FindResult { find_id, matches, active, final_update, .. } => out.push(PageEvent::FindResult { page, find_id, matches, active, final_update }),
@@ -2594,7 +2633,10 @@ impl Processes {
                 self.media.open_audio(host_id, (page, doc), player, &h.process, &h.chan, sample_rate);
             }
             B::MediaCommand { player, command, .. } => self.media.command(page, player, command),
-            B::MediaClose { player, .. } => self.media.close(page, player),
+            B::MediaClose { player, .. } => {
+                self.pip_dropped(page, player);
+                self.media.close(page, player);
+            }
             B::CancelFetch { request, .. } => {
                 if let Some(f) = p.fetches.remove(&request) {
                     f.cancel.cancel();
@@ -2654,7 +2696,14 @@ impl Processes {
             B::FrameNavigate { .. } | B::FrameDetach { .. } | B::FramePlacements { .. } | B::PostMessage { .. } | B::NavigateFrame { .. } => {}
             B::Window { .. } => {}
             B::PortMessage { .. } | B::PortClose { .. } | B::FrameRendered { .. } | B::Idb { .. } | B::Cache { .. } | B::Gl { .. } => {}
-            B::Broadcast { .. } | B::Locks { .. } | B::CoordGone { .. } | B::Credentials { .. } | B::Fullscreen { .. } | B::FrameFullscreen { .. } => {}
+            B::Broadcast { .. }
+            | B::Locks { .. }
+            | B::CoordGone { .. }
+            | B::Credentials { .. }
+            | B::Fullscreen { .. }
+            | B::PointerLock { .. }
+            | B::PictureInPicture { .. }
+            | B::FrameFullscreen { .. } => {}
             B::AutofillFocus { .. } | B::FormSubmitted { .. } => {}
         }
     }

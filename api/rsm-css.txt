@@ -11,6 +11,7 @@ StyleEngine:: fn admit_style_attr(&mut self, node: NodeId, text: Option<&str>)
 StyleEngine:: fn attribute_changed(&mut self, doc: &Document, node: NodeId, name: &str, old: Option<&str>)
 StyleEngine:: fn base_style(&self, node: NodeId) -> Option<Rc<ComputedStyle>>
 StyleEngine:: fn computed_style(&mut self, doc: &Document, state: &dyn ElementState, node: NodeId, extra: Option<&Rc<DeclarationBlock>>) -> Option<Rc<ComputedStyle>>
+StyleEngine:: fn cue_style(&self, doc: &Document, state: &dyn ElementState, video: NodeId, node: &crate::cue::CueTarget, parent: &Rc<ComputedStyle>) -> Rc<ComputedStyle>
 StyleEngine:: fn device(&self) -> &Device
 StyleEngine:: fn font_faces(&self) -> Vec<Rc<FontFaceRule>>
 StyleEngine:: fn insert_sheet_before(&mut self, sheet: Rc<StyleSheet>, origin: Origin, before: SheetId) -> SheetId
@@ -62,6 +63,11 @@ StyleSheet:: fn parse_rule(&self, text: &str, context: Option<Option<&SelectorLi
 StyleSheet:: fn pending_imports(&self) -> Vec<(usize, &ImportRule)>
 StyleSheet:: fn resolve_import(&mut self, index: usize, sheet: Rc<StyleSheet>) -> bool
 cascade: type AnimatedCustom = (Rc<str>, Option<Rc<str>>)
+cue: CueTarget.annotation: &'a str
+cue: CueTarget.classes: &'a [String]
+cue: CueTarget.id: &'a str
+cue: CueTarget.tag: &'a str
+cue: struct CueTarget<'a>
 engine: RestyleStats.elements: usize
 engine: RestyleStats.rules_matched: usize
 engine: RestyleStats.selectors_tested: usize
@@ -161,6 +167,7 @@ use calc::{CalcNode, LengthPercentage, MathFn}
 use cascade::AnimatedCustom
 use color::{AbsColor, Color, ColorMix, ColorSpace, HueMethod}
 use context::{FontMetrics, FontMetricsProvider}
+use cue::CueTarget
 use custom::CustomMap
 use declaration::{CssWide, DeclId, Declaration, DeclarationBlock, ParseOptions, PropertyId, RawValue, Value}
 use device::{Contrast, Device, MediaType}

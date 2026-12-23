@@ -240,7 +240,8 @@ fn frames_get_the_screen_only_when_allowed() {
         ["rechazo TypeError false padre=", "dentro true true padre=f", "fuera padre=-", "fuera padre=-", "quitado null"].map(String::from),
         "registro: {log}"
     );
-    let shown = format!("pagina {} con_aviso sin_barras", child.trim_end_matches('/'));
+    // El aviso nombra la pestana, no el marco (como en Chrome).
+    let shown = format!("pagina http://127.0.0.1:{allowed} con_aviso sin_barras");
     let normal = "normal con_barras";
     assert_eq!(screen, [normal, &shown, normal, normal, normal], "registro: {log}");
 }

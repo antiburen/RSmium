@@ -44,6 +44,13 @@ BrowserWindow:: fn theme(&self) -> &'static Theme
 BrowserWindow:: fn toolbar_visible(&self, h: Hit) -> bool
 Download:: fn resumable(&self) -> bool
 DownloadPrompt:: fn reject(self)
+Floating:: fn button_center(&self, b: Button) -> (i32, i32)
+Floating:: fn describe(&self) -> String
+Floating:: fn has_gpu(&self) -> bool
+Floating:: fn id(&self) -> WindowId
+Floating:: fn paint(&mut self, sh: &Shared)
+Floating:: fn presented(&self) -> bool
+Floating:: fn resize(&self, width: i32, height: i32)
 Fonts:: fn carets(&self, s: &str, size: f32) -> Vec<(usize, f32)>
 Fonts:: fn ellipsize(&self, s: &str, size: f32, bold: bool, w: f32) -> String
 Fonts:: fn measure(&self, s: &str, size: f32, bold: bool) -> f32
@@ -116,6 +123,7 @@ TextEdit:: fn undo(&mut self)
 UaVariant:: fn parse(s: &str) -> Option<UaVariant>
 UaVariant:: fn user_agent(self) -> String
 app: App.exiting: bool
+app: App.floating: Option<Box<crate::page_pip::Floating>>,
 app: App.s: Shared
 app: App.test: Option<crate::testmode::Runner>
 app: App.windows: Vec<BrowserWindow>
@@ -363,6 +371,7 @@ app::window: BrowserWindow.hover: Option<Hit>
 app::window: BrowserWindow.incognito: bool
 app::window: BrowserWindow.last_paint: Option<Instant>
 app::window: BrowserWindow.layout: Layout
+app::window: BrowserWindow.lock_memory: crate::page_pointer::LockMemory
 app::window: BrowserWindow.maximized: bool
 app::window: BrowserWindow.mouse: (f32, f32)
 app::window: BrowserWindow.omni: Omnibox
@@ -372,6 +381,7 @@ app::window: BrowserWindow.page_actions: Vec<PageAction>
 app::window: BrowserWindow.page_damage: Vec<SRect>
 app::window: BrowserWindow.page_focus: Option<usize>
 app::window: BrowserWindow.page_fullscreen: Option<PageFullscreen>
+app::window: BrowserWindow.page_lock: Option<PageLock>
 app::window: BrowserWindow.page_ui: PageUi
 app::window: BrowserWindow.pressed: Option<Hit>
 app::window: BrowserWindow.scale: f32
@@ -522,6 +532,7 @@ commands: Cmd::DialogReply { accepted: bool, text: Option<String> }
 commands: Cmd::DownloadsReply(bool)
 commands: Cmd::DuplicateTab(usize)
 commands: Cmd::Edit(EditCommand)
+commands: Cmd::EscapePointer
 commands: Cmd::Exit
 commands: Cmd::ExitPageFullscreen
 commands: Cmd::Find { text: String, forward: bool, next: bool }
@@ -532,6 +543,7 @@ commands: Cmd::HardReload
 commands: Cmd::Home
 commands: Cmd::KillHung
 commands: Cmd::LastTab
+commands: Cmd::MediaMenu(PageId, MediaMenuAction)
 commands: Cmd::MoveActive(i32)
 commands: Cmd::MoveTab(usize, usize)
 commands: Cmd::MuteTab(usize)
@@ -552,6 +564,7 @@ commands: Cmd::PermissionReply(bool)
 commands: Cmd::PinTab(usize)
 commands: Cmd::PrevTab
 commands: Cmd::QuestionDismiss
+commands: Cmd::ReleasePointer
 commands: Cmd::Reload
 commands: Cmd::ReloadTab(usize)
 commands: Cmd::RemoveHistory(String)
@@ -618,7 +631,7 @@ commands: enum PageAction
 commands: enum SettingChange
 commands: fn accelerator(k: &KeyEvent, content: bool) -> Option<Cmd>
 commands: fn app_menu(incognito: bool, bookmarks_bar: bool) -> Vec<MenuItem>
-commands: fn page_menu(info: &rsm_protocol::ContextMenuInfo, can_back: bool, can_fwd: bool, engine: &str, incognito: bool) -> Vec<MenuItem>
+commands: fn page_menu(info: &rsm_protocol::ContextMenuInfo, frame: PageId, can_back: bool, can_fwd: bool, engine: &str, incognito: bool) -> Vec<MenuItem>
 commands: fn tab_menu(i: usize, pinned: bool, muted: bool, count: usize, can_reopen: bool) -> Vec<MenuItem>
 commands: struct MenuItem
 dates: fn civil(ts: i64) -> (i64, u32, u32, u32, u32)
@@ -645,12 +658,14 @@ impl AutofillState
 impl BrowserWindow
 impl Download
 impl DownloadPrompt
+impl Floating
 impl Fonts
 impl Internal
 impl MenuItem
 impl Options
 impl PageDialog
 impl PageFullscreen
+impl PageLock
 impl PageUi
 impl Runner
 impl Shared
@@ -667,6 +682,8 @@ mod commands
 mod identity
 mod omnibox
 mod page_fullscreen
+mod page_pip
+mod page_pointer
 mod strings
 mod testmode
 mod ui
@@ -699,6 +716,19 @@ page_fullscreen: PageFullscreen.page: PageId
 page_fullscreen: PageFullscreen.tab: u64
 page_fullscreen: PageFullscreen.was: bool
 page_fullscreen: struct PageFullscreen
+page_pip: Button::Back
+page_pip: Button::Close
+page_pip: Button::Play
+page_pip: Floating.frames: u64
+page_pip: Floating.video: PipVideo
+page_pip: Floating.win: Window
+page_pip: enum Button
+page_pip: struct Floating
+page_pointer: PageLock.origin: String
+page_pointer: PageLock.page: PageId
+page_pointer: PageLock.tab: u64
+page_pointer: struct LockMemory
+page_pointer: struct PageLock
 strings: fn cert_code(k: CertErrorKind) -> &'static str
 strings: fn cert_lines(c: &CertificateInfo) -> Vec<String>
 strings: fn crash_text(r: &GoneReason) -> String
@@ -732,6 +762,7 @@ ui::edit: TextEdit.text: String
 ui::edit: const MAX_TEXT: usize
 ui::edit: struct TextEdit
 ui::icons: Icon::Back
+ui::icons: Icon::BackToTab
 ui::icons: Icon::Bookmark
 ui::icons: Icon::Check
 ui::icons: Icon::ChevronDown
@@ -755,7 +786,9 @@ ui::icons: Icon::Maximize
 ui::icons: Icon::Menu
 ui::icons: Icon::Minimize
 ui::icons: Icon::NewWindow
+ui::icons: Icon::Pause
 ui::icons: Icon::Pin
+ui::icons: Icon::Play
 ui::icons: Icon::Plus
 ui::icons: Icon::Reload
 ui::icons: Icon::Restore

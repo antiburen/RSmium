@@ -178,11 +178,11 @@ impl Doc {
             _ => None,
         };
         if let Some(p) = pointer {
-            let ev = script::trusted(&p, mods, left);
+            let ev = script::moved(script::trusted(&p, mods, left), self.input.movement);
             self.js(move |w| w.dispatch_event(Some(target), ev));
         }
         let click = matches!(event, DomEvent::Mouse { kind: "click", .. });
-        let ev = script::trusted(&event, mods, left);
+        let ev = script::moved(script::trusted(&event, mods, left), self.input.movement);
         let go = self.js(move |w| w.dispatch_event(Some(target), ev)).unwrap_or(true);
         go && !click
     }
@@ -527,6 +527,9 @@ impl Doc {
         for (id, on) in q.fullscreen {
             host.fullscreen(id, on);
         }
+        for (id, on, unadjusted) in q.pointer_lock {
+            host.pointer_lock(id, on, unadjusted);
+        }
         for op in q.clipboard {
             match op {
                 ClipboardOp::Write(request, data) => host.clipboard_write(0, request, data),
@@ -835,6 +838,7 @@ impl Queue {
             && self.fullscreen.is_empty()
             && self.clipboard.is_empty()
             && self.frame_exits.is_empty()
+            && self.pointer_lock.is_empty()
             && self.console_dropped == 0
             && self.canvases.is_empty()
             && self.canvas_layers.is_empty()

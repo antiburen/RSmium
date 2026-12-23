@@ -392,6 +392,10 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let r = this_root(cx, rt, c)?;
             (crate::areas::areas().fullscreen_shadow_element)(cx, rt, r)
         })
+        .getter("pointerLockElement", |cx, rt, c| {
+            let r = this_root(cx, rt, c)?;
+            crate::pointerlock::shadow_element(cx, rt, r)
+        })
         .getter("activeElement", |cx, rt, c| {
             let r = this_root(cx, rt, c)?;
             let focused = cx.page.borrow().focused;
@@ -416,6 +420,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             },
         );
     let sr = crate::events::handler_props(sr, &["slotchange"]);
+    let sr = (crate::areas::areas().media_shadow_root)(sr);
     sr.node(rt, reg);
     let slot = Cls::new(cx, "HTMLSlotElement")
         .parent(reg.get("HTMLElement"))

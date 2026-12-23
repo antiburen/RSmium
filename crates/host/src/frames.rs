@@ -36,6 +36,8 @@
 
 pub(crate) mod before_unload;
 pub(crate) mod fullscreen;
+pub mod pip;
+pub(crate) mod pointerlock;
 pub(crate) mod ports;
 pub mod storage_access;
 
@@ -128,6 +130,7 @@ pub(crate) struct Node {
     /// Pagina del dialogo abierto.
     pub(crate) dialog: Option<PageId>,
     pub(crate) fullscreen: fullscreen::Tab,
+    pub(crate) pointer_lock: pointerlock::Tab,
     /// El usuario silencio la pestana.
     muted: bool,
     /// Pantalla, area de trabajo y ventana de la pestana (ver `ToRenderer::Screen`).
@@ -1661,6 +1664,7 @@ impl Processes {
             return false;
         }
         let (pointer, capture, focus) = (t.tree.pointer.unwrap_or(top), t.tree.capture, t.tree.focus.unwrap_or(top));
+        let t_lock = t.tree.pointer_lock.owner;
         let shift = |s: &Self, page: PageId, x: i32, y: i32| s.origin_in_top(page).map_or((x, y), |o| (x - o.0, y - o.1));
         let now = Instant::now();
         let send = |s: &mut Self, page: PageId, event: InputEvent| {
@@ -1683,6 +1687,20 @@ impl Processes {
                 out.push(PageEvent::HoverLink { page: top, url: None });
             }
         };
+        // Con el puntero bloqueado todo el raton es del documento que lo tiene.
+        if let Some(owner) = t_lock
+            && matches!(
+                event,
+                InputEvent::MouseMotion { .. }
+                    | InputEvent::MouseMove { .. }
+                    | InputEvent::MouseDown { .. }
+                    | InputEvent::MouseUp { .. }
+                    | InputEvent::Wheel { .. }
+            )
+        {
+            send(self, owner, event.clone());
+            return true;
+        }
         match event.clone() {
             InputEvent::MouseMove { x, y, buttons, mods } => {
                 let page = capture.unwrap_or_else(|| self.page_at(top, x, y).0);

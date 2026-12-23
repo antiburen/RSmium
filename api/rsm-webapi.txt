@@ -8,6 +8,7 @@ Window:: fn blocking_script_ready(&self) -> bool
 Window:: fn blocks_back_forward_cache(&self) -> bool
 Window:: fn body_timing(&mut self, id: crate::RequestId, body: &crate::BodyTiming)
 Window:: fn cache_message(&mut self, ctx: u32, data: &[u8])
+Window:: fn choose_text_track(&mut self, node: NodeId, index: Option<usize>)
 Window:: fn clear_selection(&mut self)
 Window:: fn clipboard_event(&mut self, target: Option<NodeId>, kind: &str, data: &ClipboardData) -> (bool, ClipboardData)
 Window:: fn clipboard_reply(&mut self, id: u32, outcome: ClipboardOutcome)
@@ -58,6 +59,7 @@ Window:: fn media_notice(&mut self, node: NodeId, notice: crate::MediaNotice)
 Window:: fn media_session_action(&mut self, action: &'static str) -> bool
 Window:: fn media_source_attach(&mut self, url: &str, node: NodeId) -> bool
 Window:: fn media_source_detach(&mut self, node: NodeId)
+Window:: fn media_toggle_loop(&mut self, node: NodeId)
 Window:: fn media_undelivered(&self) -> usize
 Window:: fn message_from(&mut self, source: crate::WindowRef, origin: &str, data: &[u8], ports: &[(u64, u64)])
 Window:: fn module_scripts(&self) -> Vec<NodeId>
@@ -74,6 +76,9 @@ Window:: fn perf_layout_shift(&mut self, value: f64, moved: Vec<crate::ShiftedBo
 Window:: fn perf_painted(&mut self, any: bool, contentful: bool, content: Vec<crate::PaintedContent>)
 Window:: fn perf_presented(&mut self)
 Window:: fn permission_reply(&mut self, id: u32, granted: Option<bool>)
+Window:: fn picture_in_picture_menu(&mut self, node: NodeId)
+Window:: fn picture_in_picture_notice(&mut self, node: NodeId, notice: crate::PipNotice)
+Window:: fn pointer_lock_reply(&mut self, id: u32, result: u8)
 Window:: fn port_message(&mut self, port: u64, data: &[u8], ports: &[(u64, u64)])
 Window:: fn preload_module(&mut self, link: NodeId)
 Window:: fn present_webgl(&mut self)
@@ -149,7 +154,7 @@ use rsm_webapi_host::csp::{ CONNECT as CSP_CONNECT, FONT as CSP_FONT, IMG as CSP
 use rsm_webapi_host::csp::{Disposition as CspDisposition, enforced_lists as csp_enforced_lists, evaluate as csp_evaluate}
 use rsm_webapi_host::netinfo
 use rsm_webapi_media::media::VideoFrame
-use rsm_webapi_media::texttracks::{CueState, ShownCue}
+use rsm_webapi_media::texttracks::{CueState, ShownCue, TrackChoice}
 use scripts::ScriptOutcome
 use uadata::{UaData, set_ua_data}
 use wasm::{keep_natives_for_tests as wasm_keep_natives_for_tests, natives_for_tests as wasm_natives_for_tests}

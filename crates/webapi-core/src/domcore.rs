@@ -350,6 +350,7 @@ pub(crate) fn remove(cx: &Cx, rt: &mut Runtime, node: NodeId, suppress: bool) ->
     cx.doc_mut().detach(node);
     if was_connected {
         (crate::areas::areas().fullscreen_after_remove)(cx);
+        crate::pointerlock::after_remove(cx);
     }
     {
         let main_root = cx.doc().root();
@@ -461,7 +462,8 @@ pub fn set_attribute(cx: &Cx, rt: &mut Runtime, el: NodeId, ns: Option<rsm_dom::
 }
 
 /// Quita un atributo. Devuelve su valor anterior.
-pub(crate) fn remove_attribute(cx: &Cx, rt: &mut Runtime, el: NodeId, ns: Option<rsm_dom::Atom>, local: &str) -> Res<Option<String>> {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn remove_attribute(cx: &Cx, rt: &mut Runtime, el: NodeId, ns: Option<rsm_dom::Atom>, local: &str) -> Res<Option<String>> {
     let local_atom = rsm_dom::Atom::new(local);
     let old = {
         let d = cx.doc();

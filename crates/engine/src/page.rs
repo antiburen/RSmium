@@ -433,6 +433,31 @@ impl Page {
         self.sync(host);
     }
 
+    /// Respuesta del anfitrion a [`Host::pointer_lock`] (la peticion `id`; `result` es el
+    /// `PointerLockResult` del protocolo) o, con `id` cero, el raton queda libre.
+    /// Lo elegido en el menu contextual del ultimo medio sobre el que se abrio.
+    pub fn media_menu(&mut self, host: &mut dyn Host, action: crate::host::MediaMenuAction) {
+        if let Some(d) = self.doc.as_mut() {
+            d.media_menu(host, action);
+        }
+    }
+
+    pub fn pointer_lock_reply(&mut self, host: &mut dyn Host, id: u32, result: u8) {
+        if let Some(d) = &mut self.doc {
+            d.pointer_lock_reply(host, id, result);
+        }
+        self.sync(host);
+    }
+
+    /// Lo que pasa con la ventana flotante del reproductor `player` (ver
+    /// [`Host::picture_in_picture`]); `width` y `height`, los de la ventana.
+    pub fn picture_in_picture(&mut self, host: &mut dyn Host, player: u32, event: crate::host::PictureInPictureEvent, width: u32, height: u32) {
+        if let Some(d) = &mut self.doc {
+            d.picture_in_picture(host, player, event, width, height);
+        }
+        self.sync(host);
+    }
+
     /// El elemento del marco `key` entra (`on`) o sale de pantalla completa porque su documento
     /// lo pide y el anfitrion lo permite.
     pub fn frame_fullscreen(&mut self, host: &mut dyn Host, key: u32, on: bool) {

@@ -87,6 +87,8 @@ pub(crate) struct Queue {
     pub fullscreen: Vec<(u32, bool)>,
     /// Marcos cuyo elemento salio de la pantalla completa.
     pub frame_exits: Vec<u32>,
+    /// Bloqueo del puntero: (numero de peticion, pedirlo, sin aceleracion).
+    pub pointer_lock: Vec<(u32, bool, bool)>,
     /// Elementos insertados, o cuyo recurso cambio.
     pub resources: Vec<NodeId>,
     /// Portapapeles: lo que piden los scripts, en orden.
@@ -1071,6 +1073,15 @@ impl w::Host for Bridge {
     fn fullscreen_allowed(&mut self) -> bool {
         self.services(false, |s| s.fullscreen_allowed())
     }
+    fn picture_in_picture_allowed(&mut self) -> bool {
+        self.services(false, |s| s.picture_in_picture_allowed())
+    }
+    fn picture_in_picture(&mut self, _doc: &Document, node: NodeId, on: bool) {
+        self.view((), |v, _| v.shared.media.borrow_mut().pip_asked(node, on));
+    }
+    fn picture_in_picture_element(&mut self, doc: &Document, target: Option<NodeId>) {
+        self.view((), |v, _| v.set_picture_in_picture(doc, target));
+    }
     fn passkeys(&mut self) -> bool {
         self.services(false, |s| s.passkeys())
     }
@@ -1089,6 +1100,15 @@ impl w::Host for Bridge {
     }
     fn fullscreen_stack(&mut self, doc: &Document, stack: &[NodeId]) {
         self.view((), |v, _| v.set_fullscreen(doc, stack));
+    }
+    fn pointer_lock(&mut self, id: u32, on: bool, unadjusted: bool) {
+        let mut q = self.q.borrow_mut();
+        if q.pointer_lock.len() < MAX_QUEUED {
+            q.pointer_lock.push((id, on, unadjusted));
+        }
+    }
+    fn pointer_locked(&mut self, _doc: &Document, target: Option<NodeId>) {
+        self.view((), |v, _| v.ui.pointer_lock = target);
     }
     fn frame_fullscreen_exit(&mut self, frame: u32) {
         let mut q = self.q.borrow_mut();
@@ -1414,6 +1434,17 @@ fn key_names(key: Key, vk: u16, shift: bool) -> (String, String, u32) {
             _ => named("Unidentified", "", u32::from(vk)),
         },
     }
+}
+
+/// Pone en `ev` cuanto se movio el raton, si es de los que lo dicen.
+pub(crate) fn moved(mut ev: w::TrustedEvent, (x, y): (f32, f32)) -> w::TrustedEvent {
+    use w::TrustedEvent as T;
+    if let T::Mouse { kind, data } | T::Pointer { kind, data, .. } = &mut ev
+        && matches!(kind.as_str(), "mousemove" | "pointermove")
+    {
+        (data.movement_x, data.movement_y) = (f64::from(x), f64::from(y));
+    }
+    ev
 }
 
 /// Traduce un evento del motor al de confianza que despacha la ventana. `m` son las teclas

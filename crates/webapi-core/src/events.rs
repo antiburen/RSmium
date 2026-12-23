@@ -76,6 +76,7 @@ impl EventData {
 pub(crate) const EVENT_CLASSES: &[(&str, &str, &[(&str, F)])] = &[
     ("CustomEvent", "Event", &[("detail", F::J)]),
     ("TrackEvent", "Event", &[("track", F::J)]),
+    ("PictureInPictureEvent", "Event", &[("pictureInPictureWindow", F::J)]),
     ("IDBVersionChangeEvent", "Event", &[("oldVersion", F::N), ("newVersion", F::J)]),
     ("UIEvent", "Event", &[("view", F::J), ("detail", F::N), ("which", F::N)]),
     (
@@ -262,6 +263,9 @@ fn event_ctor(class: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> H
                     }
                     if name == "promise" && class == "PromiseRejectionEvent" && !v.is_object() {
                         return Err(cx.type_error(rt, "Failed to read the 'promise' property: Required member is undefined."));
+                    }
+                    if name == "pictureInPictureWindow" && !v.is_object() {
+                        return Err(cx.type_error(rt, "Failed to read the 'pictureInPictureWindow' property: Required member is undefined."));
                     }
                     js.push((name, if v.is_undefined() && f == F::J { Value::NULL } else { v }));
                 }

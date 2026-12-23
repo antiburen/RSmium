@@ -258,11 +258,13 @@ Window:: fn is_fullscreen(&self) -> bool
 Window:: fn is_maximized(&self) -> bool
 Window:: fn is_minimized(&self) -> bool
 Window:: fn is_visible(&self) -> bool
+Window:: fn lock_pointer(&self, unadjusted: bool) -> bool
 Window:: fn maximize(&self)
 Window:: fn minimize(&self)
 Window:: fn monitor_rect(&self) -> Rect
 Window:: fn monitor_work_area(&self) -> Rect
 Window:: fn new(el: &EventLoop, attrs: &WindowAttributes) -> io::Result<Window>
+Window:: fn new_floating(el: &EventLoop, title: &str, rect: Rect, min_size: (u32, u32), topmost: bool) -> io::Result<Window>
 Window:: fn new_popup(el: &EventLoop, owner: &Window, rect: Rect, background: u32) -> io::Result<Window>
 Window:: fn outer_rect(&self) -> Rect
 Window:: fn passkey_owner(&self) -> crate::webauthn::Owner
@@ -271,6 +273,7 @@ Window:: fn refresh_rate(&self) -> Option<u32>
 Window:: fn request_redraw(&self)
 Window:: fn restore(&self)
 Window:: fn scale_factor(&self) -> f32
+Window:: fn set_aspect(&self, aspect: (u32, u32))
 Window:: fn set_cursor(&self, c: Cursor)
 Window:: fn set_frame_options(&self, f: FrameOptions)
 Window:: fn set_fullscreen(&self, on: bool)
@@ -283,6 +286,7 @@ Window:: fn set_title(&self, title: &str)
 Window:: fn show(&self, activate: bool)
 Window:: fn simulate_mouse_move(&self, x: i32, y: i32)
 Window:: fn state(&self) -> SizeState
+Window:: fn unlock_pointer(&self)
 alloc: fn live() -> usize
 alloc: fn peak() -> usize
 alloc: fn reset_peak()
@@ -1231,6 +1235,7 @@ window::types: WindowEvent::ImeStart
 window::types: WindowEvent::Key(KeyEvent)
 window::types: WindowEvent::MouseDown { button: MouseButton, x: i32, y: i32, area: HitArea, clicks: u32, mods: Modifiers }
 window::types: WindowEvent::MouseLeave
+window::types: WindowEvent::MouseMotion { dx: i32, dy: i32, mods: Modifiers }
 window::types: WindowEvent::MouseMove { x: i32, y: i32, area: HitArea, mods: Modifiers }
 window::types: WindowEvent::MouseUp { button: MouseButton, x: i32, y: i32, area: HitArea, mods: Modifiers }
 window::types: WindowEvent::MoveSizeEnded

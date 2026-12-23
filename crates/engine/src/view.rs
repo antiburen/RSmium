@@ -102,6 +102,8 @@ pub(crate) struct Shared {
     pub dirty_images: RefCell<HashSet<NodeId>>,
     pub forms: RefCell<Forms>,
     pub media: RefCell<crate::media::Medias>,
+    /// Estilos de los trozos de los subtitulos, de una pasada de estilo.
+    pub cue_styles: RefCell<crate::cues::Styles>,
     /// Archivos SVG de los que se toman iconos.
     pub sprites: RefCell<crate::svg::sprites::Sprites>,
     /// Contenido actual de cada `<canvas>` con contexto.
@@ -236,6 +238,10 @@ pub(crate) struct Ui {
     pub layer: HashMap<NodeId, (StateFlags, u32)>,
     /// Elementos a pantalla completa, en orden de entrada.
     pub fullscreen: Vec<NodeId>,
+    /// Elemento que tiene el puntero bloqueado: el raton va a el sin mirar lo que hay debajo.
+    pub pointer_lock: Option<NodeId>,
+    /// El video que esta en la ventana flotante.
+    pub pip: Option<NodeId>,
     /// Cuando entro en la capa superior cada elemento que esta en ella (dialogo modal, popover
     /// o pantalla completa): el ultimo se pinta encima.
     pub layer_order: HashMap<NodeId, u32>,
@@ -250,7 +256,7 @@ impl Ui {
     }
 }
 
-struct State<'a> {
+pub(crate) struct State<'a> {
     ui: &'a Ui,
     forms: Ref<'a, Forms>,
     doc: &'a Document,
@@ -275,6 +281,7 @@ impl ElementState for State<'_> {
             on(true, flags);
         }
         on(ui.fullscreen.contains(&n), StateFlags::FULLSCREEN | StateFlags::MODAL);
+        on(ui.pip == Some(n), StateFlags::PICTURE_IN_PICTURE);
         on(self.within.contains(&n), StateFlags::FOCUS_WITHIN);
         on(!self.doc.is_defined(n), StateFlags::UNDEFINED);
         if ui.focus == Some(n) {
@@ -289,7 +296,7 @@ impl ElementState for State<'_> {
     }
 }
 
-fn state<'a>(ui: &'a Ui, shared: &'a Shared, doc: &'a Document) -> State<'a> {
+pub(crate) fn state<'a>(ui: &'a Ui, shared: &'a Shared, doc: &'a Document) -> State<'a> {
     let within = ui.focus.into_iter().flat_map(|n| std::iter::once(n).chain(doc.ancestors(n))).collect();
     State { ui, forms: shared.forms.borrow(), doc, within }
 }
@@ -455,6 +462,7 @@ impl View {
             nodes: RefCell::default(),
             dirty_images: RefCell::default(),
             forms: RefCell::default(),
+            cue_styles: Default::default(),
             media: {
                 let mut media = crate::media::Medias::new(env.formats.clone());
                 media.activated = env.autoplay;
@@ -958,6 +966,20 @@ impl View {
     /// El elemento que ocupa la pantalla, si el documento esta a pantalla completa.
     pub fn fullscreen_element(&self) -> Option<NodeId> {
         self.ui.fullscreen.last().copied()
+    }
+
+    /// El video de la ventana flotante es ahora `target`.
+    pub fn set_picture_in_picture(&mut self, doc: &Document, target: Option<NodeId>) {
+        let old = std::mem::replace(&mut self.ui.pip, target);
+        if old != target {
+            for n in old.into_iter().chain(target) {
+                if doc.get(n).is_some() {
+                    self.styles.state_changed(doc, n, StateFlags::PICTURE_IN_PICTURE);
+                }
+            }
+            self.dirty = true;
+            self.canvas.stale = true;
+        }
     }
 
     /// Los elementos a pantalla completa pasan a ser `stack`, en orden de entrada.

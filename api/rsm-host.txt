@@ -117,6 +117,7 @@ MediaHub:: fn new(cfg: MediaConfig, listener: HubListener) -> MediaHub
 MediaHub:: fn open(&self, host: u32, (page, doc): (PageId, DocumentId), id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>, client: Client, request: Request, mime: String, incognito: bool)
 MediaHub:: fn open_audio(&self, host: u32, (page, doc): (PageId, DocumentId), id: PlayerId, renderer: &SandboxedProcess, chan: &AsyncChannel, sample_rate: u32)
 MediaHub:: fn open_mse(&self, host: u32, (page, doc): (PageId, DocumentId), id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>, incognito: bool)
+MediaHub:: fn playing(&self, page: PageId, id: PlayerId) -> bool
 MediaHub:: fn poll_gpu(&self)
 MediaHub:: fn probe(&self)
 MediaHub:: fn processes(&self) -> Vec<(u32, u64, u64)>
@@ -126,6 +127,7 @@ MediaHub:: fn remember_gpu(&self, caps: Option<GpuCaps>)
 MediaHub:: fn renderer_formats(&self, incognito: bool) -> Option<Formats>
 MediaHub:: fn seeking(&self) -> bool
 MediaHub:: fn set_extensions(&self, on: bool)
+MediaHub:: fn set_floating(&self, shown: Option<(PageId, PlayerId)>)
 MediaHub:: fn set_gpu(&self, incognito: bool, gpu: GpuHost)
 MediaHub:: fn set_gpu_compositing(&self, incognito: bool, on: bool)
 MediaHub:: fn set_page_muted(&self, page: PageId, muted: bool)
@@ -156,6 +158,7 @@ Processes:: fn bind_window(&mut self, window: u32, tab: u64)
 Processes:: fn clipboard_read_reply(&mut self, top: PageId, id: RequestId, result: Result<Contents, ClipboardStatus>)
 Processes:: fn clipboard_write_reply(&mut self, (page, doc, request): (PageId, DocumentId, u32), status: ClipboardStatus)
 Processes:: fn close_page(&mut self, page: PageId)
+Processes:: fn close_picture_in_picture(&mut self, pause: bool)
 Processes:: fn close_profile_requests(&mut self, incognito: bool)
 Processes:: fn composite_videos(&self, page: PageId, zone: (i32, i32, i32, i32), out: &mut [u8], stride: usize, origin: (i32, i32))
 Processes:: fn composite_videos_except(&self, page: PageId, zone: (i32, i32, i32, i32), out: &mut [u8], stride: usize, origin: (i32, i32), except: &[rsm_protocol::PlayerId])
@@ -187,6 +190,7 @@ Processes:: fn keep_waiting(&mut self, page: PageId, out: &mut Vec<PageEvent>)
 Processes:: fn keepalive_in_flight(&self) -> usize
 Processes:: fn kill_page_renderer(&mut self, page: PageId, reason: GoneReason, out: &mut Vec<PageEvent>)
 Processes:: fn load_document(&mut self, page: PageId, head: &rsm_net::ResponseHead, referrer: String, history_length: u32) -> Option<DocumentId>
+Processes:: fn media_menu(&mut self, frame: PageId, action: MediaMenuAction)
 Processes:: fn memory_report(&self) -> Vec<ProcessInfo>
 Processes:: fn new(cfg: HostConfig, fonts: Arc<fonts::FontShare>, waker: Waker) -> Processes
 Processes:: fn page_at(&self, top: PageId, x: i32, y: i32) -> (PageId, (i32, i32))
@@ -195,15 +199,23 @@ Processes:: fn page_fetches(&self, page: PageId) -> usize
 Processes:: fn page_in_background(&self, page: PageId) -> Option<bool>
 Processes:: fn page_key(&self, page: PageId) -> Option<&SiteKey>
 Processes:: fn page_pid(&self, page: PageId) -> Option<u32>
+Processes:: fn paint_picture_in_picture(&self, out: &mut [u8], width: u32, height: u32, dest: Rect)
 Processes:: fn painted_doc(&self, page: PageId) -> Option<DocumentId>
 Processes:: fn passkey_pending(&self) -> bool
 Processes:: fn passkey_reply(&mut self, token: u64, owner: Option<Owner>)
 Processes:: fn permission_dismiss(&mut self, page: PageId, request: RequestId)
 Processes:: fn permission_reply(&mut self, page: PageId, request: RequestId, granted: bool)
+Processes:: fn picture_in_picture(&self) -> Option<PipVideo>
+Processes:: fn picture_in_picture_asked(&self) -> Option<PipVideo>
+Processes:: fn picture_in_picture_reply(&mut self, window: Option<(u32, u32)>) -> bool
+Processes:: fn picture_in_picture_resized(&mut self, width: u32, height: u32)
+Processes:: fn picture_in_picture_toggle(&mut self)
+Processes:: fn pointer_lock_reply(&mut self, top: PageId, result: PointerLockResult)
 Processes:: fn poll(&mut self, out: &mut Vec<PageEvent>)
 Processes:: fn priority_boosted(&self, page: PageId) -> bool
 Processes:: fn priority_restores(&self, page: PageId) -> u32
 Processes:: fn process_count(&self) -> usize
+Processes:: fn release_pointer(&mut self, top: PageId) -> bool
 Processes:: fn resize(&mut self, page: PageId, width: u32, height: u32, scale: f32)
 Processes:: fn restore_same_document(&mut self, page: PageId, doc: DocumentId, url: &Url, index: u32) -> bool
 Processes:: fn set_clipboard_permission(&mut self, page: PageId, decided: Option<bool>)
@@ -280,6 +292,11 @@ coord: struct Key
 embed: fn embedding_allowed(headers: &[(&str, &str)], url: &Url, ancestors: &[Origin]) -> Result<(), &'static str>
 embed: fn frame_src_allowed(policies: &[String], own: &Url, target: &Url) -> bool
 embed: fn object_src_allowed(policies: &[String], own: &Url, target: &Url) -> bool
+frames::pip: PipVideo.height: u32
+frames::pip: PipVideo.page: PageId
+frames::pip: PipVideo.player: PlayerId
+frames::pip: PipVideo.width: u32
+frames::pip: struct PipVideo
 frames::storage_access: const ACCESS_KIND: u32
 frames::storage_access: const ACCESS_PREFIX: &str
 frames::storage_access: const EXCEPTION_KIND: u32
@@ -368,7 +385,7 @@ host: PageEvent::Frame { page: PageId, damage: Vec<Rect> }
 host: PageEvent::HoverLink { page: PageId, url: Option<Url> }
 host: PageEvent::Navigate { page: PageId, nav: Box<PageNavigation> }
 host: PageEvent::Title { page: PageId, title: String }
-host: PageEvent::Window { page: PageId, window: u32, nav: Option<Box<PageNavigation>>, features: Option<rsm_protocol::PopupFeatures> }, CloseWindow { page: PageId, window: u32 }, FocusWindow { page: PageId, window: u32 }, PopupBlocked { page: PageId, url: Url }, Dialog { page: PageId, dialog: u32, kind: DialogKind, message: String, default_text: String, origin: String, embedded: bool }, ContextMenu { page: PageId, info: ContextMenuInfo }, LoadState { page: PageId, state: LoadState, progress: f32 }, FindResult { page: PageId, find_id: u32, matches: u32, active: u32, final_update: bool }, Permission { page: PageId, request: RequestId, kind: PermissionKind, origin: Origin }, PasskeyRequest { page: PageId, token: u64 }, StorageAccess { page: PageId, frame: PageId, request: RequestId, origin: Origin }, Clipboard { page: PageId, data: rsm_sys::window::clipboard::Contents, reply: Option<(PageId, DocumentId, u32)> }, SameDocument { page: PageId, url: Url, replace: bool }, TextInput { page: PageId, editable: bool, caret: Rect }, Unresponsive { page: PageId, hung: bool }, HistoryGo { page: PageId, delta: i32 }, Reload { page: PageId }, Download { page: PageId, url: Url }, Gone { page: PageId, reason: GoneReason }, Frozen { page: PageId, ok: bool }, BeforeUnload { page: PageId, ask: bool, frame: bool }, Audible { page: PageId, audible: bool }, VideoFrame { page: PageId }, GlFrame { page: PageId }, FullscreenRequest { page: PageId, origin: String }, FullscreenEnded { page: PageId }, AutofillFocus { page: PageId, frame: PageId, doc: DocumentId, field: Option<rsm_protocol::autofill::AutofillField>, origin: Origin }, FormSubmitted { page: PageId, origin: Origin, url: Url, form: rsm_protocol::autofill::SubmittedForm, incognito: bool },
+host: PageEvent::Window { page: PageId, window: u32, nav: Option<Box<PageNavigation>>, features: Option<rsm_protocol::PopupFeatures> }, CloseWindow { page: PageId, window: u32 }, FocusWindow { page: PageId, window: u32 }, PopupBlocked { page: PageId, url: Url }, Dialog { page: PageId, dialog: u32, kind: DialogKind, message: String, default_text: String, origin: String, embedded: bool }, ContextMenu { page: PageId, frame: PageId, info: ContextMenuInfo }, LoadState { page: PageId, state: LoadState, progress: f32 }, FindResult { page: PageId, find_id: u32, matches: u32, active: u32, final_update: bool }, Permission { page: PageId, request: RequestId, kind: PermissionKind, origin: Origin }, PasskeyRequest { page: PageId, token: u64 }, StorageAccess { page: PageId, frame: PageId, request: RequestId, origin: Origin }, Clipboard { page: PageId, data: rsm_sys::window::clipboard::Contents, reply: Option<(PageId, DocumentId, u32)> }, SameDocument { page: PageId, url: Url, replace: bool }, TextInput { page: PageId, editable: bool, caret: Rect }, Unresponsive { page: PageId, hung: bool }, HistoryGo { page: PageId, delta: i32 }, Reload { page: PageId }, Download { page: PageId, url: Url }, Gone { page: PageId, reason: GoneReason }, Frozen { page: PageId, ok: bool }, BeforeUnload { page: PageId, ask: bool, frame: bool }, Audible { page: PageId, audible: bool }, VideoFrame { page: PageId }, GlFrame { page: PageId }, FullscreenRequest { page: PageId, origin: String }, FullscreenEnded { page: PageId }, PointerLockRequest { page: PageId, origin: String, unadjusted: bool }, PictureInPictureRequest { page: PageId }, PointerLockEnded { page: PageId, by_page: bool }, AutofillFocus { page: PageId, frame: PageId, doc: DocumentId, field: Option<rsm_protocol::autofill::AutofillField>, origin: Origin }, FormSubmitted { page: PageId, origin: Origin, url: Url, form: rsm_protocol::autofill::SubmittedForm, incognito: bool },
 host: PageNavigation.body: Option<Vec<u8>>, pub content_type: Option<String>, pub disposition: Disposition, pub user_gesture: bool, pub replace: bool, pub form_check: Option<rsm_net::RedirectCheck>,
 host: PageNavigation.initiator: Origin
 host: PageNavigation.method: String
@@ -401,6 +418,7 @@ host: struct ProcessInfo
 host: struct Processes
 host: struct SiteKey
 host: use crate::embed
+host: use crate::frames::pip::PipVideo
 host: use crate::frames::storage_access
 host: use crate::graphics::gpu
 host: use crate::network::{broker, scripts}
