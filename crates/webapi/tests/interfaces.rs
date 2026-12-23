@@ -89,7 +89,7 @@ fn thread(kind: Thread, before: &str) -> String {
         Thread::Dedicated => {
             js(&mut w, "new Worker('w.js');");
         }
-        Thread::Shared => w.start_shared_worker(url, "n", false, "same-origin"),
+        Thread::Shared => w.start_shared_worker(url, "n", false, "same-origin", None),
         Thread::Service => {
             let version = || Item::List(vec![Item::Num(1.0), Item::str(url), Item::Num(0.0)]);
             let registration = Item::List(vec![Item::Num(1.0), Item::str("https://example.test/dir/"), Item::Num(0.0), Item::Null, Item::Null, version()]);
