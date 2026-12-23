@@ -291,13 +291,16 @@ pub struct Limits {
     pub call_depth: usize,
     /// Reentradas nativas maximas (funciones nativas que llaman a JS).
     pub native_depth: u32,
+    /// Pruebas: el runtime recolecta en cada punto seguro desde que se crea
+    /// ([`Runtime::set_gc_stress`]).
+    pub gc_stress: bool,
     /// Profundidad maxima de anidamiento sintactico. El analisis de fuentes anidados
     /// se hace en un hilo auxiliar con pila amplia; se acota a 4000.
     pub parse_depth: u32,
 }
 impl Default for Limits {
     fn default() -> Limits {
-        Limits { heap_bytes: 256 << 20, stack_values: 1 << 20, call_depth: 10_000, native_depth: 200, parse_depth: 2000 }
+        Limits { heap_bytes: 256 << 20, stack_values: 1 << 20, call_depth: 10_000, native_depth: 200, parse_depth: 2000, gc_stress: false }
     }
 }
 
@@ -378,6 +381,8 @@ pub struct Runtime {
     /// del navegador: para la consola de diagnostico. Sin raiz: se vacia al recoger.
     pub(crate) full_traces: Vec<(Value, String)>,
     pub(crate) native_depth: u32,
+    /// Preparativos del anfitrion en curso ([`Runtime::hold_values`]).
+    pub(crate) held: u32,
     pub(crate) host_fns: Vec<Option<HostFn>>,
     pub(crate) free_host_fns: Vec<u32>,
     pub(crate) spare_roots: Vec<u32>,
@@ -516,6 +521,7 @@ impl Runtime {
             stop_trace: String::new(),
             full_traces: Vec::new(),
             native_depth: 0,
+            held: 0,
             host_fns: Vec::new(),
             free_host_fns: Vec::new(),
             spare_roots: Vec::new(),

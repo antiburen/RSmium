@@ -3,6 +3,9 @@
 
 mod common;
 use common::*;
+use rsm_webapi::{Window, WindowOptions};
+use std::cell::Cell;
+use std::rc::Rc;
 
 #[test]
 fn identidad_estable() {
@@ -450,4 +453,27 @@ fn los_objetos_vivos_conservan_su_dato_durante_la_tarea() {
         eq(n, 200);
         "#,
     );
+}
+
+/// La instalacion guarda valores en Rust entre guiones internos: con el recolector a tope desde
+/// el principio ninguno se puede soltar antes de tiempo, ni en la primera ventana ni en la de
+/// otro documento de su mismo runtime.
+#[test]
+fn se_instala_con_el_recolector_forzado() {
+    let o = WindowOptions {
+        url: "https://example.test/a".into(),
+        limits: rsm_js::Limits { gc_stress: true, ..Default::default() },
+        task_time_limit: std::time::Duration::from_secs(36000),
+        ..Default::default()
+    };
+    let api = "typeof WebAssembly.instantiate + ',' + typeof document.createElement('p').click";
+    let (mut a, _) = window_with("<!DOCTYPE html><body></body>", o.clone());
+    assert_eq!(js(&mut a, api), "function,function");
+    let mut agent = a.share(1).expect("comparte");
+    let mut parser = rsm_html::Parser::new(rsm_html::ParserOptions::default());
+    parser.feed_str("<!DOCTYPE html><body></body>");
+    parser.finish();
+    let host = Box::new(TestHost(Rc::new(Shared { seed: Cell::new(1), ..Default::default() })));
+    let Ok(Ok(mut b)) = Window::new_in(&mut agent, 2, host, o, parser) else { panic!("fuera del agente") };
+    assert_eq!(js(&mut b, api), "function,function");
 }

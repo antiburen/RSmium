@@ -156,8 +156,12 @@ impl Window {
         let cx = crate::global::install(&mut rt, host, &o, doc, worker.is_some(), Install::First)?;
         let mut w = Window::around(Slot(Some(Box::new(rt))), cx, &o);
         if let Some(link) = worker {
-            crate::worker::setup_scope(&w.cx, &mut w.rt, &before, link).map_err(|v| w.rt.to_js_error(v).to_string())?;
-            rsm_webapi_perf::observer::for_worker(&w.cx, &mut w.rt).map_err(|v| w.rt.to_js_error(v).to_string())?;
+            let cx = &w.cx;
+            w.rt.hold_values(|rt| {
+                crate::worker::setup_scope(cx, rt, &before, link)?;
+                rsm_webapi_perf::observer::for_worker(cx, rt)
+            })
+            .map_err(|v| w.rt.to_js_error(v).to_string())?;
         }
         w.hide_unsupported()?;
         Ok(w)
@@ -169,9 +173,14 @@ impl Window {
 
     /// Quita lo que esta ventana no puede ofrecer.
     fn hide_unsupported(&mut self) -> Result<(), String> {
-        crate::canvas::hide_if_unsupported(&self.cx, &mut self.rt).map_err(|v| self.rt.to_js_error(v).to_string())?;
-        crate::webgl::hide_disabled(&self.cx, &mut self.rt).map_err(|v| self.rt.to_js_error(v).to_string())?;
-        crate::subtle::hide_if_insecure(&self.cx, &mut self.rt).map_err(|v| self.rt.to_js_error(v).to_string())
+        let cx = &self.cx;
+        self.rt
+            .hold_values(|rt| {
+                crate::canvas::hide_if_unsupported(cx, rt)?;
+                crate::webgl::hide_disabled(cx, rt)?;
+                crate::subtle::hide_if_insecure(cx, rt)
+            })
+            .map_err(|v| self.rt.to_js_error(v).to_string())
     }
 
     // ---- agente ----

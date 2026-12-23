@@ -314,6 +314,12 @@ pub enum Install {
 /// Instala una ventana (clases, global y estado) en el realm activo de `rt`.
 #[doc(hidden)] // interno de rsm-webapi
 pub fn install(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: DocSlot, worker: bool, join: Install) -> Result<Rc<Cx>, String> {
+    // La instalacion guarda valores en Rust entre guiones internos (ayudas, `natives`...), y
+    // fuera de una tarea cada guion soltaria los anteriores.
+    rt.hold_values(|rt| install_held(rt, host, o, doc, worker, join))
+}
+
+fn install_held(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: DocSlot, worker: bool, join: Install) -> Result<Rc<Cx>, String> {
     let blank = matches!(join, Install::Blank(_));
     let url = Url::parse(&o.url).or_else(|_| Url::parse("about:blank")).map_err(|e| e.to_string())?;
     let mut page = PageState::new(url);

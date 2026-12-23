@@ -482,7 +482,9 @@ impl Drop for Runtime {
 impl Runtime {
     /// Crea un runtime con los limites indicados.
     pub fn new(limits: Limits) -> Runtime {
+        let stress = limits.gc_stress;
         let mut rt = Runtime::new_bare(limits);
+        rt.set_gc_stress(stress);
         // Diagnostico: con `RSM_JS_PERFIL` en el entorno, perfil por funcion y `__rsmPerfilJs()` en
         // el global para leerlo (y vaciarlo).
         if std::env::var_os("RSM_JS_PERFIL").is_some() {
@@ -537,7 +539,7 @@ impl Runtime {
         }
     }
     pub(crate) fn leave<T>(&mut self, r: Res<T>) -> Result<T, JsError> {
-        let top = self.frames.is_empty() && self.native_depth == 0;
+        let top = self.may_drop_values();
         let out = match r {
             Ok(v) => Ok(v),
             Err(e) => Err(self.to_js_error(e)),
@@ -582,10 +584,26 @@ impl Runtime {
         }
     }
 
+    /// Ejecuta `f`, preparativos del anfitrion fuera de una tarea, sin que las llamadas de dentro
+    /// suelten lo ya entregado: todo valor obtenido en `f` sigue valido hasta que termina, aunque
+    /// se ejecute codigo por medio. Lo de dentro no se libera hasta despues: solo para trabajo
+    /// acotado por el anfitrion, como instalar su API.
+    pub fn hold_values<T>(&mut self, f: impl FnOnce(&mut Runtime) -> T) -> T {
+        self.held += 1;
+        let out = f(self);
+        self.held -= 1;
+        out
+    }
+
+    /// Nada en marcha ni en preparacion: se puede soltar lo entregado al anfitrion.
+    fn may_drop_values(&self) -> bool {
+        self.frames.is_empty() && self.native_depth == 0 && self.held == 0
+    }
+
     /// Reserva de la API fuera de `enter` (cadenas, objetos y arrays nuevos): como `leave` sin
     /// codigo, conservando el valor recien creado.
     fn api_alloc(&mut self, v: Value) -> Value {
-        if self.frames.is_empty() && self.native_depth == 0 && (self.heap.bytes > self.heap.limit || self.tmp.len() > TMP_SOFT) {
+        if self.may_drop_values() && (self.heap.bytes > self.heap.limit || self.tmp.len() > TMP_SOFT) {
             let from = self.tmp.len().saturating_sub(1);
             self.relieve(from, 0);
         }
@@ -599,7 +617,7 @@ impl Runtime {
         if n <= API_SMALL || self.heap.bytes.saturating_add(n) <= self.heap.limit {
             return Ok(());
         }
-        if self.frames.is_empty() && self.native_depth == 0 {
+        if self.may_drop_values() {
             let from = self.tmp.len();
             self.relieve(from, n);
             if self.heap.bytes.saturating_add(n) <= self.heap.limit {
@@ -1996,7 +2014,7 @@ impl Runtime {
     /// Fuerza una recoleccion completa. Los valores no enraizados que el
     /// anfitrion conserve dejan de ser validos.
     pub fn collect_garbage(&mut self) {
-        if self.frames.is_empty() && self.native_depth == 0 {
+        if self.may_drop_values() {
             self.tmp.clear();
         }
         self.drain_roots();
