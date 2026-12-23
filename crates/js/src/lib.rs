@@ -195,6 +195,7 @@ mod builtins;
 mod eval;
 mod fast;
 mod heap;
+mod host_links;
 mod interp;
 mod intl;
 mod modules;

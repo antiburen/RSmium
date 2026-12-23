@@ -48,8 +48,6 @@ pub fn unpack(data: u64) -> (u64, u32, u32) {
 
 /// Ranuras privadas de uso comun en `#s`.
 pub(crate) mod slot {
-    /// Guardian del arbol (envoltorios de nodo).
-    pub const KEEPER: &str = "k";
     /// Funciones de los oyentes, por id.
     pub const LISTENERS: &str = "l";
     /// Valores de los manejadores `on*`, por tipo de evento.
@@ -481,14 +479,11 @@ impl Cx {
             data
         };
         let v = rt.new_host_object(class, data);
-        let ws = self.stamp(rt, v)?;
         {
             let mut s = self.s.borrow_mut();
             s.wraps[n.index()] = Wrap { node: Some(n), val: v, data };
         }
-        let root = self.tree_root(n);
-        let k = self.keeper_for(rt, root)?;
-        self.keeper_add_with(rt, k, v, data, Some(ws))?;
+        self.join_tree(rt, n, v)?;
         Ok(v)
     }
     /// Hace de `v`, envoltorio de un nodo de otra ventana del runtime, el envoltorio de `n` en
@@ -521,12 +516,7 @@ impl Cx {
             }
             s.wraps[n.index()] = Wrap { node: Some(n), val: v, data };
         }
-        // El almacen privado lo vacio la otra ventana (`forget_wrapper`); se reutiliza.
-        let ws = self.slots(rt, v)?;
-        let ws = if ws.is_object() { ws } else { self.stamp(rt, v)? };
-        let root = self.tree_root(n);
-        let k = self.keeper_for(rt, root)?;
-        self.keeper_add_with(rt, k, v, data, Some(ws))?;
+        self.join_tree(rt, n, v)?;
         Ok(true)
     }
     /// Olvida el envoltorio `v` de `n`, que se lleva otra ventana (ver `rehome_wrapper`): sale
@@ -539,10 +529,7 @@ impl Cx {
                 _ => return Ok(()),
             }
         };
-        let k = self.slot_get(rt, v, slot::KEEPER)?;
-        if k.is_object() {
-            self.keeper_del(rt, k, d)?;
-        }
+        self.leave(rt, v);
         let ws = self.slots(rt, v)?;
         if ws.is_object() {
             for key in rt.own_property_names(ws).map_err(|e| self.jerr(e))? {
@@ -554,15 +541,6 @@ impl Cx {
         let mut s = self.s.borrow_mut();
         s.wraps[n.index()] = Wrap { node: None, val: Value::UNDEFINED, data: 0 };
         s.listeners.remove(&d);
-        if let Some(root) = s.keeper_root.remove(&d)
-            && s.root_keeper.get(&root).is_some_and(|x| x.1 == d)
-        {
-            s.root_keeper.remove(&root);
-        }
-        // Si hacia de guardian de su propio arbol, el arbol ya no lo tiene.
-        if s.root_keeper.get(&n).is_some_and(|x| x.1 == d) {
-            s.root_keeper.remove(&n);
-        }
         Ok(())
     }
     pub fn wrap_opt(&self, rt: &mut Runtime, n: Option<NodeId>) -> Res<Value> {
@@ -595,6 +573,14 @@ impl Cx {
         cur
     }
 
+    // ---- guardianes ----
+    //
+    // Los envoltorios de un arbol viven o mueren juntos: cada uno enlaza con el guardian del
+    // arbol, que tiene el conjunto de todos, y el recolector sigue las dos cosas. El guardian
+    // del documento principal esta siempre vivo. Un arbol separado solo necesita guardian si
+    // tiene algun envoltorio fuera de su raiz o algo mas que sujetarlo (un rango, una lista):
+    // sin el, el unico envoltorio posible es el de la raiz, y al morir libera el arbol.
+
     fn keeper_value(&self, rt: &Runtime, root: NodeId) -> Option<(Value, u64)> {
         let s = self.s.borrow();
         let &(v, d) = s.root_keeper.get(&root)?;
@@ -603,7 +589,7 @@ impl Cx {
             _ => None,
         }
     }
-    /// Guardian del arbol con esa raiz, creado si falta.
+    /// Guardian del arbol con esa raiz, creado si falta. Sujetarlo sujeta el arbol.
     pub fn keeper_for(&self, rt: &mut Runtime, root: NodeId) -> Res<Value> {
         if root == self.doc().root() {
             return Ok(self.misc(rt, "docKeeper"));
@@ -611,45 +597,57 @@ impl Cx {
         if let Some((v, _)) = self.keeper_value(rt, root) {
             return Ok(v);
         }
-        // Si la raiz tiene envoltorio, el propio envoltorio hace de guardian.
-        if let Some(rw) = self.live_wrapper(rt, root) {
-            let d = self.s.borrow().wraps[root.index()].data;
-            let mut s = self.s.borrow_mut();
-            s.keeper_root.insert(d, root);
-            s.root_keeper.insert(root, (rw, d));
-            return Ok(rw);
-        }
         let data = {
             let mut s = self.s.borrow_mut();
             s.keeper_serial = s.keeper_serial.wrapping_add(1) & 0x00FF_FFFF;
             pack(TAG_KEEPER, s.keeper_serial, root.index() as u32)
         };
         let v = rt.new_host_object(self.c().keeper, data);
-        self.stamp(rt, v)?;
-        let mut s = self.s.borrow_mut();
-        s.keeper_root.insert(data, root);
-        s.root_keeper.insert(root, (v, data));
+        {
+            let mut s = self.s.borrow_mut();
+            s.keeper_root.insert(data, root);
+            s.root_keeper.insert(root, (v, data));
+        }
+        if let Some(w) = self.live_wrapper(rt, root) {
+            self.join(rt, v, w);
+        }
         Ok(v)
     }
-    fn keeper_add(&self, rt: &mut Runtime, k: Value, w: Value, wdata: u64) -> Res<()> {
-        self.keeper_add_with(rt, k, w, wdata, None)
-    }
-    /// El almacen privado del guardian es a la vez su conjunto de envoltorios.
-    fn keeper_add_with(&self, rt: &mut Runtime, k: Value, w: Value, wdata: u64, wslots: Option<Value>) -> Res<()> {
-        let ws = match wslots {
-            Some(s) => s,
-            None => self.slots_or_stamp(rt, w)?,
-        };
-        rt.define_property(ws, slot::KEEPER, k, true).map_err(|e| self.jerr(e))?;
-        let set = self.slots_or_stamp(rt, k)?;
-        rt.define_property(set, &format!("w{wdata}"), w, true).map_err(|e| self.jerr(e))
-    }
-    fn keeper_del(&self, rt: &mut Runtime, k: Value, wdata: u64) -> Res<()> {
-        let set = self.slots(rt, k)?;
-        if set.is_object() {
-            rt.delete_property(set, &format!("w{wdata}")).map_err(|e| self.jerr(e))?;
+    /// Une el envoltorio `w` de `n` al guardian de su arbol.
+    fn join_tree(&self, rt: &mut Runtime, n: NodeId, w: Value) -> Res<()> {
+        let root = self.tree_root(n);
+        if root == n && n != self.doc().root() && !self.s.borrow().root_keeper.contains_key(&n) {
+            return Ok(());
         }
+        let k = self.keeper_for(rt, root)?;
+        self.join(rt, k, w);
         Ok(())
+    }
+    /// Pone el envoltorio `w` bajo el guardian `k`, y lo quita del que tuviera.
+    fn join(&self, rt: &mut Runtime, k: Value, w: Value) {
+        let old = rt.host_link(w);
+        if old == k {
+            return;
+        }
+        if old.is_object() {
+            self.leave(rt, w);
+        }
+        rt.set_host_link(w, k);
+        let mut set = rt.host_link(k);
+        if !set.is_object() {
+            set = rt.new_host_set(k);
+            rt.set_host_link(k, set);
+        }
+        rt.host_set_insert(set, w);
+    }
+    /// Quita el envoltorio `w` de su guardian.
+    fn leave(&self, rt: &mut Runtime, w: Value) {
+        let k = rt.host_link(w);
+        if k.is_object() {
+            let set = rt.host_link(k);
+            rt.host_set_remove(set, w);
+            rt.set_host_link(w, Value::UNDEFINED);
+        }
     }
     /// Envoltorios vivos del subarbol (incluido el contenido de plantillas).
     /// Si algun nodo del subarbol esta sujeto por un `MutationRecord`.
@@ -671,7 +669,7 @@ impl Cx {
         false
     }
 
-    fn wrappers_in(&self, rt: &Runtime, top: NodeId) -> Vec<(Value, u64)> {
+    fn wrappers_in(&self, rt: &Runtime, top: NodeId) -> Vec<Value> {
         let d = self.doc();
         let s = self.s.borrow();
         let mut out = Vec::new();
@@ -681,7 +679,7 @@ impl Cx {
                 && w.node == Some(n)
                 && rt.host_data(w.val).is_some_and(|x| x.1 == w.data)
             {
-                out.push((w.val, w.data));
+                out.push(w.val);
             }
             stack.extend(d.children(n));
             if let Some(t) = d.element(n).and_then(|e| e.template_contents) {
@@ -701,64 +699,69 @@ impl Cx {
             return Ok(());
         }
         let main = self.doc().root();
-        // Raiz separada con guardian que entra entera en otro arbol: se le cambia la raiz.
-        if old_root == node
-            && old_root != main
-            && let Some((kv, kd)) = self.keeper_value(rt, old_root)
-        {
-            let target = if new_root == main { None } else { self.keeper_value(rt, new_root) };
-            if new_root != main && target.is_none() {
-                let mut s = self.s.borrow_mut();
-                s.root_keeper.remove(&old_root);
-                s.root_keeper.insert(new_root, (kv, kd));
-                s.keeper_root.insert(kd, new_root);
+        // Un arbol separado que entra entero en otro.
+        if old_root == node && old_root != main {
+            let Some((kv, kd)) = self.keeper_value(rt, old_root) else {
+                // Sin guardian, el unico envoltorio posible es el de su raiz.
+                if let Some(w) = self.live_wrapper(rt, node) {
+                    let dest = self.keeper_for(rt, new_root)?;
+                    self.join(rt, dest, w);
+                }
+                return Ok(());
+            };
+            // Si el destino no tiene guardian, al que llega se le cambia la raiz.
+            if new_root != main && self.keeper_value(rt, new_root).is_none() {
+                {
+                    let mut s = self.s.borrow_mut();
+                    s.root_keeper.remove(&old_root);
+                    s.root_keeper.insert(new_root, (kv, kd));
+                    s.keeper_root.insert(kd, new_root);
+                }
+                if let Some(w) = self.live_wrapper(rt, new_root) {
+                    self.join(rt, kv, w);
+                }
                 return Ok(());
             }
             // Se funde en el guardian del destino.
             let dest = self.keeper_for(rt, new_root)?;
-            self.merge_keeper(rt, kv, dest)?;
+            self.merge_keeper(rt, kv, dest);
             let mut s = self.s.borrow_mut();
             s.root_keeper.remove(&old_root);
             s.keeper_root.remove(&kd);
             return Ok(());
         }
         let ws = self.wrappers_in(rt, node);
+        let detached = new_root == node && node != main;
         if ws.is_empty() {
-            if new_root == node && node != main {
+            if detached {
                 // Subarbol separado sin envoltorios: nadie lo alcanza desde JS.
                 self.s.borrow_mut().pending_free.push(node);
             }
             return Ok(());
         }
+        // Se separa con el envoltorio de su raiz como unico: no necesita guardian.
+        if detached && ws.len() == 1 && self.live_wrapper(rt, node) == Some(ws[0]) && self.keeper_value(rt, node).is_none() {
+            self.leave(rt, ws[0]);
+            return Ok(());
+        }
         let dest = self.keeper_for(rt, new_root)?;
-        for (w, d) in ws {
-            let old = self.slot_get(rt, w, slot::KEEPER)?;
-            if old.is_object() && old != dest {
-                self.keeper_del(rt, old, d)?;
-            }
-            self.keeper_add(rt, dest, w, d)?;
+        for w in ws {
+            self.join(rt, dest, w);
         }
         Ok(())
     }
 
-    fn merge_keeper(&self, rt: &mut Runtime, from: Value, to: Value) -> Res<()> {
+    /// Pasa los envoltorios del guardian `from` a `to`. Quien aun sujete `from` (un rango, una
+    /// lista) sujeta con el el arbol en el que se fundio.
+    fn merge_keeper(&self, rt: &mut Runtime, from: Value, to: Value) {
         if from == to {
-            return Ok(());
+            return;
         }
-        let set = self.slots(rt, from)?;
-        if !set.is_object() {
-            return Ok(());
+        let set = rt.host_link(from);
+        for w in rt.host_set_take(set) {
+            self.join(rt, to, w);
         }
-        let keys = rt.own_property_names(set).map_err(|e| self.jerr(e))?;
-        for k in keys {
-            let Some(num) = k.strip_prefix('w') else { continue };
-            let w = rt.get_property(set, &k).map_err(|e| self.jerr(e))?;
-            if let Ok(d) = num.parse::<u64>() {
-                self.keeper_add(rt, to, w, d)?;
-            }
-            rt.delete_property(set, &k).map_err(|e| self.jerr(e))?;
-        }
-        Ok(())
+        rt.set_host_link(from, to);
     }
 
     /// Atiende los avisos de los finalizadores y libera los arboles que ya
@@ -771,21 +774,22 @@ impl Cx {
         }
         {
             let mut s = self.s.borrow_mut();
+            let doc = self.doc();
             for d in fin.wraps {
                 let (_, _, idx) = unpack(d);
                 if let Some(w) = s.wraps.get_mut(idx as usize)
                     && w.data == d
                 {
+                    let node = w.node;
                     *w = Wrap { node: None, val: Value::UNDEFINED, data: 0 };
+                    // El envoltorio de una raiz separada puede ser lo unico que sujetaba su arbol.
+                    if let Some(n) = node.filter(|&n| doc.get(n).is_some_and(|x| x.parent().is_none())) {
+                        s.pending_free.push(n);
+                    }
                 }
                 s.listeners.remove(&d);
-                if let Some(root) = s.keeper_root.remove(&d) {
-                    if s.root_keeper.get(&root).is_some_and(|x| x.1 == d) {
-                        s.root_keeper.remove(&root);
-                    }
-                    s.pending_free.push(root);
-                }
             }
+            drop(doc);
             for d in fin.objs {
                 match s.objs.remove(d) {
                     Some(o @ crate::obj::ObjData::Area(_)) if let Some(id) = (crate::areas::areas().constructed_sheet)(&o) => {
@@ -823,7 +827,10 @@ impl Cx {
     }
 
     fn free_pending(&self, rt: &mut Runtime) {
-        let list = std::mem::take(&mut self.s.borrow_mut().pending_free);
+        let mut list = std::mem::take(&mut self.s.borrow_mut().pending_free);
+        // La misma raiz llega una vez por cada cosa que la suelta: recorrer su arbol, una.
+        list.sort_unstable();
+        list.dedup();
         if list.is_empty() {
             return;
         }
@@ -839,7 +846,8 @@ impl Cx {
             if self.s.borrow().template_of.contains_key(&root) {
                 continue;
             }
-            if self.keeper_value(rt, root).is_some() {
+            // Sin guardian, su envoltorio es el unico: mientras viva, el arbol tambien.
+            if self.keeper_value(rt, root).is_some() || self.live_wrapper(rt, root).is_some() {
                 continue;
             }
             if self.pinned_in(root) {
@@ -847,10 +855,11 @@ impl Cx {
             }
             // Si quedara algun envoltorio vivo (p. ej. un nodo que el parser
             // volvio a colgar), se le da un guardian en vez de liberar.
-            if !self.wrappers_in(rt, root).is_empty() {
+            let alive = self.wrappers_in(rt, root);
+            if !alive.is_empty() {
                 if let Ok(k) = self.keeper_for(rt, root) {
-                    for (w, d) in self.wrappers_in(rt, root) {
-                        let _ = self.keeper_add(rt, k, w, d);
+                    for w in alive {
+                        self.join(rt, k, w);
                     }
                 }
                 continue;

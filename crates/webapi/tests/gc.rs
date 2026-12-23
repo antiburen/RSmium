@@ -108,3 +108,182 @@ fn arbol_alcanzado_por_oyente_de_ventana() {
     w.collect_garbage();
     check(&mut w, "window.dispatchEvent(new Event('ping')); eq(window.visto, 'vivo');");
 }
+
+/// Modelo en JS, sin referencias a nodos, de los arboles que la pagina puede alcanzar. Cada paso
+/// crea, mueve, quita, suelta o sujeta al azar; todo nodo al que se vuelve tiene que ser el mismo
+/// objeto (su propiedad `uid`) y estar donde dice el modelo.
+const AZAR: &str = r#"
+var seed = 20240607;
+function rnd(n) { seed ^= seed << 13; seed >>>= 0; seed ^= seed >>> 17; seed ^= seed << 5; seed >>>= 0; return seed % n; }
+function fallo(m) { throw new Error(m + ' (semilla ' + seed + ')'); }
+var M = new Map(), next = 1, held = [], ranges = [], marcas = new WeakMap();
+// `owner`: la plantilla o el anfitrion de un contenido o de una raiz de sombra.
+function alta(tag, fresh) { const u = next++; M.set(u, { tag, kids: [], parent: null, owner: null, shadow: null, content: null, fresh: !!fresh }); return u; }
+const BODY = 0; M.set(BODY, { tag: 'body', kids: [], parent: null, owner: null, shadow: null, content: null, fresh: false });
+document.body.uid = BODY; marcas.set(document.body, BODY);
+function mira(n, u) {
+    const m = M.get(u);
+    if (!n) fallo('falta el nodo ' + u);
+    if (m.fresh) { if (n.uid !== undefined) fallo('nodo ' + u + ' nuevo con uid ' + n.uid); n.uid = u; marcas.set(n, u); m.fresh = false; }
+    else if (n.uid !== u || marcas.get(n) !== u) fallo('nodo ' + u + ' (' + m.tag + '): otro objeto, uid ' + n.uid);
+    return n;
+}
+function nuevo() {
+    const tag = ['div', 'span', 'template', 'section', '#text', '#frag'][rnd(6)];
+    const n = tag === '#text' ? document.createTextNode('t') : tag === '#frag' ? document.createDocumentFragment() : document.createElement(tag);
+    const u = alta(tag); n.uid = u; marcas.set(n, u);
+    if (tag === 'template') { const c = alta('#content'); M.get(u).content = c; M.get(c).owner = u; n.content.uid = c; marcas.set(n.content, c); }
+    return [n, u];
+}
+const cabe = tag => tag !== '#text';
+function raiz(u) { for (;;) { const m = M.get(u); if (m.parent !== null) u = m.parent; else if (m.owner !== null) u = m.owner; else return u; } }
+function dentro(u, a) { while (u !== null) { if (u === a) return true; const m = M.get(u); u = m.parent !== null ? m.parent : m.owner; } return false; }
+// Un rango dentro de una sombra o de una plantilla no sujeta su arbol si luego se separa el
+// anfitrion (guarda el guardian de cuando se puso): esos no se crean.
+function aparte(u) { for (; u !== null; u = M.get(u).parent) if (M.get(u).tag === '#shadow' || M.get(u).tag === '#content') return true; return false; }
+function bajo(u, a) { while (u !== null) { if (u === a) return true; u = M.get(u).parent; } return false; }
+function quita(u) {
+    const p = M.get(u).parent; if (p === null) return;
+    for (const r of ranges) if (bajo(r.uid, u)) r.uid = p;
+    const k = M.get(p).kids; k.splice(k.indexOf(u), 1); M.get(u).parent = null;
+}
+function paseo(n, u) {
+    for (let i = rnd(5); i > 0; i--) {
+        const m = M.get(u), op = rnd(4);
+        if (op === 0 && m.parent !== null) { u = m.parent; n = mira(n.parentNode, u); }
+        else if (op === 1 && m.kids.length) { const j = rnd(m.kids.length); u = m.kids[j]; n = mira(n.childNodes[j], u); }
+        else if (op === 2 && m.shadow !== null) { u = m.shadow; n = mira(n.shadowRoot, u); }
+        else if (op === 2 && m.content !== null) { u = m.content; n = mira(n.content, u); }
+        else if (op === 3 && M.get(u).tag === '#shadow') { u = m.owner; n = mira(n.host, u); }
+    }
+    return [n, u];
+}
+function elige() {
+    if (!held.length || rnd(4) === 0) return paseo(mira(document.body, BODY), BODY);
+    const h = held[rnd(held.length)];
+    return paseo(mira(h.node, h.uid), h.uid);
+}
+function sujeta(n, u) { held.push({ node: n, uid: u }); if (held.length > 24) held.splice(rnd(held.length), 1); }
+function inserta(a, au, t, tu) {
+    if (au === BODY || M.get(au).tag === '#shadow' || M.get(au).tag === '#content') return;
+    if (!cabe(M.get(tu).tag) || dentro(tu, au)) return;
+    const k = M.get(tu).kids;
+    let i = k.length ? rnd(k.length + 1) : 0;
+    if (k[i] === au) i++;
+    const refu = i < k.length ? k[i] : null;
+    const ref = refu === null ? null : mira(t.childNodes[i], refu);
+    t.insertBefore(a, ref);
+    const movidos = M.get(au).tag === '#frag' ? M.get(au).kids.slice() : [au];
+    for (const x of movidos) { quita(x); k.splice(refu === null ? k.length : k.indexOf(refu), 0, x); M.get(x).parent = tu; }
+}
+function paso() {
+    const op = rnd(16);
+    if (op < 3) {
+        const [n, u] = nuevo();
+        if (rnd(3) === 0) sujeta(n, u);
+        const [t, tu] = elige();
+        if (rnd(2)) inserta(n, u, t, tu);
+    } else if (op < 6) { const [a, au] = elige(), [t, tu] = elige(); inserta(a, au, t, tu); }
+    else if (op === 6) { const [a, au] = elige(); if (au !== BODY && M.get(au).parent !== null) { a.remove ? a.remove() : a.parentNode.removeChild(a); quita(au); } }
+    else if (op === 7) { if (held.length) held.splice(rnd(held.length), 1); }
+    else if (op === 8) { const [a, au] = elige(); sujeta(a, au); }
+    else if (op === 9) { const [a, au] = elige(); if (aparte(au)) return; const r = document.createRange(); r.setStart(a, 0); r.setEnd(a, 0); ranges.push({ r, uid: au }); if (ranges.length > 6) ranges.shift(); }
+    else if (op === 10) {
+        const [a, au] = elige();
+        if (!a.querySelectorAll) return;
+        const uids = [];
+        const baja = u => { for (const k of M.get(u).kids) if (M.get(k).tag !== '#text') { uids.push(k); baja(k); } };
+        baja(au);
+        const l = a.querySelectorAll('*');
+        if (l.length !== uids.length) fallo('lista de ' + au);
+        uids.forEach((u, i) => mira(l[i], u));
+    } else if (op === 11) { const [a, au] = elige(); a.addEventListener('x', () => a.uid); a.onclick = () => a; }
+    else if (op === 12) {
+        const [a, au] = elige(), m = M.get(au);
+        if ((m.tag === 'div' || m.tag === 'span' || m.tag === 'section') && m.shadow === null) {
+            const s = a.attachShadow({ mode: 'open' }), su = alta('#shadow');
+            m.shadow = su; M.get(su).owner = au; s.uid = su; marcas.set(s, su);
+        }
+    } else if (op === 13) {
+        const [a, au] = elige(), m = M.get(au);
+        if (au === BODY || m.tag === 'div' || m.tag === 'span' || m.tag === 'section') {
+            if (au === BODY && rnd(8)) return;
+            a.innerHTML = '<span><section></section></span>x';
+            for (const k of m.kids.slice()) quita(k);
+            const s = alta('span', true), q = alta('section', true), t = alta('#text', true);
+            M.get(s).kids.push(q); M.get(q).parent = s; m.kids.push(s, t); M.get(s).parent = au; M.get(t).parent = au;
+        }
+    } else if (ranges.length) ranges.splice(rnd(ranges.length), 1);
+}
+// Lo que ya nadie alcanza sale del modelo: no se puede volver a ello.
+function poda() {
+    const vivas = new Set([BODY]);
+    for (const h of held) vivas.add(raiz(h.uid));
+    for (const r of ranges) vivas.add(raiz(r.uid));
+    const muertos = [];
+    for (const u of M.keys()) if (!vivas.has(raiz(u))) muertos.push(u);
+    for (const u of muertos) M.delete(u);
+}
+function pasos(k) { for (let i = 0; i < k; i++) paso(); poda(); }
+function arbol(n, u) {
+    mira(n, u);
+    const m = M.get(u);
+    if (n.childNodes.length !== m.kids.length) fallo('hijos de ' + u + ': ' + n.childNodes.length + ' y no ' + m.kids.length);
+    m.kids.forEach((k, i) => arbol(n.childNodes[i], k));
+    if (m.shadow !== null) arbol(n.shadowRoot, m.shadow);
+    if (m.content !== null) arbol(n.content, m.content);
+}
+function desde(n, u) {
+    mira(n, u);
+    for (;;) {
+        const m = M.get(u);
+        if (m.parent !== null) { u = m.parent; n = mira(n.parentNode, u); }
+        else if (m.owner !== null && m.tag === '#shadow') { u = m.owner; n = mira(n.host, u); }
+        else return [n, u];
+    }
+}
+function verifica() {
+    const vistas = new Set();
+    const una = (n, u) => { const [r, ru] = desde(n, u); if (!vistas.has(ru)) { vistas.add(ru); arbol(r, ru); } };
+    una(document.body, BODY);
+    for (const h of held) una(h.node, h.uid);
+    for (const r of ranges) una(r.r.startContainer, r.uid);
+}
+"#;
+
+/// Las tandas del modelo al azar, recogiendo entre ellas; al final, soltarlo todo lo libera.
+fn al_azar(tandas: u32, pasos: u32, estres: bool) {
+    let (mut w, _) = window();
+    w.collect_garbage();
+    let base = w.node_count();
+    js(&mut w, AZAR);
+    // En estres ademas se recoge (y se verifica) en cada punto seguro, a mitad de las operaciones.
+    w.runtime().set_gc_stress(estres);
+    for tanda in 0..tandas {
+        js(&mut w, &format!("pasos({pasos})"));
+        w.collect_garbage();
+        // No en todas: recorrerlo entero envuelve todos los nodos.
+        if tanda % 7 == 6 {
+            js(&mut w, "verifica()");
+        }
+    }
+    js(&mut w, "verifica()");
+    js(&mut w, "held = []; ranges = []; document.body.innerHTML = ''; M = null;");
+    w.runtime().set_gc_stress(false);
+    for _ in 0..3 {
+        w.collect_garbage();
+    }
+    let (nodes, wraps) = (w.node_count(), w.wrapper_count());
+    assert!(nodes <= base + 4, "nodos: {nodes} (base {base})");
+    assert!(wraps < 20, "envoltorios vivos: {wraps}");
+}
+
+#[test]
+fn mover_crear_y_recoger_al_azar_conserva_identidad() {
+    al_azar(120, 60, false);
+}
+
+#[test]
+fn al_azar_con_el_recolector_en_cada_punto_seguro() {
+    al_azar(14, 20, true);
+}

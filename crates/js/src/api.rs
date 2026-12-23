@@ -450,7 +450,7 @@ impl Drop for Runtime {
     fn drop(&mut self) {
         let classes = &mut self.classes;
         for (i, o) in self.heap.objs.items.iter().enumerate() {
-            if let Kind::Host(class, data, _) = o.kind
+            if let Kind::Host(class, data, ..) = o.kind
                 && self.heap.objs.is_live(i as u32)
                 && let Some(f) = classes
                     .get_mut((class & CLASS_INDEX_MASK) as usize)
@@ -1611,7 +1611,7 @@ impl Runtime {
     /// Clase y dato opaco de un objeto del anfitrion.
     pub fn host_data(&self, v: Value) -> Option<(ClassId, u64)> {
         match self.heap.obj(v.as_obj()?).kind {
-            Kind::Host(c, d, _) if self.class_ref(c).is_some() => Some((ClassId(c), d)),
+            Kind::Host(c, d, ..) if self.class_ref(c).is_some() => Some((ClassId(c), d)),
             _ => None,
         }
     }
@@ -1654,6 +1654,8 @@ impl Runtime {
         }
         let ob = self.heap.obj_mut(o);
         ob.kind = Kind::Host(class.0, data, extra);
+        // El enlace no pasa: retendria el realm de origen.
+        ob.len = 0;
         ob.realm = realm.0;
         true
     }
@@ -1661,7 +1663,7 @@ impl Runtime {
     pub fn set_host_data(&mut self, v: Value, data: u64) -> bool {
         let Some(o) = v.as_obj() else { return false };
         match &mut self.heap.obj_mut(o).kind {
-            Kind::Host(_, d, _) => {
+            Kind::Host(_, d, ..) => {
                 *d = data;
                 true
             }

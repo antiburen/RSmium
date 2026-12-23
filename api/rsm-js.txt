@@ -78,6 +78,10 @@ Runtime:: fn has_property(&mut self, obj: Value, name: &str) -> Result<bool, JsE
 Runtime:: fn heap_stats(&self) -> HeapStats
 Runtime:: fn host_class_slots(&self) -> usize
 Runtime:: fn host_data(&self, v: Value) -> Option<(ClassId, u64)>
+Runtime:: fn host_link(&mut self, o: Value) -> Value
+Runtime:: fn host_set_insert(&mut self, set: Value, member: Value) -> bool
+Runtime:: fn host_set_remove(&mut self, set: Value, member: Value) -> bool
+Runtime:: fn host_set_take(&mut self, set: Value) -> Vec<Value>
 Runtime:: fn host_slot(&mut self, o: Value, key: Value) -> Value
 Runtime:: fn interrupt_handle(&self) -> InterruptHandle
 Runtime:: fn is_array_value(&self, v: Value) -> bool
@@ -98,6 +102,7 @@ Runtime:: fn new_error(&mut self, kind: ErrorType, message: &str) -> Value
 Runtime:: fn new_function(&mut self, name: &str, arity: u32, f: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Value
 Runtime:: fn new_host_object(&mut self, class: ClassId, data: u64) -> Value
 Runtime:: fn new_host_object_for(&mut self, info: &CallInfo, class: ClassId, data: u64) -> HostResult
+Runtime:: fn new_host_set(&mut self, owner: Value) -> Value
 Runtime:: fn new_host_slot_key(&mut self) -> Value
 Runtime:: fn object(&mut self) -> Value
 Runtime:: fn on_settled(&mut self, promise: Value, f: impl Fn(&mut Runtime, Result<Value, Value>) + 'static)
@@ -125,6 +130,7 @@ Runtime:: fn set_emulates_undefined(&mut self, v: Value)
 Runtime:: fn set_gc_stress(&mut self, on: bool)
 Runtime:: fn set_host_data(&mut self, v: Value, data: u64) -> bool
 Runtime:: fn set_host_extra_bytes(&mut self, v: Value, bytes: u32) -> bool
+Runtime:: fn set_host_link(&mut self, o: Value, to: Value) -> bool
 Runtime:: fn set_host_slot(&mut self, o: Value, key: Value, v: Value) -> bool
 Runtime:: fn set_import_meta_hook(&mut self, f: impl Fn(&mut Runtime, ModuleId, Value) + 'static)
 Runtime:: fn set_index(&mut self, obj: Value, index: u32, value: Value) -> Result<(), JsError>
