@@ -258,6 +258,17 @@ pub enum Node {
     },
 }
 
+/// Las marcas de tiempo interiores de `nodes`, en el orden del documento, anadidas a `out`.
+pub fn cue_times(nodes: &[Node], out: &mut Vec<f64>) {
+    for n in nodes {
+        match n {
+            Node::Time(t) => out.extend(timestamp(t)),
+            Node::Element { children, .. } => cue_times(children, out),
+            Node::Text(_) => {}
+        }
+    }
+}
+
 /// El texto de una entrada como arbol. Lo que no es una etiqueta conocida se descarta y su
 /// contenido se queda.
 pub fn cue_tree(text: &str) -> Vec<Node> {

@@ -569,6 +569,7 @@ types: InputEvent::MouseLeave = 4 {}
 types: InputEvent::MouseMotion = 13 { dx: i32, dy: i32, buttons: u8, mods: Modifiers }
 types: InputEvent::MouseMove = 1 { x: i32, y: i32, buttons: u8, mods: Modifiers }
 types: InputEvent::MouseUp = 3 { button: MouseButton, x: i32, y: i32, mods: Modifiers }
+types: InputEvent::SystemMediaKey = 14 { key: u16, mods: Modifiers }
 types: InputEvent::Text = 7 { text: String }
 types: InputEvent::Wheel = 5 { x: i32, y: i32, dx: f32, dy: f32, precise: bool, mods: Modifiers }
 types: LoadState::Complete = 2

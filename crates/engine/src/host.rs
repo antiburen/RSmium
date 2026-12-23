@@ -431,6 +431,13 @@ pub enum InputEvent {
         vk: u16,
         mods: Modifiers,
     },
+    /// Como `KeyDown`, de una tecla multimedia cuya accion entrega el sistema por su panel: la
+    /// pagina la ve, pero no actua sobre sus medios.
+    SystemMediaKey {
+        key: Key,
+        vk: u16,
+        mods: Modifiers,
+    },
     Text(String),
     ImePreedit {
         text: String,

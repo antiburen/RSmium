@@ -249,6 +249,7 @@ Window:: fn client_to_screen(&self, x: i32, y: i32) -> (i32, i32)
 Window:: fn dpi(&self) -> u32
 Window:: fn draw(&self, width: u32, height: u32, changed: &[Rect], paint: impl FnOnce(&mut [u8])) -> io::Result<()>
 Window:: fn frame_rect(&self) -> Rect
+Window:: fn has_media_panel(&self) -> bool
 Window:: fn has_surface(&self, width: u32, height: u32) -> bool
 Window:: fn hide(&self)
 Window:: fn id(&self) -> WindowId

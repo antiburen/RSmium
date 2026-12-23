@@ -33,6 +33,12 @@ pub fn clean_shown(s: &str) -> String {
 }
 
 impl Processes {
+    /// El sistema entrega las teclas multimedia por el panel (hay uno puesto): las que lleguen
+    /// ademas a la ventana no actuan sobre los medios de la pagina.
+    pub fn set_system_media_keys(&mut self, on: bool) {
+        self.system_media_keys = on;
+    }
+
     /// La pestana `top` empezo a sonar.
     pub(crate) fn tab_sounded(&mut self, top: PageId) {
         let pages = &self.pages;

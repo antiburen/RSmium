@@ -440,6 +440,9 @@ impl Page {
         if let Some(d) = self.doc.as_mut() {
             d.media_menu(host, action);
         }
+        // Sin esto lo pedido al anfitrion (la ventana flotante) esperaba a otra vuelta, que en una
+        // pagina quieta no llega.
+        self.sync(host);
     }
 
     /// Lo pulsado en los controles de multimedia del sistema.
@@ -594,9 +597,20 @@ impl Page {
     }
 
     pub fn fetch_response(&mut self, host: &mut dyn Host, id: RequestId, head: &ResponseHead) {
+        let script = self.script_fetch(id);
         if let Some(d) = &mut self.doc {
             d.response(host, id, head);
         }
+        // La promesa de `fetch` se cumple aqui: lo que pidan sus reacciones (abrir un medio) no
+        // puede esperar al final del cuerpo, que puede no llegar.
+        if script {
+            self.sync(host);
+        }
+    }
+
+    /// La peticion `id` la hizo un script (`fetch`, XHR), y sus avisos le ejecutan codigo.
+    fn script_fetch(&self, id: RequestId) -> bool {
+        self.doc.as_ref().is_some_and(|d| matches!(d.fetches.get(&id), Some(Fetch::Script(..))))
     }
 
     /// Tiempos de Resource Timing de una respuesta (para la linea de tiempo de la ventana).
@@ -624,9 +638,18 @@ impl Page {
         }
     }
 
-    pub fn fetch_data(&mut self, _host: &mut dyn Host, id: RequestId, data: &[u8]) {
+    pub fn fetch_data(&mut self, host: &mut dyn Host, id: RequestId, data: &[u8]) {
+        let script = self.script_fetch(id);
         if let Some(d) = &mut self.doc {
             d.body(id, data);
+        }
+        if script {
+            self.deliver(host);
+            // Los trozos pueden ser cientos por segundo: lo que cambien se pinta en el
+            // siguiente fotograma, no con cada uno.
+            if self.doc.as_ref().is_some_and(|d| d.view.pending()) {
+                host.request_frame();
+            }
         }
     }
 
@@ -809,7 +832,7 @@ impl Page {
     pub fn input(&mut self, host: &mut dyn Host, event: &InputEvent) {
         if let Some(d) = &mut self.doc {
             d.handle_input(host, event);
-            if matches!(event, InputEvent::MouseDown { .. } | InputEvent::KeyDown { .. } | InputEvent::Wheel { .. }) {
+            if matches!(event, InputEvent::MouseDown { .. } | InputEvent::KeyDown { .. } | InputEvent::SystemMediaKey { .. } | InputEvent::Wheel { .. }) {
                 d.watch.settled = true;
             }
             if d.dom.scripted() {
@@ -986,6 +1009,17 @@ impl Page {
         next
     }
 
+    /// Lleva al anfitrion lo que los scripts dejaron pedido (red, medios), sin pintar.
+    fn deliver(&mut self, host: &mut dyn Host) {
+        let Some(d) = &mut self.doc else { return };
+        d.drain(host);
+        if d.media_flush(host) {
+            // Los avisos son tareas para los scripts: hace falta otra vuelta.
+            (self.env.waker)();
+        }
+        d.start_wanted(host);
+    }
+
     /// Pone al dia estilos y layout y avisa al anfitrion de las zonas que cambiaron.
     fn sync(&mut self, host: &mut dyn Host) {
         let Some(d) = &mut self.doc else { return };
@@ -994,12 +1028,8 @@ impl Page {
         if !refused.is_empty() {
             d.js(|w| w.gl_layers_changed(&refused));
         }
-        d.drain(host);
-        if d.media_flush(host) {
-            // Los avisos son tareas para los scripts: hace falta otra vuelta.
-            (self.env.waker)();
-        }
-        d.start_wanted(host);
+        self.deliver(host);
+        let Some(d) = &mut self.doc else { return };
         d.judge_shadow_styles(host);
         if !self.env.visible {
             return;

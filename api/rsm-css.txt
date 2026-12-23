@@ -65,7 +65,9 @@ StyleSheet:: fn resolve_import(&mut self, index: usize, sheet: Rc<StyleSheet>) -
 cascade: type AnimatedCustom = (Rc<str>, Option<Rc<str>>)
 cue: CueTarget.annotation: &'a str
 cue: CueTarget.classes: &'a [String]
+cue: CueTarget.future: bool
 cue: CueTarget.id: &'a str
+cue: CueTarget.past: bool
 cue: CueTarget.tag: &'a str
 cue: struct CueTarget<'a>
 engine: RestyleStats.elements: usize

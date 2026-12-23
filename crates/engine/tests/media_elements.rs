@@ -280,3 +280,143 @@ fn hardware_media_keys() {
     t.tick(50);
     assert_eq!(t.js("[asked.join(), v.paused]"), "pause,nexttrack,previoustrack,stop,false");
 }
+
+/// El menu de subtitulos de los controles se maneja entero con el teclado: C lo abre, las flechas
+/// senalan una fila, Intro o Espacio la eligen y Tab lo cierra sin elegir.
+#[test]
+fn the_captions_menu_works_from_the_keyboard() {
+    let mut t = Test::scripted();
+    t.resource(&format!("{PAGE}v.mp4"), "video/mp4", clip());
+    t.load(
+        "<!DOCTYPE html><body style=margin:0><video controls muted src=v.mp4 width=320 height=180></video><script>
+        const v = document.querySelector('video');
+        v.addTextTrack('captions', 'uno'); v.addTextTrack('captions', 'dos');
+        v.volume = 0.5; v.onloadeddata = () => { v.focus(); document.title = 'listo'; };
+        </script>",
+    );
+    run(&mut t, "el video", |t| titled(t, "listo"));
+    let press = |t: &mut Test, key: Key, vk: u16| {
+        t.input(InputEvent::KeyDown { key, vk, mods: Modifiers::default() });
+        t.input(InputEvent::KeyUp { key, vk, mods: Modifiers::default() });
+        t.tick(10);
+    };
+    let marked = |t: &mut Test| has_fill(&t.paint(), rsm_gfx::Color::rgba(88, 88, 88, 245));
+    let modes = |t: &mut Test| t.js("[...v.textTracks].map(k => k.mode).join()");
+    let c = u16::from(b'C');
+    // Las pistas llegan a los controles en la vuelta siguiente; antes, C no hace nada.
+    let open = (0..200).any(|_| {
+        press(&mut t, Key::Other, c);
+        marked(&mut t)
+    });
+    assert!(open, "C abre el menu");
+    // Se abre senalando «Desactivados»; dos abajo es la segunda pista y mas alla no hay nada.
+    for _ in 0..3 {
+        press(&mut t, Key::Down, 0);
+    }
+    press(&mut t, Key::Enter, 0);
+    assert_eq!(modes(&mut t), "hidden,showing");
+    assert!(!marked(&mut t), "elegir cierra el menu");
+    // Vuelve a abrirse sobre la que se ve.
+    press(&mut t, Key::Other, c);
+    press(&mut t, Key::Up, 0);
+    press(&mut t, Key::Space, 0);
+    assert_eq!(modes(&mut t), "showing,disabled");
+    press(&mut t, Key::Other, c);
+    press(&mut t, Key::Home, 0);
+    press(&mut t, Key::Enter, 0);
+    assert_eq!(modes(&mut t), "disabled,disabled");
+    // Con el menu abierto las flechas no tocan el volumen; Tab lo cierra sin elegir nada.
+    press(&mut t, Key::Other, c);
+    press(&mut t, Key::End, 0);
+    assert_eq!(t.js("v.volume"), "0.5");
+    press(&mut t, Key::Tab, 0);
+    assert!(!marked(&mut t));
+    assert_eq!(modes(&mut t), "disabled,disabled");
+}
+
+/// Lo que un script pide al anfitrion desde la promesa de `fetch` (llega con la cabecera) sale en
+/// el acto: con un cuerpo que no acaba no habra otro aviso, y el medio se quedaba sin abrir y sin
+/// `error`.
+#[test]
+fn media_set_from_a_response_opens_before_the_body_ends() {
+    for part in ["head", "body"] {
+        let mut t = Test::scripted();
+        t.load(&format!(
+            "<!DOCTYPE html><body><script>
+            const open = () => {{ new Audio().src = 'a.mp3'; }};
+            setTimeout(() => fetch('sin-fin').then(r => '{part}' === 'head' ? open() : r.body.getReader().read().then(open)), 1);
+            </script>"
+        ));
+        t.tick(10);
+        let (id, req) = t.host.requests.iter().find(|r| r.1.url.ends_with("sin-fin")).expect("pedido").clone();
+        t.page.fetch_response(&mut t.host, id, &head(&req.url, "text/plain"));
+        if part == "body" {
+            t.page.fetch_data(&mut t.host, id, b"algo");
+        }
+        let opened = |c: &common::player::Call| matches!(c, common::player::Call::Open { url, .. } if url.ends_with("a.mp3"));
+        assert!(t.host.media_calls.iter().any(opened), "{part}: {} llamadas", t.host.media_calls.len());
+    }
+}
+
+/// Quitar un `<track>` de su video avisa con `removetrack`, quita la pista de la lista y deja sus
+/// entradas de estar activas; al volver a ponerlo avisa otra vez con `addtrack`.
+#[test]
+fn removing_a_track_fires_removetrack() {
+    let mut t = Test::scripted();
+    t.resource(&format!("{PAGE}v.mp4"), "video/mp4", clip());
+    t.resource(&format!("{PAGE}s.vtt"), "text/vtt", "WEBVTT\n\n00:00.000 --> 00:09.000\nhola\n");
+    t.load(
+        "<!DOCTYPE html><body><video muted src=v.mp4><track default src=s.vtt></video><script>
+        const v = document.querySelector('video'), k = v.querySelector('track'), list = v.textTracks, log = [];
+        const seen = e => log.push(e.type + ' ' + (e instanceof TrackEvent) + ' ' + (e.track === k.track));
+        list.onremovetrack = list.onaddtrack = seen;
+        k.track.oncuechange = () => {
+          if (document.title || !k.track.activeCues.length) return;
+          const cues = k.track.activeCues;
+          k.remove();
+          log.push(list.length, cues.length, k.track.mode);
+          setTimeout(() => {
+            document.body.appendChild(v).appendChild(k);
+            setTimeout(() => { document.title = 'fin|' + log.join('|') + '|' + list.length; }, 0);
+          }, 0);
+        };
+        </script>",
+    );
+    run(&mut t, "los avisos", |t| titled(t, "fin"));
+    assert_eq!(title(&t), "fin|addtrack true true|0|0|showing|removetrack true true|addtrack true true|1");
+}
+
+/// Las letras de un subtitulo con marcas de tiempo se pintan segun `::cue(:past)` y
+/// `::cue(:future)`, y cambian al pasar por la marca.
+#[test]
+fn cue_timestamps_drive_past_and_future() {
+    let mut t = Test::scripted();
+    t.resource(&format!("{PAGE}v.mp4"), "video/mp4", clip());
+    t.resource(&format!("{PAGE}s.vtt"), "text/vtt", "WEBVTT\n\n00:00.000 --> 00:09.000\n<c>uno</c> <00:00.500><c>dos</c>\n");
+    t.load(
+        "<!DOCTYPE html><style>body{margin:0} video{width:640px;height:360px}
+        video::cue(c:past){color:rgb(1,2,3)} video::cue(c:future){color:rgb(4,5,6)}</style>
+        <body><video muted preload=auto src=v.mp4><track default src=s.vtt></video><script>
+        const v = document.querySelector('video');
+        </script>",
+    );
+    let inks = |t: &mut Test| -> (bool, bool) {
+        let list = t.paint();
+        let has = |c| list.items.iter().any(|i| matches!(i, rsm_gfx::Item::Glyphs { color, .. } if *color == c));
+        (has(rsm_gfx::Color::rgb(1, 2, 3)), has(rsm_gfx::Color::rgb(4, 5, 6)))
+    };
+    let at = |t: &mut Test, seconds: &str, want: (bool, bool)| {
+        t.js(&format!("v.currentTime = {seconds}"));
+        let ok = (0..600).any(|_| {
+            t.serve();
+            t.pump_media();
+            t.tick(10);
+            inks(t) == want
+        });
+        assert!(ok, "en {seconds} s: (pasado, futuro) = {:?}", inks(t));
+    };
+    // Antes de la marca, «dos» esta por llegar; despues, «uno» ya paso.
+    at(&mut t, "0.2", (false, true));
+    at(&mut t, "0.8", (true, false));
+    at(&mut t, "0.3", (false, true));
+}

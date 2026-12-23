@@ -585,6 +585,8 @@ impl Deps {
                 P::Autofill => self.add_state(F::AUTOFILL, scope),
                 P::Playing | P::Paused => self.add_state(F::PLAYING, scope),
                 P::Open => self.add_attrs(&["open"], scope),
+                // Solo casan con trozos de subtitulos ([`crate::cue`]), nunca con un elemento.
+                P::Past | P::Future => {}
                 P::Empty => self.empty = true,
                 // `:first-child`, `:last-child` y `:only-child` solo cambian en el elemento contiguo al
                 // nodo insertado o quitado, salvo que a su vez los mire un hermano.

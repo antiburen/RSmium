@@ -790,6 +790,7 @@ vtt: enum Align
 vtt: enum Node
 vtt: enum Tag
 vtt: enum Vertical
+vtt: fn cue_times(nodes: &[Node], out: &mut Vec<f64>)
 vtt: fn cue_tree(text: &str) -> Vec<Node>
 vtt: fn parse(data: &[u8]) -> Option<Vec<Cue>>
 vtt: fn timestamp(s: &str) -> Option<f64>

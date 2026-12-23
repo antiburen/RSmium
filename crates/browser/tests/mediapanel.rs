@@ -259,3 +259,21 @@ fn the_last_tab_that_sounded_is_shown_and_frames_get_their_buttons() {
     has(&o.panel[0], &["titulo=\"T uno\"", "reproduciendo=true"]);
     has(&o.panel[2], &["titulo=\"Segunda\""]);
 }
+
+#[test]
+fn a_media_key_on_the_focused_window_does_not_act_twice() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let port = server("127.0.0.1", |_| PAGE.replace("</script>", "addEventListener('keydown', e => say('tecla ' + e.key));</script>"));
+    // Con el panel puesto, Windows entrega la tecla tambien a la ventana: la pagina la ve, pero
+    // solo el boton del panel actua.
+    let script = format!(
+        "esperar_titulo listo 120\nclic 100 440\nesperar_titulo sonando 60\nesperar_panel reproduciendo=true\n\
+         tecla medios_play\nesperar_titulo tecla 60\n{NOTE}\
+         js say('parado ' + v.paused)\nesperar_titulo parado 60\n{NOTE}\
+         boton_medios pause\nesperar_titulo pausado 60\n{NOTE}salir\n"
+    );
+    let o = run("tecla", format!("http://127.0.0.1:{port}/"), &script);
+    assert_eq!(o.titles, ["tecla MediaPlayPause", "parado false", "pausado"], "{}", o.log);
+}

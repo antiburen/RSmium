@@ -44,6 +44,7 @@ texttracks: CueState.next: Option<f64>
 texttracks: CueState.shown: Vec<ShownCue>
 texttracks: CueState.watch: bool
 texttracks: ShownCue.id: String
+texttracks: ShownCue.position: f64
 texttracks: ShownCue.settings: vtt::Settings
 texttracks: ShownCue.text: String
 texttracks: TrackChoice.name: String
@@ -54,7 +55,7 @@ texttracks: fn fetch_done(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) ->
 texttracks: fn fetch_head(cx: &Cx, id: RequestId, head: &ResponseHead) -> bool
 texttracks: fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()>
 texttracks: fn track_element(c: Cls) -> Cls
-texttracks: fn track_inserted(cx: &Cx, rt: &mut Runtime, el: NodeId) -> Res<()>
+texttracks: fn track_moved(cx: &Cx, rt: &mut Runtime, el: NodeId, parent: NodeId) -> Res<()>
 texttracks: fn update(cx: &Cx, rt: &mut Runtime, media: NodeId, now: Option<f64>, playing: bool) -> Res<CueState>
 texttracks: struct CueState
 texttracks: struct ShownCue

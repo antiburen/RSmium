@@ -104,6 +104,8 @@ pub(crate) struct Media {
     /// Las pistas de subtitulos y si su menu esta abierto.
     pub choices: Vec<w::TrackChoice>,
     pub choosing: bool,
+    /// La fila del menu que senala el teclado; sin ninguna si aun no se ha usado.
+    pub highlight: Option<u8>,
     /// Ultimo movimiento del raton sobre los controles.
     pub touched: Option<Instant>,
     looping: bool,
@@ -290,6 +292,7 @@ impl Medias {
             controls: None,
             choices: Vec::new(),
             choosing: false,
+            highlight: None,
             connected: false,
             watched: true,
             touched: None,
@@ -453,8 +456,18 @@ impl Medias {
         self.map.get_mut(&n).is_some_and(|m| {
             let was = m.choosing;
             m.choosing = open.unwrap_or(!was);
+            if was != m.choosing {
+                m.highlight = None;
+            }
             was != m.choosing
         })
+    }
+
+    /// Senala la fila `row` del menu de subtitulos de `n`.
+    pub fn highlight(&mut self, n: NodeId, row: u8) {
+        if let Some(m) = self.map.get_mut(&n) {
+            m.highlight = Some(row);
+        }
     }
 
     /// Cierra los menus de subtitulos abiertos, salvo el de `except`; `true` si habia alguno.

@@ -1677,8 +1677,10 @@ impl Processes {
         let shift = |s: &Self, page: PageId, x: i32, y: i32| s.origin_in_top(page).map_or((x, y), |o| (x - o.0, y - o.1));
         let now = Instant::now();
         let send = |s: &mut Self, page: PageId, event: InputEvent| {
-            if matches!(event, InputEvent::MouseDown { .. } | InputEvent::Key { pressed: true, .. } | InputEvent::Text { .. })
-                && let Some(p) = s.pages.get_mut(&page).filter(|p| p.sees_current())
+            if matches!(
+                event,
+                InputEvent::MouseDown { .. } | InputEvent::Key { pressed: true, .. } | InputEvent::SystemMediaKey { .. } | InputEvent::Text { .. }
+            ) && let Some(p) = s.pages.get_mut(&page).filter(|p| p.sees_current())
             {
                 (p.last_input, p.activated) = (Some(now), Some(p.doc));
             }

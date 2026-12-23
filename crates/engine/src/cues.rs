@@ -1,6 +1,6 @@
 //! Subtitulos sobre el video: donde va cada entrada activa segun sus ajustes (WebVTT, "rendering")
 //! y como se pinta, con lo que digan `::cue` y `::cue(...)`. Sin `vertical` (se pinta en
-//! horizontal), ruby encima del texto ni `:past` y `:future`.
+//! horizontal) ni ruby encima del texto.
 
 use crate::paint::{Painter, draw_run};
 use crate::util;
@@ -67,8 +67,47 @@ fn tag_name(tag: &vtt::Tag) -> &'static str {
     }
 }
 
+/// Las marcas de tiempo de una entrada mientras se recorre su arbol. Un trozo es `:past` si hay
+/// una marca ya pasada entera detras de el, y `:future` si hay una por llegar entera delante.
+struct Marks {
+    position: f64,
+    /// La menor de las marcas desde cada sitio hasta el final.
+    rest: Vec<f64>,
+    /// Cuantas quedan atras en el recorrido, y la mayor de ellas.
+    at: usize,
+    max: f64,
+}
+
+impl Marks {
+    fn new(nodes: &[vtt::Node], position: f64) -> Self {
+        let mut rest = Vec::new();
+        vtt::cue_times(nodes, &mut rest);
+        rest.push(f64::INFINITY);
+        for i in (1..rest.len()).rev() {
+            rest[i - 1] = rest[i - 1].min(rest[i]);
+        }
+        Marks { position, rest, at: 0, max: f64::NEG_INFINITY }
+    }
+
+    /// `(past, future)` del elemento con hijos `children` que empieza aqui.
+    fn of(&self, children: &[vtt::Node]) -> (bool, bool) {
+        let mut inside = Vec::new();
+        vtt::cue_times(children, &mut inside);
+        let after = self.rest.get(self.at + inside.len()).is_some_and(|t| *t < self.position);
+        (after, self.max > self.position)
+    }
+}
+
 /// El texto de una entrada en lineas (las que separa el propio texto) de trozos.
-fn spans(nodes: &[vtt::Node], style: &Rc<ComputedStyle>, underline: bool, path: &mut String, styler: &mut Styler, lines: &mut Vec<Vec<Span>>) {
+fn spans(
+    nodes: &[vtt::Node],
+    style: &Rc<ComputedStyle>,
+    underline: bool,
+    marks: &mut Marks,
+    path: &mut String,
+    styler: &mut Styler,
+    lines: &mut Vec<Vec<Span>>,
+) {
     let underline = underline || style.misc.text_decoration_line.underline;
     for n in nodes {
         match n {
@@ -84,13 +123,22 @@ fn spans(nodes: &[vtt::Node], style: &Rc<ComputedStyle>, underline: bool, path: 
                     }
                 }
             }
-            vtt::Node::Time(_) => {}
+            vtt::Node::Time(t) => {
+                if let Some(t) = vtt::timestamp(t) {
+                    marks.at += 1;
+                    marks.max = marks.max.max(t);
+                }
+            }
             vtt::Node::Element { tag, classes, annotation, children } => {
-                let target = CueTarget { tag: tag_name(tag), classes, annotation, id: "" };
+                let (past, future) = marks.of(children);
+                let target = CueTarget { tag: tag_name(tag), classes, annotation, id: "", past, future };
                 let len = path.len();
                 let _ = write!(path, "/{}.{}[{}]", target.tag, classes.join("."), annotation);
+                // El sitio tambien dice en que momento esta: con otro, otro estilo.
+                path.push_str(if past { "<" } else { "" });
+                path.push_str(if future { ">" } else { "" });
                 let own = styler(&target, path, style);
-                spans(children, &own, underline, path, styler, lines);
+                spans(children, &own, underline, marks, path, styler, lines);
                 path.truncate(len);
             }
         }
@@ -200,7 +248,8 @@ fn styled(p: &Painter, video: NodeId, st: &ComputedStyle, size: f32, cues: &[Sho
             let mut path = format!("#{}", cue.id);
             let root = styler(&CueTarget { id: &cue.id, ..CueTarget::default() }, &path, &base);
             let mut lines = vec![Vec::new()];
-            spans(&vtt::cue_tree(&cue.text), &root, false, &mut path, &mut styler, &mut lines);
+            let tree = vtt::cue_tree(&cue.text);
+            spans(&tree, &root, false, &mut Marks::new(&tree, cue.position), &mut path, &mut styler, &mut lines);
             (root, lines)
         })
         .collect()
@@ -361,7 +410,7 @@ mod tests {
         };
         let mut lines = vec![Vec::new()];
         let tree = vtt::cue_tree("uno <i>dos tres</i>\n<b><u.a.b>cuatro</u></b>");
-        spans(&tree, &base, false, &mut "#x".to_string(), &mut styler, &mut lines);
+        spans(&tree, &base, false, &mut Marks::new(&tree, 0.0), &mut "#x".to_string(), &mut styler, &mut lines);
         assert_eq!(seen, ["i #x/i.[]", "b #x/b.[]", "u #x/b.[]/u.a.b[]"]);
         assert_eq!(lines.len(), 2);
         assert!(!lines[0][0].joins(&lines[0][1]));
@@ -370,5 +419,34 @@ mod tests {
         let text: Vec<String> = out.iter().map(|l| l.iter().map(|s| s.text.as_str()).collect()).collect();
         assert_eq!(text, ["uno dos ", "tres", "cuatro"]);
         assert_eq!(wrap(&lines, 1.0, |s| s.text.chars().count() as f32).len(), 4);
+    }
+
+    /// `:past` y `:future` segun las marcas de tiempo, como las define WebVTT.
+    #[test]
+    fn past_and_future_follow_the_timestamps() {
+        let base = Rc::new(ComputedStyle::initial());
+        let tree = vtt::cue_tree("<c.a>uno</c> <00:02.000><c.b>dos <i>x<00:04.000>y</i></c> <00:06.000><c.d>tres</c>");
+        let at = |position: f64| {
+            let mut seen = Vec::new();
+            let mut styler = |t: &CueTarget, _: &str, parent: &Rc<ComputedStyle>| {
+                let name = t.classes.first().map_or(t.tag, String::as_str);
+                seen.push(format!("{name}{}{}", if t.past { "<" } else { "" }, if t.future { ">" } else { "" }));
+                Rc::new((**parent).clone())
+            };
+            spans(&tree, &base, false, &mut Marks::new(&tree, position), &mut "#".to_string(), &mut styler, &mut vec![Vec::new()]);
+            seen.join(" ")
+        };
+        // Antes de la primera marca, lo que va detras de ella esta por llegar.
+        assert_eq!(at(f64::NEG_INFINITY), "a b> i> d>");
+        // Justo en una marca, lo de delante aun no es pasado.
+        assert_eq!(at(2.0), "a b i d>");
+        assert_eq!(at(2.5), "a< b i d>");
+        // La marca de dentro de `b` no lo hace pasado: tiene que venir entera despues.
+        assert_eq!(at(5.0), "a< b i d>");
+        assert_eq!(at(7.0), "a< b< i< d");
+        // Sin marcas, nada es ni lo uno ni lo otro.
+        let plain = vtt::cue_tree("<i>uno</i>");
+        let marks = Marks::new(&plain, 3.0);
+        assert_eq!(marks.of(&plain), (false, false));
     }
 }

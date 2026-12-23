@@ -36,7 +36,7 @@ Page:: fn document_timing(&mut self, b: rsm_webapi::BodyTiming)
 Page:: fn edit(&mut self, host: &mut dyn Host, command: EditCommand, command_id: u32, data: Option<&Clipboard>)
 Page:: fn eval(&mut self, host: &mut dyn Host, source: &str) -> Option<Result<String, String>>
 Page:: fn fetch_blocked(&mut self, host: &mut dyn Host, id: RequestId, blocked: &str)
-Page:: fn fetch_data(&mut self, _host: &mut dyn Host, id: RequestId, data: &[u8])
+Page:: fn fetch_data(&mut self, host: &mut dyn Host, id: RequestId, data: &[u8])
 Page:: fn fetch_end(&mut self, host: &mut dyn Host, id: RequestId, ok: bool)
 Page:: fn fetch_response(&mut self, host: &mut dyn Host, id: RequestId, head: &ResponseHead)
 Page:: fn find(&mut self, host: &mut dyn Host, find_id: u32, text: &str, forward: bool, match_case: bool, next: bool)
@@ -357,6 +357,7 @@ host: InputEvent::MouseLeave
 host: InputEvent::MouseMotion { dx: i32, dy: i32, left: bool, mods: Modifiers }
 host: InputEvent::MouseMove { x: i32, y: i32, left: bool, mods: Modifiers }
 host: InputEvent::MouseUp { button: MouseButton, x: i32, y: i32, mods: Modifiers }
+host: InputEvent::SystemMediaKey { key: Key, vk: u16, mods: Modifiers }
 host: InputEvent::Text(String)
 host: InputEvent::Wheel { x: i32, y: i32, dx: f32, dy: f32, precise: bool, mods: Modifiers }
 host: Key::Backspace

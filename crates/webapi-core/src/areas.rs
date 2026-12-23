@@ -73,8 +73,8 @@ pub struct Areas {
     pub media_document: fn(Cls) -> Cls,
     pub media_shadow_root: fn(Cls) -> Cls,
     pub media_track_element: fn(Cls) -> Cls,
-    /// Un script metio un `<track>` en su elemento.
-    pub media_track_inserted: fn(&Cx, &mut Runtime, NodeId) -> Res<()>,
+    /// Un script metio un `<track>` en `parent` o lo saco de el.
+    pub media_track_moved: fn(&Cx, &mut Runtime, NodeId, NodeId) -> Res<()>,
     /// `navigator.mediaSession`.
     pub media_session: fn(&Cx, &mut Runtime, Value) -> HostResult,
     pub media_audio_ctor: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult,
@@ -209,7 +209,7 @@ static SIN_AREAS: Areas = Areas {
     media_document: |c| c,
     media_shadow_root: |c| c,
     media_track_element: |c| c,
-    media_track_inserted: |_, _, _| Ok(()),
+    media_track_moved: |_, _, _, _| Ok(()),
     media_session: |_, _, _| Ok(Value::UNDEFINED),
     media_audio_ctor: |cx, rt, _| Err(cx.type_error(rt, "Illegal constructor")),
     is_media_source: |_| false,
