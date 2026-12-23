@@ -272,6 +272,10 @@ impl Doc {
         let click = matches!(event, DomEvent::Mouse { kind: "click", .. });
         let ev = script::moved(script::trusted(&event, mods, left), self.input.movement);
         let go = self.js(move |w| w.dispatch_event(Some(target), ev)).unwrap_or(true);
+        // El `<summary>` que pone el navegador no es un elemento: la ventana no sabe que se pulso.
+        if click && go && self.on_default_summary(target) {
+            self.js(move |w| w.toggle_details(target));
+        }
         // Tras `pointerup` la captura se suelta sola; el clic va a quien la tenia.
         if let Some(ev) = released {
             self.input.click_captured = self.input.captured;

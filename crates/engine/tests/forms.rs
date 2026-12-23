@@ -278,10 +278,12 @@ fn text_fields_are_content_boxes() {
     let body = "<style>body{margin:0}input,textarea{display:block;width:200px;padding:10px}</style>\
                 <input id=a><input id=t type=text><input id=e type=email><input id=p type=password><input id=n type=number>\
                 <input id=s type=search><textarea id=m></textarea><input id=b type=submit><input id=c type=checkbox>";
-    for (doctype, field) in [("<!DOCTYPE html>", 224.0), ("", 200.0)] {
+    // El area de texto lleva 1 px de borde y los campos 2.
+    for (doctype, field, area) in [("<!DOCTYPE html>", 224.0, 222.0), ("", 200.0, 200.0)] {
         let mut t = Test::new();
         t.load(&format!("{doctype}{body}"));
-        for id in ["a", "t", "e", "p", "n", "m"] {
+        assert_eq!(t.rect("m")[2], area, "{doctype}");
+        for id in ["a", "t", "e", "p", "n"] {
             assert_eq!(t.rect(id)[2], field, "{id} {doctype}");
         }
         for id in ["s", "b", "c"] {
@@ -305,4 +307,56 @@ fn closed_details_hide_bare_text() {
     assert_eq!(t.rect("a")[3], 40.0);
     t.js("a.open = false");
     assert_eq!(t.rect("a")[3], 20.0);
+}
+
+/// Como Chrome: un campo de texto mide veinte veces lo que avanza la `x` de su letra (redondeado en
+/// las fuentes con anchos por pixel) mas lo que le saca su caracter mas ancho; el area de texto
+/// lleva un borde de 1 px.
+#[test]
+fn text_field_default_sizes() {
+    let mut t = Test::new();
+    t.load(
+        "<!DOCTYPE html><style>input{padding:0;border:0;display:block}</style>\
+         <input id=a style='font:10px Arial'><input id=b style='font:16px Arial'><input id=c style='font:32px Arial'>\
+         <input id=d><textarea id=m></textarea>",
+    );
+    let widths: Vec<f32> = ["a", "b", "c"].iter().map(|id| t.rect(id)[2]).collect();
+    assert_eq!(widths, [122.0, 195.0, 389.0]);
+    assert_eq!((t.rect("d")[2], &t.rect("m")[2..]), (169.0, &[168.0, 36.0][..]));
+    // El texto de al lado queda a la altura del borde de abajo del area.
+    t.load("<!DOCTYPE html><body style='margin:0;font:16px/20px Arial'><span id=l>x</span><textarea></textarea>");
+    assert!(t.rect("l")[1] > 18.0, "{:?}", t.rect("l"));
+}
+
+/// Como Chrome: un boton `<input>` sin texto conserva su linea, y sin `value` los de envio y
+/// restablecimiento ponen el suyo en el idioma del navegador.
+#[test]
+fn input_button_labels() {
+    let mut t = Test::new();
+    t.load("<!DOCTYPE html><input type=button id=a><input type=submit id=b><input type=reset id=c><input type=submit value='' id=d>");
+    // Como los da Chrome, en pixeles enteros.
+    let size = |t: &mut Test, id: &str| (t.rect(id)[2].round(), t.rect(id)[3]);
+    assert_eq!([size(&mut t, "a"), size(&mut t, "d")], [(16.0, 21.0); 2]);
+    assert_eq!([size(&mut t, "b"), size(&mut t, "c")], [(54.0, 21.0), (87.0, 21.0)], "Enviar y Restablecer");
+}
+
+/// Como Chrome: un `<details>` sin `<summary>` lleva el del navegador, que lo abre y lo cierra, y el
+/// de la pagina va arriba aunque no sea su primer hijo.
+#[test]
+fn details_summary_is_always_there_and_first() {
+    for scripted in [false, true] {
+        let mut t = if scripted { Test::scripted() } else { Test::new() };
+        t.load(
+            "<!DOCTYPE html><body style='margin:0;font:16px/20px Arial'><details id=a>solo texto</details>\
+             <details id=b open>antes<summary id=s>s</summary>despues</details>",
+        );
+        assert_eq!((t.rect("a")[3], t.rect("s")[1], t.rect("b")[3]), (20.0, 20.0, 40.0), "{scripted}");
+        t.click(20, 10);
+        assert_eq!(t.rect("a")[3], 40.0, "se abre: {scripted}");
+        // El texto ya a la vista no es el `<summary>`: no cierra.
+        t.click(20, 30);
+        assert_eq!(t.rect("a")[3], 40.0, "{scripted}");
+        t.click(20, 10);
+        assert_eq!(t.rect("a")[3], 20.0, "se cierra: {scripted}");
+    }
 }

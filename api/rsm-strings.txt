@@ -88,6 +88,7 @@ const COPY_PATH: &Text
 const COPY_VIDEO_URL: &Text
 const CRASH_TITLE: &Text
 const CUT: &Text
+const DETAILS_SUMMARY: &Text
 const DIALOG_MUTE: &Text
 const DL_CANCELLED: &Text
 const DL_COMPLETE: &Text
@@ -242,6 +243,7 @@ const RELOAD: &Text
 const REMOVE: &Text
 const REOPEN_CLOSED: &Text
 const RESET: &Text
+const RESET_BUTTON: &Text
 const RESET_PERMISSIONS: &Text
 const RESUME: &Text
 const SAVE_AS: &Text
@@ -288,6 +290,7 @@ const SITE_COOKIES_KEPT: &Text
 const SITE_FIELD_HINT: &Text
 const STARTUP_CONTINUE: &Text
 const STARTUP_NEW_TAB: &Text
+const SUBMIT_BUTTON: &Text
 const TAB_NEW_RIGHT: &Text
 const THEME_DARK: &Text
 const THEME_LIGHT: &Text

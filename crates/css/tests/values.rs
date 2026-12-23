@@ -341,11 +341,11 @@ fn tables_lists_and_counters() {
 #[test]
 fn fonts() {
     check(&[
-        ("font-family: Arial, 'Times New Roman', sans-serif", "font-family", "\"Arial\", \"Times New Roman\", sans-serif"),
+        ("font-family: Arial, 'Times New Roman', sans-serif", "font-family", "Arial, \"Times New Roman\", sans-serif"),
         ("font-family: Times New Roman", "font-family", "\"Times New Roman\""),
         ("font-family: 'serif'", "font-family", "\"serif\""),
         ("font-family: SANS-SERIF", "font-family", "sans-serif"),
-        ("font-family: system-ui, -apple-system", "font-family", "system-ui, \"-apple-system\""),
+        ("font-family: system-ui, -apple-system", "font-family", "system-ui, -apple-system"),
         ("font-family: a, , b", "font-family", "\"Times New Roman\""),
         ("font-family: inherit, serif", "font-family", "\"Times New Roman\""),
         ("font-size: 12pt", "font-size", "16px"),
@@ -389,7 +389,7 @@ fn fonts() {
         ("font: italic small-caps bold condensed 20px/1.5 Arial, sans-serif", "font-stretch", "75%"),
         ("font: italic small-caps bold condensed 20px/1.5 Arial, sans-serif", "font-size", "20px"),
         ("font: italic small-caps bold condensed 20px/1.5 Arial, sans-serif", "line-height", "1.5"),
-        ("font: italic small-caps bold condensed 20px/1.5 Arial, sans-serif", "font-family", "\"Arial\", sans-serif"),
+        ("font: italic small-caps bold condensed 20px/1.5 Arial, sans-serif", "font-family", "Arial, sans-serif"),
         ("font: 12px serif", "font", "12px serif"),
         ("font: bold 2em/20px 'A B'", "font", "700 32px / 20px \"A B\""),
         ("font: normal normal 300 10px x", "font-weight", "300"),

@@ -1,5 +1,6 @@
 //! Preguntas sobre el estilo que deciden que clase de caja genera cada elemento.
 
+use crate::DefaultText;
 use crate::tree::{Kind, flag::*};
 use rsm_css::values::*;
 use rsm_css::{ComputedStyle, LonghandId};
@@ -164,7 +165,7 @@ pub(crate) fn maybe_replaced(e: &Element) -> bool {
         Namespace::Svg => e.name == "svg",
         Namespace::MathMl | Namespace::Other => false,
         Namespace::Html => match &*e.name.as_str() {
-            "input" => button_label(e).is_none(),
+            "input" => button_input(e).is_none(),
             n => matches!(n, "img" | "video" | "audio" | "canvas" | "iframe" | "frame" | "embed" | "object" | "textarea" | "select" | "meter" | "progress"),
         },
     }
@@ -178,18 +179,18 @@ pub(crate) fn plain_toggle(e: &Element, st: &ComputedStyle) -> bool {
         && e.attr("type").is_some_and(|t| t.eq_ignore_ascii_case("checkbox") || t.eq_ignore_ascii_case("radio"))
 }
 
-/// Texto de los `<input>` que se comportan como botones.
-pub(crate) fn button_label(e: &Element) -> Option<String> {
+/// Si un `<input>` se comporta como boton, el texto que le pone el navegador cuando no tiene
+/// `value` (`type=button` no pone ninguno).
+pub(crate) fn button_input(e: &Element) -> Option<Option<DefaultText>> {
     if !e.is_html("input") {
         return None;
     }
-    let default = match &*e.attr("type")?.to_ascii_lowercase() {
-        "button" => "",
-        "submit" => "Submit",
-        "reset" => "Reset",
-        _ => return None,
-    };
-    Some(e.attr("value").unwrap_or(default).to_string())
+    match &*e.attr("type")?.to_ascii_lowercase() {
+        "button" => Some(None),
+        "submit" => Some(Some(DefaultText::Submit)),
+        "reset" => Some(Some(DefaultText::Reset)),
+        _ => None,
+    }
 }
 
 pub(crate) fn classify(e: &Element, st: &ComputedStyle, replaced: bool, in_flex: bool, is_root: bool) -> (Kind, u32) {
@@ -212,7 +213,7 @@ pub(crate) fn classify(e: &Element, st: &ComputedStyle, replaced: bool, in_flex:
     if e.namespace != Namespace::Html {
         return (kind, flags);
     }
-    if e.name == "button" || button_label(e).is_some() {
+    if e.name == "button" || button_input(e).is_some() {
         flags |= FIT;
     }
     match &*e.name.as_str() {

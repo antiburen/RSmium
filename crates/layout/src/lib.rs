@@ -94,8 +94,28 @@ impl NaturalSize {
     }
 }
 
+/// Texto que el navegador pone por su cuenta en una pagina.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DefaultText {
+    /// El de un `<input type=submit>` sin `value`.
+    Submit,
+    /// El de un `<input type=reset>` sin `value`.
+    Reset,
+    /// El del `<summary>` de un `<details>` que no tiene uno.
+    Summary,
+}
+
 /// Lo implementa el integrador, que conoce imagenes, controles, `<canvas>` e `<iframe>`.
 pub trait ReplacedContent {
+    /// Ese texto en el idioma del navegador.
+    fn default_text(&self, what: DefaultText) -> &'static str {
+        match what {
+            DefaultText::Submit => "Submit",
+            DefaultText::Reset => "Reset",
+            DefaultText::Summary => "Details",
+        }
+    }
+
     /// Tamano natural del elemento. `None` si se comporta como uno corriente (por ejemplo,
     /// un `<object>` que muestra su contenido alternativo). Cuando cambie, hay que avisar con
     /// [`Layout::node_changed`].

@@ -312,7 +312,7 @@ fn presentational_attributes() {
     assert_eq!((v("img2", "width"), v("img2", "float")), ("50%".into(), "left".into()));
     assert_eq!(v("font", "color"), "rgb(255, 0, 0)");
     assert_eq!(v("font", "font-size"), "24px");
-    assert_eq!(v("font", "font-family"), "\"Arial\", \"Helvetica\"");
+    assert_eq!(v("font", "font-family"), "Arial, Helvetica");
     assert_eq!(v("font2", "font-size"), "24px");
     assert_eq!(v("font3", "font-size"), "10px");
     assert_eq!((v("hr", "width"), v("hr", "height")), ("80%".into(), "3px".into()));

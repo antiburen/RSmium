@@ -339,6 +339,7 @@ textarea {
 [contenteditable="" i], [contenteditable=true i] { overflow-wrap: break-word; }
 [contenteditable=plaintext-only i] { overflow-wrap: break-word; white-space: pre-wrap; }
 textarea {
+  border: 1px solid ButtonBorder;
   white-space: pre-wrap;
   overflow-wrap: break-word;
   overflow: auto;

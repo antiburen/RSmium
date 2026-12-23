@@ -857,6 +857,24 @@ impl Doc {
         }
     }
 
+    /// El raton esta sobre el `<summary>` que el navegador pone a ese `<details>`.
+    pub(crate) fn on_default_summary(&self, details: NodeId) -> bool {
+        let Some((x, y)) = self.input.mouse else { return false };
+        self.view.hit_test(self.dom.doc(), x, y).is_some_and(|h| h.element == details && h.part == rsm_layout::Part::Summary)
+    }
+
+    /// Abre o cierra un `<details>` sin scripts (con ellos, la ventana ya cambio el atributo).
+    fn toggle_details(&mut self, details: NodeId) {
+        let old = self.dom.doc().attr(details, "open").map(str::to_string);
+        let Some(d) = self.dom.plain_mut() else { return };
+        match old {
+            Some(_) => d.remove_attr(details, "open"),
+            None => d.set_attr(details, "open", ""),
+        }
+        self.view.attribute_changed(self.dom.doc(), details, "open", old.as_deref());
+        self.dispatch(details, DomEvent::Simple("toggle"));
+    }
+
     /// Accion por defecto de un clic (o de Intro o Espacio) sobre un elemento.
     fn activate(&mut self, host: &mut dyn Host, target: NodeId, mods: Modifiers, keyboard: bool) {
         let doc = self.dom.doc();
@@ -907,19 +925,16 @@ impl Doc {
                 }
                 return;
             }
+            // Con scripts no se llega aqui: lo hace `dispatch`.
+            if e.is_html("details") && !keyboard && self.on_default_summary(n) {
+                self.toggle_details(n);
+                return;
+            }
             if e.is_html("summary") {
                 let parent = doc.get(n).and_then(|x| x.parent()).filter(|p| doc.element(*p).is_some_and(|e| e.is_html("details")));
                 let first = parent.is_some_and(|p| doc.children(p).find(|c| doc.element(*c).is_some_and(|e| e.is_html("summary"))) == Some(n));
                 if let Some(p) = parent.filter(|_| first) {
-                    let old = doc.attr(p, "open").map(str::to_string);
-                    // Con scripts no se llega aqui: la ventana ya cambio el atributo.
-                    let Some(d) = self.dom.plain_mut() else { return };
-                    match old {
-                        Some(_) => d.remove_attr(p, "open"),
-                        None => d.set_attr(p, "open", ""),
-                    }
-                    self.view.attribute_changed(self.dom.doc(), p, "open", old.as_deref());
-                    self.dispatch(p, DomEvent::Simple("toggle"));
+                    self.toggle_details(p);
                     return;
                 }
             }

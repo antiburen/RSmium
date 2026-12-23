@@ -19,7 +19,7 @@ use crate::util::{self, trim};
 use rsm_css::values::{Content, ContentItem, UrlRef};
 use rsm_css::{ComputedStyle, Device, ElementState, MediaList, ParseOptions, StateFlags, StyleEngine, StyleSheet};
 use rsm_dom::{Document, Namespace, NodeId};
-use rsm_layout::{Anchor, Layout, NaturalSize, ReplacedContent, ShaperMetrics, StyleChange};
+use rsm_layout::{Anchor, DefaultText, Layout, NaturalSize, ReplacedContent, ShaperMetrics, StyleChange};
 use rsm_text::{FontDb, TextShaper};
 use rsm_url::Url;
 use std::cell::{Ref, RefCell};
@@ -174,6 +174,14 @@ pub(crate) fn allowed(u: &Url) -> bool {
 }
 
 impl ReplacedContent for Shared {
+    fn default_text(&self, what: DefaultText) -> &'static str {
+        match what {
+            DefaultText::Submit => rsm_strings::SUBMIT_BUTTON.get(),
+            DefaultText::Reset => rsm_strings::RESET_BUTTON.get(),
+            DefaultText::Summary => rsm_strings::DETAILS_SUMMARY.get(),
+        }
+    }
+
     fn natural_size(&self, doc: &Document, n: NodeId, style: &ComputedStyle) -> Option<NaturalSize> {
         let e = doc.element(n)?;
         if e.namespace == Namespace::Svg {
