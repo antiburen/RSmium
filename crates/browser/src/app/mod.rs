@@ -399,6 +399,9 @@ fn gpu_config(opts: &Options, profile: &Profile) -> crate::host::gpu::GpuConfig 
 
 /// Ejecuta la aplicacion. Devuelve el codigo de salida.
 pub fn run(opts: Options, started: Instant) -> i32 {
+    if let Some(code) = crate::cmdline::without_profile(&opts) {
+        return code;
+    }
     let profile_dir = opts.profile_dir.clone().or_else(profile::default_dir);
     // Un navegador por perfil. Las pruebas por guion nunca hablan con uno ya abierto.
     let request = Launch { incognito: opts.incognito, urls: opts.urls.clone() };

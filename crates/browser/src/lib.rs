@@ -11,6 +11,7 @@
 
 pub mod app;
 mod clipboard;
+mod cmdline;
 pub mod commands;
 pub(crate) mod dates;
 pub(crate) mod dialogs;
@@ -57,6 +58,10 @@ pub fn main_entry() {
         renderer::child_main(renderer::ENGINE);
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(why) = cmdline::refusal(&args) {
+        eprintln!("{why}");
+        std::process::exit(cmdline::REFUSED);
+    }
     let opts = app::parse_args(&args);
     std::process::exit(app::run(opts, started));
 }
