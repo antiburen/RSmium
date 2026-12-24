@@ -14,8 +14,20 @@ use std::rc::Rc;
 impl Doc {
     /// Posicion de la hoja de un elemento, en el orden en que aparecen.
     pub(crate) fn slot(&mut self, owner: Option<NodeId>, href: Option<String>, media: Option<String>) -> usize {
-        self.view.slots.push(SheetSlot { id: None, loading: true, blocking: true, owner, href, media, source: None, scoped: None });
+        self.view.slots.push(SheetSlot { id: None, loading: true, blocking: true, holds_scripts: false, owner, href, media, source: None, scoped: None });
         self.view.slots.len() - 1
+    }
+
+    /// Las hojas puestas desde `from`, que vienen del analizador, frenan a sus scripts.
+    pub(crate) fn hold_scripts_for(&mut self, from: usize) {
+        for s in &mut self.view.slots[from..] {
+            s.holds_scripts = s.blocking;
+        }
+    }
+
+    /// Falta alguna hoja que los scripts del analizador tienen que esperar, como en Chrome.
+    pub(crate) fn scripts_held(&self) -> bool {
+        self.dom.scripted() && self.view.slots.iter().any(|s| s.loading && s.holds_scripts)
     }
 
     /// Retira las hojas que salieron de un elemento (lo quitaron o cambio su contenido).

@@ -341,6 +341,8 @@ pub(crate) struct SheetSlot {
     pub loading: bool,
     /// Retiene el primer pintado mientras carga: su `media` vale para esta pantalla.
     pub blocking: bool,
+    /// La puso el analizador y aplica a esta pantalla: mientras carga, sus scripts esperan.
+    pub holds_scripts: bool,
     /// `<style>` o `<link>` del que sale.
     pub owner: Option<NodeId>,
     pub href: Option<String>,
@@ -967,7 +969,17 @@ impl View {
         }
         let id = self.styles.add_sheet(Rc::new(sheet), rsm_css::Origin::Author);
         self.styles.set_sheet_owner(id, n);
-        self.slots.push(SheetSlot { id: Some(id), loading: false, blocking: false, owner: Some(n), href: None, media, source: Some(sum), scoped: None });
+        self.slots.push(SheetSlot {
+            id: Some(id),
+            loading: false,
+            blocking: false,
+            holds_scripts: false,
+            owner: Some(n),
+            href: None,
+            media,
+            source: Some(sum),
+            scoped: None,
+        });
         self.sheets_changed();
     }
     /// Un `<style>` con `nonce` y `text` pasa todas las politicas (tambien las de solo aviso, que

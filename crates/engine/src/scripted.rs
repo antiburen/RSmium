@@ -26,7 +26,7 @@ use crate::hooks::DomEvent;
 use crate::host::*;
 use crate::input::Align;
 use crate::limits::*;
-use crate::page::{Doc, Fetch};
+use crate::page::{Doc, Fetch, Held};
 use crate::script::{self, DocTime, Queue, align};
 use crate::util::{collapse, trim};
 use rsm_dom::NodeId;
@@ -423,10 +423,25 @@ impl Doc {
         }
     }
 
-    /// El parser esperaba a un script externo: si ya esta su codigo, lo ejecuta y sigue.
+    /// El parser esperaba a un script externo o a las hojas de delante: si ya estan, lo ejecuta
+    /// y sigue.
     pub(crate) fn resume(&mut self, host: &mut dyn Host) {
-        if !self.blocked {
+        if !self.blocked || self.scripts_held() {
             return;
+        }
+        match self.held.take() {
+            Some(Held::Script(node)) => {
+                self.blocked = false;
+                if !self.parser_script(host, node) {
+                    self.pump_more(host);
+                }
+                return;
+            }
+            Some(Held::End) => {
+                self.blocked = false;
+                return self.parse_done(host);
+            }
+            None => {}
         }
         let ready = self.dom.script().is_none_or(|s| s.window.blocking_script_ready() || !s.window.has_blocking_script());
         if !ready {

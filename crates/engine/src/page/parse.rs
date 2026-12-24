@@ -1,7 +1,7 @@
 //! Documento: creacion, analisis incremental de los bytes (con su codificacion) y lo que
 //! provoca cada elemento al insertarse y al cerrarse.
 
-use super::{BASE_URI, CARET_BLINK, Doc, DocKind, Loading, MAX_ENTRY_SCROLLS, TIDY_PERIOD, escape};
+use super::{BASE_URI, CARET_BLINK, Doc, DocKind, Held, Loading, MAX_ENTRY_SCROLLS, TIDY_PERIOD, escape};
 use crate::dom::{Dom, Lent};
 use crate::host::*;
 use crate::input::InputState;
@@ -126,6 +126,7 @@ impl Doc {
             failed: false,
             blocked: false,
             open_scripts: 0,
+            held: None,
             base_set: false,
             title: None,
             title_stale: false,
@@ -410,24 +411,17 @@ impl Doc {
                     // repetiria sus efectos.
                     self.raw = None;
                     self.parser_mutations();
-                    // El parser se detiene aqui hasta que el script haya corrido.
-                    let outcome = self.js(move |w| w.parser_script(node));
-                    if outcome == Some(w::ScriptOutcome::Blocking) {
-                        // Se reanuda en `resume`, cuando llegue su codigo.
+                    // Uno escrito en la pagina corre aqui mismo: antes llegan las hojas de delante.
+                    // Los de fuera se piden ya y esperan en `resume`.
+                    if self.scripts_held() && self.is_inline_classic(node) {
+                        self.held = Some(Held::Script(node));
                         self.blocked = true;
                         self.drain(host);
                         break;
                     }
-                    if self.dom.script().is_some_and(|s| s.window.has_blocking_script()) {
-                        // El script escribio con `document.write` otro externo: el suyo sigue
-                        // abierto hasta que ese haya corrido.
-                        self.blocked = true;
-                        self.open_scripts += 1;
-                        self.drain(host);
+                    if self.parser_script(host, node) {
                         break;
                     }
-                    self.drain(host);
-                    self.dom.script_finished();
                 }
                 ParseEvent::EncodingChange(e) => {
                     if self.raw.is_some() {
@@ -435,15 +429,14 @@ impl Doc {
                     }
                 }
                 ParseEvent::Done => {
-                    self.doc_encoding();
-                    self.parsed = true;
-                    self.raw = None;
-                    self.scanner = None;
-                    self.drop_preloads(host);
-                    // Lo ultimo llega tras `readystatechange` (interactive), como en Chrome.
-                    let last = self.dom.take_insertions();
-                    self.js(move |w| w.finish_parsing_with(last));
-                    self.drain(host);
+                    // Los diferidos y los modulos tambien esperan a las hojas.
+                    if self.scripts_held() && self.has_deferred_scripts() {
+                        self.held = Some(Held::End);
+                        self.blocked = true;
+                        self.drain(host);
+                    } else {
+                        self.parse_done(host);
+                    }
                     break;
                 }
             }
@@ -466,6 +459,64 @@ impl Doc {
             return;
         }
         self.js(move |w| w.parser_inserted(list));
+    }
+
+    /// Ejecuta (o pide) el script que el analizador acaba de cerrar. `true` si el analisis queda
+    /// parado.
+    pub(crate) fn parser_script(&mut self, host: &mut dyn Host, node: NodeId) -> bool {
+        // El parser se detiene aqui hasta que el script haya corrido.
+        let outcome = self.js(move |w| w.parser_script(node));
+        if outcome == Some(w::ScriptOutcome::Blocking) {
+            // Se reanuda en `resume`, cuando llegue su codigo.
+            self.blocked = true;
+            self.drain(host);
+            return true;
+        }
+        if self.dom.script().is_some_and(|s| s.window.has_blocking_script()) {
+            // El script escribio con `document.write` otro externo: el suyo sigue abierto hasta
+            // que ese haya corrido.
+            self.blocked = true;
+            self.open_scripts += 1;
+            self.drain(host);
+            return true;
+        }
+        self.drain(host);
+        self.dom.script_finished();
+        false
+    }
+
+    /// No queda nada por analizar.
+    pub(crate) fn parse_done(&mut self, host: &mut dyn Host) {
+        self.doc_encoding();
+        self.parsed = true;
+        self.raw = None;
+        self.scanner = None;
+        self.drop_preloads(host);
+        // Lo ultimo llega tras `readystatechange` (interactive), como en Chrome.
+        let last = self.dom.take_insertions();
+        self.js(move |w| w.finish_parsing_with(last));
+        self.drain(host);
+    }
+
+    /// Un script clasico con su codigo dentro: se ejecutaria nada mas cerrarse.
+    fn is_inline_classic(&self, n: NodeId) -> bool {
+        let doc = self.dom.doc();
+        doc.element(n).is_some_and(|e| {
+            let classic = e.attr("type").is_none_or(|t| {
+                let t = trim(t).to_ascii_lowercase();
+                t.is_empty() || t.ends_with("javascript") || t.ends_with("ecmascript")
+            });
+            classic && e.attr("src").is_none() && !doc.text_content(n).is_empty()
+        })
+    }
+
+    /// Hay scripts que corren al acabar el analisis: `defer` y modulos.
+    fn has_deferred_scripts(&self) -> bool {
+        let doc = self.dom.doc();
+        doc.descendants(doc.root()).filter_map(|n| doc.element(n)).any(|e| {
+            let module = e.attr("type").is_some_and(|t| trim(t).eq_ignore_ascii_case("module"));
+            e.is_script() && e.attr("async").is_none() && (module || e.attr("defer").is_some() && e.attr("src").is_some())
+        })
     }
 
     fn inserted(&mut self, host: &mut dyn Host, n: NodeId) {
@@ -570,7 +621,11 @@ impl Doc {
                     self.abandon_sheet(host, n);
                     self.drop_sheets(n);
                 }
-                self.link(host, n)
+                let from = self.view.slots.len();
+                self.link(host, n);
+                if !scripted {
+                    self.hold_scripts_for(from);
+                }
             }
             "img" => self.picture(host, n, false),
             // Un `<object>` puede ser una imagen (`pictures.rs`) o un PDF (un marco del visor); cada
@@ -656,6 +711,10 @@ impl Doc {
                         return;
                     }
                     let slot = self.slot(Some(n), None, media.clone());
+                    // Solo frena a los scripts si importa otra que falta.
+                    let device = self.view.styles.device();
+                    let applies = media.as_deref().is_none_or(|m| rsm_css::MediaList::parse_str(m).matches(device));
+                    self.view.slots[slot].holds_scripts = !scripted && applies;
                     let url: Rc<str> = self.base.as_str().into();
                     let id = self.new_loading(Loading {
                         slot: Some(slot),

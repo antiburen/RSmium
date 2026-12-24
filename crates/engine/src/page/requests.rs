@@ -338,6 +338,7 @@ impl Doc {
         // El analisis lo dejo la ventana como estaba: no queda nada que leer del documento.
         if !self.parsed && self.dom.scripted() && !self.dom.parsing() {
             (self.parsed, self.finished, self.blocked, self.open_scripts) = (true, true, false, 0);
+            self.held = None;
             (self.raw, self.scanner) = (None, None);
             self.doc_encoding();
         }
@@ -564,6 +565,7 @@ impl Doc {
                     }
                     self.sheet_done(host, load, None);
                 }
+                self.resume(host);
             }
             Fetch::Image(key) => {
                 let svg = buffered.as_ref().is_some_and(|b| b.0.mime() == "image/svg+xml");

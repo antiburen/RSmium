@@ -91,6 +91,14 @@ struct Loading {
     nonce: String,
 }
 
+/// Lo que el analisis tiene parado por una hoja que no ha llegado.
+pub(crate) enum Held {
+    /// Un script escrito en la pagina.
+    Script(NodeId),
+    /// El final del documento, con sus scripts `defer` y modulos.
+    End,
+}
+
 pub(crate) struct Doc {
     pub dom: Dom,
     pub view: Lent<View>,
@@ -151,6 +159,8 @@ pub(crate) struct Doc {
     /// Scripts ya ejecutados cuyo punto de insercion sigue abierto porque escribieron otro
     /// script externo que aun no ha corrido.
     pub(crate) open_scripts: u32,
+    /// Lo que espera a que lleguen las hojas de delante.
+    pub(crate) held: Option<Held>,
     pub(crate) base_set: bool,
     title: Option<String>,
     /// El historial o la cache de ida y vuelta pueden haber dejado a la vista otro titulo que

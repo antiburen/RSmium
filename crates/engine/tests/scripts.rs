@@ -2894,3 +2894,46 @@ fn check_time_grid(isolated: bool, per_ms: u32) {
     // La rejilla es la del documento: aislado, mas fina que la de los demas.
     assert_eq!(t.js("String(seen.some(x => Math.abs(x * 10 - Math.round(x * 10)) > 0.02))"), isolated.to_string());
 }
+
+/// Como Chrome: un script del analizador espera a las hojas que tiene delante, y tambien los
+/// diferidos; lo que pone un script o no aplica a esta pantalla no frena a nadie.
+#[test]
+fn parser_scripts_wait_for_the_stylesheets_before_them() {
+    let mut t = Test::scripted();
+    let color = "#p { color: rgb(0, 128, 0) }";
+    t.resource("https://example.test/dir/s.css", "text/css", color);
+    t.resource("https://example.test/dir/x.js", "text/javascript", "log.push('externo ' + color())");
+    t.resource("https://example.test/dir/d.js", "text/javascript", "log.push('diferido ' + color())");
+    t.host.stalled.push("https://example.test/dir/s.css".into());
+    t.host.stalled.push("https://example.test/dir/print.css".into());
+    t.load_pending(
+        "<!DOCTYPE html><p id=p>p</p><script>var log = []; var color = () => getComputedStyle(document.getElementById('p')).color;
+         document.addEventListener('DOMContentLoaded', () => log.push('listo ' + color()));</script>
+         <link rel=stylesheet media=print href=print.css><link rel='alternate stylesheet' href=print.css>
+         <script>log.push('sin espera');
+         const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 's.css'; document.head.appendChild(l);</script>
+         <script>log.push('tampoco')</script><script defer src=d.js></script>
+         <link rel=stylesheet href=s.css><script type=application/json>{}</script>
+         <script>log.push('escrito ' + color())</script><b id=after></b><script src=x.js></script>",
+    );
+    assert_eq!(t.js("log.join() + ' ' + document.getElementById('after')"), "sin espera,tampoco null");
+    t.unstall();
+    t.settle();
+    let green = "rgb(0, 128, 0)";
+    assert_eq!(t.js("log.join(';')"), format!("sin espera;tampoco;escrito {green};externo {green};diferido {green};listo {green}"));
+    assert!(t.errors().is_empty(), "{:?}", t.errors());
+}
+
+#[test]
+fn a_pending_stylesheet_with_no_script_after_it_delays_nothing() {
+    let mut t = Test::scripted();
+    t.host.stalled.push("https://example.test/dir/s.css".into());
+    t.load_pending(
+        "<!DOCTYPE html><script>var log = []; document.addEventListener('DOMContentLoaded', () => log.push('listo'));</script>
+         <link rel=stylesheet href=s.css><p>p</p><script async type=module></script>",
+    );
+    assert_eq!(t.js("log.join()"), "listo");
+    // Una hoja que falla tampoco deja a nadie esperando.
+    t.load_pending("<!DOCTYPE html><link rel=stylesheet href=no.css><script>var ran = 1</script>");
+    assert_eq!(t.js("ran"), "1");
+}
