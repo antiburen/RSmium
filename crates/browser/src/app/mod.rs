@@ -1823,9 +1823,11 @@ impl App {
         let incog = self.windows[w].incognito;
         match e {
             PageEvent::PasskeyRequest { token, .. } => self.passkey_request(w, t, page, token),
-            PageEvent::LocationRequest { token, origin, .. } => {
-                self.permission_request(w, t, tab::PermissionPrompt { page, request: token, kind: rsm_protocol::PermissionKind::Geolocation, origin })
-            }
+            PageEvent::LocationRequest { token, origin, .. } => self.permission_request(
+                w,
+                t,
+                tab::PermissionPrompt { page, request: token, kind: rsm_protocol::PermissionKind::Geolocation, origin, capture: None },
+            ),
             PageEvent::LocationInUse { on, .. } => {
                 self.windows[w].tabs[t].locating = on;
                 self.windows[w].redraw();
