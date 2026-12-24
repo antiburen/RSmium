@@ -52,6 +52,8 @@ const LAZY_MARGIN: f32 = 1250.0;
 const MAX_IMAGE_SCAN: usize = 20_000;
 /// Animaciones de scripts en espera de una pasada de estilos como mucho.
 const MAX_PENDING_ANIMATIONS: usize = 1024;
+/// Cajas desplazadas que esperan su `scroll`.
+const MAX_MOVED_BOXES: usize = 64;
 
 /// Entorno de la pagina.
 #[derive(Clone)]
@@ -130,6 +132,7 @@ pub(crate) struct Shared {
     /// De esos, los que no pudieron abrir su hueco en el ultimo pintado (y aun no se dijo).
     pub gl_refused: RefCell<Vec<NodeId>>,
     pub shaper: RefCell<Rc<TextShaper>>,
+    pub field_texts: RefCell<crate::controls::FieldTexts>,
     base: RefCell<Url>,
     urls: RefCell<HashMap<UrlRef, Option<Rc<str>>>>,
 }
@@ -453,6 +456,8 @@ pub(crate) struct View {
     glides: Vec<Glide>,
     /// El viewport se movio y aun no se dio su `scroll` (lo usan los documentos de dentro).
     pub(crate) root_moved: bool,
+    /// Cajas y campos cuyo contenido se ha desplazado: les toca `scroll` en el proximo fotograma.
+    pub(crate) moved_boxes: Vec<NodeId>,
     hidden_since: Option<Instant>,
     /// Hojas de los arboles de sombra.
     shadow: crate::shadow::ShadowSheets,
@@ -527,6 +532,7 @@ impl View {
             canvases: RefCell::default(),
             gl_layers: RefCell::default(),
             gl_refused: RefCell::default(),
+            field_texts: RefCell::default(),
             shaper: RefCell::new(shaper.clone()),
             base: RefCell::new(base.clone()),
             urls: RefCell::default(),
@@ -580,6 +586,7 @@ impl View {
             scrolled: HashMap::new(),
             glides: Vec::new(),
             root_moved: false,
+            moved_boxes: Vec::new(),
             hidden_since: (!env.visible).then(Instant::now),
             shadow: Default::default(),
             style_csp: Vec::new(),
@@ -1158,6 +1165,17 @@ impl View {
 
     /// El valor, la marca o la eleccion de un control cambiaron.
     pub fn control_changed(&mut self, doc: &Document, n: NodeId) {
+        let at = self.shared.forms.borrow().get(n).filter(|c| c.kind.is_text() && c.scroll != (0.0, 0.0)).map(|c| c.scroll);
+        if let Some(at) = at
+            && let Some((content, st)) = controls::content_box(self, n)
+            && let Some(to) = controls::field(self, doc, n, content, &st).map(|f| f.scroll)
+            && to != at
+        {
+            if let Some(c) = self.shared.forms.borrow_mut().get_mut(n) {
+                c.scroll = to;
+            }
+            self.box_scrolled(n);
+        }
         self.control_noted(doc, n);
         self.owners_changed(doc, n);
         // Con `field-sizing: content` lo que tiene es su tamano.
@@ -1611,6 +1629,17 @@ impl View {
         let old = Self::chain(doc, self.ui.focus);
         let new = Self::chain(doc, n);
         let same = self.ui.focus == n;
+        if !same
+            && let Some(old) = self.ui.focus
+            && self
+                .shared
+                .forms
+                .borrow_mut()
+                .get_mut(old)
+                .is_some_and(|c| matches!(c.kind, Kind::Text | Kind::Password) && std::mem::replace(&mut c.scroll, (0.0, 0.0)) != (0.0, 0.0))
+        {
+            self.canvas.stale = true;
+        }
         (self.ui.focus, self.ui.focus_visible) = (n, visible);
         self.restate(doc, &old, &new, StateFlags::FOCUS_WITHIN);
         for n in old.first().into_iter().chain(new.first()) {
@@ -1663,6 +1692,7 @@ impl View {
         }
         self.root_moved |= moved && root;
         if moved && !root {
+            self.box_scrolled(n);
             self.scroll_gen += 1;
             if at == (0.0, 0.0) {
                 self.scrolled.remove(&n);
@@ -1671,6 +1701,14 @@ impl View {
             }
         }
         moved
+    }
+
+    /// Lo que hay dentro de `n` (no el documento) se ha desplazado.
+    pub(crate) fn box_scrolled(&mut self, n: NodeId) {
+        if self.moved_boxes.len() < MAX_MOVED_BOXES && !self.moved_boxes.contains(&n) {
+            self.moved_boxes.push(n);
+        }
+        self.canvas.stale = true;
     }
 
     /// Zonas donde la rueda no desplaza sin mas el documento: cajas con barra propia, controles
@@ -1945,7 +1983,7 @@ impl View {
 
     /// El viewport de este documento de dentro, o de uno suyo, se movio sin dar su aviso.
     pub(crate) fn frames_moved(&self) -> bool {
-        self.root_moved || self.frames.values().any(|f| f.1.frames_moved())
+        self.root_moved || !self.moved_boxes.is_empty() || self.frames.values().any(|f| f.1.frames_moved())
     }
 
     /// La rueda sobre este documento de dentro puede no ser de quien lo contiene: algo suyo, o de

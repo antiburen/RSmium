@@ -42,6 +42,37 @@ impl FieldText {
         Self { lines, line_height, baseline }
     }
 
+    /// Como [`FieldText::new`] para un texto que cambio: los parrafos iguales del principio y
+    /// del final salen de `old` (de `old_text`, con lo demas igual) sin volver a darles forma.
+    pub fn update(shaper: &TextShaper, style: &TextStyle, text: &str, wrap: Option<f32>, old_text: &str, mut old: FieldText) -> Self {
+        let count = |t: &str| t.matches('\n').count() + 1;
+        let paragraphs = count(text).min(count(old_text));
+        let head = text.split('\n').zip(old_text.split('\n')).take_while(|(a, b)| a == b).count();
+        let tail = text.rsplit('\n').zip(old_text.rsplit('\n')).take(paragraphs - head).take_while(|(a, b)| a == b).count();
+        // Donde empiezan los primeros `head` parrafos que faltan y donde los `tail` ultimos.
+        let start = text.split('\n').take(head).map(|p| p.len() + 1).sum::<usize>();
+        let bytes = |t: &str| t.rsplit('\n').take(tail).map(|p| p.len() + 1).sum::<usize>();
+        let end = (text.len() + 1) - bytes(text);
+        let old_end = (old_text.len() + 1) - bytes(old_text);
+        let mut kept = old.lines.split_off(old.lines.partition_point(|l| l.text.start < old_end));
+        old.lines.truncate(old.lines.partition_point(|l| l.text.start < start));
+        let mut lines = old.lines;
+        let mut at = start;
+        if start < end {
+            for p in text[start..end - 1].split('\n') {
+                paragraph(shaper, style, text, at..at + p.len(), wrap, &mut lines);
+                at += p.len() + 1;
+            }
+        }
+        for l in &mut kept {
+            let moved = |v: usize| v - old_end + end;
+            l.text = moved(l.text.start)..moved(l.text.end);
+            l.stops.iter_mut().for_each(|s| s.0 = moved(s.0));
+        }
+        lines.append(&mut kept);
+        Self { lines, line_height: old.line_height, baseline: old.baseline }
+    }
+
     pub fn width(&self) -> f32 {
         self.lines.iter().map(|l| l.width).fold(0.0, f32::max)
     }
@@ -155,5 +186,32 @@ fn paragraph(shaper: &TextShaper, style: &TextStyle, text: &str, r: Range<usize>
         }
         out.push(shape(shaper, style, text, start..end));
         start = end;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Dar forma solo a lo que cambio da lo mismo que darsela a todo.
+    #[test]
+    fn an_update_lays_out_like_a_fresh_text() {
+        let shaper = TextShaper::new(std::sync::Arc::new(rsm_text::FontDb::system(16 << 20)), 1 << 20);
+        let style = TextStyle::default();
+        let texts =
+            ["", "a", "a\nbb\nccc", "a\nbb bb bb bb bb bb\nccc", "a\n\nccc", "x\na\n\nccc", "x\na\n\nccc\n", "ccc", "ccc\nccc\nccc", "ccc\nccc", "d\nccc", ""];
+        let seen = |t: &FieldText| {
+            let stops = |l: &Line| l.stops.iter().map(|s| (s.0, s.1.to_bits())).collect::<Vec<_>>();
+            t.lines.iter().map(|l| (l.text.clone(), l.width.to_bits(), stops(l))).collect::<Vec<_>>()
+        };
+        for wrap in [None, Some(40.0)] {
+            let mut old_text = "";
+            let mut old = FieldText::new(&shaper, &style, 20.0, "", wrap);
+            for text in texts {
+                let new = FieldText::update(&shaper, &style, text, wrap, old_text, old);
+                assert_eq!(seen(&new), seen(&FieldText::new(&shaper, &style, 20.0, text, wrap)), "{old_text:?} -> {text:?}");
+                (old, old_text) = (new, text);
+            }
+        }
     }
 }

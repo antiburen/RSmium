@@ -588,6 +588,7 @@ impl Doc {
             let root = self.dom.doc().root();
             self.dispatch(root, DomEvent::Simple("scroll"));
         }
+        self.box_scrolls();
         self.frame_scrolls();
         let Some(s) = self.dom.script() else { return };
         let ms = s.now_ms();
@@ -1034,8 +1035,18 @@ impl Doc {
                     let root = d.dom.doc().root();
                     d.dispatch(root, DomEvent::Simple("scroll"));
                 }
+                d.box_scrolls();
                 d.frame_scrolls();
             });
+        }
+    }
+
+    /// `scroll` de las cajas y campos de este documento que se han desplazado.
+    fn box_scrolls(&mut self) {
+        for n in std::mem::take(&mut self.view.moved_boxes) {
+            if self.dom.doc().is_connected(n) {
+                self.dispatch(n, DomEvent::BoxScroll);
+            }
         }
     }
 

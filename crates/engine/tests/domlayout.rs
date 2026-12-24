@@ -5,6 +5,7 @@
 
 mod common;
 use common::*;
+use rsm_engine::host::{InputEvent, Key, Modifiers, MouseButton};
 
 const PAGE: &str = r##"<!DOCTYPE html><body style="margin:0;font:20px/20px monospace"><div id=a style="height:40px">hello <b id=b>world</b></div><div id=c style="height:40px"></div><input id=i value="abcdef" style="display:block;font:20px/20px monospace;width:300px;border:0;padding:0;margin:0;height:20px"><textarea id=t style="display:block;font:20px/20px monospace;width:300px;height:40px;border:0;padding:0;margin:0">ab
 cd</textarea><button id=u style="display:block;font:20px/20px monospace;border:0;padding:0">press</button><img id=m style="display:block;width:40px;height:40px"><div id=h style="height:20px"></div><div id=n style="user-select:none">none</div><div id=p style="height:40px">x<br>y</div>"##;
@@ -360,4 +361,90 @@ fn a_content_sized_control_measures_what_it_holds() {
     assert_eq!(t.js("const uno = w(s); s.selectedIndex = 1; [w(s) > uno].join(' ')"), "true");
     assert_eq!(t.js("const vacia = h(l); l.add(new Option('x')); l.add(new Option('y')); [vacia, h(l) > 20].join(' ')"), "0 true");
     assert!(t.errors().is_empty(), "{:?}", t.errors());
+}
+
+#[test]
+fn a_box_or_field_that_scrolls_says_so_once_a_frame() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><body style='margin:0'><textarea id=a rows=3 cols=20></textarea><div id=d style='height:40px;overflow:auto'><div style='height:200px'></div></div>");
+    t.js("window.seen = [];\
+          for (const e of [a, d]) e.addEventListener('scroll', v => seen.push(e.id + (v.bubbles ? ' bubbles' : '')));\
+          addEventListener('scroll', () => seen.push('window'));\
+          a.value = 'l1\\nl2\\nl3\\nl4\\nl5\\nl6'; 0");
+    let seen = |t: &mut Test, code: &str| {
+        t.js(&format!("seen.length = 0; {code}; 0"));
+        let sync = t.js("seen.length");
+        t.tick(16);
+        t.tick(16);
+        format!("{sync} [{}]", t.js("seen.join()"))
+    };
+    assert_eq!(seen(&mut t, "a.scrollTop = 10"), "0 [a]");
+    assert_eq!(seen(&mut t, "a.scrollTop = 10"), "0 []");
+    assert_eq!(seen(&mut t, "a.scrollTop = 1; a.scrollTop = 12"), "0 [a]");
+    assert_eq!(seen(&mut t, "d.scrollTop = 10"), "0 [d]");
+    assert_eq!(seen(&mut t, "a.value = 's'"), "0 [a]");
+    assert_eq!(t.js("a.scrollTop"), "0");
+    // Escribir mas alla del borde.
+    t.js("a.value = 'l1\\nl2\\nl3'; a.focus(); a.setSelectionRange(8, 8); seen.length = 0; 0");
+    t.tick(16);
+    t.key(Key::Enter);
+    t.text("more");
+    t.tick(16);
+    assert_eq!(t.js("seen.join() + ' ' + (a.scrollTop > 0)"), "a true");
+}
+
+#[test]
+fn an_overflowing_text_area_has_a_bar_the_wheel_and_a_drag() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><body style='margin:0;height:2000px'><textarea id=a rows=3 cols=20></textarea><textarea id=h rows=3 cols=20 style='overflow:hidden'></textarea>");
+    let m = "[a.clientWidth, a.offsetWidth, h.clientWidth, h.offsetWidth].join(' ')";
+    let empty: Vec<i32> = t.js(m).split(' ').map(|v| v.parse().unwrap()).collect();
+    // Vacia, la barra no esta; la caja reserva su sitio salvo que nunca pueda salir.
+    assert_eq!((empty[1] - empty[0], empty[3] - empty[2], empty[0] - empty[2]), (2, 2, 15));
+    t.js("a.value = h.value = Array.from({ length: 30 }, (_, i) => 'l' + i).join('\\n'); 0");
+    let full: Vec<i32> = t.js(m).split(' ').map(|v| v.parse().unwrap()).collect();
+    assert_eq!((empty[0] - full[0], empty[2] - full[2], full[1] - empty[1]), (15, 0, 0));
+    let r = t.rect("a");
+    let (x, y) = ((r[0] + 20.0) as i32, (r[1] + 10.0) as i32);
+    let wheel = |t: &mut Test, x: i32, y: i32| {
+        t.input(InputEvent::Wheel { x, y, dx: 0.0, dy: -1.0, precise: false, mods: Modifiers::default() });
+        t.tick(400);
+    };
+    let button = |t: &mut Test, down: bool, x: i32, y: i32| {
+        let (button, mods) = (MouseButton::Left, Modifiers::default());
+        t.input(if down { InputEvent::MouseDown { button, x, y, clicks: 1, mods } } else { InputEvent::MouseUp { button, x, y, mods } });
+    };
+    let drag = |t: &mut Test, x: i32, y: i32| {
+        t.input(InputEvent::MouseMove { x, y, left: true, mods: Modifiers::default() });
+    };
+    wheel(&mut t, x, y);
+    assert_eq!(t.js("[a.scrollTop, scrollY].join(' ')"), "100 0");
+    // La que esconde lo que sobra deja la rueda a la pagina.
+    let h = t.rect("h");
+    wheel(&mut t, (h[0] + 20.0) as i32, (h[1] + 10.0) as i32);
+    assert_eq!(t.js("[h.scrollTop, scrollY > 0].join(' ')"), "0 true");
+    t.js("scrollTo(0, 0); a.scrollTop = 0; 0");
+    t.tick(16);
+    // Tirar del pulgar hasta abajo del todo no mueve el cursor.
+    t.js("a.focus(); a.setSelectionRange(0, 0); 0");
+    let bar = (r[0] + r[2] - 8.0) as i32;
+    button(&mut t, true, bar, (r[1] + 6.0) as i32);
+    drag(&mut t, bar, 500);
+    button(&mut t, false, bar, 500);
+    assert_eq!(t.js("[a.scrollTop + a.clientHeight === a.scrollHeight, a.selectionStart].join(' ')"), "true 0");
+    // Arrastrar la seleccion por debajo del borde va trayendo el texto.
+    t.js("a.scrollTop = 0; 0");
+    let below = (r[1] + r[3] + 30.0) as i32;
+    button(&mut t, true, x, y);
+    drag(&mut t, x, below);
+    button(&mut t, false, x, below);
+    assert_eq!(t.js("[a.scrollTop > 0, a.selectionEnd > a.selectionStart].join(' ')"), "true true");
+    // La pista de un area tambien desborda; la de un campo de una linea, no.
+    t.js("a.value = ''; a.placeholder = 'p1\\np2\\np3\\np4\\np5'; document.body.insertAdjacentHTML('beforeend', '<input id=n size=4 placeholder=\"mucho mas largo que el campo\">'); 0");
+    assert_eq!(t.js("[a.scrollHeight > a.clientHeight, n.scrollWidth === n.clientWidth].join(' ')"), "true true");
+    t.js("a.value = 'l1\\nl2\\nl3\\nl4\\nl5'; 0");
+    // Dar el foco no mueve el texto si el cursor ya se ve, ni traer la caja a la vista.
+    t.js("a.scrollTop = 0; a.setSelectionRange(0, 0); a.blur(); a.scrollTop = 7; a.focus(); a.scrollIntoView(); 0");
+    t.tick(16);
+    assert_eq!(t.js("a.scrollTop"), "7");
 }

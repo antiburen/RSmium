@@ -23,6 +23,8 @@ pub(crate) enum DomEvent {
     /// `animation*` o `transition*`: nombre de la animacion o propiedad y tiempo transcurrido en
     /// segundos.
     Anim { kind: &'static str, name: std::rc::Rc<str>, elapsed: f32, pseudo: Option<rsm_css::PseudoElement>, id: u64 },
+    /// `scroll` de una caja o un campo: a diferencia del del documento, no burbujea.
+    BoxScroll,
     /// Eventos sin datos: `input`, `change`, `submit`, `reset`, `scroll`, `toggle`...
     Simple(&'static str),
 }

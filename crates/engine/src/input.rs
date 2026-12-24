@@ -416,7 +416,7 @@ impl Doc {
         let st = self.view.styles.style(h.element);
         let own = st.as_ref().and_then(|s| cursor_of(s.inherited.cursor.kind));
         let text = doc.get(h.node).is_some_and(|n| n.as_text().is_some()) && st.as_ref().is_some_and(|s| s.misc.user_select != UserSelect::None);
-        let cursor = if h.scrollbar {
+        let cursor = if h.scrollbar || (self.kind(h.element) == Some(Kind::Area) && controls::on_field_bar(&self.view, doc, h.element, x, y)) {
             Cursor::Arrow
         } else if let Some(g) = self.frameset_gap(h.element, x, y) {
             g.cursor()
@@ -722,6 +722,19 @@ impl Doc {
             Some(k) if k.is_text() => {
                 let Some((content, st)) = controls::content_box(&self.view, n) else { return };
                 let Some(f) = controls::field(&self.view, doc, n, content, &st) else { return };
+                if let Some((track, thumb)) = controls::field_bar(&f, &st)
+                    && track.contains(x, y)
+                {
+                    if let Some(b) = thumb {
+                        if y >= b.thumb.y && y < b.thumb.bottom() {
+                            self.input.drag = Drag::Bar(n, true, b, y - b.thumb.y);
+                        } else {
+                            let page = track.h * 0.875 * if y < b.thumb.y { -1.0 } else { 1.0 };
+                            controls::scroll_field(&mut self.view, self.dom.doc(), n, (f.scroll.0, f.scroll.1 + page));
+                        }
+                    }
+                    return;
+                }
                 let at = f.hit(x, y);
                 if let Some(c) = self.view.shared.forms.borrow_mut().get_mut(n) {
                     match clicks {
@@ -900,6 +913,10 @@ impl Doc {
                 }
             }
             Drag::Media(n, part) => self.media_drag(n, part, x),
+            Drag::Bar(n, _, bar, grab) if self.kind(n) == Some(Kind::Area) => {
+                let left = self.view.shared.forms.borrow().get(n).map_or(0.0, |c| c.scroll.0);
+                controls::scroll_field(&mut self.view, doc, n, (left, (y - grab - bar.track.y) * bar.ratio));
+            }
             Drag::Bar(n, vertical, bar, grab) => {
                 let m = self.view.layout.scroll_metrics(n);
                 let (at, lo) = if vertical { (y, bar.track.y) } else { (x, bar.track.x) };
@@ -1347,25 +1364,23 @@ impl Doc {
         }
         let doc = self.dom.doc();
         // Un area de texto o una lista desplazan su propio contenido.
-        if let Some(n) = hit.filter(|n| matches!(self.kind(*n), Some(Kind::Area | Kind::Select)))
-            && let Some((content, st)) = controls::content_box(&self.view, n)
+        if let Some(n) = hit.filter(|n| self.kind(*n) == Some(Kind::Area))
+            && controls::wheel_field(&mut self.view, doc, n, dx, dy)
         {
-            let max = match controls::field(&self.view, doc, n, content, &st) {
-                Some(f) => f.max_scroll(),
-                None => {
-                    let rows = forms::rows(doc, n).max(1) as f32;
-                    (forms::choices(doc, n).len() as f32 - rows).max(0.0) * content.h / rows
-                }
-            };
-            let v = &mut *self.view;
-            let mut forms = v.shared.forms.borrow_mut();
-            if let Some(c) = forms.get_mut(n) {
+            return true;
+        }
+        if let Some(n) = hit.filter(|n| self.kind(*n) == Some(Kind::Select))
+            && let Some((content, _)) = controls::content_box(&self.view, n)
+        {
+            let rows = forms::rows(doc, n).max(1) as f32;
+            let max = (forms::choices(doc, n).len() as f32 - rows).max(0.0) * content.h / rows;
+            let moved = self.view.shared.forms.borrow_mut().get_mut(n).is_some_and(|c| {
                 let to = (c.scroll.1 + dy * 0.4).clamp(0.0, max);
-                if to != c.scroll.1 {
-                    c.scroll.1 = to;
-                    v.canvas.stale = true;
-                    return true;
-                }
+                std::mem::replace(&mut c.scroll.1, to) != to
+            });
+            if moved {
+                self.view.box_scrolled(n);
+                return true;
             }
         }
         self.scroll_by(hit, dx, dy, !precise)
@@ -1780,9 +1795,12 @@ impl Doc {
         if let Some((content, st)) = controls::content_box(&self.view, n)
             && let Some(f) = controls::field(&self.view, doc, n, content, &st)
         {
-            let mut forms = self.view.shared.forms.borrow_mut();
-            if let Some(c) = forms.get_mut(n) {
-                c.scroll = f.reveal(c.edit.caret);
+            let moved = self.view.shared.forms.borrow_mut().get_mut(n).is_some_and(|c| {
+                let to = f.reveal(c.edit.caret);
+                std::mem::replace(&mut c.scroll, to) != to
+            });
+            if moved {
+                self.view.box_scrolled(n);
             }
         }
         self.show_caret();

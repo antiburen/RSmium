@@ -10,13 +10,14 @@ use crate::forms::{self, Choice, Forms, Kind};
 use crate::paint::{Painter, draw_run};
 use crate::util;
 use crate::view::View;
-use rsm_css::values::{Appearance, AutoColor, BorderStyle as CssBorder, LineHeight, TextWrapMode};
+use rsm_css::values::{Appearance, AutoColor, BorderStyle as CssBorder, LineHeight, Overflow, TextWrapMode};
 use rsm_css::{ComputedStyle, PseudoElement};
 use rsm_dom::{Document, NodeId};
 use rsm_gfx::{BorderSide, BorderStyle, Color, FillRule, Path, Point, Radii, Rect, Stroke};
 use rsm_layout::{NaturalSize, Rect as LRect, WrappedHeight};
 use rsm_text::unicode::segment::grapheme_boundaries;
 use rsm_text::{TextShaper, TextStyle};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -24,6 +25,8 @@ const ACCENT: Color = Color::rgb(0, 117, 255);
 const EDGE: Color = Color::rgb(118, 118, 118);
 const TRACK: Color = Color::rgb(241, 241, 241);
 const THUMB: Color = Color::rgb(193, 193, 193);
+/// Ancho de la barra de un area de texto cuyo contenido desborda.
+const BAR: f32 = 15.0;
 /// Filas que muestra como mucho una lista desplegada.
 const POPUP_ROWS: usize = 20;
 use rsm_strings::{FILE_BUTTON, FILE_NONE};
@@ -134,7 +137,10 @@ pub(crate) fn natural_size(doc: &Document, n: NodeId, st: &ComputedStyle, shaper
             NaturalSize { centered: true, ..NaturalSize::control(((num("size", 20.0) * avg).ceil() + extra).floor(), lh, Some(base)) }
         }
         // Como en Chrome, un area de texto se apoya en la linea por su borde de abajo.
-        Kind::Area => NaturalSize::control((num("cols", 20.0) * average_width(shaper, st)).ceil() + 15.0, num("rows", 2.0) * lh, None),
+        Kind::Area => {
+            let bar = if matches!(st.layout.overflow_y, Overflow::Auto | Overflow::Scroll) { BAR } else { 0.0 };
+            NaturalSize::control((num("cols", 20.0) * average_width(shaper, st)).ceil() + bar, num("rows", 2.0) * lh, None)
+        }
         // Sin aspecto nativo no tienen tamano propio (Chrome).
         Kind::Check | Kind::Radio if st.misc.appearance == Appearance::None => NaturalSize::control(0.0, 0.0, None),
         // Con el miden 13 px de borde a borde, lleven el relleno y el borde que lleven.
@@ -246,10 +252,14 @@ pub(crate) fn content_size(
 
 /// Texto de un campo ya colocado.
 pub(crate) struct Field {
-    pub text: FieldText,
-    /// Caja de contenido en px CSS.
+    pub text: Rc<FieldText>,
+    /// Caja de contenido en px CSS, sin la barra.
     pub content: LRect,
+    /// Lo que la barra de desplazamiento le quita al ancho.
+    pub gutter: f32,
     pub scroll: (f32, f32),
+    /// La pista de un campo vacio.
+    hint: Option<FieldText>,
     masked: bool,
     /// Limites de grafema del valor, si se muestra enmascarado.
     stops: Vec<usize>,
@@ -259,6 +269,13 @@ pub(crate) struct Field {
 const DOT: &str = "\u{2022}";
 
 impl Field {
+    /// Lo que ocupa lo que se ve. La pista de un area tambien desborda; la de un campo de una
+    /// linea, no.
+    fn size(&self) -> (f32, f32) {
+        let hint = self.hint.as_ref().filter(|_| self.multiline);
+        hint.map_or((self.text.width(), self.text.height()), |h| (h.width().max(self.text.width()), h.height().max(self.text.height())))
+    }
+
     /// Posicion del texto mostrado que corresponde a una del valor.
     fn shown(&self, at: usize) -> usize {
         if self.masked { self.stops.partition_point(|s| *s < at) * DOT.len() } else { at }
@@ -305,35 +322,101 @@ impl Field {
         }
         (x, y)
     }
-    pub fn max_scroll(&self) -> f32 {
-        (self.text.height() - self.content.h).max(0.0)
+}
+
+/// El texto ya colocado de cada campo. Darle forma es lo caro y se pide varias veces por
+/// tecla (desplazarse hasta el cursor, pintar, `scrollHeight`): se guarda, y al cambiar solo se
+/// rehacen los parrafos distintos.
+#[derive(Default)]
+pub(crate) struct FieldTexts(HashMap<(NodeId, bool), Shaped>);
+
+struct Shaped {
+    shaper: Rc<TextShaper>,
+    style: TextStyle,
+    line_height: f32,
+    wrap: Option<f32>,
+    text: String,
+    out: Rc<FieldText>,
+}
+
+/// Campos cuyo texto se guarda.
+const FIELD_TEXTS: usize = 32;
+
+impl FieldTexts {
+    /// `narrow` separa el texto con barra del que no la lleva: se miden los dos para decidirla.
+    fn get(&mut self, key: (NodeId, bool), shaper: &Rc<TextShaper>, style: TextStyle, line_height: f32, text: &str, wrap: Option<f32>) -> Rc<FieldText> {
+        let old = self.0.remove(&key).filter(|o| Rc::ptr_eq(&o.shaper, shaper) && o.style == style && o.line_height == line_height && o.wrap == wrap);
+        let out = match old {
+            Some(o) if o.text == text => o.out,
+            Some(o) => match Rc::try_unwrap(o.out) {
+                Ok(out) => Rc::new(FieldText::update(shaper, &style, text, wrap, &o.text, out)),
+                Err(_) => Rc::new(FieldText::new(shaper, &style, line_height, text, wrap)),
+            },
+            None => Rc::new(FieldText::new(shaper, &style, line_height, text, wrap)),
+        };
+        if self.0.len() >= FIELD_TEXTS {
+            self.0.clear();
+        }
+        self.0.insert(key, Shaped { shaper: shaper.clone(), style, line_height, wrap, text: text.to_string(), out: out.clone() });
+        out
     }
 }
 
 /// Lo que mide el texto de un campo, con su relleno, y cuanto esta desplazado: lo que dicen
-/// `scrollWidth`, `scrollTop`... `client` es su caja de relleno.
-pub(crate) fn scroll_extent(v: &View, doc: &Document, n: NodeId, client: (f32, f32)) -> Option<(f32, f32, (f32, f32))> {
+/// `scrollWidth`, `scrollTop`... `client` es su caja de relleno. El primero es `clientWidth`,
+/// que la barra estrecha.
+pub(crate) fn scroll_extent(v: &View, doc: &Document, n: NodeId, client: (f32, f32)) -> Option<(f32, f32, f32, (f32, f32))> {
     let (content, st) = content_box(v, n)?;
     let f = field(v, doc, n, content, &st)?;
-    let width = f.text.width() + (client.0 - content.w);
-    let height = if f.multiline { f.text.height() + (client.1 - content.h) } else { client.1 };
+    let client = ((client.0 - f.gutter).max(0.0), client.1);
+    let size = f.size();
+    let width = size.0 + (client.0 - f.content.w);
+    let height = if f.multiline { size.1 + (client.1 - f.content.h) } else { client.1 };
     // Menos de medio pixel no es desbordar: son los redondeos de medir el texto.
     let extent = |text: f32, client: f32| if text < client + 0.5 { client } else { text };
-    Some((extent(width, client.0), extent(height, client.1), f.scroll))
+    Some((client.0, extent(width, client.0), extent(height, client.1), f.scroll))
 }
 
 /// `scrollTo` de un campo: desplaza su texto. `false` si el nodo no es un campo.
 pub(crate) fn scroll_field(v: &mut View, doc: &Document, n: NodeId, to: (f32, f32)) -> bool {
     let client = v.layout.client_rect(n);
-    let Some((width, height, _)) = scroll_extent(v, doc, n, (client.w, client.h)) else { return false };
-    let to = (to.0.clamp(0.0, width - client.w), to.1.clamp(0.0, height - client.h));
-    if let Some(c) = v.shared.forms.borrow_mut().get_mut(n)
-        && c.scroll != to
-    {
-        c.scroll = to;
-        v.canvas.stale = true;
+    let Some((client_width, width, height, _)) = scroll_extent(v, doc, n, (client.w, client.h)) else { return false };
+    let to = (to.0.clamp(0.0, width - client_width), to.1.clamp(0.0, height - client.h));
+    let moved = v.shared.forms.borrow_mut().get_mut(n).is_some_and(|c| std::mem::replace(&mut c.scroll, to) != to);
+    if moved {
+        v.box_scrolled(n);
     }
     true
+}
+
+/// La rueda sobre un area de texto. `false` si no tiene a donde ir: es de quien la contiene.
+pub(crate) fn wheel_field(v: &mut View, doc: &Document, n: NodeId, dx: f32, dy: f32) -> bool {
+    let Some((content, st)) = content_box(v, n) else { return false };
+    if matches!(st.layout.overflow_y, Overflow::Hidden | Overflow::Clip) {
+        return false;
+    }
+    let Some(at) = field(v, doc, n, content, &st).map(|f| f.scroll) else { return false };
+    scroll_field(v, doc, n, (at.0 + dx, at.1 + dy));
+    v.shared.forms.borrow().get(n).is_some_and(|c| c.scroll != at)
+}
+
+/// La barra de un area de texto, al borde de su caja de relleno: la pista, y el tirador si
+/// hay a donde ir.
+pub(crate) fn field_bar(f: &Field, st: &ComputedStyle) -> Option<(LRect, Option<Bar>)> {
+    if f.gutter == 0.0 {
+        return None;
+    }
+    let pad = &st.surround;
+    let (top, bottom) = (pad.padding_top.resolve(0.0).max(0.0), pad.padding_bottom.resolve(0.0).max(0.0));
+    let x = f.content.right() + pad.padding_right.resolve(0.0).max(0.0);
+    let track = LRect::new(x, f.content.y - top, f.gutter, f.content.h + top + bottom);
+    Some((track, bar(track, true, track.h, f.text.height() + top + bottom, f.scroll.1)))
+}
+
+/// El punto cae en la barra de un area de texto.
+pub(crate) fn on_field_bar(v: &View, doc: &Document, n: NodeId, x: f32, y: f32) -> bool {
+    let Some((content, st)) = content_box(v, n) else { return false };
+    field(v, doc, n, content, &st).and_then(|f| field_bar(&f, &st)).is_some_and(|b| b.0.contains(x, y))
 }
 
 /// Caja de contenido de un control, a partir de su caja de borde en el viewport.
@@ -355,10 +438,40 @@ pub(crate) fn field(v: &View, doc: &Document, n: NodeId, content: LRect, st: &Co
     let stops = if masked { grapheme_boundaries(value) } else { Vec::new() };
     let shown = if masked { DOT.repeat(stops.len().saturating_sub(1)) } else { String::new() };
     let wrap = (multiline && st.text.text_wrap_mode == TextWrapMode::Wrap && doc.attr(n, "wrap") != Some("off")).then_some(content.w.max(lh));
-    let text = FieldText::new(&shaper, &style_of(st), lh, if masked { &shown } else { value }, wrap);
+    let text = if masked { &shown } else { value };
+    let mut texts = v.shared.field_texts.borrow_mut();
+    let mut content = content;
+    let mut lay = |narrow: bool, width: f32| texts.get((n, narrow), &shaper, style_of(st), lh, text, wrap.map(|_| width.max(lh)));
+    // La barra estrecha el texto: con `auto`, solo si a todo el ancho no cabe. Con muchas
+    // lineas o muchisimo texto ya se sabe sin probar.
+    let gutter = multiline
+        && !v.env.no_scrollbars
+        && match st.layout.overflow_y {
+            Overflow::Scroll => true,
+            Overflow::Auto => {
+                let room = content.h + 0.5;
+                let capacity = (content.h / lh.max(1.0) + 2.0) * (content.w / (st.font.font_size.0 * 0.2).max(1.0) + 1.0);
+                (text.matches('\n').count() + 1) as f32 * lh > room || text.len() as f32 > capacity * 4.0 || lay(false, content.w).height() > room
+            }
+            _ => false,
+        };
+    let gutter = if gutter { BAR.min(content.w) } else { 0.0 };
+    content.w -= gutter;
+    let text = lay(gutter > 0.0, content.w);
+    let hint = doc.attr(n, "placeholder").filter(|h| value.is_empty() && !h.is_empty()).map(|h| {
+        // `::placeholder` puede dar a la pista su propia letra.
+        let own = v.styles.pseudo_style(n, PseudoElement::Placeholder);
+        let look = own.as_deref().unwrap_or(st);
+        let step = if own.is_some() { line(&shaper, look).0 } else { lh };
+        let shown = if multiline { util::truncate(h, 4096).replace("\r\n", "\n").replace('\r', "\n") } else { crate::view::alt_text(h) };
+        let wrap = (multiline && look.text.text_wrap_mode == TextWrapMode::Wrap).then_some(content.w.max(lh));
+        FieldText::new(&shaper, &style_of(look), step, &shown, wrap)
+    });
+    let mut field = Field { text, content, gutter, scroll: c.scroll, hint, masked, stops, multiline };
     // Si el texto o la caja cambiaron, lo desplazado no pasa de lo que ahora sobra.
-    let scroll = (c.scroll.0.min((text.width() + 1.0 - content.w).max(0.0)), c.scroll.1.min((text.height() - content.h).max(0.0)));
-    Some(Field { text, content, scroll, masked, stops, multiline })
+    let size = field.size();
+    field.scroll = (c.scroll.0.min((size.0 + 1.0 - content.w).max(0.0)), c.scroll.1.min((size.1 - content.h).max(0.0)));
+    Some(field)
 }
 
 pub(crate) fn label(p: &mut Painter, st: &ComputedStyle, text: &str, x: f32, baseline: f32, color: Color) -> f32 {
@@ -532,25 +645,19 @@ pub(crate) fn paint_content(p: &mut Painter, n: NodeId, kind: Kind, st: &Compute
 
 fn paint_field(p: &mut Painter, n: NodeId, st: &ComputedStyle, rect: LRect, color: Color) {
     let Some(f) = field(p.v, p.doc, n, rect, st) else { return };
-    let (sel, caret, pre, empty) = {
+    let (sel, caret, pre) = {
         let forms = p.v.shared.forms.borrow();
         let Some(c) = forms.get(n) else { return };
-        (c.edit.selection(), c.edit.caret, c.edit.preedit(), c.edit.text().is_empty())
+        (c.edit.selection(), c.edit.caret, c.edit.preedit())
     };
     let focused = p.v.ui.focus == Some(n);
     let depth = p.rec.depth();
     p.rec.push_clip(p.snap(rect), Radii::default());
     let o = f.origin();
-    if empty && let Some(hint) = p.doc.attr(n, "placeholder").filter(|h| !h.is_empty()) {
+    if let Some(hint) = &f.hint {
         let own = p.v.styles.pseudo_style(n, PseudoElement::Placeholder);
         let c = own.as_ref().map_or(Color::rgb(117, 117, 117), |s| util::color(s.resolve_color(&s.text.color)).with_alpha_f(s.effects.opacity.0));
-        let shaper = p.v.shared.shaper();
-        let hint = crate::view::alt_text(hint);
-        // `::placeholder` puede dar a la pista su propia letra.
-        let look = own.as_deref().unwrap_or(st);
-        let step = if own.is_some() { line(&shaper, look).0 } else { f.text.line_height };
-        let t = FieldText::new(&shaper, &style_of(look), step, &hint, None);
-        draw_lines(p, &t, o, c, rect);
+        draw_lines(p, hint, o, c, rect);
     }
     if focused && !sel.is_empty() {
         for (x, y, w) in f.text.spans(&(f.shown(sel.start)..f.shown(sel.end))) {
@@ -574,9 +681,12 @@ fn paint_field(p: &mut Painter, n: NodeId, st: &ComputedStyle, rect: LRect, colo
         p.rec.rect(Rect::new(c.x.round(), c.y.round(), p.line(1.0), c.h.round()), ink);
     }
     p.rec.pop_to(depth);
-    if f.multiline && f.max_scroll() > 0.0 {
-        let track = LRect::new(rect.right() - 15.0, rect.y, 15.0, rect.h);
-        paint_bar(p, track, true, rect.h, f.text.height(), f.scroll.1);
+    if let Some((track, thumb)) = field_bar(&f, st) {
+        let t = p.snap(track);
+        p.rec.rect(t, TRACK);
+        if let Some(b) = thumb {
+            paint_thumb(p, b.thumb, true);
+        }
     }
 }
 

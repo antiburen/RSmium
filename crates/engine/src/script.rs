@@ -872,7 +872,8 @@ impl w::Host for Bridge {
                 (c.w, c.h)
             };
             // Un campo de texto desplaza lo suyo, que no tiene cajas.
-            let (width, height, (left, top)) = controls::scroll_extent(v, doc, n, (cw, ch)).unwrap_or((m.width.max(cw), m.height.max(ch), (m.left, m.top)));
+            let (cw, width, height, (left, top)) =
+                controls::scroll_extent(v, doc, n, (cw, ch)).unwrap_or((cw, m.width.max(cw), m.height.max(ch), (m.left, m.top)));
             w::ScrollMetrics {
                 scroll_left: f64::from(left),
                 scroll_top: f64::from(top),
@@ -1947,6 +1948,7 @@ pub(crate) fn trusted(e: &DomEvent, m: host::Modifiers, left: bool) -> w::Truste
                 false => T::Animation { kind: (*kind).into(), name: name.to_string(), elapsed, pseudo, animation: *id },
             }
         }
+        DomEvent::BoxScroll => T::Simple { kind: "scroll".into(), bubbles: false, cancelable: false },
         DomEvent::Simple("input") => T::Input { kind: "input".into(), data: None, input_type: "insertText".into(), is_composing: false },
         DomEvent::Simple(kind) => {
             let bubbles = !matches!(*kind, "load" | "error" | "toggle");
