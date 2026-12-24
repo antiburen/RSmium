@@ -47,7 +47,13 @@ No soportado o pendiente:
   no se cargan.
 - El `sheet` de un `<style>` puesto por un script dentro de una sombra se puede leer, pero cambiarlo desde el CSSOM
   no tiene efecto.
-- Con scripts: los scripts no esperan a las hojas de estilo pendientes; los módulos que llegan juntos se compilan antes de pintar; las hojas que añade un script van al final de la
+- Scripts que esperan a una hoja de delante (como en Chrome), diferencias: uno que se quita del documento mientras
+  espera no corre (Chrome lo ejecuta); si su texto cambia mientras tanto corre el nuevo (Chrome, el original); los
+  `async` escritos en la página no esperan; las hojas `xml-stylesheet` no se esperan; con los `defer` retenidos,
+  `readyState` sigue en `loading` (Chrome: `interactive`).
+- `document.open()` con el análisis de la red en marcha no hace nada (Chrome lo aborta).
+- La petición de una hoja pendiente que se quita no se cancela: `load` la espera.
+- Con scripts: los módulos que llegan juntos se compilan antes de pintar; las hojas que añade un script van al final de la
   cascada; `scroll` solo se avisa para el documento; `IntersectionObserver` descuenta los recortes de los bloques contenedores, pero no `clip-path` ni `scrollMargin`; los valores usados de
   `getComputedStyle` solo cubren `width` y `height`; el aviso de validación nativo no sale si el envío lo inicia un clic.
 - `Content-Security-Policy` (cabecera y `<meta>`, también el que pone un script) restringe scripts, imágenes, estilos,
