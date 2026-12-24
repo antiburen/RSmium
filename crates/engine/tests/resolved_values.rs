@@ -69,3 +69,24 @@ fn commit_styles_writes_the_computed_transform_not_the_matrix() {
         "translate(20px, 0px)"
     );
 }
+
+/// `content` computado: `attr()` sustituido (tambien su reserva) y los textos seguidos unidos.
+#[test]
+fn computed_content_has_its_attributes_substituted() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><style>#a::before { content: attr(data-x) ' b ' attr(title) } #b::before { content: attr(missing) }
+         #c::before { content: attr(data-x, 'fb') attr(nope, 'fb2') }
+         #d::before { content: 'a' counter(c) 'b' open-quote attr(title) } #e { content: attr(title) } li::marker { content: attr(title) }</style>
+         <body><p id=a data-x='q\"x' title=T>a</p><p id=b>b</p><p id=c data-x=1>c</p><p id=d title=T>d</p><p id=e title=E>e</p><ul><li id=h title=H>h</li></ul>
+         <script>var cs = (id, pseudo) => getComputedStyle(document.getElementById(id), pseudo).content;</script>",
+    );
+    assert!(t.errors().is_empty(), "{:?}", t.errors());
+    assert_eq!(t.js("cs('a', '::before')"), "\"q\\\"x b T\"");
+    assert_eq!(t.js("cs('b', '::before') + cs('c', '::before')"), "\"\"\"1fb2\"");
+    assert_eq!(t.js("cs('d', '::before')"), "\"a\" counter(c) \"b\" open-quote \"T\"");
+    assert_eq!(t.js("cs('e') + cs('h', '::marker')"), "\"E\"\"H\"");
+    assert_eq!(t.js("document.getElementById('a').title = 'U'; cs('a', '::before')"), "\"q\\\"x b U\"");
+    // La regla se sigue escribiendo como se declaro.
+    assert_eq!(t.js("document.styleSheets[0].cssRules[2].style.content"), "attr(data-x, \"fb\") attr(nope, \"fb2\")");
+}

@@ -692,8 +692,8 @@ pub enum ContentItem {
         separator: Rc<str>,
         style: ListStyleType,
     },
-    /// Valor del atributo indicado en el elemento de origen.
-    Attr(Rc<str>),
+    /// Valor del atributo indicado en el elemento de origen; sin el, el segundo texto.
+    Attr(Rc<str>, Rc<str>),
     OpenQuote,
     CloseQuote,
     NoOpenQuote,
@@ -741,7 +741,11 @@ impl CssValue for Content {
                         let separator = f.comma().then(|| f.string())??.into();
                         ContentItem::Counters { name, separator, style: style(&mut f)? }
                     }
-                    "attr" => ContentItem::Attr(f.ident()?.into()),
+                    "attr" => {
+                        let name = f.ident()?.into();
+                        let fallback = if f.comma() { f.string()?.into() } else { "".into() };
+                        ContentItem::Attr(name, fallback)
+                    }
                     _ => return None,
                 });
                 f.finish()?;
@@ -791,9 +795,13 @@ impl CssValue for Content {
                     write_string(separator, out);
                     style(s, out);
                 }
-                ContentItem::Attr(a) => {
+                ContentItem::Attr(a, fallback) => {
                     out.push_str("attr(");
                     write_ident(a, out);
+                    if !fallback.is_empty() {
+                        out.push_str(", ");
+                        write_string(fallback, out);
+                    }
                     out.push(')');
                 }
                 ContentItem::OpenQuote => out.push_str("open-quote"),

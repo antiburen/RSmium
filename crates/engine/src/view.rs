@@ -834,7 +834,7 @@ impl View {
     fn shown_by_content(&self, n: NodeId, name: &str) -> bool {
         use rsm_css::PseudoElement as P;
         let shows =
-            |st: &Rc<ComputedStyle>| matches!(&st.misc.content, Content::Items(i) if i.iter().any(|i| matches!(i, ContentItem::Attr(a) if **a == *name)));
+            |st: &Rc<ComputedStyle>| matches!(&st.misc.content, Content::Items(i) if i.iter().any(|i| matches!(i, ContentItem::Attr(a, _) if **a == *name)));
         let pseudos = [P::Before, P::After, P::Marker].into_iter().filter_map(|p| self.styles.pseudo_style(n, p));
         self.styles.style(n).into_iter().chain(pseudos).any(|st| shows(&st))
     }

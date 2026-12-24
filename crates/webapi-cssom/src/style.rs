@@ -480,10 +480,13 @@ fn computed_value(cx: &Cx, node: NodeId, pseudo: Option<&str>, name: &str) -> St
     if let Some(v) = cx.with_host(|h, d| h.used_value(d, node, pseudo, name)) {
         return v;
     }
-    match cx.with_host(|h, d| h.resolved_style(d, node, pseudo)) {
-        Some(st) => st.resolved_value(name),
-        None => String::new(),
+    let Some(st) = cx.with_host(|h, d| h.resolved_style(d, node, pseudo)) else { return String::new() };
+    if name == "content"
+        && let Some(v) = st.content_value(&|a| cx.doc().attr(node, a).map(str::to_string))
+    {
+        return v;
     }
+    st.resolved_value(name)
 }
 
 /// El `d` calculado de un `<path>` que solo lo lleva en el atributo, que no pasa por la cascada.

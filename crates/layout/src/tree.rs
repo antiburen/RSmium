@@ -1027,7 +1027,7 @@ impl Tree {
         for item in items.iter() {
             let text: Rc<str> = match item {
                 ContentItem::Text(t) => t.clone(),
-                ContentItem::Attr(a) => src.doc.attr(node, a).unwrap_or("").into(),
+                ContentItem::Attr(a, fallback) => src.doc.attr(node, a).map_or_else(|| fallback.clone(), Into::into),
                 ContentItem::Image(Image::Url(u)) => {
                     let n = src.repl.image_size(u).unwrap_or(NaturalSize::fixed(0.0, 0.0));
                     kids.push(self.image_box(node, st, n));

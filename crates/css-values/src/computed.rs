@@ -31,6 +31,24 @@ impl ComputedStyle {
         }
     }
 
+    /// El `content` computado: `attr()` se sustituye por lo que de `attr` y los textos seguidos
+    /// se unen, como en Chrome. `None` si es `normal` o `none`.
+    pub fn content_value(&self, attr: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+        let Content::Items(items) = &self.misc.content else { return None };
+        let mut out: Vec<ContentItem> = Vec::new();
+        for item in items.iter() {
+            let item = match item {
+                ContentItem::Attr(a, fallback) => ContentItem::Text(attr(a).map_or_else(|| fallback.clone(), Into::into)),
+                other => other.clone(),
+            };
+            match (out.last_mut(), item) {
+                (Some(ContentItem::Text(last)), ContentItem::Text(t)) => *last = [&**last, &*t].concat().into(),
+                (_, item) => out.push(item),
+            }
+        }
+        Some(Content::Items(out.into()).to_css())
+    }
+
     /// Valor computado serializado de una propiedad, shorthand o propiedad personalizada.
     /// Cadena vacia si el nombre no se reconoce.
     pub fn property_value(&self, name: &str) -> String {
