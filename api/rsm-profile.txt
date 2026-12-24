@@ -98,6 +98,7 @@ Profile:: fn save_session_storage(&mut self, areas: &[SessionArea]) -> bool
 Profile:: fn save_storage(&self, items: Vec<(String, String, String, String)>) -> bool
 Profile:: fn set_keep_form_text(&mut self, on: bool)
 Profile:: fn settings_unread(&self) -> bool
+Profile:: fn take_older(&mut self) -> Vec<SessionWindow>
 Profile:: fn toggle_bookmark(&mut self, url: &str, title: &str) -> bool
 SecretCopy:: fn copy(&mut self, cb: &mut dyn Clipboard, text: &str, now: Instant) -> bool
 SecretCopy:: fn deadline(&self) -> Option<Instant>

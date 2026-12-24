@@ -583,7 +583,7 @@ response: SecurityInfo.tls: Option<ConnectionInfo>
 response: enum Event
 response: enum HttpVersion
 response: enum ResponseType
-response: struct Canceller(Arc<AtomicBool>, Option<Arc<Source>>)
+response: struct Canceller(Arc<AtomicBool>, Option<Arc<Source>>, Option<Arc<Abort>>)
 response: struct ContentRange
 response: struct Fetch
 response: struct ResponseHead
@@ -629,6 +629,7 @@ tls: struct TlsProbe
 uploads: Chunk::Done(T, Body)
 uploads: Chunk::Late
 uploads: Chunk::More { grant: u64 }
+uploads: Chunk::NoMemory(T)
 uploads: Chunk::Refused
 uploads: Dropped.key: K
 uploads: Dropped.peer: u32

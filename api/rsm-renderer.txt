@@ -95,6 +95,7 @@ renderer::engine: EngineHost: fn frame_detach(&mut self, frame: u32)
 renderer::engine: EngineHost: fn frame_fullscreen_exit(&mut self, frame: u32)
 renderer::engine: EngineHost: fn frame_navigate(&mut self, frame: u32, req: FrameNavigation)
 renderer::engine: EngineHost: fn frame_rendered(&mut self, frame: u32, rendered: bool)
+renderer::engine: EngineHost: fn frame_sandbox(&mut self, frame: u32, sandbox: u32)
 renderer::engine: EngineHost: fn fullscreen(&mut self, id: u32, on: bool)
 renderer::engine: EngineHost: fn get_cookies(&mut self) -> RequestId
 renderer::engine: EngineHost: fn history_command(&mut self, command: rsm_webapi::HistoryCommand)
