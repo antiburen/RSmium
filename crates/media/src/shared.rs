@@ -9,6 +9,9 @@
 //!   escribe siempre en uno que no es el publicado y el renderer lee el publicado.
 //! - **Audio** ([`RingWriter`], [`RingReader`]): anillo de muestras `f32` estereo, del proceso
 //!   de medios al navegador.
+//! - **Difusion** ([`LiveWriter`], [`LiveReader`]): audio capturado, en directo. El escritor
+//!   nunca espera a nadie y cada lector lleva su propia posicion en su memoria; el que se
+//!   queda atras pierde muestras. Asi leen varios a la vez sin poder estorbarse.
 //!
 //! Quien escribe puede ser hostil: los lectores validan cada indice y tamano que leen y nunca
 //! confian en que dos lecturas seguidas den lo mismo.
@@ -681,10 +684,152 @@ impl<M: SharedBytes> RingReader<M> {
     }
 }
 
+const L_RATE: usize = 0;
+/// Tramas que habra cuando acabe la escritura en curso.
+const L_BEGIN: usize = 8;
+/// Tramas escritas del todo.
+const L_END: usize = 16;
+
+/// Lado de quien captura: escribe tramas estereo sin mirar quien lee.
+pub struct LiveWriter<M> {
+    mem: M,
+    capacity: u64,
+    written: u64,
+}
+
+impl<M: SharedBytes> LiveWriter<M> {
+    /// `mem` mide [`ring_len`] de las tramas que caben.
+    pub fn new(mem: M, rate: u32) -> Option<LiveWriter<M>> {
+        let capacity = ring_capacity(mem.len());
+        if capacity < 64 || rate == 0 {
+            return None;
+        }
+        mem.store_u32(L_RATE, rate);
+        Some(LiveWriter { mem, capacity, written: 0 })
+    }
+
+    /// Anade tramas intercaladas, pisando las mas viejas.
+    pub fn write(&mut self, samples: &[f32]) {
+        let mut frames = samples.len() / 2;
+        // De un tramo mayor que el anillo solo quedaria el final.
+        let skipped = frames.saturating_sub(self.capacity as usize);
+        self.written += skipped as u64;
+        frames -= skipped;
+        self.mem.store_u64(L_BEGIN, self.written + frames as u64);
+        std::sync::atomic::fence(Ordering::Release);
+        let mut bytes = [0u8; 1024];
+        let mut done = 0;
+        while done < frames {
+            let at = (self.written % self.capacity) as usize;
+            let n = (frames - done).min(self.capacity as usize - at).min(bytes.len() / FRAME_BYTES);
+            let from = (skipped + done) * 2;
+            for (b, s) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(&samples[from..from + n * 2]) {
+                *b = s.to_le_bytes();
+            }
+            self.mem.write(R_HEADER + at * FRAME_BYTES, &bytes[..n * FRAME_BYTES]);
+            self.written += n as u64;
+            done += n;
+        }
+        self.mem.store_u64(L_END, self.written);
+    }
+}
+
+/// Lado de quien escucha. No escribe nada: le basta con un mapeo de solo lectura.
+pub struct LiveReader<M> {
+    mem: M,
+    capacity: u64,
+    read: u64,
+}
+
+impl<M: SharedBytes> LiveReader<M> {
+    /// Empieza por lo que se escriba a partir de ahora.
+    pub fn new(mem: M) -> Option<LiveReader<M>> {
+        let capacity = ring_capacity(mem.len());
+        (capacity >= 64).then(|| {
+            let read = mem.load_u64(L_END);
+            LiveReader { mem, capacity, read }
+        })
+    }
+
+    /// Frecuencia de las muestras; 0 si lo escrito no es creible.
+    pub fn rate(&self) -> u32 {
+        let rate = self.mem.load_u32(L_RATE);
+        if (3000..=768_000).contains(&rate) { rate } else { 0 }
+    }
+
+    /// Lee hasta `max` tramas nuevas y las anade a `out` (saneadas). Devuelve cuantas. Lo que
+    /// se piso antes de leerlo se salta.
+    pub fn read(&mut self, out: &mut Vec<f32>, max: usize) -> usize {
+        let end = self.mem.load_u64(L_END);
+        // Lo que aun puede estar entero, dejando a quien escribe la mitad de margen.
+        let oldest = end.saturating_sub(self.capacity / 2);
+        if self.read > end || self.read < oldest {
+            self.read = end.saturating_sub((max as u64).min(self.capacity / 2));
+        }
+        let frames = ((end - self.read) as usize).min(max);
+        let start = out.len();
+        let mut bytes = [0u8; 1024];
+        let mut done = 0;
+        while done < frames {
+            let at = ((self.read + done as u64) % self.capacity) as usize;
+            let n = (frames - done).min(self.capacity as usize - at).min(bytes.len() / FRAME_BYTES);
+            if !self.mem.read(R_HEADER + at * FRAME_BYTES, &mut bytes[..n * FRAME_BYTES]) {
+                break;
+            }
+            out.extend(bytes[..n * FRAME_BYTES].as_chunks::<4>().0.iter().map(|b| {
+                let v = f32::from_le_bytes(*b);
+                if v.is_finite() { v.clamp(-1.0, 1.0) } else { 0.0 }
+            }));
+            done += n;
+        }
+        std::sync::atomic::fence(Ordering::Acquire);
+        // Si mientras tanto se escribio encima de lo leido, no vale.
+        if self.mem.load_u64(L_BEGIN).saturating_sub(self.read) > self.capacity {
+            out.truncate(start);
+            self.read = self.mem.load_u64(L_END);
+            return 0;
+        }
+        self.read += done as u64;
+        done
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn live_audio_reaches_every_reader() {
+        let mem = Arc::new(LocalBytes::new(ring_len(64)));
+        assert!(LiveWriter::new(mem.clone(), 0).is_none());
+        let mut w = LiveWriter::new(mem.clone(), 48_000).unwrap();
+        let (mut a, mut b) = (LiveReader::new(mem.clone()).unwrap(), LiveReader::new(mem.clone()).unwrap());
+        assert_eq!(a.rate(), 48_000);
+        let frames = |from: u32, n: u32| (from..from + n).flat_map(|i| [i as f32 / 1000.0; 2]).collect::<Vec<f32>>();
+        w.write(&frames(0, 16));
+        let mut out = Vec::new();
+        assert_eq!(a.read(&mut out, 100), 16);
+        assert_eq!(out, frames(0, 16));
+        // Quien se queda atras recibe lo mas reciente; a los demas no les afecta.
+        for i in 1..20 {
+            w.write(&frames(i * 16, 16));
+            out.clear();
+            assert_eq!(a.read(&mut out, 100), 16);
+            assert_eq!(out, frames(i * 16, 16));
+        }
+        out.clear();
+        assert_eq!(b.read(&mut out, 8), 8);
+        assert_eq!(out, frames(19 * 16 + 8, 8));
+        // Un tramo mayor que el anillo deja su final.
+        w.write(&frames(0, 200));
+        out.clear();
+        assert_eq!(a.read(&mut out, 10), 10);
+        assert_eq!(out, frames(190, 10));
+        // Un lector nuevo no oye lo de antes.
+        let mut c = LiveReader::new(mem).unwrap();
+        assert_eq!(c.read(&mut out, 100), 0);
+    }
 
     #[test]
     fn control_block() {

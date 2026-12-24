@@ -3,10 +3,11 @@
 #![forbid(unsafe_code)]
 
 use rsm_capture::DeviceKind;
-use rsm_capture::broker::{Broker, Deadlines, Reading, Source, Waker};
+use rsm_capture::broker::{Broker, Deadlines, Reading, Source, StreamEvent, Waker};
 use rsm_capture::listing::{Listing, Update};
-use rsm_protocol::captureproc::{CAPTURE_PROTOCOL_VERSION, FromCapture};
-use rsm_sys::ipc::Limits;
+use rsm_media::shared::{LiveReader, SharedBytes};
+use rsm_protocol::captureproc::{CAPTURE_PROTOCOL_VERSION, FromCapture, ToCapture};
+use rsm_sys::ipc::{Limits, SharedAccess, SharedHandle, SharedMemory};
 use rsm_sys::sandbox;
 use std::ffi::OsString;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -97,7 +98,12 @@ fn a_slow_start_is_not_counted_as_the_read() {
     let (waker, woken) = waker();
     let mut broker = Broker::new(Source::Fake, Some(args("slow_child_entry")));
     // El arranque tarda mas que el plazo de lectura.
-    broker.set_deadlines(Deadlines { start_stall: Duration::from_secs(60), start_cpu: Duration::from_secs(600), read: Duration::from_secs(2) });
+    broker.set_deadlines(Deadlines {
+        start_stall: Duration::from_secs(60),
+        start_cpu: Duration::from_secs(600),
+        read: Duration::from_secs(2),
+        close: Duration::from_secs(600),
+    });
     broker.read(&waker);
     let started = Instant::now();
     let reading = next(&mut broker, &woken);
@@ -112,8 +118,8 @@ fn a_child_that_never_greets_or_never_answers_is_dropped() {
     }
     let long = Duration::from_secs(600);
     for (entry, deadlines) in [
-        ("asleep_child_entry", Deadlines { start_stall: Duration::from_secs(2), start_cpu: long, read: long }),
-        ("mute_child_entry", Deadlines { start_stall: long, start_cpu: long, read: Duration::from_secs(2) }),
+        ("asleep_child_entry", Deadlines { start_stall: Duration::from_secs(2), start_cpu: long, read: long, close: long }),
+        ("mute_child_entry", Deadlines { start_stall: long, start_cpu: long, read: Duration::from_secs(2), close: long }),
     ] {
         let (waker, woken) = waker();
         let mut broker = Broker::new(Source::Fake, Some(args(entry)));
@@ -241,4 +247,151 @@ fn a_list_that_cannot_be_read_answers_empty() {
     assert!(listing.enumerate(1, 1).is_none());
     let u = update(&mut listing, &woken, (true, true));
     assert_eq!((u.answers, u.devices.len()), (vec![(1, 1)], 0));
+}
+
+#[test]
+fn clinging_child_entry() {
+    // Abre lo que le piden y no suelta nada, como con un controlador que no responde al cerrar.
+    if sandbox::is_sandboxed_child() {
+        let Ok(chan) = sandbox::child_channel(Limits { max_message: 4096, max_queued_bytes: 16 << 10, write_timeout: None, read_timeout: None }) else {
+            std::process::exit(3);
+        };
+        let _ = chan.send(&FromCapture::Hello { version: CAPTURE_PROTOCOL_VERSION }.encode());
+        while let Ok(bytes) = chan.recv() {
+            if let Ok(ToCapture::Open { stream, .. }) = ToCapture::decode(&bytes) {
+                let _ = chan.send(&FromCapture::Started { stream }.encode());
+            }
+        }
+    }
+}
+
+/// El anillo como lo ve quien escucha: solo lectura.
+struct Ring(SharedMemory);
+
+impl SharedBytes for Ring {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+    fn read(&self, offset: usize, dst: &mut [u8]) -> bool {
+        self.0.read(offset, dst).is_ok()
+    }
+    fn write(&self, _: usize, _: &[u8]) -> bool {
+        false
+    }
+    fn load_u32(&self, offset: usize) -> u32 {
+        self.0.load_u32(offset).unwrap_or(0)
+    }
+    fn load_u64(&self, offset: usize) -> u64 {
+        self.0.load_u64(offset).unwrap_or(0)
+    }
+    fn store_u32(&self, _: usize, _: u32) {}
+    fn store_u64(&self, _: usize, _: u64) {}
+}
+
+fn listener(broker: &Broker, stream: u32) -> LiveReader<Ring> {
+    let (handle, len) = broker.share_here(stream).unwrap();
+    LiveReader::new(Ring(SharedMemory::open_received(SharedHandle(handle), len, SharedAccess::ReadOnly).unwrap())).unwrap()
+}
+
+/// Las siguientes `n` noticias de los flujos.
+fn events(broker: &mut Broker, woken: &mpsc::Receiver<()>, n: usize) -> Vec<(u32, StreamEvent)> {
+    let end = Instant::now() + Duration::from_secs(60);
+    let mut got = Vec::new();
+    while got.len() < n {
+        let _ = broker.poll();
+        got.extend(broker.take_stream_events());
+        assert!(Instant::now() < end, "sin noticias de los flujos: {got:?}");
+        let _ = woken.recv_timeout(Duration::from_millis(50));
+    }
+    got.sort_by_key(|e| e.0);
+    got
+}
+
+/// Las tramas que lleguen hasta juntar `frames`.
+fn hear(reader: &mut LiveReader<Ring>, frames: usize) -> Vec<f32> {
+    let end = Instant::now() + Duration::from_secs(60);
+    let mut out = Vec::new();
+    while out.len() < frames * 2 {
+        reader.read(&mut out, frames);
+        assert!(Instant::now() < end, "no llega audio");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    out
+}
+
+/// Espera a que dejen de llegar tramas.
+fn silence(reader: &mut LiveReader<Ring>) {
+    let end = Instant::now() + Duration::from_secs(60);
+    loop {
+        let mut out = Vec::new();
+        reader.read(&mut out, 48_000);
+        std::thread::sleep(Duration::from_millis(200));
+        out.clear();
+        if reader.read(&mut out, 48_000) == 0 {
+            return;
+        }
+        assert!(Instant::now() < end, "sigue capturando");
+    }
+}
+
+#[test]
+fn streams_carry_the_tone_until_closed() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let (waker, woken) = waker();
+    let mut broker = Broker::new(Source::Fake, Some(args("capture_child_entry")));
+    let first = broker.open("micro-1", &waker).unwrap();
+    let missing = broker.open("no-existe", &waker).unwrap();
+    let second = broker.open("micro-1", &waker).unwrap();
+    assert_eq!(
+        events(&mut broker, &woken, 3),
+        [(first, StreamEvent::Started), (missing, StreamEvent::Failed { denied: false }), (second, StreamEvent::Started)]
+    );
+    assert_eq!(broker.streams(), 2);
+    let (mut a, mut b) = (listener(&broker, first), listener(&broker, second));
+    assert_eq!(a.rate(), 48_000);
+    let peak = hear(&mut a, 4800).iter().fold(0.0f32, |p, s| p.max(s.abs()));
+    assert!((0.2..0.26).contains(&peak), "{peak}");
+    // Cerrar uno no toca al otro.
+    broker.close(first);
+    assert!(broker.running() && broker.share_here(first).is_none());
+    silence(&mut a);
+    hear(&mut b, 4800);
+    // Con el ultimo se va el proceso, y con el la escritura.
+    broker.close(second);
+    assert!(!broker.running() && broker.streams() == 0);
+    silence(&mut b);
+    assert!(broker.poll().is_none() && broker.take_stream_events().is_empty());
+}
+
+#[test]
+fn a_child_that_does_not_let_go_is_killed() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let (waker, woken) = waker();
+    let long = Duration::from_secs(600);
+    let mut broker = Broker::new(Source::Fake, Some(args("clinging_child_entry")));
+    broker.set_deadlines(Deadlines { start_stall: long, start_cpu: long, read: long, close: Duration::from_secs(1) });
+    let first = broker.open("micro-1", &waker).unwrap();
+    let second = broker.open("micro-1", &waker).unwrap();
+    events(&mut broker, &woken, 2);
+    broker.close(first);
+    assert_eq!(events(&mut broker, &woken, 1), [(second, StreamEvent::Ended)]);
+    assert!(!broker.running());
+}
+
+#[test]
+fn a_device_that_never_opens_fails() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let (waker, woken) = waker();
+    let long = Duration::from_secs(600);
+    let mut broker = Broker::new(Source::Fake, Some(args("mute_child_entry")));
+    broker.set_deadlines(Deadlines { start_stall: long, start_cpu: long, read: Duration::from_secs(2), close: long });
+    let stream = broker.open("micro-1", &waker).unwrap();
+    assert_eq!(events(&mut broker, &woken, 1), [(stream, StreamEvent::Failed { denied: false })]);
+    assert!(!broker.running() && broker.streams() == 0);
 }

@@ -11,6 +11,7 @@ license.workspace = true
 pruebas = []
 
 [dependencies]
+rsm-media.workspace = true
 rsm-protocol.workspace = true
 rsm-sys.workspace = true
 

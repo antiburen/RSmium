@@ -1,7 +1,8 @@
 //! Mensajes entre el navegador y el proceso de captura.
 //!
 //! El proceso de captura habla con los controladores de camaras y microfonos, para que un fallo
-//! o una espera suyos no alcancen al navegador. No sabe de origenes ni de paginas.
+//! o una espera suyos no alcancen al navegador, y escribe lo capturado en la memoria compartida
+//! que le da el navegador. No sabe de origenes ni de paginas: solo de flujos abiertos.
 
 use crate::capture::{DeviceKind, MAX_DEVICES};
 use crate::wire::{DecodeError, Reader, Wire, Writer};
@@ -13,6 +14,10 @@ pub const CAPTURE_PROTOCOL_VERSION: u16 = 1;
 pub const MAX_CAPTUREPROC_MESSAGE: usize = 256 << 10;
 /// Identificador del sistema y nombre de un dispositivo, en bytes.
 pub const MAX_SYSTEM_TEXT: usize = 1024;
+/// Flujos abiertos a la vez.
+pub const MAX_OPEN_STREAMS: usize = 16;
+/// Memoria compartida de un flujo de audio, en bytes.
+pub const MAX_RING: u64 = 4 << 20;
 
 wire_struct! {
     /// Un dispositivo presente, con lo que solo sabe el navegador.
@@ -41,6 +46,11 @@ wire_enum! {
         Enumerate = 1 { request: u32 },
         /// Camaras que tiene la fuente de prueba; la del sistema no hace caso.
         SimulateCameras = 2 { count: u32 },
+        /// Abre el microfono `device` (identificador del sistema) y lo escribe en el anillo
+        /// `handle`, de `len` bytes, valido en este proceso.
+        Open = 3 { stream: u32, device: String, handle: u64, len: u64 },
+        /// Deja de capturar; se contesta con `Ended`, se conozca el flujo o no.
+        Close = 4 { stream: u32 },
     }
 }
 
@@ -49,6 +59,12 @@ wire_enum! {
     pub enum FromCapture {
         Hello = 1 { version: u16 },
         Devices = 2 { request: u32, devices: Vec<Device> },
+        /// El dispositivo esta abierto y ya escribe.
+        Started = 3 { stream: u32 },
+        /// No se pudo abrir; `denied`: el sistema no lo permite.
+        Failed = 4 { stream: u32, denied: bool },
+        /// Ya no se escribe en su anillo (se pidio cerrar, o se desenchufo).
+        Ended = 5 { stream: u32 },
     }
 }
 
@@ -108,7 +124,8 @@ mod tests {
 
     #[test]
     fn round_trip_and_limits() {
-        for m in [ToCapture::Enumerate { request: 7 }, ToCapture::SimulateCameras { count: 3 }] {
+        let open = ToCapture::Open { stream: 1, device: "a".into(), handle: 2, len: 3 };
+        for m in [ToCapture::Enumerate { request: 7 }, ToCapture::SimulateCameras { count: 3 }, open, ToCapture::Close { stream: 1 }] {
             assert_eq!(ToCapture::decode(&m.encode()), Ok(m));
         }
         let device = Device { kind: DeviceKind::AudioInput, system_id: "a".into(), label: "b".into(), group: String::new(), default: true };

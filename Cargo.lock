@@ -54,6 +54,7 @@ version = "0.1.0"
 dependencies = [
  "rsm-capture",
  "rsm-captureproc",
+ "rsm-media",
  "rsm-protocol",
  "rsm-sys",
 ]
@@ -62,6 +63,7 @@ dependencies = [
 name = "rsm-captureproc"
 version = "0.1.0"
 dependencies = [
+ "rsm-media",
  "rsm-protocol",
  "rsm-sys",
 ]

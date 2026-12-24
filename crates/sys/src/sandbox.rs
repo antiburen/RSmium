@@ -511,6 +511,16 @@ impl SandboxedProcess {
         crate::process::memory_usage(self.process.as_handle())
     }
 
+    /// Comparte `memory` con este proceso; el valor devuelto es valido en el.
+    pub fn share(&self, memory: &crate::ipc::SharedMemory, access: crate::ipc::SharedAccess) -> io::Result<crate::ipc::SharedHandle> {
+        memory.share_with(self.process.as_handle(), access)
+    }
+
+    /// Tiempo de CPU que lleva gastado el proceso, con todos sus hilos.
+    pub fn cpu_time(&self) -> io::Result<Duration> {
+        crate::process::cpu_time(self.process.as_handle())
+    }
+
     pub fn set_realtime_media(&self) -> io::Result<()> {
         crate::process::set_realtime_media(self.process.as_handle())
     }

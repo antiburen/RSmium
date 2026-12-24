@@ -1,14 +1,16 @@
-//! El proceso de captura, del lado del navegador: se lanza cuando hay algo que leer, en otro
-//! hilo, se le pregunta sin esperar en el hilo que llama, con una sola lectura a la vez, y se
-//! mata en cuanto lleva un rato sin hacer falta, o si no arranca o no contesta.
+//! El proceso de captura, del lado del navegador: se lanza cuando hay algo que leer o que abrir,
+//! en otro hilo, y se le habla sin esperar en el hilo que llama, con una sola lectura de la lista
+//! a la vez. Se mata al cerrar el ultimo flujo, si lleva un rato sin hacer falta, y si no
+//! arranca, no contesta o no suelta a tiempo un flujo que se le manda cerrar.
 
 use crate::Device;
-use rsm_protocol::captureproc::{CAPTURE_PROTOCOL_VERSION, FromCapture, MAX_CAPTUREPROC_MESSAGE, ToCapture};
-use rsm_sys::ipc::{AsyncChannel, Limits};
+use rsm_media::shared::ring_len;
+use rsm_protocol::captureproc::{CAPTURE_PROTOCOL_VERSION, FromCapture, MAX_CAPTUREPROC_MESSAGE, MAX_OPEN_STREAMS, ToCapture};
+use rsm_sys::ipc::{AsyncChannel, Limits, SharedAccess, SharedMemory};
 use rsm_sys::sandbox::{self, SandboxedProcess};
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io;
-use std::os::windows::io::AsHandle;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -17,6 +19,8 @@ use std::time::{Duration, Instant};
 /// es dependencia).
 const ARG: &str = "--captura";
 const ENV: &str = "RSM_CAPTURA";
+/// Tramas que caben en el anillo de un flujo: un segundo a 48 kHz.
+const RING_FRAMES: usize = 48_000;
 /// Memoria que puede usar el proceso.
 const MEMORY_LIMIT: usize = 256 << 20;
 /// Sin nada que hacer durante este tiempo, el proceso muere.
@@ -36,13 +40,17 @@ pub struct Deadlines {
     pub start_stall: Duration,
     /// ...o si gasta esta CPU sin llegar a saludar.
     pub start_cpu: Duration,
-    /// Desde que se le pide la lista, ya saludado. Un controlador colgado no gasta CPU.
+    /// Desde que se le pide la lista o abrir un flujo, ya saludado. Un controlador colgado no
+    /// gasta CPU.
     pub read: Duration,
+    /// Desde que se le pide cerrar un flujo mientras quedan otros: si no lo confirma, se le mata,
+    /// que es la unica forma segura de que deje de escribir.
+    pub close: Duration,
 }
 
 impl Default for Deadlines {
     fn default() -> Deadlines {
-        Deadlines { start_stall: Duration::from_secs(15), start_cpu: Duration::from_secs(60), read: Duration::from_secs(30) }
+        Deadlines { start_stall: Duration::from_secs(60), start_cpu: Duration::from_secs(60), read: Duration::from_secs(30), close: Duration::from_secs(5) }
     }
 }
 
@@ -81,7 +89,7 @@ impl Running {
 
     /// Si el arranque, que aun no ha saludado, se da por perdido.
     fn stuck(&mut self, deadlines: Deadlines) -> bool {
-        let cpu = rsm_sys::process::cpu_time(self.process.as_handle()).unwrap_or(self.cpu);
+        let cpu = self.process.cpu_time().unwrap_or(self.cpu);
         if cpu >= self.cpu + PROGRESS {
             (self.cpu, self.progressed) = (cpu, Instant::now());
         }
@@ -121,6 +129,25 @@ pub struct Reading {
     pub devices: Option<Vec<Device>>,
 }
 
+/// Lo que le pasa a un flujo abierto con [`Broker::open`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreamEvent {
+    /// Ya esta capturando.
+    Started,
+    /// No se llego a abrir; `denied`: el sistema no lo permite.
+    Failed { denied: bool },
+    /// Dejo de capturar sin que se le pidiera (desenchufado, fallo del proceso).
+    Ended,
+}
+
+struct Stream {
+    memory: SharedMemory,
+    device: String,
+    /// Cuando se le pidio al hijo; `None` mientras arranca.
+    sent: Option<Instant>,
+    started: bool,
+}
+
 pub struct Broker {
     source: Source,
     /// Argumentos del hijo si no son los del ejecutable del navegador (pruebas).
@@ -128,6 +155,11 @@ pub struct Broker {
     deadlines: Deadlines,
     state: State,
     reading: Option<Read>,
+    streams: HashMap<u32, Stream>,
+    /// Flujos que se mando cerrar y aun no lo ha confirmado: cuando.
+    closing: HashMap<u32, Instant>,
+    events: Vec<(u32, StreamEvent)>,
+    last_stream: u32,
     /// Lectura que no se llego a intentar: se cuenta en el siguiente [`Broker::poll`].
     refused: Option<u64>,
     /// El ultimo fallo, mientras no haya una lectura buena: (cuando, generacion).
@@ -153,6 +185,10 @@ impl Broker {
             deadlines: Deadlines::default(),
             state: State::Down,
             reading: None,
+            streams: HashMap::new(),
+            closing: HashMap::new(),
+            events: Vec::new(),
+            last_stream: 0,
             refused: None,
             failure: None,
             failures: 0,
@@ -211,25 +247,90 @@ impl Broker {
         self.requests = self.requests.wrapping_add(1);
         self.reading = Some(Read { request: self.requests, generation, sent: None });
         self.used_at = Instant::now();
+        if self.wake_child(waker).is_err() {
+            self.reading = None;
+            self.refused = Some(generation);
+            waker();
+        }
+    }
+
+    /// Lanza el proceso si no lo hay, o le manda lo pendiente si ya saludo.
+    fn wake_child(&mut self, waker: &Waker) -> io::Result<()> {
         match &self.state {
             State::Down => match self.launch(waker.clone()) {
                 Ok(launching) => self.state = State::Launching(launching),
-                Err(_) => {
-                    self.reading = None;
-                    self.failed(generation);
-                    self.refused = Some(generation);
-                    waker();
+                Err(e) => {
+                    self.failed(self.generation());
+                    return Err(e);
                 }
             },
             State::Up(_) => {
-                if !self.ask() {
+                if !self.send_pending() {
                     // El proceso se fue sin que aun se supiera: se cuenta en el siguiente sondeo.
                     waker();
                 }
             }
-            // Se le pide cuando salude.
+            // Se le manda cuando salude.
             State::Launching(_) => {}
         }
+        Ok(())
+    }
+
+    /// Abre el microfono `device` (identificador del sistema). No espera: lo que pase llega con
+    /// [`Broker::take_stream_events`] tras un [`Broker::poll`].
+    pub fn open(&mut self, device: &str, waker: &Waker) -> io::Result<u32> {
+        if self.cooling(self.generation()) {
+            return Err(io::Error::other("el proceso de captura acaba de fallar"));
+        }
+        if self.streams.len() >= MAX_OPEN_STREAMS {
+            return Err(io::Error::other("demasiados flujos de captura"));
+        }
+        let memory = SharedMemory::create(ring_len(RING_FRAMES))?;
+        self.last_stream = self.last_stream.wrapping_add(1);
+        let id = self.last_stream;
+        self.streams.insert(id, Stream { memory, device: device.to_string(), sent: None, started: false });
+        self.used_at = Instant::now();
+        if let Err(e) = self.wake_child(waker) {
+            self.streams.remove(&id);
+            return Err(e);
+        }
+        Ok(id)
+    }
+
+    /// Deja de capturar en `stream`. No depende de que el proceso colabore: al cerrar el ultimo
+    /// se le mata, y si quedan otros y no lo confirma a tiempo, tambien.
+    pub fn close(&mut self, stream: u32) {
+        let Some(closed) = self.streams.remove(&stream) else { return };
+        self.events.retain(|(id, _)| *id != stream);
+        self.used_at = Instant::now();
+        if self.streams.is_empty() && self.reading.is_none() {
+            self.state = State::Down;
+            self.closing.clear();
+        } else if closed.sent.is_some()
+            && let State::Up(r) = &self.state
+        {
+            r.send(&ToCapture::Close { stream });
+            self.closing.insert(stream, Instant::now());
+        }
+    }
+
+    /// Flujos abiertos o abriendose.
+    pub fn streams(&self) -> usize {
+        self.streams.len()
+    }
+
+    /// Lo que ha pasado con los flujos desde la ultima vez.
+    pub fn take_stream_events(&mut self) -> Vec<(u32, StreamEvent)> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// Pruebas: el anillo de `stream` en este mismo proceso, de solo lectura, como se le daria al
+    /// renderer: (handle, bytes).
+    #[cfg(feature = "pruebas")]
+    pub fn share_here(&self, stream: u32) -> Option<(u64, usize)> {
+        let memory = &self.streams.get(&stream)?.memory;
+        let handle = memory.share_with(rsm_sys::process::current_process(), SharedAccess::ReadOnly).ok()?;
+        Some((handle.0, memory.len()))
     }
 
     /// Si tras el ultimo fallo aun no se puede lanzar otro proceso.
@@ -263,15 +364,29 @@ impl Broker {
         Ok(rx)
     }
 
-    /// Manda la lectura pendiente a un proceso que ya saludo. `false` si no se pudo.
-    fn ask(&mut self) -> bool {
+    /// Manda lo pendiente a un proceso que ya saludo. `false` si no se pudo.
+    fn send_pending(&mut self) -> bool {
         let State::Up(running) = &self.state else { return false };
-        let Some(read) = &mut self.reading else { return true };
-        if !running.greeted || read.sent.is_some() {
+        if !running.greeted {
             return true;
         }
-        read.sent = Some(Instant::now());
-        running.send(&ToCapture::Enumerate { request: read.request })
+        if let Some(read) = &mut self.reading
+            && read.sent.is_none()
+        {
+            read.sent = Some(Instant::now());
+            if !running.send(&ToCapture::Enumerate { request: read.request }) {
+                return false;
+            }
+        }
+        for (&id, stream) in self.streams.iter_mut().filter(|(_, s)| s.sent.is_none()) {
+            stream.sent = Some(Instant::now());
+            let Ok(handle) = running.process.share(&stream.memory, SharedAccess::ReadWrite) else { return false };
+            let open = ToCapture::Open { stream: id, device: stream.device.clone(), handle: handle.0, len: stream.memory.len() as u64 };
+            if !running.send(&open) {
+                return false;
+            }
+        }
+        true
     }
 
     /// Si hay una lectura pendiente de contestar.
@@ -284,7 +399,8 @@ impl Broker {
         !matches!(self.state, State::Down)
     }
 
-    /// Recoge la lectura que haya acabado y mata el proceso si sobra, no arranca o no contesta.
+    /// Recoge lo que haya llegado del proceso (la lectura acabada se devuelve; lo de los flujos
+    /// queda para [`Broker::take_stream_events`]) y lo mata si sobra, no arranca o no contesta.
     /// Hay que llamarlo de vez en cuando, ademas de al avisar el [`Waker`].
     pub fn poll(&mut self) -> Option<Reading> {
         if let Some(generation) = self.refused.take() {
@@ -302,45 +418,103 @@ impl Broker {
             }
         }
         let mut devices = None;
-        while !gone && devices.is_none() {
+        while !gone {
             let State::Up(r) = &mut self.state else { break };
             let Ok(received) = r.received.try_recv() else { break };
+            let greeted = r.greeted;
             match received {
-                Received::Message(FromCapture::Hello { version }) if !r.greeted && version == CAPTURE_PROTOCOL_VERSION => {
+                Received::Message(FromCapture::Hello { version }) if !greeted && version == CAPTURE_PROTOCOL_VERSION => {
                     r.greeted = true;
-                    gone = !self.ask();
+                    gone = !self.send_pending();
                 }
-                Received::Message(FromCapture::Devices { request, devices: list })
-                    if r.greeted && self.reading.as_ref().is_some_and(|read| read.sent.is_some() && read.request == request) =>
-                {
-                    devices = Some(list);
-                }
-                // Un saludo o una respuesta que no tocan, o un canal roto: deja de ser de fiar.
+                Received::Message(message) if greeted => gone = !self.on_message(message, &mut devices),
+                // Algo antes de saludar, o un canal roto: deja de ser de fiar.
                 _ => gone = true,
             }
         }
-        if !gone && devices.is_none() {
-            let deadlines = self.deadlines;
-            gone = match &mut self.state {
-                State::Up(r) if !r.greeted => r.stuck(deadlines),
-                _ => self.reading.as_ref().and_then(|read| read.sent).is_some_and(|sent| sent.elapsed() > deadlines.read),
-            };
+        if !gone {
+            gone = self.overdue(devices.is_some());
         }
         if gone {
-            self.state = State::Down;
-            let generation = self.reading.as_ref().map_or_else(|| self.generation(), |read| read.generation);
-            self.failed(generation);
+            self.lost();
         } else if devices.is_some() {
             self.failures = 0;
             self.failure = None;
         } else {
-            if self.reading.is_none() && self.used_at.elapsed() > IDLE {
+            if self.reading.is_none() && self.streams.is_empty() && self.closing.is_empty() && self.used_at.elapsed() > IDLE {
                 self.state = State::Down;
             }
             return None;
         }
         self.used_at = Instant::now();
         self.reading.take().map(|read| Reading { generation: read.generation, devices })
+    }
+
+    /// Un mensaje de un proceso que ya saludo. `false` si no toca.
+    fn on_message(&mut self, message: FromCapture, devices: &mut Option<Vec<Device>>) -> bool {
+        match message {
+            FromCapture::Devices { request, devices: list }
+                if devices.is_none() && self.reading.as_ref().is_some_and(|read| read.sent.is_some() && read.request == request) =>
+            {
+                *devices = Some(list);
+                true
+            }
+            FromCapture::Started { stream } => match self.streams.get_mut(&stream) {
+                Some(s) if s.sent.is_some() && !s.started => {
+                    s.started = true;
+                    self.events.push((stream, StreamEvent::Started));
+                    true
+                }
+                // Se mando cerrar antes de saber que habia abierto.
+                _ => self.closing.contains_key(&stream),
+            },
+            FromCapture::Failed { stream, denied } => {
+                if self.streams.get(&stream).is_some_and(|s| s.sent.is_some() && !s.started) {
+                    self.streams.remove(&stream);
+                    self.events.push((stream, StreamEvent::Failed { denied }));
+                    true
+                } else {
+                    self.closing.contains_key(&stream)
+                }
+            }
+            FromCapture::Ended { stream } => {
+                if self.closing.remove(&stream).is_some() {
+                    true
+                } else if self.streams.get(&stream).is_some_and(|s| s.started) {
+                    self.streams.remove(&stream);
+                    self.events.push((stream, StreamEvent::Ended));
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// Si el proceso lleva demasiado sin hacer algo que se le pidio (o sin arrancar).
+    fn overdue(&mut self, just_read: bool) -> bool {
+        let deadlines = self.deadlines;
+        if let State::Up(r) = &mut self.state
+            && !r.greeted
+        {
+            return r.stuck(deadlines);
+        }
+        let late = |sent: Option<Instant>, limit: Duration| sent.is_some_and(|at| at.elapsed() > limit);
+        (!just_read && late(self.reading.as_ref().and_then(|read| read.sent), deadlines.read))
+            || self.streams.values().any(|s| !s.started && late(s.sent, deadlines.read))
+            || self.closing.values().any(|&at| late(Some(at), deadlines.close))
+    }
+
+    /// El proceso se da por perdido: se mata y sus flujos acaban.
+    fn lost(&mut self) {
+        self.state = State::Down;
+        let generation = self.reading.as_ref().map_or_else(|| self.generation(), |read| read.generation);
+        self.failed(generation);
+        for (id, stream) in self.streams.drain() {
+            self.events.push((id, if stream.started { StreamEvent::Ended } else { StreamEvent::Failed { denied: false } }));
+        }
+        self.closing.clear();
     }
 }
 

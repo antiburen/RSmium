@@ -7,6 +7,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+rsm-media.workspace = true
 rsm-protocol.workspace = true
 rsm-sys.workspace = true
 

@@ -52,6 +52,11 @@ impl<K: Copy + Eq + Hash> Listing<K> {
         Listing { broker, waker, list: None, announced: None, waiting: Vec::new(), watchers: HashSet::new(), noticed: HashMap::new(), failed: None }
     }
 
+    /// El proceso de captura, para abrir y cerrar flujos: es el mismo que da la lista.
+    pub fn broker(&mut self) -> &mut Broker {
+        &mut self.broker
+    }
+
     /// Pruebas: cambia las camaras de la fuente inventada.
     pub fn simulate_cameras(&mut self, count: u32) {
         self.broker.simulate_cameras(count);

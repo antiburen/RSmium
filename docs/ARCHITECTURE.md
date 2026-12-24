@@ -301,7 +301,7 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | renderer | sys, url, image, text, gfx, protocol, engine, media, webapi, webgl, strings | sandboxed renderer process: page engines, compositor, fonts, identity read from the environment; never network, broker, profile or other processes (`prohibido`) |
 | gpuproc | sys, media, protocol, webgl, webgl-gpu | isolated GPU process: window compositing, video with DXVA, WebGL on Direct3D 11 |
 | mediaproc | sys, media, protocol | isolated media process: Media Foundation on hostile data, talks only to the browser |
-| captureproc | sys, protocol | isolated capture process: the only one that talks to camera and microphone drivers; today it lists devices |
+| captureproc | sys, protocol | isolated capture process: the only one that talks to camera and microphone drivers; lists devices and writes open streams into shared memory |
 | strings | - | user interface strings (no broker types); used by renderer, broker and application |
 | rsmium | all | application, user interface and process orchestration |
 | xtask | - | project tools (`cargo x`): checks, test levels and suite minimums |

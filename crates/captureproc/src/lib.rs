@@ -7,12 +7,17 @@
 
 #[cfg(feature = "pruebas")]
 mod fake;
+mod writer;
 
 use rsm_protocol::capture::DeviceKind;
-use rsm_protocol::captureproc::{CAPTURE_PROTOCOL_VERSION, Device, FromCapture, MAX_CAPTUREPROC_MESSAGE, MAX_SYSTEM_TEXT, ToCapture};
-use rsm_sys::ipc::{Channel, Limits};
+use rsm_protocol::captureproc::{
+    CAPTURE_PROTOCOL_VERSION, Device, FromCapture, MAX_CAPTUREPROC_MESSAGE, MAX_OPEN_STREAMS, MAX_RING, MAX_SYSTEM_TEXT, ToCapture,
+};
+use rsm_sys::ipc::{Channel, Limits, SharedAccess, SharedHandle, SharedMemory};
 use rsm_sys::sandbox::{self, MediaProfile};
+use std::collections::HashMap;
 use std::time::Duration;
+use writer::{Ring, Writer};
 
 /// Variable de entorno que hace de este hijo el de captura y dice de donde lee: `sistema` o
 /// `prueba`. La pone quien lo arranca (`rsm-capture`).
@@ -31,6 +36,20 @@ impl Source {
             Source::System => system(),
             #[cfg(feature = "pruebas")]
             Source::Fake(f) => f.devices(),
+        }
+    }
+
+    /// Empieza a escribir en `ring` lo que de el microfono `device`. `Err(true)` si el sistema
+    /// no lo permite.
+    fn open(&self, device: &str, ring: Ring) -> Result<Writer, bool> {
+        match self {
+            // La captura de los aparatos del equipo no esta escrita.
+            Source::System => {
+                let _ = (device, ring);
+                Err(false)
+            }
+            #[cfg(feature = "pruebas")]
+            Source::Fake(f) => f.open(device, ring),
         }
     }
 }
@@ -101,22 +120,44 @@ fn child_main(mut source: Source) -> ! {
 
 /// Atiende las peticiones de una en una.
 fn run(chan: &Channel, source: &mut Source) {
+    // Cada flujo abierto escribe en su hilo hasta que se suelta.
+    let mut streams: HashMap<u32, Writer> = HashMap::new();
     while let Ok(bytes) = chan.recv() {
-        match ToCapture::decode(&bytes) {
-            Ok(ToCapture::Enumerate { request }) => {
-                if chan.send(&FromCapture::Devices { request, devices: source.devices() }.encode()).is_err() {
-                    return;
+        let reply = match ToCapture::decode(&bytes) {
+            Ok(ToCapture::Enumerate { request }) => FromCapture::Devices { request, devices: source.devices() },
+            Ok(ToCapture::Open { stream, device, handle, len }) => {
+                let room = streams.len() < MAX_OPEN_STREAMS && !streams.contains_key(&stream);
+                match ring(handle, len).filter(|_| room).ok_or(false).and_then(|ring| source.open(&device, ring)) {
+                    Ok(writer) => {
+                        streams.insert(stream, writer);
+                        FromCapture::Started { stream }
+                    }
+                    Err(denied) => FromCapture::Failed { stream, denied },
                 }
             }
-            #[cfg(feature = "pruebas")]
+            Ok(ToCapture::Close { stream }) => {
+                // Al soltarlo ya no se escribe mas: entonces se contesta.
+                streams.remove(&stream);
+                FromCapture::Ended { stream }
+            }
             Ok(ToCapture::SimulateCameras { count }) => {
+                #[cfg(feature = "pruebas")]
                 if let Source::Fake(f) = source {
                     f.set_cameras(count);
                 }
+                let _ = count;
+                continue;
             }
-            #[cfg(not(feature = "pruebas"))]
-            Ok(ToCapture::SimulateCameras { .. }) => {}
             Err(_) => return,
+        };
+        if chan.send(&reply.encode()).is_err() {
+            return;
         }
     }
+}
+
+/// El anillo que manda el navegador.
+fn ring(handle: u64, len: u64) -> Option<Ring> {
+    let len = usize::try_from(len).ok().filter(|_| len <= MAX_RING)?;
+    SharedMemory::open_received(SharedHandle(handle), len, SharedAccess::ReadWrite).ok().map(Ring)
 }
