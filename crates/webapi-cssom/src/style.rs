@@ -10,7 +10,7 @@ use rsm_css::{CssRule, DeclarationBlock, FontFaceRule, LonghandId, ParseOptions,
 use rsm_dom::NodeId;
 use rsm_js::{CallInfo, HostResult, Runtime, Value};
 use std::borrow::Cow;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::OnceLock;
 
 #[derive(Clone)]
@@ -20,6 +20,8 @@ pub enum StyleData {
     Computed {
         node: NodeId,
         pseudo: Option<String>,
+        /// La ventana del elemento, si no es la que llamo: otro documento del mismo origen.
+        window: Option<Weak<Cx>>,
     },
     /// `style` de una regla o de un fotograma.
     Rule(Rc<RuleNode>),
@@ -504,7 +506,7 @@ fn lower_name(name: &str) -> Cow<'_, str> {
 fn get_value(cx: &Cx, s: &StyleData, name: &str) -> String {
     let name = lower_name(name);
     match s {
-        StyleData::Computed { node, pseudo } => computed_value(cx, *node, pseudo.as_deref(), &name),
+        StyleData::Computed { node, pseudo, window } => in_window(cx, window, |cx| computed_value(cx, *node, pseudo.as_deref(), &name)).unwrap_or_default(),
         StyleData::Descriptors(node) => descriptors(cx, node).iter().find(|d| *d.0 == *name).map(|d| d.1.trim().to_string()).unwrap_or_default(),
         _ => block_of(cx, s).map(|b| b.property_value(&name)).unwrap_or_default(),
     }
@@ -574,18 +576,37 @@ pub fn style_mixin(c: Cls) -> Cls {
 
 pub fn get_computed_style(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     need(cx, rt, call, 1, "getComputedStyle")?;
-    let Some(n) = cx.node_of(rt, call.arg(0)).filter(|&n| cx.doc().element(n).is_some()) else {
+    let arg = call.arg(0);
+    // Un elemento de otra ventana del mismo origen: mandan sus hojas, sus medios y su viewport,
+    // y el objeto es de la que llama.
+    let found = match cx.node_of(rt, arg) {
+        Some(n) => cx.doc().element(n).map(|_| (None, n)),
+        None => rsm_webapi_core::blank::owner_of(cx, rt, arg).and_then(|(other, _)| {
+            let n = other.node_of(rt, arg)?;
+            other.doc().element(n)?;
+            Some((Some(Rc::downgrade(&other)), n))
+        }),
+    };
+    let Some((window, n)) = found else {
         return Err(cx.type_error(rt, "Failed to execute 'getComputedStyle' on 'Window': parameter 1 is not of type 'Element'."));
     };
     let second = if call.arg(1).is_null() { None } else { opt_str(cx, rt, call.arg(1))? };
     let pseudo = second.filter(|p| !p.is_empty()).map(|p| if p.starts_with(":::") { &p[..] } else { p.trim_start_matches(':') }.to_ascii_lowercase());
-    style_object(cx, rt, StyleData::Computed { node: n, pseudo }, call.arg(0), None)
+    style_object(cx, rt, StyleData::Computed { node: n, pseudo, window }, call.arg(0), None)
+}
+
+/// Corre `f` con la ventana del elemento de un estilo computado. `None` si ya no existe.
+fn in_window<R>(cx: &Cx, window: &Option<Weak<Cx>>, f: impl FnOnce(&Cx) -> R) -> Option<R> {
+    match window {
+        None => Some(f(cx)),
+        Some(w) => w.upgrade().map(|w| f(&w)),
+    }
 }
 
 fn decl_len(cx: &Cx, s: &StyleData) -> usize {
     match s {
-        StyleData::Computed { node, pseudo } => {
-            let style = cx.with_host(|h, d| h.resolved_style(d, *node, pseudo.as_deref()));
+        StyleData::Computed { node, pseudo, window } => {
+            let style = in_window(cx, window, |cx| cx.with_host(|h, d| h.resolved_style(d, *node, pseudo.as_deref()))).flatten();
             style.map_or(0, |st| computed_names().len() + st.custom.names().len())
         }
         StyleData::Descriptors(node) => descriptors(cx, node).len(),
@@ -594,13 +615,13 @@ fn decl_len(cx: &Cx, s: &StyleData) -> usize {
 }
 fn decl_item(cx: &Cx, s: &StyleData, i: usize) -> Option<String> {
     match s {
-        StyleData::Computed { node, pseudo } => {
+        StyleData::Computed { node, pseudo, window } => {
             let known = computed_names();
             if let Some(name) = known.get(i) {
                 return Some((*name).to_string());
             }
             // Las variables van detras, ordenadas.
-            let style = cx.with_host(|h, d| h.resolved_style(d, *node, pseudo.as_deref()))?;
+            let style = in_window(cx, window, |cx| cx.with_host(|h, d| h.resolved_style(d, *node, pseudo.as_deref()))).flatten()?;
             let mut custom: Vec<_> = style.custom.names().into_iter().collect();
             custom.sort_unstable();
             custom.get(i - known.len()).map(|n| n.to_string())

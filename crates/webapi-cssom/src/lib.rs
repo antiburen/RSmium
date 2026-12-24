@@ -39,7 +39,8 @@ pub fn moved_to(data: &ObjData, n: NodeId) -> Option<(ObjData, &'static str)> {
 #[doc(hidden)] // interno de rsm-webapi
 pub fn cites_node(data: &ObjData, cites: &dyn Fn(&NodeId) -> bool) -> bool {
     match data.area::<style::StyleData>() {
-        Some(style::StyleData::Inline(n) | style::StyleData::Computed { node: n, .. }) => cites(n),
+        // El nodo del computado de otra ventana es de alli, no de la que lo guarda.
+        Some(style::StyleData::Inline(n) | style::StyleData::Computed { node: n, window: None, .. }) => cites(n),
         _ => false,
     }
 }

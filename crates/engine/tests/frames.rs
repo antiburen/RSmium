@@ -2218,3 +2218,36 @@ fn a_frame_is_asked_with_the_sandbox_it_had_when_its_document_was_requested() {
     assert_eq!(asked(&mut t, "l.removeAttribute('sandbox')"), Vec::<Option<String>>::new());
     assert_eq!(asked(&mut t, "l.scrollIntoView()"), [None]);
 }
+
+/// El elemento de otro documento del mismo origen: mandan las hojas, los medios y el viewport de
+/// su ventana, y el objeto es de la que llama. Como Chrome.
+#[test]
+fn computed_style_of_an_element_in_a_blank_frame() {
+    let mut t = Test::scripted();
+    open_with_frames(
+        &mut t,
+        "<!DOCTYPE html><style>body { margin: 0 } p { color: rgb(255, 0, 0); margin-top: 3px }</style>
+         <body><iframe id=f style='width: 200px; height: 100px; border: 0'></iframe><p id=mine>m</p>",
+    );
+    t.js("var f = document.getElementById('f'), d = f.contentDocument, mine = document.getElementById('mine');
+          d.head.innerHTML = '<style>body { margin: 0 } p { color: rgb(0, 128, 0); margin: 0 } p::before { content: \"marco\" } @media (max-width: 300px) { p { margin-left: 7px } } .q { width: 10vw }</style>';
+          d.body.innerHTML = '<p id=p class=q>x</p><div style=\"display:none\"><p id=h class=q>h</p></div>';
+          var p = d.getElementById('p'), h = d.getElementById('h');
+          var cs = (w, e, pseudo, ...names) => { const s = w.getComputedStyle(e, pseudo); return names.map(n => s.getPropertyValue(n)).join('|') };");
+    assert!(t.errors().is_empty(), "{:?}", t.errors());
+    assert_eq!(t.js("cs(window, p, null, 'color', 'margin-left', 'margin-top', 'width')"), "rgb(0, 128, 0)|7px|0px|20px");
+    assert_eq!(t.js("cs(window, h, null, 'color', 'margin-left', 'width') + ' ' + cs(window, p, '::before', 'content')"), "rgb(0, 128, 0)|7px|20px \"marco\"");
+    assert_eq!(t.js("cs(f.contentWindow, mine, null, 'color', 'margin-top')"), "rgb(255, 0, 0)|3px");
+    assert_eq!(
+        t.js("var s = getComputedStyle(p); [s instanceof CSSStyleDeclaration, s instanceof f.contentWindow.CSSStyleDeclaration, s.color, s.length > 0].join()"),
+        "true,false,rgb(0, 128, 0),true"
+    );
+    // El estilo es vivo, y el viewport del marco es el que manda.
+    assert_eq!(t.js("f.style.width = '400px'; s.marginLeft + ' ' + s.width"), "0px 40px");
+    assert_eq!(t.js("p.style.color = 'blue'; s.color"), "rgb(0, 0, 255)");
+    // Un documento sin ventana no tiene estilos.
+    assert_eq!(t.js("const x = new DOMParser().parseFromString('<p>x</p>', 'text/html').querySelector('p'); getComputedStyle(x).length + '|' + getComputedStyle(x).color"), "0|");
+    assert_eq!(t.js("try { getComputedStyle(d.createTextNode('t')); 'sin error' } catch (e) { e.name }"), "TypeError");
+    // Sin el marco, el objeto que habia queda vacio.
+    assert_eq!(t.js("f.remove(); [s.length, s.color].join('|')"), "0|");
+}
