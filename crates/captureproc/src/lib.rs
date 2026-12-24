@@ -138,7 +138,7 @@ fn run(chan: &Channel, source: &mut Source) {
             Ok(ToCapture::Close { stream }) => {
                 // Al soltarlo ya no se escribe mas: entonces se contesta.
                 streams.remove(&stream);
-                FromCapture::Ended { stream }
+                FromCapture::Closed { stream }
             }
             Ok(ToCapture::SimulateCameras { count }) => {
                 #[cfg(feature = "pruebas")]

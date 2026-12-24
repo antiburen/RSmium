@@ -395,3 +395,50 @@ fn a_device_that_never_opens_fails() {
     assert_eq!(events(&mut broker, &woken, 1), [(stream, StreamEvent::Failed { denied: false })]);
     assert!(!broker.running() && broker.streams() == 0);
 }
+
+#[test]
+fn crossing_child_entry() {
+    // El aparato se desenchufa justo cuando se le manda cerrar: llegan las dos noticias.
+    if sandbox::is_sandboxed_child() {
+        let Ok(chan) = sandbox::child_channel(Limits { max_message: 4096, max_queued_bytes: 16 << 10, write_timeout: None, read_timeout: None }) else {
+            std::process::exit(3);
+        };
+        let _ = chan.send(&FromCapture::Hello { version: CAPTURE_PROTOCOL_VERSION }.encode());
+        while let Ok(bytes) = chan.recv() {
+            match ToCapture::decode(&bytes) {
+                Ok(ToCapture::Open { stream, .. }) => {
+                    let _ = chan.send(&FromCapture::Started { stream }.encode());
+                }
+                Ok(ToCapture::Close { stream }) => {
+                    let _ = chan.send(&FromCapture::Ended { stream }.encode());
+                    let _ = chan.send(&FromCapture::Closed { stream }.encode());
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+#[test]
+fn an_end_that_crosses_a_close_costs_nothing() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let (waker, woken) = waker();
+    let mut broker = Broker::new(Source::Fake, Some(args("crossing_child_entry")));
+    let first = broker.open("micro-1", &waker).unwrap();
+    let second = broker.open("micro-1", &waker).unwrap();
+    events(&mut broker, &woken, 2);
+    broker.close(first);
+    let end = Instant::now() + Duration::from_secs(60);
+    while broker.closing() > 0 {
+        let _ = broker.poll();
+        assert!(broker.running() && Instant::now() < end, "se perdio el proceso o la confirmacion");
+        let _ = woken.recv_timeout(Duration::from_millis(50));
+    }
+    // El otro sigue, y del cerrado no se cuenta nada.
+    let _ = broker.poll();
+    assert!(broker.running() && broker.streams() == 1 && broker.take_stream_events().is_empty());
+    broker.close(second);
+    assert!(!broker.running());
+}

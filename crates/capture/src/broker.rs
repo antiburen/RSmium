@@ -319,6 +319,12 @@ impl Broker {
         self.streams.len()
     }
 
+    /// Pruebas: cierres sin confirmar.
+    #[cfg(feature = "pruebas")]
+    pub fn closing(&self) -> usize {
+        self.closing.len()
+    }
+
     /// Lo que ha pasado con los flujos desde la ultima vez.
     pub fn take_stream_events(&mut self) -> Vec<(u32, StreamEvent)> {
         std::mem::take(&mut self.events)
@@ -478,16 +484,16 @@ impl Broker {
                 }
             }
             FromCapture::Ended { stream } => {
-                if self.closing.remove(&stream).is_some() {
-                    true
-                } else if self.streams.get(&stream).is_some_and(|s| s.started) {
+                if self.streams.get(&stream).is_some_and(|s| s.started) {
                     self.streams.remove(&stream);
                     self.events.push((stream, StreamEvent::Ended));
                     true
                 } else {
-                    false
+                    // Se cruzo con nuestro `Close`: su contestacion llega despues.
+                    self.closing.contains_key(&stream)
                 }
             }
+            FromCapture::Closed { stream } => self.closing.remove(&stream).is_some(),
             _ => false,
         }
     }

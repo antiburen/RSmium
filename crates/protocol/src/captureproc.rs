@@ -49,7 +49,7 @@ wire_enum! {
         /// Abre el microfono `device` (identificador del sistema) y lo escribe en el anillo
         /// `handle`, de `len` bytes, valido en este proceso.
         Open = 3 { stream: u32, device: String, handle: u64, len: u64 },
-        /// Deja de capturar; se contesta con `Ended`, se conozca el flujo o no.
+        /// Deja de capturar; se contesta con `Closed`, se conozca el flujo o no.
         Close = 4 { stream: u32 },
     }
 }
@@ -63,8 +63,11 @@ wire_enum! {
         Started = 3 { stream: u32 },
         /// No se pudo abrir; `denied`: el sistema no lo permite.
         Failed = 4 { stream: u32, denied: bool },
-        /// Ya no se escribe en su anillo (se pidio cerrar, o se desenchufo).
+        /// El flujo acabo por su cuenta (se desenchufo, fallo): ya no se escribe en su anillo.
         Ended = 5 { stream: u32 },
+        /// Contestacion a `Close`: ya no se escribe en su anillo. Aparte de `Ended` porque los dos
+        /// pueden cruzarse.
+        Closed = 6 { stream: u32 },
     }
 }
 
