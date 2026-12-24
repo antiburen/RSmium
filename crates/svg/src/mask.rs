@@ -3,10 +3,35 @@
 
 use super::geometry::{collect, flatten};
 use super::props::{length, reference_id};
-use super::{MAX_DEPTH, Renderer, State};
-use rsm_dom::{Namespace, NodeId};
+use super::{Hidden, Ids, MAX_DEPTH, Pictures, Renderer, Resources, State};
+use rsm_css::StyleEngine;
+use rsm_dom::{Document, Namespace, NodeId};
 use rsm_gfx::list::Filter;
-use rsm_gfx::{BlendMode, Point, Rect, Transform};
+use rsm_gfx::{BlendMode, DisplayList, Point, Rect, Transform};
+use rsm_text::TextShaper;
+
+/// El `<mask>` `id` sobre la caja HTML de `node`, que mide `size`: lo que dibuja, en px desde su
+/// esquina, y si vale su luminancia o su opacidad. `None` si `id` no nombra un `<mask>`.
+pub fn html_mask(
+    doc: &Document,
+    styles: Option<(&StyleEngine, &Hidden)>,
+    shaper: &TextShaper,
+    shared: Option<&dyn Resources>,
+    (node, id): (NodeId, &str),
+    (w, h): (f32, f32),
+    pics: &mut Pictures,
+) -> Option<(DisplayList, bool)> {
+    let mut r = Renderer::detached(doc, styles, shaper, (w, h));
+    r.ids = Ids::around(doc, node);
+    r.shared = shared;
+    let mask = r.ids.get(id).filter(|m| doc.element(*m).is_some_and(|e| e.namespace == Namespace::Svg && e.name == *"mask"))?;
+    r.pics = std::mem::take(pics);
+    let state = r.inherited_state(mask);
+    r.mask_content(mask, Rect::new(0.0, 0.0, w, h), state.font_size, 0);
+    let luminance = r.luminance(mask);
+    *pics = r.pics;
+    Some((r.out.finish(), luminance))
+}
 
 impl Renderer<'_> {
     /// El `<mask>` que se aplica a un elemento, por las hojas o por su atributo.
@@ -22,13 +47,35 @@ impl Renderer<'_> {
         let by_box = |name: &str, default: bool| self.doc.attr(mask, name).map_or(default, |v| v.trim() == "objectBoundingBox");
         let (region_by_box, content_by_box) = (by_box("maskUnits", true), by_box("maskContentUnits", false));
         let bbox = (region_by_box || content_by_box).then(|| self.object_box(n, st, depth)).flatten().unwrap_or_default();
+        let luminance = self.luminance(mask);
+        self.out.push_layer(1.0, BlendMode::DestinationIn, Vec::new());
+        if luminance {
+            self.out.push_layer(1.0, BlendMode::Normal, vec![Filter::LuminanceToAlpha]);
+        }
+        self.mask_content(mask, bbox, st.font_size, depth);
+        if luminance {
+            self.out.pop_layer();
+        }
+        self.out.pop_layer();
+    }
+
+    /// `mask-type`: cuenta la luminancia del contenido salvo que diga que su opacidad.
+    fn luminance(&self, mask: NodeId) -> bool {
+        self.prop(mask, "mask-type").is_none_or(|v| v.trim() != "alpha")
+    }
+
+    /// Lo que un `<mask>` dibuja, recortado a su region, sobre una caja `bbox` en las unidades en
+    /// curso.
+    fn mask_content(&mut self, mask: NodeId, bbox: Rect, font_size: f32, depth: usize) {
+        let by_box = |name: &str, default: bool| self.doc.attr(mask, name).map_or(default, |v| v.trim() == "objectBoundingBox");
+        let (region_by_box, content_by_box) = (by_box("maskUnits", true), by_box("maskContentUnits", false));
         let side = |name: &str, default: f32, base: f32| {
             let text = self.doc.attr(mask, name).map(str::trim);
             if region_by_box {
                 // Fracciones de la caja del elemento.
                 text.and_then(|v| length(v, 1.0, 1.0)).unwrap_or(default)
             } else {
-                text.and_then(|v| length(v, base, st.font_size)).unwrap_or(default * base)
+                text.and_then(|v| length(v, base, font_size)).unwrap_or(default * base)
             }
         };
         let (vw, vh) = self.view;
@@ -36,32 +83,23 @@ impl Renderer<'_> {
         if region_by_box {
             (x, y, w, h) = (bbox.x + x * bbox.w, bbox.y + y * bbox.h, w * bbox.w, h * bbox.h);
         }
-        let luminance = self.prop(mask, "mask-type").is_none_or(|v| v.trim() != "alpha");
-        let empty = !(w > 0.0 && h > 0.0) || depth >= MAX_DEPTH || content_by_box && !(bbox.w > 0.0 && bbox.h > 0.0);
-        self.out.push_layer(1.0, BlendMode::DestinationIn, Vec::new());
-        if !empty {
-            if luminance {
-                self.out.push_layer(1.0, BlendMode::Normal, vec![Filter::LuminanceToAlpha]);
-            }
-            self.out.push_clip_rect(Rect::new(x, y, w, h));
-            let zoom = self.pics.zoom;
-            if content_by_box {
-                let t = Transform::new(bbox.w, 0.0, 0.0, bbox.h, bbox.x, bbox.y);
-                self.pics.enter(&t);
-                self.out.push_transform(t);
-            }
-            let state = self.inherited_state(mask);
-            self.children(mask, &state, depth + 1);
-            if content_by_box {
-                self.out.pop_transform();
-            }
-            self.pics.zoom = zoom;
-            self.out.pop_clip();
-            if luminance {
-                self.out.pop_layer();
-            }
+        if !(w > 0.0 && h > 0.0) || depth >= MAX_DEPTH || content_by_box && !(bbox.w > 0.0 && bbox.h > 0.0) {
+            return;
         }
-        self.out.pop_layer();
+        self.out.push_clip_rect(Rect::new(x, y, w, h));
+        let zoom = self.pics.zoom;
+        if content_by_box {
+            let t = Transform::new(bbox.w, 0.0, 0.0, bbox.h, bbox.x, bbox.y);
+            self.pics.enter(&t);
+            self.out.push_transform(t);
+        }
+        let state = self.inherited_state(mask);
+        self.children(mask, &state, depth + 1);
+        if content_by_box {
+            self.out.pop_transform();
+        }
+        self.pics.zoom = zoom;
+        self.out.pop_clip();
     }
 
     /// La caja de la geometria de un elemento (`objectBoundingBox`), en sus unidades.

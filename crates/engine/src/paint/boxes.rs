@@ -7,8 +7,10 @@ use crate::util;
 use rsm_css::ComputedStyle;
 use rsm_css::values::*;
 use rsm_dom::NodeId;
+use rsm_gfx::DisplayList;
 use rsm_gfx::{BorderSide, Image as Bitmap, Path, Point, Radii, Rect};
 use rsm_layout::{PaintItem, Rect as LRect, Sides};
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 /// Grosor usado de los bordes: sin estilo no hay borde.
@@ -67,7 +69,9 @@ pub(crate) fn opaque_mask(st: &ComputedStyle) -> bool {
         let size = m.mask_size.cycle(k).is_some_and(|s| matches!(s, BgSize::Cover | BgSize::Contain) || *s == BgSize::AUTO);
         let clip = m.mask_clip.cycle(k).is_some_and(|c| *c == BgBox::BorderBox);
         let op = m.mask_composite.cycle(k).is_some_and(|c| matches!(c, MaskComposite::Add | MaskComposite::Intersect));
-        solid && repeat && size && clip && op
+        // Un degradado opaco puede ocultar por su luminancia.
+        let alpha = m.mask_mode.cycle(k) != Some(&MaskMode::Luminance);
+        solid && repeat && size && clip && op && alpha
     })
 }
 
@@ -193,8 +197,9 @@ impl Painter<'_> {
     }
 
     /// Aplica la mascara de un elemento al grupo que se acaba de pintar: de el solo queda lo
-    /// que cubren sus imagenes. Solo cuenta su canal alfa.
-    pub(super) fn mask(&mut self, st: &ComputedStyle, rect: LRect) {
+    /// que cubren sus imagenes y los `<mask>` que nombra, segun su alfa o su luminancia
+    /// (`mask-mode`).
+    pub(super) fn mask(&mut self, st: &ComputedStyle, rect: LRect, node: Option<NodeId>) {
         let m = &st.mask;
         let n = m.mask_image.len().clamp(1, MAX_LAYERS);
         let op = |k: usize| m.mask_composite.cycle(k).copied().unwrap_or(MaskComposite::Add);
@@ -217,11 +222,16 @@ impl Painter<'_> {
                 .collect::<Vec<_>>()
                 .into();
             bg.background_attachment = List::from(vec![BgAttachment::Scroll]);
+            bg.background_blend_mode = List::from(vec![BlendMode::Normal]);
             s.background = std::rc::Rc::new(bg);
             s
         };
+        let mode = |k: usize| m.mask_mode.cycle(k).copied().unwrap_or(MaskMode::MatchSource);
+        // `url(#id)` no es una imagen, sino un `<mask>` del documento.
+        let element = |k: usize| m.mask_image.get(k).and_then(Image::url).and_then(|u| u.url.trim().strip_prefix('#'));
         self.rec.push_layer(1.0, rsm_gfx::BlendMode::DestinationIn, Vec::new());
-        if (0..n).all(|k| op(k) == MaskComposite::Add) {
+        // Las capas que solo suman su alfa se pintan de una vez.
+        if (0..n).all(|k| op(k) == MaskComposite::Add && mode(k) != MaskMode::Luminance && element(k).is_none()) {
             self.background(&layer(0, n), rect, None, None, None, Radii::default());
         } else {
             for k in (0..n).rev() {
@@ -232,12 +242,40 @@ impl Painter<'_> {
                     MaskComposite::Intersect => rsm_gfx::BlendMode::DestinationIn,
                     MaskComposite::Exclude => rsm_gfx::BlendMode::Xor,
                 };
-                self.rec.push_layer(1.0, blend, Vec::new());
-                self.background(&layer(k, k + 1), rect, None, None, None, Radii::default());
+                let shape = element(k).and_then(|id| self.mask_element(node?, rect, id));
+                // Con `match-source`, un `<mask>` dice el suyo (`mask-type`) y una imagen, su alfa.
+                let luminance = match mode(k) {
+                    MaskMode::Alpha => false,
+                    MaskMode::Luminance => true,
+                    MaskMode::MatchSource => shape.as_ref().is_some_and(|s| s.1),
+                };
+                let filters = if luminance { vec![rsm_gfx::list::Filter::LuminanceToAlpha] } else { Vec::new() };
+                self.rec.push_layer(1.0, blend, filters);
+                match (element(k), shape) {
+                    (Some(_), Some((list, _, id))) => {
+                        let at = self.scaled(rect);
+                        self.rec.embed(&list, at, (self.s, self.s), id);
+                    }
+                    // Lo que no nombra un `<mask>` no deja ver nada.
+                    (Some(_), None) => {}
+                    (None, _) => self.background(&layer(k, k + 1), rect, None, None, None, Radii::default()),
+                }
                 self.rec.pop();
             }
         }
         self.rec.pop();
+    }
+
+    /// El `<mask>` `id` sobre la caja de `node`: lo que cubre, si vale su luminancia y algo que
+    /// identifica su contenido.
+    fn mask_element(&mut self, node: NodeId, rect: LRect, id: &str) -> Option<(DisplayList, bool, u64)> {
+        let shaper = self.v.shared.shaper();
+        let mut pics = svg::Pictures { zoom: self.s, ..Default::default() };
+        let styles = Some((&self.v.styles, &self.v.svg_hidden.1));
+        let (list, luminance) = svg::html_mask(self.doc, styles, &shaper, Some(&*self.v.shared), (node, id), (rect.w, rect.h), &mut pics)?;
+        let mut key = std::hash::DefaultHasher::new();
+        (self.v.style_gen, self.doc.version(), node, id, rect.w.to_bits(), rect.h.to_bits()).hash(&mut key);
+        Some((list, luminance, key.finish()))
     }
 
     /// Color e imagenes de fondo. `fixed` es el viewport cuando el fondo es el del lienzo.
@@ -270,6 +308,13 @@ impl Painter<'_> {
             };
             (q, radii.adjusted([d.t * p.s, d.r * p.s, d.b * p.s, d.l * p.s]))
         };
+        // Con `background-blend-mode`, las capas se mezclan entre si y con el color, no con lo que
+        // haya detras de la caja: van en un grupo aparte.
+        let mode = |k: usize| bg.background_blend_mode.cycle(k).copied().unwrap_or(BlendMode::Normal);
+        let blends = (0..n).any(|k| mode(k) != BlendMode::Normal && bg.background_image.get(k).is_some_and(|i| *i != Image::None));
+        if blends {
+            self.rec.push_layer(1.0, rsm_gfx::BlendMode::Normal, Vec::new());
+        }
         let text = letters.filter(|_| clip_of(n - 1) == BgBox::Text);
         if let Some(p) = &text {
             self.rec.push_clip_path(p.clone(), rsm_gfx::FillRule::NonZero);
@@ -340,6 +385,9 @@ impl Painter<'_> {
             let (fx, sx, nx) = axis(rep.x, x0.round(), tw, area.x * s, area.w * s, vis.x, vis.w);
             let (fy, sy, ny) = axis(rep.y, y0.round(), th, area.y * s, area.h * s, vis.y, vis.h);
             let depth = self.rec.depth();
+            if mode(k) != BlendMode::Normal {
+                self.rec.push_layer(1.0, super::blend_mode(mode(k)), Vec::new());
+            }
             self.rec.push_clip(clip, rr);
             match (image, natural) {
                 (Image::Url(_), Some((key, _))) => {
@@ -371,6 +419,9 @@ impl Painter<'_> {
             self.rec.pop_to(depth);
         }
         if text.is_some() {
+            self.rec.pop();
+        }
+        if blends {
             self.rec.pop();
         }
     }

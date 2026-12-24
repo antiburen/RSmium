@@ -22,7 +22,7 @@ pub(crate) enum DomEvent {
     Input(&'static str),
     /// `animation*` o `transition*`: nombre de la animacion o propiedad y tiempo transcurrido en
     /// segundos.
-    Anim { kind: &'static str, name: std::rc::Rc<str>, elapsed: f32, pseudo: Option<rsm_css::PseudoElement> },
+    Anim { kind: &'static str, name: std::rc::Rc<str>, elapsed: f32, pseudo: Option<rsm_css::PseudoElement>, id: u64 },
     /// Eventos sin datos: `input`, `change`, `submit`, `reset`, `scroll`, `toggle`...
     Simple(&'static str),
 }

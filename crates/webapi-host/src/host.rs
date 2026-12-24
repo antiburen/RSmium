@@ -989,6 +989,8 @@ pub struct CssAnimation {
     pub cancelled: bool,
     /// La transicion termino.
     pub finished: bool,
+    /// El motor ya no la tiene: la quito el estilo, o era una transicion y se cancelo.
+    pub removed: bool,
 }
 
 /// Fotograma clave de una transicion o animacion de CSS, con los valores serializados.

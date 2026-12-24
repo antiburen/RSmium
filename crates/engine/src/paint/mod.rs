@@ -3,8 +3,8 @@
 //! Todo se emite en pixeles fisicos. Las cajas se ajustan a la rejilla de pixeles y las
 //! transformaciones se aplican encima, como hacen los demas navegadores.
 //!
-//! No soportado: filtros SVG por URL, mascaras por
-//! luminancia, `background-blend-mode` y lineas `dashed`/`dotted` ajustadas a las esquinas.
+//! No soportado: `mask-image` de un `<mask>` de otro archivo y lineas `dashed`/`dotted`
+//! ajustadas a las esquinas.
 
 pub(crate) mod blankframe;
 mod border_image;
@@ -352,7 +352,7 @@ impl<'a> Painter<'a> {
                 if let Some(m) = mask
                     && let Some(st) = v.layout.paint_style(m)
                 {
-                    self.mask(st, m.rect);
+                    self.mask(st, m.rect, v.layout.paint_source(m).map(|s| s.0));
                 }
                 self.filtered -= usize::from(filtered);
                 self.rec.pop();

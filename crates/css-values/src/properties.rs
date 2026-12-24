@@ -329,6 +329,7 @@ properties! {
             one(RepeatStyle { x: Repeat::Repeat, y: Repeat::Repeat });
         mask_origin "mask-origin": List<BgBox> = one(BgBox::BorderBox), lp::origin;
         mask_clip "mask-clip": List<BgBox> = one(BgBox::BorderBox);
+        mask_mode "mask-mode": List<MaskMode> = one(MaskMode::MatchSource);
         mask_composite "mask-composite": List<MaskComposite> = one(MaskComposite::Add);
     }
     group Font font true {

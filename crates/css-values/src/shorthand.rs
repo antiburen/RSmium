@@ -110,7 +110,7 @@ shorthands! {
     BackgroundPosition "background-position" [background_position_x background_position_y];
     Mask "mask"
         [mask_image mask_position_x mask_position_y mask_size mask_repeat mask_composite
-         mask_origin mask_clip];
+         mask_origin mask_clip mask_mode];
     MaskPosition "mask-position" [mask_position_x mask_position_y];
     Font "font"
         [font_style font_variant_caps font_weight font_stretch font_size line_height
@@ -317,14 +317,14 @@ fn grid(p: &mut Parser, cx: &Ctx) -> Option<Expanded> {
 /// Capas de `background` o, con `mask`, de `mask`: la misma gramatica salvo por el color, el
 /// anclaje y la forma de combinarse.
 fn layers(p: &mut Parser, cx: &Ctx, mask: bool) -> Option<Expanded> {
-    let mut composites = vec![];
+    let (mut composites, mut modes) = (vec![], vec![]);
     let mut color = Color::TRANSPARENT;
     let (mut images, mut xs, mut ys, mut sizes) = (vec![], vec![], vec![], vec![]);
     let (mut repeats, mut attachments, mut origins, mut clips) = (vec![], vec![], vec![], vec![]);
     loop {
         let (mut image, mut pos, mut size, mut repeat) = (None, None, None, None);
         let (mut attachment, mut origin, mut clip, mut layer_color) = (None, None, None, None);
-        let mut composite = None;
+        let (mut composite, mut mode) = (None, None);
         let mut any = false;
         loop {
             if image.is_none()
@@ -347,8 +347,11 @@ fn layers(p: &mut Parser, cx: &Ctx, mask: bool) -> Option<Expanded> {
                 && let Some(c) = p.attempt(|p| MaskComposite::parse(p, cx))
             {
                 composite = Some(c);
-            } else if mask && (p.keyword("match-source") || p.keyword("alpha") || p.keyword("luminance")) {
-                // Solo se usa el canal alfa.
+            } else if mask
+                && mode.is_none()
+                && let Some(m) = p.attempt(|p| MaskMode::parse(p, cx))
+            {
+                mode = Some(m);
             } else if attachment.is_none()
                 && !mask
                 && let Some(a) = p.attempt(|p| BgAttachment::parse(p, cx))
@@ -383,6 +386,7 @@ fn layers(p: &mut Parser, cx: &Ctx, mask: bool) -> Option<Expanded> {
         attachments.push(attachment.unwrap_or(BgAttachment::Scroll));
         origins.push(origin.unwrap_or(if mask { BgBox::BorderBox } else { BgBox::PaddingBox }));
         composites.push(composite.unwrap_or(MaskComposite::Add));
+        modes.push(mode.unwrap_or(MaskMode::MatchSource));
         clips.push(clip.or(origin).unwrap_or(BgBox::BorderBox));
         let last = !p.comma();
         if let Some(c) = layer_color {
@@ -404,6 +408,7 @@ fn layers(p: &mut Parser, cx: &Ctx, mask: bool) -> Option<Expanded> {
             (L::mask_composite, V::mask_composite(composites.into())),
             (L::mask_origin, V::mask_origin(origins.into())),
             (L::mask_clip, V::mask_clip(clips.into())),
+            (L::mask_mode, V::mask_mode(modes.into())),
         ]);
     }
     Some(vec![
@@ -908,14 +913,22 @@ pub(crate) fn serialize(sh: ShorthandId, get: &dyn Fn(LonghandId) -> Option<Prop
             s
         }
         S::BorderImage => {
-            let mut s = css[0].clone();
-            if !(1..4).all(is_initial) {
-                s = format!("{s} {} / {} / {}", css[1], css[2], css[3]);
+            // La forma mas corta: lo inicial se omite, y lo que va tras `/` necesita el corte.
+            let mut parts: Vec<String> = Vec::new();
+            if !is_initial(0) {
+                parts.push(css[0].clone());
+            }
+            match (is_initial(2), is_initial(3)) {
+                (true, true) if is_initial(1) => {}
+                (true, true) => parts.push(css[1].clone()),
+                (false, true) => parts.push(format!("{} / {}", css[1], css[2])),
+                (true, false) => parts.push(format!("{} / / {}", css[1], css[3])),
+                (false, false) => parts.push(format!("{} / {} / {}", css[1], css[2], css[3])),
             }
             if !is_initial(4) {
-                s = format!("{s} {}", css[4]);
+                parts.push(css[4].clone());
             }
-            s
+            if parts.is_empty() { css[0].clone() } else { parts.join(" ") }
         }
         S::BackgroundPosition | S::MaskPosition => {
             let (xs, ys) = (split_list(&css[0]), split_list(&css[1]));
@@ -925,13 +938,13 @@ pub(crate) fn serialize(sh: ShorthandId, get: &dyn Fn(LonghandId) -> Option<Prop
         }
         S::Background | S::Mask => {
             let mask = matches!(sh, S::Mask);
-            let lists: Vec<Vec<&str>> = css[..8].iter().map(|s| split_list(s)).collect();
+            let lists: Vec<Vec<&str>> = css[..if mask { 9 } else { 8 }].iter().map(|s| split_list(s)).collect();
             let n = lists[0].len();
             lists.iter().all(|l| l.len() == n).then_some(())?;
             let defaults = if mask {
-                ["none", "0%", "0%", "auto", "repeat", "add", "border-box", "border-box"]
+                ["none", "0%", "0%", "auto", "repeat", "add", "border-box", "border-box", "match-source"]
             } else {
-                ["none", "0%", "0%", "auto", "repeat", "scroll", "padding-box", "border-box"]
+                ["none", "0%", "0%", "auto", "repeat", "scroll", "padding-box", "border-box", ""]
             };
             let mut layers = Vec::new();
             for layer in 0..n {
@@ -950,6 +963,9 @@ pub(crate) fn serialize(sh: ShorthandId, get: &dyn Fn(LonghandId) -> Option<Prop
                 parts.extend([4, 5].iter().filter(|i| l[**i] != defaults[**i]).map(|i| l[*i].to_string()));
                 if l[6] != defaults[6] || l[7] != defaults[7] {
                     parts.push(if l[6] == l[7] { l[6].into() } else { format!("{} {}", l[6], l[7]) });
+                }
+                if mask && l[8] != defaults[8] {
+                    parts.push(l[8].into());
                 }
                 if !mask && layer == n - 1 && !is_initial(8) {
                     parts.push(css[8].clone());

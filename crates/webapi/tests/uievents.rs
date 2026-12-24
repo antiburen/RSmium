@@ -38,7 +38,7 @@ document.body.addEventListener('webkitAnimationEnd', e => log.push('body ' + e.t
     );
     js(&mut w, "d.id = 'd'");
     let d = w.document().element_by_id("d").unwrap();
-    let end = TrustedEvent::Animation { kind: "animationend".into(), name: "a".into(), elapsed: 1.0, pseudo: String::new() };
+    let end = TrustedEvent::Animation { kind: "animationend".into(), name: "a".into(), elapsed: 1.0, pseudo: String::new(), animation: 0 };
     w.dispatch_event(Some(d), end);
     assert_eq!(js(&mut w, "log.join()"), "d webkitAnimationEnd,body webkitAnimationEnd,doc animationend");
 }

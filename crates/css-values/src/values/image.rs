@@ -1005,8 +1005,13 @@ impl CssValue for ImageSides {
         let mut r = self.clone();
         for (a, b) in r.sides.iter_mut().zip(&o.sides) {
             *a = match (&*a, b) {
-                (ImageSide::Number(x), ImageSide::Number(y)) => ImageSide::Number(mix(*x, *y, t)),
-                (ImageSide::Length(x), ImageSide::Length(y)) => ImageSide::Length(x.lerp(y, t)?),
+                // Ningun lado admite negativos, aunque la curva de tiempo se pase del principio.
+                (ImageSide::Number(x), ImageSide::Number(y)) => ImageSide::Number(mix(*x, *y, t).max(0.0)),
+                (ImageSide::Length(x), ImageSide::Length(y)) => ImageSide::Length(match x.lerp(y, t)? {
+                    LengthPercentage::Px(v) => LengthPercentage::Px(v.max(0.0)),
+                    LengthPercentage::Percent(v) => LengthPercentage::Percent(v.max(0.0)),
+                    calc => calc,
+                }),
                 _ => return None,
             };
         }

@@ -440,3 +440,58 @@ fn clip_shows_only_its_rectangle_of_a_positioned_box() {
     assert!(near(px(105, 5), WHITE), "{:?}", px(105, 5));
     assert!(near(px(135, 15), WHITE), "{:?}", px(135, 15));
 }
+
+/// `mask-mode` y los `<mask>` del documento: con luminancia, lo negro de una mascara opaca oculta.
+#[test]
+fn masks_by_luminance_and_by_mask_elements() {
+    let (_, p) = shot(
+        "<style>div{position:absolute;left:0;width:40px;height:20px;background:blue} .half{mask-image:linear-gradient(to right,black 50%,white 50%)}</style>
+         <div class=half style='top:0'></div>
+         <div class=half style='top:20px;mask-mode:luminance'></div>
+         <div style='top:40px;mask-image:url(#light)'></div>
+         <div style='top:60px;mask-image:url(#solid)'></div>
+         <div style='top:80px;mask-image:url(#solid);mask-mode:luminance'></div>
+         <div style='top:100px;mask:url(#light) alpha'></div>
+         <div style='top:120px;mask-image:url(#nada)'></div>
+         <svg width=0 height=0 style='position:absolute'>
+           <mask id=light><rect x=0 y=0 width=20 height=20 fill=white /><rect x=20 y=0 width=20 height=20 fill=black /></mask>
+           <mask id=solid style='mask-type:alpha'><rect x=0 y=0 width=20 height=20 fill=black /></mask>
+         </svg>",
+    );
+    // Sin `mask-mode`, una imagen cuenta por su alfa.
+    px!(p, 10, 10, BLUE);
+    px!(p, 30, 10, BLUE);
+    px!(p, 10, 30, WHITE);
+    px!(p, 30, 30, BLUE);
+    // Un `<mask>` cuenta por su luminancia, o por su alfa con `mask-type: alpha`.
+    px!(p, 10, 50, BLUE);
+    px!(p, 30, 50, WHITE);
+    px!(p, 10, 70, BLUE);
+    px!(p, 30, 70, WHITE);
+    // `mask-mode` manda sobre `mask-type`.
+    px!(p, 10, 90, WHITE);
+    px!(p, 10, 110, BLUE);
+    px!(p, 30, 110, BLUE);
+    // Lo que no nombra un `<mask>` no deja ver nada.
+    px!(p, 10, 130, WHITE);
+}
+
+/// `background-blend-mode`: las capas del fondo se mezclan entre si y con su color, no con lo que
+/// hay detras de la caja.
+#[test]
+fn background_layers_blend_among_themselves() {
+    let (_, p) = shot(
+        "<style>body{background:green} div{position:absolute;left:0;width:20px;height:20px;background:linear-gradient(blue,blue),red}</style>
+         <div style='top:0'></div>
+         <div style='top:20px;background-blend-mode:multiply'></div>
+         <div style='top:40px;background-blend-mode:screen'></div>
+         <div style='top:60px;background-color:transparent;background-blend-mode:difference'></div>
+         <div style='top:80px;background-image:linear-gradient(white,white),linear-gradient(blue,blue);background-blend-mode:difference,normal'></div>",
+    );
+    px!(p, 10, 10, BLUE);
+    px!(p, 10, 30, (0, 0, 0));
+    px!(p, 10, 50, (255, 0, 255));
+    px!(p, 10, 70, BLUE);
+    px!(p, 10, 90, (255, 255, 0));
+    px!(p, 30, 10, GREEN);
+}

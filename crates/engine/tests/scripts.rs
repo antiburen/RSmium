@@ -2987,3 +2987,51 @@ fn document_open_while_a_script_is_held_leaves_nothing_pending() {
     assert_eq!(t.js("log.join() + ' ' + document.readyState"), "retenido,sigue,listo complete");
     assert!(t.errors().is_empty(), "{:?}", t.errors());
 }
+
+/// `event.animation` es la `CSSAnimation` o `CSSTransition` de la que avisa el evento: la misma que
+/// da `getAnimations()`, se haya pedido antes o no, tambien cuando ya no existe.
+#[test]
+fn animation_events_give_their_animation() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><style>@keyframes fade { from { opacity: 0 } }
+         #a { animation: fade 50ms; } #b { opacity: 0; transition: opacity 50ms; } #c { animation: fade 1s; }</style>
+         <div id=a></div><div id=b></div><div id=c></div>
+         <script>window.seen = []; window.kept = {};
+         const name = (e, x) => e.type + ':' + (x === null ? null : x.constructor.name + ':' + x.playState + ':' + (x.animationName ?? x.transitionProperty));
+         for (const type of ['animationstart', 'animationend', 'animationcancel', 'transitionrun', 'transitionend', 'transitioncancel'])
+           document.addEventListener(type, e => {
+             const x = e.animation;
+             seen.push(name(e, x));
+             if (x !== e.animation || (kept[e.target.id] ??= x) !== x) seen.push('otra en ' + e.type);
+             if (x.effect.target !== e.target) seen.push('otro elemento en ' + e.type);
+           });
+         </script>",
+    );
+    t.tick(16);
+    // La de `c`, pedida antes de su evento de cancelacion.
+    t.js("window.own = c.getAnimations()[0]; getComputedStyle(b).opacity; b.style.opacity = 1; getComputedStyle(b).opacity; 0");
+    for _ in 0..8 {
+        t.tick(16);
+    }
+    t.js("c.style.animation = 'none'; getComputedStyle(c).opacity; 0");
+    t.tick(16);
+    t.tick(16);
+    assert_eq!(t.js("seen.filter(s => s.startsWith('otr')).join()"), "");
+    assert_eq!(t.js("String(kept.c === own)"), "true");
+    let mut seen: Vec<String> = t.js("seen.join(' ')").split(' ').map(str::to_string).collect();
+    seen.sort();
+    assert_eq!(
+        seen,
+        [
+            "animationcancel:CSSAnimation:idle:fade",
+            "animationend:CSSAnimation:finished:fade",
+            "animationstart:CSSAnimation:running:fade",
+            "animationstart:CSSAnimation:running:fade",
+            "transitionend:CSSTransition:finished:opacity",
+            "transitionrun:CSSTransition:running:opacity",
+        ]
+    );
+    // Los que crea la pagina guardan lo que les dio, y sin nada, null.
+    assert_eq!(t.js("String(new AnimationEvent('x').animation) + String(new TransitionEvent('x', { animation: own }).animation === own)"), "nulltrue");
+}

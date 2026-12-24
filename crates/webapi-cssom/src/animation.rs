@@ -23,6 +23,7 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
         .static_method("computed", 2, computed)
         .static_method("list", 2, css_list)
         .static_method("get", 1, css_get)
+        .static_method("eventId", 1, event_id)
         .static_method("frames", 1, css_frames)
         .static_method("control", 7, css_control)
         .static_method("onCss", 1, on_css)
@@ -134,6 +135,7 @@ fn record(cx: &Cx, rt: &mut Runtime, a: &CssAnimation) -> Res<Value> {
         rt.string(&a.easing.to_css())?,
         Value::boolean(a.finished),
         Value::boolean(a.cancelled),
+        Value::boolean(a.removed),
     ];
     array(rt, &items)
 }
@@ -160,6 +162,12 @@ fn css_get(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         Some(a) => Ok(record(cx, rt, &a)?),
         None => Ok(Value::NULL),
     }
+}
+
+/// `RsmAnimHost.eventId(evento)`: la animacion de la que avisa un evento del motor, o 0.
+fn event_id(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    let v = cx.slot_get(rt, call.arg(0), "animationId")?;
+    Ok(if v.is_undefined() { Value::number(0.0) } else { v })
 }
 
 /// `RsmAnimHost.frames(id)`: `[posicion, curva, [[propiedad, valor]...]]` por fotograma.

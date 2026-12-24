@@ -83,6 +83,8 @@ pub enum TrustedEvent {
         elapsed: f64,
         /// `::before` y demas si pasa a un pseudoelemento; vacio si es al propio elemento.
         pseudo: String,
+        /// El identificador de la animacion, para `event.animation`.
+        animation: u64,
     },
     /// `transitionrun`, `transitionstart`, `transitionend` o `transitioncancel`; `elapsed` en segundos.
     Transition {
@@ -90,6 +92,7 @@ pub enum TrustedEvent {
         property: String,
         elapsed: f64,
         pseudo: String,
+        animation: u64,
     },
     /// Cualquier otro (`scroll`, `change`, `select`, `scrollend`...).
     Simple {
@@ -229,6 +232,10 @@ pub fn dispatch_trusted(cx: &Cx, rt: &mut Runtime, target: Option<NodeId>, ev: &
             TrustedEvent::Simple { .. } => {}
         }
     });
+    if let TrustedEvent::Animation { animation, .. } | TrustedEvent::Transition { animation, .. } = ev {
+        // `animation` se resuelve al leerlo (`animations.js`).
+        cx.slot_set(rt, v, "animationId", Value::number(*animation as f64))?;
+    }
     if !matches!(class, "Event" | "AnimationEvent" | "TransitionEvent") {
         let g = rt.global_object();
         cx.slot_set(rt, v, "view", g)?;

@@ -10,6 +10,7 @@
   const g = globalThis, H = g.RsmAnimHost;
   delete g.RsmAnimHost;
   const hostList = H.list, hostGet = H.get, hostFrames = H.frames, hostControl = H.control, hostOnCss = H.onCss, hostPseudo = H.pseudo;
+  const hostEventId = H.eventId;
   const construct = Reflect.construct;
   const hostSet = H.set, hostFrame = H.frameTime, hostTask = H.task, hostComputed = H.computed, apply = Reflect.apply, TE = TypeError, P = Promise, DE = g.DOMException;
   // Lo que se llama cuando ya ha corrido la pagina se toma antes de que corra: ni recibe las
@@ -17,7 +18,7 @@
   const call = f => (o, ...a) => apply(f, o, a);
   const O = Object, create = O.create, dp = O.defineProperty, gopd = O.getOwnPropertyDescriptor, keysOf = O.keys, setProto = O.setPrototypeOf, isArray = Array.isArray;
   const Num = Number, Str = String, isFin = Number.isFinite, { floor, max, min } = Math;
-  const MapC = Map, mapGet = call(Map.prototype.get), mapSet = call(Map.prototype.set), mapEach = call(Map.prototype.forEach), mapSize = call(gopd(Map.prototype, 'size').get), mapDelete = call(Map.prototype.delete);
+  const MapC = Map, mapGet = call(Map.prototype.get), mapSet = call(Map.prototype.set), mapEach = call(Map.prototype.forEach), mapSize = call(gopd(Map.prototype, 'size').get), mapDelete = call(Map.prototype.delete), mapClear = call(Map.prototype.clear);
   const SetC = Set, setAdd = call(Set.prototype.add), setHas = call(Set.prototype.has), setEach = call(Set.prototype.forEach);
   const Sym = Symbol;
   const lower = call(Str.prototype.toLowerCase), upper = call(Str.prototype.toUpperCase), trim = call(Str.prototype.trim), codeAt = call(Str.prototype.charCodeAt), slice = call(Str.prototype.slice);
@@ -528,9 +529,20 @@
 
     // ---- las de CSS ----
     const cssMap = new MapC();
+    // Las que el motor ya no tiene, para que un evento posterior de ellas de el mismo objeto.
+    const past = new MapC();
+    const retire = id => {
+      const o = mapGet(cssMap, id);
+      if (!o) return;
+      mapDelete(cssMap, id);
+      if (mapSize(past) >= 64) mapClear(past);
+      mapSet(past, id, o);
+    };
     // Los campos de `record`, en `animation.rs`.
     const cssTiming = r => ({ __proto__: null, delay: r[9], endDelay: 0, fill: r[13], iterationStart: 0, iterations: r[11], duration: r[10], direction: r[12], easing: r[14] });
     const take = (s, r) => {
+      // El motor ya no la tiene: cancelada, con lo que el script le hubiera puesto.
+      if (r[17]) { gone(s); return; }
       const c = s.css, e = E.get(s.effect);
       e.target = r[1];
       e.pseudo = r[2];
@@ -561,13 +573,13 @@
       }
       update(s, false);
       // El motor ya no la tiene: se queda terminada.
-      if (done) { mapDelete(cssMap, c.id); s.css = null; }
+      if (done) { retire(c.id); s.css = null; }
     };
     // Ya no la pide el estilo: se cancela.
     const gone = s => {
       const c = s.css, e = E.get(s.effect);
       if (e.css) { e.frames = bare(); e.css = 0; }
-      mapDelete(cssMap, c.id);
+      retire(c.id);
       s.css = null;
       doCancel(s);
     };
@@ -784,6 +796,14 @@
       return out;
     };
 
+    // La de CSS `id`, este o no todavia en el motor.
+    const byId = id => {
+      const known = mapGet(cssMap, id) || mapGet(past, id);
+      if (known) return known;
+      const r = apply(hostGet, H, [id]);
+      return r === null ? null : adopt(r);
+    };
+
     const animate = (el, keyframes, options) => {
       const effect = new KeyframeEffect(el, keyframes, options);
       const a = new Animation(effect, timeline);
@@ -793,10 +813,34 @@
     };
     const classes = { __proto__: null, Animation, CSSAnimation, CSSTransition, AnimationEffect, KeyframeEffect, AnimationTimeline, DocumentTimeline, AnimationPlaybackEvent };
     ran('animations', classes);
-    return { __proto__: null, classes, timeline, list, animate };
+    return { __proto__: null, classes, timeline, list, animate, byId };
   };
   let built;
   const loaded = () => built || (built = build());
+
+  // ---- `animation` de AnimationEvent y TransitionEvent ----
+  // Los de la pagina guardan lo que les dio; los del motor la buscan al leerlo.
+  const eventAnimations = keep(new WeakMap(), ['get', 'set']);
+  const eventClasses = ['AnimationEvent', 'TransitionEvent'];
+  for (let i = 0; i < eventClasses.length; i++) {
+    const proto = g[eventClasses[i]].prototype, stored = gopd(proto, 'animation').get;
+    dp(proto, 'animation', {
+      __proto__: null, configurable: true, enumerable: true,
+      get: gopd({
+        get animation() {
+          const v = apply(stored, this, []);
+          if (v !== null) return v;
+          let o = eventAnimations.get(this);
+          if (o !== undefined) return o;
+          const id = apply(hostEventId, H, [this]);
+          if (!id) return null;
+          o = loaded().byId(id);
+          if (o) eventAnimations.set(this, o);
+          return o;
+        },
+      }, 'animation').get,
+    });
+  }
 
   // ---- Element, Document ----
   const EP = g.Element.prototype;

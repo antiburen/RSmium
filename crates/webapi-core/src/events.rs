@@ -188,8 +188,8 @@ pub(crate) const EVENT_CLASSES: &[(&str, &str, &[(&str, F)])] = &[
     ("ToggleEvent", "Event", &[("oldState", F::S), ("newState", F::S)]),
     ("BeforeUnloadEvent", "Event", &[]),
     ("MediaQueryListEvent", "Event", &[("media", F::S), ("matches", F::B)]),
-    ("AnimationEvent", "Event", &[("animationName", F::S), ("elapsedTime", F::N), ("pseudoElement", F::S)]),
-    ("TransitionEvent", "Event", &[("propertyName", F::S), ("elapsedTime", F::N), ("pseudoElement", F::S)]),
+    ("AnimationEvent", "Event", &[("animation", F::J), ("animationName", F::S), ("elapsedTime", F::N), ("pseudoElement", F::S)]),
+    ("TransitionEvent", "Event", &[("animation", F::J), ("propertyName", F::S), ("elapsedTime", F::N), ("pseudoElement", F::S)]),
     ("WebGLContextEvent", "Event", &[("statusMessage", F::S)]),
     (
         "SecurityPolicyViolationEvent",
