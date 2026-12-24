@@ -20,12 +20,18 @@ crate re-exports `Value`.
 - Bytes of a `BufferSource`: `buffer_bytes`/`buffer_bytes_mut` do not give those of a `SharedArrayBuffer`. Each web
   API decides according to its Web IDL: without `[AllowShared]`, `TypeError` (`is_shared_source`); with it,
   `allow_shared_bytes` (copy), `allow_shared_len` and `allow_shared_write`.
+- Values a host keeps outside the heap without rooting them by itself: `add_embedder` (an `Embedder`),
+  `embed`/`embedded`/`unembed` (`Slot`). In a full collection the embedder is asked, to a fixed point with
+  `WeakMap`s, which of its slots what it has that is reached retains; then it forgets the rest. Without
+  embedders the collection does nothing more.
 
 ## Security invariants
 - Every script is hostile: limits on memory, stack, nesting and realms; RegExp with a step
   budget; interruption by time or from another thread. Never a panic caused by page input.
 - No JIT and no code generated at run time (the renderer forbids it).
-- The GC only frees what no root reaches; whatever the host holds goes in `Rooted`.
+- The GC only frees what no root reaches; whatever the host holds goes in `Rooted`, or in a `Slot` that its
+  `Embedder` retains. In doubt (a minor collection, an embedder that cannot look) every slot is a root; a
+  freed `Slot` never yields another's value.
 - A WebAssembly memory ArrayBuffer cannot be detached by JS (transfer); while its bytes are
   lent to WebAssembly it looks detached (length 0) on every path, and it does not count towards the JS heap.
 - A `SharedArrayBuffer` cannot be detached and does not grow; its bytes live in `rsm-shmem` (never in the buffer's
@@ -40,6 +46,6 @@ with `RSM_TEST262_DIR` (minimums in `pruebas/minimos.txt`). Smoke: `-p rsm-js --
 ## Key files
 `src/interp.rs`, `src/fast.rs`,
 `src/heap.rs`, `src/runtime.rs`, `src/api.rs`, `src/builtins/`, `src/intl/`,
-`src/modules.rs`, `src/lazy.rs` (host class accessors create their two functions on first read: the slot
+`src/embed.rs` (embedder slots), `src/modules.rs`, `src/lazy.rs` (host class accessors create their two functions on first read: the slot
 holds a pending cell, and `Runtime::own` is the only place that reads an accessor pair). test262 runner:
 `examples/test262.rs`.

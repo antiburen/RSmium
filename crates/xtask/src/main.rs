@@ -47,7 +47,7 @@ cargo x <orden>
          [--diff] [--mostrar] de la entrada estandar una lista de rutas o un diff unificado.
                               Con --mostrar solo dice que crates probaria.
   probar completo             cargo test --workspace.
-  probar estres               rsm-js y la recoleccion de rsm-webapi, recogiendo en cada punto seguro.
+  probar estres               rsm-js, la recoleccion y WebAssembly de rsm-webapi, recogiendo en cada punto seguro.
   probar nocturno [--exigir]  Completo, suites externas comparadas con pruebas/minimos.txt y estres
          [--sin-estres]       (en CI el estres va en un trabajo aparte).
 

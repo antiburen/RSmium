@@ -4,6 +4,7 @@
 use crate::compile::{Code, compile_func};
 use crate::limits;
 use crate::module::{ConstOp, DataMode, ElemItems, ElemMode, ExternKind, ImportDesc, Module};
+use crate::reach::{Node, Slots, place};
 use crate::types::{self, CompositeType, FieldType, FuncType, GlobalType, HeapType, Limits, RefType, StorageType, SubType, ValType};
 use crate::{Error, decode};
 use std::collections::HashMap;
@@ -11,7 +12,7 @@ use std::fmt;
 use std::sync::Arc;
 
 /// Modulo validado y traducido; se puede instanciar muchas veces.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct CompiledModule {
     pub module: Module,
     pub(crate) code: Vec<Code>,
@@ -212,6 +213,24 @@ pub(crate) struct Instance {
     pub exports: Vec<(String, Extern)>,
 }
 
+impl Instance {
+    /// Lo que queda en el hueco de una instancia soltada.
+    pub(crate) fn empty(module: Arc<CompiledModule>) -> Instance {
+        Instance {
+            module,
+            types: vec![],
+            funcs: vec![],
+            tables: vec![],
+            mems: vec![],
+            globals: vec![],
+            tags: vec![],
+            elems: vec![],
+            data_dropped: vec![],
+            exports: vec![],
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct MemInst {
     /// Bytes de una memoria propia (vacio si es compartida).
@@ -324,6 +343,7 @@ pub struct Store {
     pub(crate) fuel: i64,
     pub(crate) activations: u32,
     pub(crate) heap: crate::gc::Heap,
+    pub(crate) slots: Slots,
     budget: Option<Arc<MemoryBudget>>,
     /// Instrucciones ejecutadas por clase (con una de muestra).
     #[cfg(feature = "perfil")]
@@ -531,13 +551,50 @@ impl Store {
         }
     }
 
+    // ---------- huecos ----------
+
+    fn put_func(&mut self, x: FuncInst) -> u32 {
+        let i = place(&mut self.funcs, &mut self.slots.funcs, x);
+        self.slots.note(Node::Func(i));
+        i
+    }
+
+    fn put_memory(&mut self, x: MemInst) -> u32 {
+        let i = place(&mut self.memories, &mut self.slots.memories, x);
+        self.slots.note(Node::Memory(i));
+        i
+    }
+
+    fn put_table(&mut self, x: TableInst) -> u32 {
+        let i = place(&mut self.tables, &mut self.slots.tables, x);
+        self.slots.note(Node::Table(i));
+        i
+    }
+
+    fn put_global(&mut self, x: GlobalInst) -> u32 {
+        let i = place(&mut self.globals, &mut self.slots.globals, x);
+        self.slots.note(Node::Global(i));
+        i
+    }
+
+    fn put_tag(&mut self, ty: u32) -> u32 {
+        let i = place(&mut self.tags, &mut self.slots.tags, ty);
+        self.slots.note(Node::Tag(i));
+        i
+    }
+
+    pub(crate) fn put_exn(&mut self, x: ExnInst) -> u32 {
+        let i = place(&mut self.exns, &mut self.slots.exns, x);
+        self.slots.note(Node::Exn(i));
+        i
+    }
+
     // ---------- reservas del anfitrion ----------
 
     /// Funcion del anfitrion con su tipo; `id` es el que recibe [`Host::call`].
     pub fn alloc_host_func(&mut self, ty: &FuncType, id: u32) -> u32 {
         let t = self.registry.intern_func(ty);
-        self.funcs.push(FuncInst::Host { ty: t, id });
-        self.funcs.len() as u32 - 1
+        self.put_func(FuncInst::Host { ty: t, id })
     }
 
     /// Identidad canonica de cada tipo de un modulo en este almacen (para crear funciones del anfitrion y
@@ -553,8 +610,7 @@ impl Store {
 
     /// Funcion del anfitrion con un tipo canonico (de [`Store::module_types`]).
     pub fn alloc_host_func_canonical(&mut self, ty: u32, id: u32) -> u32 {
-        self.funcs.push(FuncInst::Host { ty, id });
-        self.funcs.len() as u32 - 1
+        self.put_func(FuncInst::Host { ty, id })
     }
 
     /// Indice de una funcion de WebAssembly dentro de su modulo, o el `id` de una del anfitrion.
@@ -593,7 +649,7 @@ impl Store {
             return Err(InstantiateError::Resource("out of memory".into()));
         }
         data.resize(bytes, 0);
-        self.memories.push(MemInst {
+        Ok(self.put_memory(MemInst {
             data,
             shm: None,
             charged: bytes as u64,
@@ -601,15 +657,13 @@ impl Store {
             declared: max.is_some(),
             memory64,
             shared,
-        });
-        Ok(self.memories.len() as u32 - 1)
+        }))
     }
 
     /// Memoria compartida que viene de otro almacen (de otro hilo): la misma memoria, no una copia.
     pub fn adopt_shared_memory(&mut self, m: Arc<rsm_shmem::SharedMemory>, memory64: bool) -> u32 {
         let max_pages = m.max_len() as u64 / limits::PAGE_SIZE;
-        self.memories.push(MemInst { data: Vec::new(), shm: Some(m), charged: 0, max_pages, declared: true, memory64, shared: true });
-        self.memories.len() as u32 - 1
+        self.put_memory(MemInst { data: Vec::new(), shm: Some(m), charged: 0, max_pages, declared: true, memory64, shared: true })
     }
 
     /// La memoria compartida `m` (para darla a otro hilo o verla desde JS); `None` si no lo es.
@@ -630,8 +684,7 @@ impl Store {
         let mut v = Vec::new();
         Self::val_to_slots(init, &mut v);
         let elems = self.table_elems(min, v[0])?;
-        self.tables.push(TableInst { elems, charged: min * 8, max, elem, table64 });
-        Ok(self.tables.len() as u32 - 1)
+        Ok(self.put_table(TableInst { elems, charged: min * 8, max, elem, table64 }))
     }
 
     /// Elementos de una tabla nueva, cobrados al presupuesto antes de reservar.
@@ -671,9 +724,9 @@ impl Store {
         }
     }
 
-    /// Instancias creadas en este almacen.
+    /// Instancias de este almacen que no se han soltado.
     pub fn instance_count(&self) -> usize {
-        self.instances.len()
+        self.instances.len() - self.slots.instances.len()
     }
 
     /// Si la memoria `m` puede crecer `delta` paginas (maximo y presupuesto), sin intentarlo.
@@ -687,14 +740,12 @@ impl Store {
     pub fn alloc_global(&mut self, val: ValType, mutable: bool, v: Val) -> u32 {
         let mut s = Vec::new();
         Self::val_to_slots(v, &mut s);
-        self.globals.push(GlobalInst { lo: s[0], hi: s.get(1).copied().unwrap_or(0), ty: GlobalType { val, mutable } });
-        self.globals.len() as u32 - 1
+        self.put_global(GlobalInst { lo: s[0], hi: s.get(1).copied().unwrap_or(0), ty: GlobalType { val, mutable } })
     }
 
     pub fn alloc_tag(&mut self, ty: &FuncType) -> u32 {
         let t = self.registry.intern_func(ty);
-        self.tags.push(t);
-        self.tags.len() as u32 - 1
+        self.put_tag(t)
     }
 
     // ---------- consultas ----------
@@ -889,8 +940,7 @@ impl Store {
         for v in vals {
             Self::val_to_slots(*v, &mut s);
         }
-        self.exns.push(ExnInst { tag, vals: s });
-        self.exns.len() as u32 - 1
+        self.put_exn(ExnInst { tag, vals: s })
     }
 
     // ---------- instanciacion ----------
@@ -901,38 +951,30 @@ impl Store {
 
     /// Instancia un modulo con sus importaciones (en el orden del modulo).
     pub fn instantiate(&mut self, cm: &Arc<CompiledModule>, imports: &[Extern], host: &mut dyn Host) -> Result<u32, InstantiateError> {
-        let marks = (self.funcs.len(), self.tables.len(), self.memories.len(), self.globals.len(), self.tags.len(), self.instances.len());
-        let mut escaped = false;
-        let r = self.instantiate_inner(cm, imports, host, &mut escaped);
-        if r.is_err() && !escaped {
-            self.roll_back(marks);
+        let outer = self.slots.journal.replace(Vec::new());
+        let r = self.instantiate_inner(cm, imports, host);
+        // Deshace una instanciacion fallida que no dejo escapar nada (queda el diario): suelta lo creado
+        // y lo devuelve al presupuesto.
+        if let Some(created) = std::mem::replace(&mut self.slots.journal, outer)
+            && r.is_err()
+        {
+            for n in created {
+                self.free_slot(n);
+            }
         }
         r
     }
 
-    /// Deshace una instanciacion fallida que no dejo escapar nada: suelta (y devuelve al presupuesto) sus
-    /// tablas y memorias y quita sus funciones, globales, etiquetas e instancia, que estan al final.
-    fn roll_back(&mut self, (f, t, m, g, tg, i): (usize, usize, usize, usize, usize, usize)) {
-        let charged: u64 = self.tables[t..].iter().map(|x| x.charged).sum::<u64>() + self.memories[m..].iter().map(|x| x.charged).sum::<u64>();
-        self.release(charged);
-        self.funcs.truncate(f);
-        self.tables.truncate(t);
-        self.memories.truncate(m);
-        self.globals.truncate(g);
-        self.tags.truncate(tg);
-        self.instances.truncate(i);
-    }
-
-    /// `escaped` pasa a `true` en cuanto algo de la instancia puede quedar al alcance de fuera aunque
+    /// El diario se abandona en cuanto algo de la instancia puede quedar al alcance de fuera aunque
     /// falle (un segmento que escribe en una tabla importada, o la funcion de inicio): desde ahi no se
     /// deshace.
-    fn instantiate_inner(&mut self, cm: &Arc<CompiledModule>, imports: &[Extern], host: &mut dyn Host, escaped: &mut bool) -> Result<u32, InstantiateError> {
+    fn instantiate_inner(&mut self, cm: &Arc<CompiledModule>, imports: &[Extern], host: &mut dyn Host) -> Result<u32, InstantiateError> {
         let m = &cm.module;
         let tmap = self.registry.intern(m);
         if imports.len() != m.imports.len() {
             return Self::link_err("wrong number of imports");
         }
-        let inst_idx = self.instances.len() as u32;
+        let inst_idx = self.slots.instances.first().copied().unwrap_or(self.instances.len() as u32);
         let mut inst = Instance {
             module: cm.clone(),
             types: tmap.clone(),
@@ -994,19 +1036,16 @@ impl Store {
         }
         // Funciones definidas.
         for i in m.num_imported_funcs..m.funcs.len() as u32 {
-            self.funcs.push(FuncInst::Wasm { inst: inst_idx, idx: i, ty: tmap[m.funcs[i as usize] as usize] });
-            inst.funcs.push(self.funcs.len() as u32 - 1);
+            inst.funcs.push(self.put_func(FuncInst::Wasm { inst: inst_idx, idx: i, ty: tmap[m.funcs[i as usize] as usize] }));
         }
         // Etiquetas.
         for t in &m.tags[m.num_imported_tags as usize..] {
-            self.tags.push(tmap[t.type_index as usize]);
-            inst.tags.push(self.tags.len() as u32 - 1);
+            inst.tags.push(self.put_tag(tmap[t.type_index as usize]));
         }
         // Globales, en orden (cada una ve las anteriores).
         for g in &m.globals[m.num_imported_globals as usize..] {
             let v = self.eval_const(&inst, &g.init.ops).map_err(InstantiateError::Trap)?;
-            self.globals.push(GlobalInst { lo: v.0, hi: v.1, ty: GlobalType { val: canon_val(&tmap, g.ty.val), mutable: g.ty.mutable } });
-            inst.globals.push(self.globals.len() as u32 - 1);
+            inst.globals.push(self.put_global(GlobalInst { lo: v.0, hi: v.1, ty: GlobalType { val: canon_val(&tmap, g.ty.val), mutable: g.ty.mutable } }));
         }
         // Tablas.
         for t in &m.tables[m.num_imported_tables as usize..] {
@@ -1018,8 +1057,8 @@ impl Store {
                 return Err(InstantiateError::Resource("table too large".into()));
             }
             let elems = self.table_elems(t.ty.limits.min, init)?;
-            self.tables.push(TableInst { elems, charged: t.ty.limits.min * 8, max: t.ty.limits.max, elem: canon_ref(&tmap, t.ty.elem), table64: t.ty.table64 });
-            inst.tables.push(self.tables.len() as u32 - 1);
+            let table = TableInst { elems, charged: t.ty.limits.min * 8, max: t.ty.limits.max, elem: canon_ref(&tmap, t.ty.elem), table64: t.ty.table64 };
+            inst.tables.push(self.put_table(table));
         }
         // Memorias.
         for mt in &m.memories[m.num_imported_memories as usize..] {
@@ -1065,7 +1104,9 @@ impl Store {
                 _ => 0,
             });
         }
-        self.instances.push(inst);
+        let placed = place(&mut self.instances, &mut self.slots.instances, inst);
+        assert_eq!(placed, inst_idx, "las funciones de la instancia ya la nombran por este indice");
+        self.slots.note(Node::Instance(placed));
         // Segmentos activos: elementos y despues datos, en orden; una trampa detiene la instanciacion.
         for (i, e) in m.elems.iter().enumerate() {
             match &e.mode {
@@ -1073,7 +1114,7 @@ impl Store {
                     let off = elem_off[i];
                     let n = self.instances[inst_idx as usize].elems[i].len() as u64;
                     if *table < m.num_imported_tables {
-                        *escaped = true;
+                        self.slots.journal = None;
                     }
                     self.table_init(inst_idx, *table, i as u32, off, 0, n).map_err(InstantiateError::Trap)?;
                     self.instances[inst_idx as usize].elems[i] = Vec::new();
@@ -1091,9 +1132,13 @@ impl Store {
             }
         }
         if let Some(s) = m.start {
-            *escaped = true;
+            self.slots.journal = None;
             let f = self.instances[inst_idx as usize].funcs[s as usize];
-            self.call(f, &[], host).map_err(InstantiateError::Trap)?;
+            // Sin marco propio (una importada) nada retendria la instancia mientras corre.
+            let pinned = self.pin(Node::Instance(inst_idx));
+            let r = self.call(f, &[], host);
+            self.unpin(pinned);
+            r.map_err(InstantiateError::Trap)?;
         }
         Ok(inst_idx)
     }

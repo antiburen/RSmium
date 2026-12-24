@@ -401,7 +401,7 @@ To keep that from collapsing:
 
 ## Testing at scale
 - **Levels:** `humo` (smoke: build everything and run `pruebas/humo.txt`), `afectado` (affected: touched crates and their dependents),
-  `completo` (full: the whole workspace), `estres` (stress: `rsm-js` with the collector at every safepoint) and
+  `completo` (full: the whole workspace), `estres` (stress: `rsm-js` and the collector and WebAssembly tests of `rsm-webapi`, with the collector at every safepoint) and
   `nocturno` (nightly: full, plus external suites with their minimums, budgets and, as a parallel job, `estres`).
 - **Our own runner:** `probar afectado|completo` builds with cargo and runs the test binaries in
   parallel (`--paralelo N`, by default a quarter of the cores, up to 4). Order: what failed recently,

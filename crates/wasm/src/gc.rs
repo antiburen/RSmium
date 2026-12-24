@@ -135,10 +135,9 @@ pub(crate) struct Heap {
     since_gc: usize,
     /// Raíces del anfitrión (valor codificado -> cuenta).
     roots: HashMap<u64, u32>,
-}
-
-fn is_ref_storage(s: StorageType) -> bool {
-    matches!(s, StorageType::Val(ValType::Ref(_)))
+    /// Objetos que el anfitrión envuelve: el recolector de la ejecución no los toca, pero no son raíz
+    /// para [`Store::sweep`].
+    held: std::collections::HashSet<u64>,
 }
 
 fn slots_of(s: StorageType) -> usize {
@@ -317,27 +316,14 @@ impl Store {
                 consider(v, &mut self.heap, &mut work);
             }
         }
-        let roots: Vec<u64> = self.heap.roots.keys().copied().collect();
+        let roots: Vec<u64> = self.heap.roots.keys().chain(&self.heap.held).copied().collect();
         for v in roots {
             consider(v, &mut self.heap, &mut work);
         }
         // Campos de los objetos marcados, con precisión según su tipo.
         while let Some(i) = work.pop() {
-            let Some(o) = self.heap.objs[i as usize].as_ref() else { continue };
             let mut children = Vec::new();
-            match &o.kind {
-                ObjKind::Struct(slots) => {
-                    let mut k = 0;
-                    for f in self.fields(o.ty) {
-                        if is_ref_storage(f.storage) {
-                            children.push(slots[k]);
-                        }
-                        k += slots_of(f.storage);
-                    }
-                }
-                ObjKind::Array(Data::W64(v)) if is_ref_storage(self.array_field(o.ty).storage) => children.extend_from_slice(v),
-                ObjKind::Array(_) => {}
-            }
+            self.gc_children(TAG_OBJ | i as u64, |_, c| children.push(c));
             for c in children {
                 consider(c, &mut self.heap, &mut work);
             }
@@ -357,6 +343,59 @@ impl Store {
         self.heap.bytes -= freed;
         self.release(freed as u64);
         self.heap.since_gc = 0;
+    }
+
+    /// Las referencias que guarda el objeto `v`, cada una con su tipo.
+    pub(crate) fn gc_children(&self, v: u64, mut each: impl FnMut(crate::types::RefType, u64)) {
+        let Some(o) = self.obj(v) else { return };
+        match &o.kind {
+            ObjKind::Struct(slots) => {
+                let mut k = 0;
+                for f in self.fields(o.ty) {
+                    if let StorageType::Val(ValType::Ref(r)) = f.storage {
+                        each(r, slots[k]);
+                    }
+                    k += slots_of(f.storage);
+                }
+            }
+            ObjKind::Array(Data::W64(d)) => {
+                if let StorageType::Val(ValType::Ref(r)) = self.array_field(o.ty).storage {
+                    d.iter().for_each(|&c| each(r, c));
+                }
+            }
+            ObjKind::Array(_) => {}
+        }
+    }
+
+    pub(crate) fn gc_host_roots(&self) -> impl Iterator<Item = u64> + '_ {
+        self.heap.roots.keys().copied()
+    }
+
+    /// Suelta los objetos que `live` no nombra (lo usa [`Store::sweep`], con el marcado completo).
+    pub(crate) fn gc_drop_unless(&mut self, live: impl Fn(u64) -> bool) {
+        let mut freed = 0usize;
+        for (i, slot) in self.heap.objs.iter_mut().enumerate() {
+            let v = TAG_OBJ | i as u64;
+            if let Some(o) = slot
+                && !live(v)
+            {
+                freed += o.bytes;
+                *slot = None;
+                self.heap.free.push(i as u32);
+                self.heap.held.remove(&v);
+            }
+        }
+        self.heap.bytes -= freed;
+        self.release(freed as u64);
+    }
+
+    /// El anfitrion envuelve el objeto `v`: vive mientras lo diga (ver [`Store::sweep`]).
+    pub fn gc_hold(&mut self, v: u64) {
+        self.heap.held.insert(v);
+    }
+
+    pub fn gc_unhold(&mut self, v: u64) {
+        self.heap.held.remove(&v);
     }
 
     /// Protege un valor (de [`crate::Val::AnyRef`]) frente al recolector hasta [`Store::gc_unroot`].

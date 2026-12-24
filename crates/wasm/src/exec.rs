@@ -983,9 +983,9 @@ impl Store {
                         let st = self.instances[inst_idx].tags[tag as usize];
                         let n = slots(&self.registry.func(self.tags[st as usize]).params);
                         let vals = r[b as usize..b as usize + n].to_vec();
-                        self.exns.push(crate::store::ExnInst { tag: st, vals });
+                        let e = self.put_exn(crate::store::ExnInst { tag: st, vals });
                         self.frames[depth - 1].pc = pc as u32;
-                        pending = Some((self.exns.len() as u32 - 1, pc as u32 - 1));
+                        pending = Some((e, pc as u32 - 1));
                         continue 'outer;
                     }
                     Ins::ThrowRef { a } => {

@@ -21,6 +21,7 @@ mod mem;
 pub mod module;
 mod numsig;
 mod ops;
+mod reach;
 mod reader;
 mod simd;
 #[cfg(test)]
@@ -53,6 +54,7 @@ mod wat;
 
 pub use gc::{MAX_GC_HEAP_BYTES, RefKind, i31_ref};
 pub use module::Module;
+pub use reach::{Marks, Node};
 pub use rsm_shmem::SharedMemory;
 use std::borrow::Cow;
 use std::fmt;

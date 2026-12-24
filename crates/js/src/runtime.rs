@@ -381,6 +381,8 @@ pub struct Runtime {
     pub(crate) entry: (u64, usize),
     pub(crate) roots: Vec<Root>,
     pub(crate) free_roots: Rc<std::cell::RefCell<Vec<u32>>>,
+    /// Valores que los anfitriones guardan sin retenerlos; `None` sin ninguno (la mayoria de paginas).
+    pub(crate) embed: Option<Box<crate::embed::Embed>>,
     pub(crate) protos: [ObjId; P::Count as usize],
     pub(crate) global: ObjId,
     /// Declaraciones lexicas globales: valor (EMPTY sin inicializar) y si es constante.
@@ -534,6 +536,7 @@ impl Runtime {
             entry: (0, 0),
             roots: Vec::new(),
             free_roots: Rc::default(),
+            embed: None,
             protos: [dummy; P::Count as usize],
             global: dummy,
             lex_vals: Vec::new(),
@@ -834,7 +837,11 @@ impl Runtime {
                     c.mark(&mut self.heap);
                 }
             }
-            self.heap.trace();
+            if self.embed.is_some() {
+                self.trace_all();
+            } else {
+                self.heap.trace();
+            }
             let m = self.heap.marked_realms(&want);
             new = (0..n).filter(|&r| want[r] && m[r] && !reached[r]).map(|r| r as u16).collect();
             if new.is_empty() {
@@ -919,6 +926,9 @@ impl Runtime {
         }
         for i in 0..self.stack.len() {
             self.heap.mark(self.stack[i]);
+        }
+        if !precise {
+            self.mark_embedded();
         }
         for i in 0..self.tmp.len() {
             self.heap.mark(self.tmp[i]);
@@ -1045,8 +1055,16 @@ impl Runtime {
             }
             return;
         }
+        let embedded = self.embed.is_some();
+        if embedded {
+            self.begin_embedded();
+        }
         if !self.detached.is_empty() {
             self.trace_detached();
+        }
+        if embedded {
+            self.trace_all();
+            self.sweep_embedded();
         }
         self.heap.finish_gc();
         self.in_gc = false;

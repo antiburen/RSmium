@@ -136,7 +136,7 @@
     if (!N.isBuffer(bytes)) throw new TypeErrorC('WebAssembly.Module(): Argument 0 must be a buffer source');
     return N.copyBytes(bytes);
   }
-  function newModule(obj, bytes) { return mark(obj, { k: 'M', h: check(N.compile(bytes)) }); }
+  function newModule(obj, bytes) { return mark(obj, { k: 'M', h: check(N.compile(bytes, obj)) }); }
   const Module = iface('Module', 1, (o, args) => {
     if (args.length < 1) throw new TypeErrorC('WebAssembly.Module(): Argument 0 must be a buffer source');
     return newModule(o, copyOf(arg(args, 0)));
@@ -158,17 +158,8 @@
     if (arguments.length < 2) throw new TypeErrorC('WebAssembly.Module.customSections(): Argument 1 is required');
     return check(N.customSections(h, StringC(name)));
   } }.customSections);
-  const moduleObj = (h) => mark(create(Module.prototype), { k: 'M', h });
-
-  // ---------- objetos por asa (siempre el mismo) ----------
-  const objs = { __proto__: null, Memory: new MapC(), Table: new MapC(), Global: new MapC(), Tag: new MapC() };
-  function byHandle(kind, F, k, h) {
-    const m = objs[kind];
-    let o = apply(mapGet, m, [h]);
-    if (o === undefined) { o = mark(create(F.prototype), { k, h }); apply(mapSet, m, [h, o]); }
-    return o;
-  }
-  const remember = (kind, o, h) => { apply(mapSet, objs[kind], [h, o]); return o; };
+  // Las nativas guardan, por asa, el objeto que se les pasa: es siempre el mismo mientras alguien lo
+  // alcance, desde JS o desde WebAssembly.
 
   // ---------- Memory ----------
   const Memory = iface('Memory', 1, (o, args) => {
@@ -186,8 +177,8 @@
     if (initial > 65536) throw new RangeErrorC("WebAssembly.Memory(): Property 'initial': value " + initial + ' is above the upper bound 65536');
     if (maximum !== undefined && maximum > 65536) throw new RangeErrorC("WebAssembly.Memory(): Property 'maximum': value " + maximum + ' is above the upper bound 65536');
     if (maximum !== undefined && maximum < initial) throw new RangeErrorC("WebAssembly.Memory(): Property 'maximum': value " + maximum + ' is below the lower bound ' + initial);
-    const h = check(N.memNew(initial, maximum, shared));
-    return remember('Memory', mark(o, { k: 'Mem', h }), h);
+    const h = check(N.memNew(initial, maximum, shared, o));
+    return mark(o, { k: 'Mem', h });
   });
   const memH = (m, what) => need(m, 'Mem', 'WebAssembly.Memory.' + what + ': Receiver is not a WebAssembly.Memory').h;
   method(Memory.prototype, 'grow', 1, { grow(delta) {
@@ -214,8 +205,8 @@
     if (initial > 10000000) throw new RangeErrorC("WebAssembly.Table(): Property 'initial': value " + initial + ' is above the upper bound 10000000');
     if (maximum !== undefined && maximum < initial) throw new RangeErrorC("WebAssembly.Table(): Property 'maximum': value " + maximum + ' is below the lower bound ' + initial);
     const v = args.length > 1 ? arg(args, 1) : defaultValue(element);
-    const h = check(N.tabNew(element, initial, maximum, [v]));
-    return remember('Table', mark(o, { k: 'Tab', h }), h);
+    const h = check(N.tabNew(element, initial, maximum, [v], o));
+    return mark(o, { k: 'Tab', h });
   });
   const tabH = (t, what) => need(t, 'Tab', 'WebAssembly.Table.' + what + ': Receiver is not a WebAssembly.Table').h;
   getter(Table.prototype, 'length', gopd({ get length() { return check(N.tabInfo(tabH(this, 'length')))[0]; } }, 'length').get, undefined);
@@ -248,8 +239,8 @@
     const v = args.length > 1 && arg(args, 1) !== undefined ? arg(args, 1) : defaultValue(type);
     const flat = [];
     into(typeCode(type), v, flat);
-    const h = check(N.globNew(type, mutable, flat));
-    return remember('Global', mark(o, { k: 'Glob', h }), h);
+    const h = check(N.globNew(type, mutable, flat, undefined, o));
+    return mark(o, { k: 'Glob', h });
   });
   const globH = (g, what) => need(g, 'Glob', 'WebAssembly.Global.' + what + ': Receiver is not a WebAssembly.Global').h;
   function globalValue(h) {
@@ -277,8 +268,8 @@
     if (!isObject(ps)) throw new TypeErrorC("WebAssembly.Tag(): Argument 0 must be a tag type with 'parameters'");
     const names = list(ps);
     for (let i = 0; i < names.length; i++) { names[i] = StringC(names[i]); if (!(names[i] in VALUE_TYPES)) throw new TypeErrorC('WebAssembly.Tag(): Argument 0 parameter type at index #' + i + ' must be a value type'); }
-    const h = check(N.tagNew(names));
-    return remember('Tag', mark(o, { k: 'Tag', h }), h);
+    const h = check(N.tagNew(names, o));
+    return mark(o, { k: 'Tag', h });
   });
   const Exception = iface('Exception', 2, (o, args) => {
     const t = need(arg(args, 0), 'Tag', 'WebAssembly.Exception(): Argument 0 must be a WebAssembly tag');
@@ -314,11 +305,14 @@
   } }.is);
 
   // ---------- Instance ----------
+  // Las asas de los argumentos para `N.instantiate`. `items.keep` retiene sus objetos hasta entonces: son
+  // lo unico que los sujeta si `importObject` los creo al leerlo.
   function readImports(h, io) {
     const info = check(N.moduleInfo(h))[0];
     if (info.length > 0 && io === undefined) throw new TypeErrorC('WebAssembly.Instance(): Imports argument must be present and must be an object');
     if (io !== undefined && !isObject(io)) throw new TypeErrorC('WebAssembly.Instance(): Argument 1 must be an object');
-    const items = [];
+    const items = [], keep = [];
+    defProp(items, 'keep', { value: keep });
     for (let i = 0; i < info.length; i++) {
       const e = info[i];
       const mod = e[0], name = e[1], kind = e[2], type = e[3], mutable = e[4];
@@ -326,6 +320,7 @@
       if (!isObject(o)) throw new TypeErrorC('WebAssembly.Instance(): Import #' + i + ' "' + mod + '": module is not an object or function');
       const v = o[name];
       const r = brand(v);
+      if (r !== undefined) push(keep, v);
       switch (kind) {
         case 'function':
           if (typeof v !== 'function') throw new LinkError('WebAssembly.Instance(): Import #' + i + ' "' + mod + '" "' + name + '": function import requires a callable');
@@ -340,7 +335,10 @@
           {
             const flat = [];
             into(typeCode(type), v, flat);
-            push(items, check(N.globNew(type, false, flat, [h, i])));
+            const g = create(Global.prototype);
+            const gh = check(N.globNew(type, false, flat, [h, i], g));
+            push(keep, mark(g, { k: 'Glob', h: gh }));
+            push(items, gh);
           }
           break;
         case 'memory':
@@ -359,21 +357,11 @@
     return items;
   }
   function instantiateCore(h, items, obj) {
-    const r = check(N.instantiate(h, items));
+    const list_ = check(N.instantiate(h, items))[1];
     const ex = create(null);
-    const list_ = r[1];
     for (let i = 0; i < list_.length; i++) {
       const e = list_[i];
-      const name = e[0], kind = e[1], x = e[2];
-      let v;
-      switch (kind) {
-        case 'function': v = x; break;
-        case 'memory': v = byHandle('Memory', Memory, 'Mem', x); break;
-        case 'table': v = byHandle('Table', Table, 'Tab', x); break;
-        case 'global': v = byHandle('Global', Global, 'Glob', x); break;
-        default: v = byHandle('Tag', Tag, 'Tag', x);
-      }
-      defProp(ex, name, { value: v, writable: true, enumerable: true, configurable: true });
+      defProp(ex, e[0], { value: e[2], writable: true, enumerable: true, configurable: true });
     }
     freeze(ex);
     return mark(obj, { k: 'I', exports: ex });
@@ -404,6 +392,7 @@
     if (m !== undefined && m.k === 'M') {
       let items;
       try { items = readImports(m.h, importObject); } catch (e) { return later(() => { throw e; }); }
+      push(items.keep, source);
       return later(() => instantiateCore(m.h, items, create(Instance.prototype)));
     }
     let copy;
@@ -433,7 +422,9 @@
   defProp(ns, 'CompileError', { value: CompileError, writable: true, enumerable: false, configurable: true });
   defProp(ns, 'LinkError', { value: LinkError, writable: true, enumerable: false, configurable: true });
   defProp(ns, 'RuntimeError', { value: RuntimeError, writable: true, enumerable: false, configurable: true });
-  defProp(ns, 'JSTag', { value: byHandle('Tag', Tag, 'Tag', N.jsTag), writable: false, enumerable: true, configurable: true });
+  // El objeto de cada tipo, que las nativas guardan la primera vez.
+  const PROTOS = { __proto__: null, Memory: [Memory, 'Mem'], Table: [Table, 'Tab'], Global: [Global, 'Glob'], Tag: [Tag, 'Tag'], Module: [Module, 'M'] };
+  const wrapObj = (kind, h) => mark(create(PROTOS[kind][0].prototype), { k: PROTOS[kind][1], h });
 
   // ---------- ayudantes para wasm.rs ----------
   // Llama a una importacion de JS con argumentos planos; devuelve los resultados planos.
@@ -466,10 +457,11 @@
   // Objeto opaco de GC: sin prototipo y congelado.
   const wrapGc = () => freeze(create(null));
   const wrapExn = (e) => mark(create(Exception.prototype), { k: 'Exn', e });
-  N.setHelpers(callImport, wrapFunc, wrapGc, wrapExn);
   // Clonado estructurado (postMessage a un worker, structuredClone): `Module` y `Memory` por su asa.
-  N.setShare((o) => { const r = brand(o); return r !== undefined && (r.k === 'M' || r.k === 'Mem') ? [r.k, r.h] : undefined; },
-    (k, h) => k === 'M' ? moduleObj(h) : byHandle('Memory', Memory, 'Mem', h));
+  const shareInfo = (o) => { const r = brand(o); return r !== undefined && (r.k === 'M' || r.k === 'Mem') ? [r.k, r.h] : undefined; };
+  N.setHelpers([callImport, wrapFunc, wrapGc, wrapExn, wrapObj, shareInfo]);
+  N.jsTag(ns);
+  defProp(ns, 'JSTag', { writable: false });
   ran('wasm');
   return ns;
   };

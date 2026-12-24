@@ -2956,7 +2956,7 @@ impl Heap {
         }
     }
 
-    fn is_marked(&self, v: Value) -> bool {
+    pub(crate) fn is_marked(&self, v: Value) -> bool {
         let m = self.minor;
         match v.v() {
             V::Obj(o) => self.objs.is_marked(o.0) || m && self.objs.is_old(o.0),

@@ -16,6 +16,12 @@ In-house WebAssembly: a complete binary-format decoder and validator and an inte
 - `types`: value and reference types (with GC and `exnref`) and the subtyping relation.
 - Threads: `Store::adopt_shared_memory`/`shared_memory` (give the same `SharedMemory` to another thread),
   `CompiledModule::uses_shared_memory` and `Host::can_block` (whether `memory.atomic.wait` can block here).
+- Freeing what nothing reaches: `Store::mark_start` (roots: what is running, what is pinned and the host's
+  GC roots), `mark`/`mark_run` over `Node`s (`Marks::take_fresh` tells the host what of its own is now
+  reached), and `sweep`. Instances, functions, memories, tables, globals, tags, exceptions and GC objects
+  nobody reaches are dropped, their budget returned and their slots reused; `generation` tells a reused slot
+  apart, `pin` holds what nothing refers to yet and `gc_hold` protects a wrapped GC object from the
+  collector that runs during execution without making it a root.
 - `limits`: the limits of the WebAssembly JS API and our own (block depth, operand stack).
 
 ## Security invariants
@@ -25,8 +31,10 @@ In-house WebAssembly: a complete binary-format decoder and validator and an inte
 - GC: the heap has a cap (`MAX_GC_HEAP_BYTES`) that is checked before allocating; the collector does not recurse.
 - `MemoryBudget` (shared per process) covers memories, tables and the GC heap: it is charged before allocating
   and refunded when a grow fails, on collection, when the `Store` is dropped and when an instantiation fails,
-  without leaking anything (before the segments of imported tables and the start function).
-  Whatever the host keeps from `Val::AnyRef` must be protected with `Store::gc_root`.
+  without leaking anything (before the segments of imported tables and the start function), and on
+  `sweep`. Whatever the host keeps from `Val::AnyRef` must be protected with `Store::gc_root`.
+- While code runs, the value stack is scanned conservatively: anything that looks like a reference keeps
+  what it names.
 - Legacy exceptions and `exnref` are not mixed in one module (as the proposal requires).
 - Execution: every memory and table access is checked; calls without Rust recursion (frames in the
   store), with limits on frames, value stack and host re-entries; a step budget

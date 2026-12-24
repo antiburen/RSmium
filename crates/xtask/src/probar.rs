@@ -250,10 +250,12 @@ pub fn suites(raiz: &Path, solo: Option<&str>, salida: Option<&str>, exigir: boo
 }
 
 /// Lo que se ejecuta con el recolector en cada punto seguro: que y los argumentos de `cargo test`.
-const EN_ESTRES: [(&str, &[&str]); 3] = [
+const EN_ESTRES: [(&str, &[&str]); 4] = [
     ("rsm-js", &["-p", "rsm-js"]),
     ("la recoleccion de rsm-webapi", &["-p", "rsm-webapi", "--test", "gc"]),
     ("las clases al azar de rsm-webapi", &["-p", "rsm-webapi", "--test", "dom", CLASES_AL_AZAR]),
+    // Marca con el mismo recolector (ver `rsm_js::Embedder`).
+    ("WebAssembly", &["-p", "rsm-webapi", "--test", "wasm", "--test", "wasm_gc"]),
 ];
 const CLASES_AL_AZAR: &str = "consultas_por_clase_tras_cambios_al_azar";
 
@@ -365,7 +367,9 @@ mod pruebas {
         // Un filtro que no casa con ninguna prueba pasa sin ejecutar nada.
         let t = std::fs::read_to_string(proceso::raiz().join("crates/webapi/tests/dom.rs")).unwrap();
         assert!(t.contains(&format!("fn {CLASES_AL_AZAR}()")));
-        assert!(proceso::raiz().join("crates/webapi/tests/gc.rs").is_file());
+        for f in ["gc", "wasm", "wasm_gc"] {
+            assert!(proceso::raiz().join(format!("crates/webapi/tests/{f}.rs")).is_file());
+        }
     }
 
     #[test]

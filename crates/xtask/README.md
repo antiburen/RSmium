@@ -41,8 +41,8 @@ None. `#![forbid(unsafe_code)]`.
     `Command::new` or `.spawn(` in their `tests/`) use N threads and first take a machine slot
     (a locked file in the temporary folder, shared by all working copies; `--ranuras N` (slots), 1 by
     default). Via environment: `RSM_PRUEBAS_REPETIR`, `RSM_PRUEBAS_PROCESOS`, `RSM_PRUEBAS_RANURAS`.
-  - `estres`: the `rsm-js` tests, the `rsm-webapi` collector tests and the random class queries with the collector
-    running at every safepoint (`RSM_JS_ESTRES=1`); slow (several minutes).
+  - `estres`: the `rsm-js` tests, the `rsm-webapi` collector and WebAssembly tests and the random class queries with
+    the collector running at every safepoint (`RSM_JS_ESTRES=1`); slow (several minutes).
   - `nocturno [--exigir] [--sin-presupuestos] [--sin-estres]` (`--exigir`: enforce; `--sin-presupuestos`: skip budgets;
     `--sin-estres`: skip the stress run, which CI runs as a parallel job): full run, suites, budgets and stress.
 - `cargo x historial` (history): trends in the test history (`<CARGO_TARGET_DIR>/rsm-xtask/historial.jsonl`,

@@ -13,14 +13,15 @@ fn el_presupuesto_cubre_tablas_y_modulos() {
     rsm_webapi::set_wasm_memory_cap(64 * MB);
     assert_eq!(rsm_webapi::wasm_memory_in_use(), 0);
 
-    // Tope de modulos por realm.
+    // Tope de modulos por realm, de los que la pagina alcanza (los que suelta se recogen).
     let mut w = window().0;
     check(
         &mut w,
         r#"
         const b = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
         let n = 0, last = '';
-        try { for (;;) { new WebAssembly.Module(b); n++; if (n > 20000) break; } } catch (e) { last = e.name; }
+        const kept = [];
+        try { for (;;) { kept.push(new WebAssembly.Module(b)); n++; if (n > 20000) break; } } catch (e) { last = e.name; }
         eq(n, 10000);
         eq(last, 'RangeError');
         "#,

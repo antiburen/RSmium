@@ -100,7 +100,9 @@
 //! [`Runtime::hold_values`]). Excepcion: si el anfitrion encadena muchas
 //! llamadas sin ejecutar codigo (mas de 16 384 valores entregados con el heap
 //! pidiendo recolectar, o mas de un millon en cualquier caso), las de antes dejan
-//! de estar protegidas. Usar un valor caducado no compromete la
+//! de estar protegidas. Un anfitrion que no se queda con lo que toma dentro de una
+//! funcion suya puede soltarlo antes ([`Runtime::releasing`]), para que un bucle del
+//! script que la llame no lo retenga. Usar un valor caducado no compromete la
 //! memoria (los accesos van por indice y estan comprobados), pero puede
 //! referirse a otro objeto.
 //!
@@ -193,6 +195,7 @@ use rsm_js_compiler::{bytecode, compiler};
 mod api;
 mod buffers;
 mod builtins;
+mod embed;
 mod eval;
 mod fast;
 mod heap;
@@ -214,6 +217,7 @@ pub use api::{
     WasmLoan, WasmLoans,
 };
 pub use builtins::pattern_matches;
+pub use embed::{Embedder, EmbedderId, Slot};
 pub use eval::{LazyWork, Prepared, compile_threads, set_compile_thread_init, spawn_background_compile, spawn_compile};
 pub use internal::internal_compiles;
 pub use modules::{DynamicImport, ModuleId, ModuleRequest};
