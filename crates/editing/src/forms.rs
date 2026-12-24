@@ -14,6 +14,7 @@ use rsm_dom::{Document, NodeId};
 use rsm_encoding::Encoding;
 use rsm_url::{Url, form_urlencoded};
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -100,6 +101,15 @@ pub struct Control {
     out_of_range: bool,
     /// Lo que solo saben los scripts: `indeterminate` y `setCustomValidity`.
     script: StateFlags,
+    /// Lo ultimo que dio su `pattern`: no se vuelve a buscar mientras no cambien patron ni valor.
+    tested: RefCell<Option<Tested>>,
+}
+
+#[derive(Clone, Debug)]
+struct Tested {
+    pattern: String,
+    value: String,
+    ok: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -124,8 +134,12 @@ pub struct Forms {
     /// Sube cuando puede haber cambiado el valor, la marca o la eleccion de algun control.
     revision: u64,
     /// Si un valor cumple un `pattern`.
-    pattern_test: Option<fn(&str, &str) -> bool>,
+    pattern_test: Option<PatternTest>,
 }
+
+/// Si `value` entero cumple el `pattern`; `None` si costaba demasiado saberlo.
+#[doc(hidden)] // interno de rsm-engine
+pub type PatternTest = fn(&str, &str) -> Option<bool>;
 
 /// Valor de una entrada del envio.
 #[doc(hidden)] // interno de rsm-engine
@@ -234,7 +248,7 @@ pub fn owner(doc: &Document, n: NodeId) -> Option<NodeId> {
 
 impl Forms {
     /// Con quien comprueba los `pattern`: es el motor, que tiene el de los scripts.
-    pub fn with_pattern_test(test: fn(&str, &str) -> bool) -> Forms {
+    pub fn with_pattern_test(test: PatternTest) -> Forms {
         Forms { pattern_test: Some(test), ..Forms::default() }
     }
 
@@ -252,6 +266,7 @@ impl Forms {
             invalid: false,
             out_of_range: false,
             script: StateFlags::NONE,
+            tested: RefCell::default(),
         };
         self.controls.insert(n, c);
         if kind == Kind::Password {
@@ -622,8 +637,21 @@ impl Forms {
             let text = matches!(c.kind, Kind::Text | Kind::Password)
                 && !matches!(kind.as_deref(), Some("number" | "date" | "month" | "week" | "time" | "datetime-local"));
             let (test, p) = (self.pattern_test.filter(|_| text)?, e.attr("pattern")?);
-            let many = kind.as_deref() == Some("email") && e.attr("multiple").is_some();
-            let ok = if many { v.split(',').all(|x| test(p, trim(x))) } else { test(p, v) };
+            let mut last = c.tested.borrow_mut();
+            let ok = match &*last {
+                Some(t) if t.pattern == p && t.value == v => t.ok,
+                _ => {
+                    let many = kind.as_deref() == Some("email") && e.attr("multiple").is_some();
+                    // Sin respuesta dentro del tope, el valor se da por bueno.
+                    let ok = if many {
+                        v.split(',').map(|x| test(p, trim(x))).find(|r| *r != Some(true)).is_none_or(|r| r.unwrap_or(true))
+                    } else {
+                        test(p, v).unwrap_or(true)
+                    };
+                    *last = Some(Tested { pattern: p.to_string(), value: v.to_string(), ok });
+                    ok
+                }
+            };
             (!ok).then(|| rsm_strings::FORM_PATTERN.into())
         };
         if c.kind != Kind::Text {
@@ -962,6 +990,33 @@ mod tests {
         let bad = |f: &Forms, i: &str| f.problem(&doc, doc.element_by_id(i).unwrap()).is_some();
         assert!(bad(&f, "a") && bad(&f, "b") && bad(&f, "c") && !bad(&f, "d") && !bad(&f, "e"));
         assert_eq!(f.check_form(&doc, form(&doc)).unwrap().0, doc.element_by_id("a").unwrap());
+    }
+
+    #[test]
+    fn a_pattern_is_searched_once_for_each_pattern_and_value() {
+        thread_local!(static SEARCHES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+        // `z+` es el que cuesta demasiado.
+        fn test(p: &str, v: &str) -> Option<bool> {
+            SEARCHES.set(SEARCHES.get() + 1);
+            (p != "z+").then(|| v == p)
+        }
+        let doc = rsm_html::parse_document("<input id=a pattern=ab value=ab><input id=b pattern=z+ value=q>", rsm_html::ParserOptions::default());
+        let mut f = Forms::with_pattern_test(test);
+        let (a, b) = (doc.element_by_id("a").unwrap(), doc.element_by_id("b").unwrap());
+        f.register(&doc, a);
+        for _ in 0..3 {
+            f.refresh(&doc, a);
+            assert!(f.problem(&doc, a).is_none());
+        }
+        assert_eq!(SEARCHES.get(), 1);
+        f.mirror(&doc, a, "x", false, &[]);
+        assert!(f.problem(&doc, a).is_some() && f.flags(&doc, a).contains(StateFlags::INVALID));
+        assert_eq!(SEARCHES.get(), 2);
+        // Sin respuesta dentro del tope, vale; y tampoco se repite.
+        f.register(&doc, b);
+        f.refresh(&doc, b);
+        assert!(f.problem(&doc, b).is_none());
+        assert_eq!(SEARCHES.get(), 3);
     }
 
     #[test]

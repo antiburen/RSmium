@@ -121,6 +121,15 @@ fn fuentes_anidadas() {
     assert_eq!(ev_in(&mut rt, &s), "7");
 }
 
+/// El `pattern` de un campo se busca fuera de los guiones, con su mismo tope de pasos.
+#[test]
+fn un_pattern_catastrofico_se_corta() {
+    assert_eq!(rsm_js::pattern_matches("(a+)+$", &("a".repeat(40) + "b")), None);
+    assert_eq!(rsm_js::pattern_matches("(a+)+$", &"a".repeat(40)), Some(true));
+    assert_eq!(rsm_js::pattern_matches("[0-9]+", "12x"), Some(false));
+    assert_eq!(rsm_js::pattern_matches("(", "x"), Some(true));
+}
+
 #[test]
 fn expresiones_regulares_catastroficas() {
     for src in [
