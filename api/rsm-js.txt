@@ -78,6 +78,7 @@ Runtime:: fn eval_internal(&mut self, source: &'static str, name: &str) -> Resul
 Runtime:: fn eval_utf16(&mut self, source: &[u16], name: &str) -> Result<Value, JsError>
 Runtime:: fn evaluate_module(&mut self, module: ModuleId) -> Result<Value, JsError>
 Runtime:: fn expose_shared_array_buffer(&mut self)
+Runtime:: fn external_pressure(&mut self, bytes: usize)
 Runtime:: fn finish_dynamic_import(&mut self, promise: Value, module: Result<ModuleId, Value>) -> Result<(), JsError>
 Runtime:: fn fulfill_promise(&mut self, promise: Value, value: Value) -> Result<(), JsError>
 Runtime:: fn gc_count(&self) -> u64
@@ -155,6 +156,7 @@ Runtime:: fn set_emulates_undefined(&mut self, v: Value)
 Runtime:: fn set_function_length(&mut self, f: Value, length: u32) -> Result<(), JsError>
 Runtime:: fn set_gc_stress(&mut self, on: bool)
 Runtime:: fn set_heap_limit(&mut self, bytes: usize)
+Runtime:: fn set_heap_pool(&mut self, pool: std::sync::Arc<dyn rsm_shmem::Budget>) -> bool
 Runtime:: fn set_host_data(&mut self, v: Value, data: u64) -> bool
 Runtime:: fn set_host_extra_bytes(&mut self, v: Value, bytes: u32) -> bool
 Runtime:: fn set_host_link(&mut self, o: Value, to: Value) -> bool

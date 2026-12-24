@@ -1,5 +1,13 @@
 # Interfaz publica de rsm-sw (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
 ClientKind:: fn name(self) -> &'static str
+Credits:: fn close(&mut self, id: u64)
+Credits:: fn end(&mut self, id: u64)
+Credits:: fn held(&self, reader: u32) -> u64
+Credits:: fn open(&mut self, id: u64, reader: u32)
+Credits:: fn read(&mut self, id: u64, n: u64)
+Credits:: fn reader(&self, id: u64) -> Option<u32>
+Credits:: fn received(&mut self, id: u64, n: u64) -> bool
+Credits:: fn refill(&mut self, reader: u32) -> Vec<(u64, u64)>
 FrameKind:: fn name(self) -> &'static str
 Registry:: fn attached(&mut self, v: VerId, client: Client) -> Option<Item>
 Registry:: fn clear(&mut self, pred: impl Fn(&Key) -> bool)
@@ -9,8 +17,14 @@ Registry:: fn client_focus(&mut self, c: Client, focused: bool, visible: bool)
 Registry:: fn client_gone(&mut self, pred: impl Fn(&Client) -> bool)
 Registry:: fn controller_of(&self, c: &Client) -> Option<VerId>
 Registry:: fn csp(&self, v: VerId) -> &[String]
+Registry:: fn dispatch_fetch(&mut self, v: VerId, c: &Client, request: Item) -> u64
+Registry:: fn fetch_in_flight(&self, worker: &Client, event: u64) -> bool
+Registry:: fn fetch_version(&self, c: &Client) -> Option<VerId>
+Registry:: fn fetch_worker(&self, v: VerId, event: u64) -> Option<Client>
 Registry:: fn fetched(&mut self, id: u64, result: Option<Fetched>)
+Registry:: fn forget_fetch(&mut self, v: VerId, event: u64)
 Registry:: fn handle(&mut self, caller: Caller<'_>, it: &Item) -> Result<(), String>
+Registry:: fn handles_fetch(&self, v: VerId) -> bool
 Registry:: fn has_actions(&self) -> bool
 Registry:: fn is_dirty(&self) -> bool
 Registry:: fn is_empty(&self) -> bool
@@ -32,30 +46,68 @@ State:: fn code(self) -> u32
 State:: fn name(self) -> &'static str
 ViaCache:: fn code(self) -> u32
 ViaCache:: fn parse(s: &str) -> Option<ViaCache>
+answer: Answer.has_body: bool
+answer: Answer.headers: Vec<(String, String)>
+answer: Answer.kind: Kind
+answer: Answer.parked: Option<u64>
+answer: Answer.redirected: bool
+answer: Answer.status: u16
+answer: Answer.status_text: String
+answer: Answer.url: String
+answer: Kind::Basic
+answer: Kind::Cors
+answer: Kind::Default
+answer: Kind::Opaque
+answer: Kind::OpaqueRedirect
+answer: Verdict::Parked(Option<u64>)
+answer: Verdict::Refuse
+answer: Verdict::Supplied { url: Url }
+answer: const PARKED_MARK: &str
+answer: enum Kind
+answer: enum Verdict
+answer: fn judge(a: &Answer, url: &Url, origin: &str, mode: &str, redirect: &str) -> Verdict
+answer: fn parse(l: &[Item]) -> Option<Answer>
+answer: struct Answer
+credits: const MINIMUM: u64
+credits: const PER_READER: u64
+credits: const PER_RESPONSE: u64
+credits: struct Credits
 impl ClientKind
+impl Credits
 impl Default for Registry
 impl Default for Timeouts
 impl FrameKind
 impl Registry
 impl State
 impl ViaCache
+mod answer
+mod credits
 mod op
 mod registry
 mod rules
+op: const ABORT: u32
+op: const BODY: u32
+op: const BODY_END: u32
 op: const CLAIM: u32
 op: const CLIENT_GET: u32
 op: const CLIENT_POST: u32
 op: const CONTROLLER: u32
 op: const CONTROLLER_STATE: u32
+op: const CREDIT: u32
 op: const DELIVERED: u32
 op: const DISPATCH: u32
 op: const EVALUATED: u32
 op: const EVENT_DONE: u32
 op: const EXITED: u32
+op: const FAIL: u32
+op: const FALLBACK: u32
 op: const GET_REGISTRATION: u32
 op: const GET_REGISTRATIONS: u32
 op: const MATCH_ALL: u32
+op: const MAX_BODY_CHUNK: usize
 op: const MAX_CLIENT_ID: usize
+op: const MAX_HEADER: usize
+op: const MAX_HEADERS: usize
 op: const MAX_MESSAGE: usize
 op: const MAX_URL: usize
 op: const MESSAGE: u32
@@ -63,6 +115,7 @@ op: const POST: u32
 op: const READY: u32
 op: const REG: u32
 op: const REGISTER: u32
+op: const RESPOND: u32
 op: const R_ERROR: u32
 op: const R_OK: u32
 op: const SKIP_WAITING: u32
@@ -74,6 +127,7 @@ op: const UPDATE_FOUND: u32
 op: fn check(it: &Item) -> Result<(), &'static str>
 op: fn code(it: &Item) -> Option<u32>
 op: fn error(req: u32, name: &str, message: &str) -> Item
+op: fn is_answer(code: u32) -> bool
 op: fn is_sw(code: u32) -> bool
 op: fn ok(req: u32, value: Item) -> Item
 op: fn text(it: &Item) -> Option<String>
@@ -82,6 +136,7 @@ registry: Action::Fetch { id: u64, key: Key, url: Url, referrer: Url, main: bool
 registry: Action::Send(Client, Item)
 registry: Action::Start { version: VerId, key: Key, script: Url, module: bool }
 registry: Action::Stop { version: VerId, client: Option<Client> }
+registry: Action::Unanswered { event: u64, sent: bool }
 registry: Caller.client: Client
 registry: Caller.key: &'a Key
 registry: Caller.secure: bool
@@ -114,6 +169,7 @@ registry: ViaCache::All
 registry: ViaCache::Imports
 registry: ViaCache::None
 registry: const MAX_EVENTS_IN_FLIGHT: usize
+registry: const MAX_FETCHES_IN_FLIGHT: usize
 registry: const MAX_JOBS: usize
 registry: const MAX_KEY_SCRIPT_BYTES: usize
 registry: const MAX_PENDING_PER_CLIENT: usize

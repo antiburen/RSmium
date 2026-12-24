@@ -163,7 +163,7 @@ Processes:: fn document_timing(&mut self, page: PageId, doc: DocumentId, body: &
 Processes:: fn drawn(&self, page: PageId) -> bool
 Processes:: fn edit(&mut self, page: PageId, command: EditCommand, contents: Option<Contents>)
 Processes:: fn exit_fullscreen(&mut self, top: PageId) -> bool
-Processes:: fn fetch_as(&mut self, asker: Asker, client: &Client, request: Request) -> Fetch
+Processes:: fn fetch_as(&mut self, asker: Asker, client: &rsm_net::Client, request: Request) -> Fetch
 Processes:: fn fetch_threads(&self, page: PageId) -> (usize, usize)
 Processes:: fn find(&mut self, page: PageId, find_id: u32, text: &str, forward: bool, match_case: bool, find_next: bool)
 Processes:: fn flush_service_workers(&mut self)
@@ -571,7 +571,7 @@ network::broker: fn form_navigation(method: &str, content_type: Option<&str>, bo
 network::broker: fn is_pdf_mime(content_type: &str) -> bool
 network::broker: fn mime_essence(content_type: &str) -> String
 network::broker: fn opaque_content_class(content_type: &str) -> String
-network::broker: fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, (page, request): (p::PageId, p::RequestId), csp: Option<Arc<std::sync::Mutex<Option<String>>>>, worker: Option<crate::csp::WorkerSlot>, mut log: Option<crate::netlog::Entry>, gone: &Mutex<bool>, pace: Option<Arc<Pace>>)
+network::broker: fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, (page, request): (p::PageId, p::RequestId), csp: Option<Arc<std::sync::Mutex<Option<String>>>>, worker: Option<crate::csp::WorkerSlot>, log: Option<crate::netlog::Entry>, gone: &Mutex<bool>, pace: Option<Arc<Pace>>)
 network::broker: fn to_document_head(h: &rsm_net::ResponseHead) -> p::ResponseHead
 network::broker: struct DocContext
 network::broker: struct Pace

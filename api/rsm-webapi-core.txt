@@ -85,6 +85,7 @@ ObjData:: fn area<T: Any>(&self) -> Option<&T>
 ObjData:: fn area_mut<T: Any>(&mut self) -> Option<&mut T>
 ObjData:: fn area_new<T: Any>(v: T) -> ObjData
 PageBudget:: fn shared(&self) -> bool
+PageBudget:: fn worker_bytes(&self) -> usize
 PageState:: fn new(url: Url) -> PageState
 PageState:: fn origin(&self) -> rsm_url::Origin
 Reg:: fn get(&self, name: &str) -> ClassId
@@ -206,7 +207,7 @@ areas: Areas.plugins_register: Register
 areas: Areas.send_beacon: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult
 areas: Areas.serialize_children: fn(&Cx, NodeId) -> String
 areas: Areas.serialize_outer: fn(&Cx, NodeId) -> String
-areas: Areas.service_evaluated: fn(&Cx, bool)
+areas: Areas.service_evaluated: fn(&Cx, &mut Runtime, bool)
 areas: Areas.service_exited: fn(&Cx, u32)
 areas: Areas.service_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>
 areas: Areas.service_receive: fn(&Cx, &mut Runtime, &[u8]) -> Res<()>
@@ -365,6 +366,7 @@ canvas: Source::Tainted
 canvas: Surface.backend: Option<Box<dyn CanvasBackend>>
 canvas: Surface.budget: Arc<AtomicUsize>
 canvas: Surface.bytes: usize
+canvas: Surface.charge: rsm_shmem::pool::Charge
 canvas: Surface.detached: bool
 canvas: Surface.dirty: bool
 canvas: Surface.height: u32
@@ -387,6 +389,7 @@ canvas: fn flush(cx: &Cx)
 canvas: fn has_fresh_frames(cx: &Cx) -> bool
 canvas: fn has_placeholder(cx: &Cx, rt: &mut Runtime, v: Value) -> bool
 canvas: fn hide_if_unsupported(cx: &Cx, rt: &mut Runtime) -> Res<()>
+canvas: fn hold_pixels<T: ?Sized + Send + Sync + 'static>(cx: &Cx, rt: &mut Runtime, data: &Arc<T>, len: usize) -> Res<()>
 canvas: fn image_data_from(cx: &Cx, rt: &mut Runtime, w: u32, h: u32, rgba: &[u8]) -> HostResult
 canvas: fn image_data_of(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Option<(u32, u32, Vec<u8>)>>
 canvas: fn image_data_with(cx: &Cx, rt: &mut Runtime, w: u32, h: u32, arr: Value, proto_call: Option<&CallInfo>) -> HostResult
@@ -772,6 +775,22 @@ extras: fn on_interactive(cx: &Cx)
 extras: fn on_load(cx: &Cx, rt: &mut Runtime) -> Res<()>
 extras: fn on_resize(cx: &Cx, rt: &mut Runtime) -> Res<()>
 extras: struct Extras
+fetchobj: ResponseParts.headers: Vec<(String, String)>
+fetchobj: ResponseParts.marks: Vec<String>
+fetchobj: ResponseParts.null_body: bool
+fetchobj: ResponseParts.redirected: bool
+fetchobj: ResponseParts.status: u16
+fetchobj: ResponseParts.status_text: String
+fetchobj: ResponseParts.ty: String
+fetchobj: ResponseParts.unusable: bool
+fetchobj: ResponseParts.url: String
+fetchobj: fn cached_request(cx: &Cx, rt: &mut Runtime, url: &str, method: &str, headers: Vec<(String, String)>) -> Res<Value>
+fetchobj: fn cached_response(cx: &Cx, rt: &mut Runtime, parts: ResponseParts, body: Option<Vec<u8>>) -> Res<Value>
+fetchobj: fn request_object(cx: &Cx, rt: &mut Runtime, data: RequestData, headers: HeadersData) -> Res<Value>
+fetchobj: fn request_parts(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Option<RequestParts>>
+fetchobj: fn response_parts(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Option<ResponseParts>>
+fetchobj: struct ResponseParts
+fetchobj: type RequestParts = (String, String, Vec<(String, String)>)
 focus: fn set_focus(cx: &Cx, rt: &mut Runtime, new: Option<NodeId>, trusted: bool) -> Res<()>
 forms: ControlState.checked: bool
 forms: ControlState.selected: Vec<NodeId>
@@ -846,6 +865,7 @@ impl Classes
 impl Cls
 impl CollData
 impl Cx
+impl Default for Budget
 impl Default for WindowOptions
 impl DocSlot
 impl Drop for Child
@@ -954,6 +974,7 @@ mod eventloop
 mod events
 mod exc
 mod extras
+mod fetchobj
 mod focus
 mod forms
 mod frames
@@ -1053,6 +1074,7 @@ net: NetState.waiters: Vec<(Rooted, Rooted, u8)>
 net: RequestData.body: Body
 net: RequestData.cache: String
 net: RequestData.credentials: String
+net: RequestData.destination: String
 net: RequestData.integrity: String
 net: RequestData.keepalive: bool
 net: RequestData.method: String
@@ -1385,6 +1407,7 @@ window_api: fn navigate_from(cx: &Cx, rt: &mut Runtime, url: Url, replace: bool,
 window_api: fn navigate_to(cx: &Cx, rt: &mut Runtime, url: Url, replace: bool, target: &str) -> Res<()>
 window_api: fn set_identity(user_agent: Option<&str>, window_chrome: Option<bool>)
 window_api: fn set_physical_memory_mb(mb: u64)
+window_api: fn timer_resolution(cx: &Cx) -> f64
 window_api: fn user_agent() -> &'static str
 window_api: fn uuid(mut b: [u8; 16]) -> String
 window_api: struct MqlData
@@ -1392,6 +1415,7 @@ worker: BlockingResponse.body: Vec<u8>
 worker: BlockingResponse.head: Option<ResponseHead>
 worker: BlockingResponse.ok: bool
 worker: BlockingResponse.timed_out: bool
+worker: Budget.pool: Arc<Pool>
 worker: Child.canvas_budget: Arc<AtomicUsize>
 worker: Child.closing: Cell<bool>
 worker: Child.csp: RefCell<Vec<crate::csp::Policy>>
@@ -1427,7 +1451,6 @@ worker: Down::Timing(u64, crate::host::ResourceTiming)
 worker: Down::Wake
 worker: Down::Ws(u64, crate::host::WsNotice)
 worker: ExitGuard.budget: Arc<Budget>
-worker: ExitGuard.heap: usize
 worker: ExitGuard.id: u32
 worker: ExitGuard.pending: Arc<AtomicUsize>
 worker: ExitGuard.services: Arc<dyn ThreadServices>
@@ -1450,7 +1473,6 @@ worker: Init.cross_origin_isolated: bool
 worker: Init.csp: Vec<crate::csp::Policy>
 worker: Init.data_blocked: bool
 worker: Init.down: wait::Receiver<Down>
-worker: Init.heap: usize
 worker: Init.id: u32
 worker: Init.languages: Vec<String>
 worker: Init.module: bool
@@ -1574,6 +1596,7 @@ worker: struct WasmClone
 worker: struct WasmShared
 worker: struct WorkerHost
 worker: struct Workers
+worker: use rsm_shmem::pool::{Pool, also_in_pool, drop_held, hold_outside, set_thread_pool, sweep_held, thread_pool}
 worker: use service::{SERVICE_WORKER_ID, shared_connect, start_service_worker, start_shared_worker, sw_to_worker}
 worker: use shared::fire_connect
 worker::service: const SERVICE_WORKER_ID: u32
