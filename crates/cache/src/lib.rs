@@ -20,6 +20,7 @@
 #![forbid(unsafe_code)]
 
 mod engine;
+pub mod hub;
 mod persist;
 mod query;
 mod store;

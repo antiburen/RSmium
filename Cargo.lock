@@ -26,6 +26,7 @@ version = "0.1.0"
 dependencies = [
  "rsm-cache-wire",
  "rsm-idb",
+ "rsm-protocol",
  "rsm-sys",
  "rsm-url",
 ]

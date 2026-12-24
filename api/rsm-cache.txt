@@ -1,4 +1,20 @@
 # Interfaz publica de rsm-cache (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+CacheHub:: fn clear(&mut self, incognito: bool, pred: impl Fn(&str, &str, i64) -> bool + Send + 'static)
+CacheHub:: fn flush(&mut self)
+CacheHub:: fn flush_wait(&mut self)
+CacheHub:: fn forget_incognito(&mut self)
+CacheHub:: fn gone(&mut self, pred: impl Fn(&Client) -> bool)
+CacheHub:: fn has_out(&mut self) -> bool
+CacheHub:: fn memory(&self) -> u64
+CacheHub:: fn new() -> CacheHub
+CacheHub:: fn open_profile(&mut self, dir: &Path, encrypt: bool)
+CacheHub:: fn open_store(&mut self, store: Box<dyn Store>)
+CacheHub:: fn receive(&mut self, incognito: bool, client: Client, part: &OriginKey, data: &[u8], embedder: Embedder) -> Result<(), String>
+CacheHub:: fn replies(&mut self) -> Vec<(Client, Delivery)>
+CacheHub:: fn set_waker(&mut self, w: Wake)
+CacheHub:: fn tick(&mut self)
+CacheHub:: fn usage(&self, incognito: bool) -> SharedUsage
+CacheHub:: fn with_incognito_quota(q: Quota) -> CacheHub
 DiskStore:: fn open(root: &Path, cipher: Option<Arc<dyn Cipher>>) -> DiskStore
 Engine:: fn abort_pending(&mut self)
 Engine:: fn busy(&self, part: &OriginKey) -> bool
@@ -25,6 +41,16 @@ Engine:: fn start(&mut self, client: Client, part: &OriginKey, msg: &Item) -> Re
 Engine:: fn usage(&mut self, part: &OriginKey) -> u64
 Engine:: fn with_store(store: Box<dyn Store>) -> Engine
 Entry:: fn size(&self) -> u64
+SharedUsage:: fn cache_of_site(&self, origin: &str) -> u64
+SharedUsage:: fn idb_of(&self, k: &OriginKey) -> u64
+SharedUsage:: fn idb_of_site(&self, site: &str) -> u64
+SharedUsage:: fn replace_idb(&self, all: Vec<(OriginKey, u64)>)
+SharedUsage:: fn set_cache(&self, k: &OriginKey, bytes: u64)
+SharedUsage:: fn set_idb(&self, k: &OriginKey, bytes: u64)
+SharedUsage:: fn set_sw(&self, k: &OriginKey, bytes: u64)
+SharedUsage:: fn sw_fits(&self, k: &OriginKey, total: u64, quota: u64) -> bool
+SharedUsage:: fn sw_of(&self, k: &OriginKey) -> u64
+SharedUsage:: fn sw_of_site(&self, site: &str) -> u64
 engine: Embedder::Credentialless
 engine: Embedder::RequireCorp
 engine: Embedder::UnsafeNone
@@ -60,13 +86,27 @@ engine: struct Quota
 engine: struct Violation(pub &'static str)
 engine: type OtherUsage = Box<dyn Fn(&str) -> u64 + Send>
 engine: type UsageSink = Box<dyn Fn(&OriginKey, u64) + Send>
+hub: const INCOGNITO_QUOTA: Quota
+hub: const MAX_DRAIN: usize
+hub: const MAX_HOST_OUT: usize
+hub: const MAX_OUT: usize
+hub: struct CacheHub
+hub: struct Credit
+hub: struct SharedUsage(Arc<Mutex<Usage>>)
+hub: type Delivery = Result<(Vec<u8>, Credit), String>
+hub: type Wake = Arc<dyn Fn() + Send + Sync>
+impl CacheHub
+impl Default for CacheHub
 impl Default for Engine
 impl Default for Quota
 impl DiskStore
+impl Drop for Credit
 impl Embedder
 impl Engine
 impl Entry
+impl SharedUsage
 impl Store for DiskStore
+mod hub
 query: const MAX_VARY: usize
 query: fn matches(query: &Request, req: &Request, resp: Option<&Response>, o: &Options) -> bool
 query: fn vary_star(r: &Response) -> bool

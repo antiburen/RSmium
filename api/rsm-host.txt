@@ -1,20 +1,4 @@
 # Interfaz publica de rsm-host (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
-CacheHub:: fn clear(&mut self, incognito: bool, pred: impl Fn(&str, &str, i64) -> bool + Send + 'static)
-CacheHub:: fn flush(&mut self)
-CacheHub:: fn flush_wait(&mut self)
-CacheHub:: fn forget_incognito(&mut self)
-CacheHub:: fn gone(&mut self, pred: impl Fn(&Client) -> bool)
-CacheHub:: fn has_out(&mut self) -> bool
-CacheHub:: fn memory(&self) -> u64
-CacheHub:: fn new() -> CacheHub
-CacheHub:: fn open_profile(&mut self, dir: &Path, encrypt: bool)
-CacheHub:: fn open_store(&mut self, store: Box<dyn Store>)
-CacheHub:: fn receive(&mut self, incognito: bool, client: Client, part: &OriginKey, data: &[u8], embedder: Embedder) -> Result<(), String>
-CacheHub:: fn replies(&mut self) -> Vec<(Client, Delivery)>
-CacheHub:: fn set_waker(&mut self, w: Wake)
-CacheHub:: fn tick(&mut self)
-CacheHub:: fn usage(&self, incognito: bool) -> SharedUsage
-CacheHub:: fn with_incognito_quota(q: Quota) -> CacheHub
 DocContext:: fn features(&self) -> u32
 DocContext:: fn may_become(&self, url: &Url) -> bool
 DocContext:: fn network_url(&self) -> Option<Url>
@@ -284,15 +268,6 @@ ScriptPolicy:: fn set_enabled(&mut self, permissions: &mut Vec<(String, u32)>, e
 ScriptPolicy:: fn set_site(&mut self, permissions: &mut Vec<(String, u32)>, host: &str, allow: bool)
 ScriptPolicy:: fn toggle_site(&mut self, permissions: &mut Vec<(String, u32)>, url: &Url, incognito: bool) -> bool
 ScriptPolicy:: fn visited(&mut self, from: &DocContext, url: &Url)
-SharedUsage:: fn cache_of_site(&self, origin: &str) -> u64
-SharedUsage:: fn idb_of(&self, k: &OriginKey) -> u64
-SharedUsage:: fn idb_of_site(&self, site: &str) -> u64
-SharedUsage:: fn replace_idb(&self, all: Vec<(OriginKey, u64)>)
-SharedUsage:: fn set_idb(&self, k: &OriginKey, bytes: u64)
-SharedUsage:: fn set_sw(&self, k: &OriginKey, bytes: u64)
-SharedUsage:: fn sw_fits(&self, k: &OriginKey, total: u64, quota: u64) -> bool
-SharedUsage:: fn sw_of(&self, k: &OriginKey) -> u64
-SharedUsage:: fn sw_of_site(&self, site: &str) -> u64
 SiteKey:: fn fits(&self, url: &Url, content_type: &str) -> bool
 SiteKey:: fn for_document(url: &Url, headers: &rsm_net::Headers, incognito: bool) -> SiteKey
 SiteKey:: fn for_frame(url: &Url, top: &Site, incognito: bool) -> SiteKey
@@ -300,15 +275,6 @@ SiteKey:: fn for_pdf(pdf: &Url, top: &Site, incognito: bool) -> SiteKey
 SiteKey:: fn for_url(url: &Url, incognito: bool) -> SiteKey
 SiteKey:: fn is_pdf(&self) -> bool
 SiteKey:: fn isolate(self, origin: &Origin, top: Option<&Origin>) -> SiteKey
-cache: const INCOGNITO_QUOTA: Quota
-cache: const MAX_DRAIN: usize
-cache: const MAX_HOST_OUT: usize
-cache: const MAX_OUT: usize
-cache: struct CacheHub
-cache: struct Credit
-cache: struct SharedUsage(Arc<Mutex<Usage>>)
-cache: type Delivery = Result<(Vec<u8>, Credit), String>
-cache: type Wake = Arc<dyn Fn() + Send + Sync>
 delivery: TestDelivery::NoFrameTrees
 delivery: TestDelivery::Normal
 delivery: TestDelivery::Stalled
@@ -540,14 +506,10 @@ host::passkeys::fake: struct Fake
 idb: fn host_of(origin: &str) -> &str
 idb: struct IdbHub
 impl Authenticator for Fake
-impl CacheHub
-impl Credit
-impl Default for CacheHub
 impl Default for HostConfig
 impl Default for IdbHub
 impl Default for ScriptPolicy
 impl DocContext
-impl Drop for Credit
 impl Drop for GpuPending
 impl Drop for GpuWindow
 impl Drop for MediaHub
@@ -567,13 +529,11 @@ impl NetLog
 impl Pace
 impl Processes
 impl ScriptPolicy
-impl SharedUsage
 impl SiteKey
 impl std::fmt::Debug for NetLog
 impl<T> Inbox<T>
 inbox: struct Inbox<T>
 inbox: type Waker = Arc<dyn Fn() + Send + Sync>
-mod cache
 mod embed
 mod host
 mod host::fonts

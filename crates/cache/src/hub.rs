@@ -20,12 +20,12 @@
 //! parte, y una llamada grande que no cabe en ella se contesta con `QuotaExceededError`.
 //!
 //! El hilo atiende por turnos: una consulta o un lote largos ceden cada
-//! [`rsm_cache::TURN_STEPS`] pasos, y entretanto se atiende a otros renderers y particiones.
+//! [`crate::TURN_STEPS`] pasos, y entretanto se atiende a otros renderers y particiones.
 //!
 //! El renderer elige los numeros de sus peticiones, pero no su particion: la pone el navegador a
 //! partir de lo que sabe del documento.
 
-use rsm_cache::{DiskStore, Embedder, Engine, Progress, Quota, Store, site_of};
+use crate::{DiskStore, Embedder, Engine, Progress, Quota, Store, site_of};
 use rsm_cache_wire::{Call, Failure, Outcome, Reply, peek_call_id};
 use rsm_idb::disk::Cipher;
 use rsm_idb::tlv::{Item, frame};
@@ -135,8 +135,7 @@ impl SharedUsage {
         lock(&self.0).idb = m;
     }
 
-    #[cfg(test)]
-    pub(crate) fn set_cache(&self, k: &OriginKey, bytes: u64) {
+    pub fn set_cache(&self, k: &OriginKey, bytes: u64) {
         put_usage(&mut lock(&self.0).cache, k, bytes);
     }
 
