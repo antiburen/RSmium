@@ -308,6 +308,62 @@ fn la_consola_no_usa_nada_de_la_pagina() {
     assert_eq!(got, ("".into(), "true".into()));
 }
 
+/// `scheduler`, `TaskController` y `TaskSignal`: su guion se carga con todo ya cambiado.
+#[test]
+fn el_planificador_no_usa_nada_de_la_pagina() {
+    let got = trapped(
+        "",
+        "var ran = { __proto__: null }, AC = AbortController.prototype, sig = gopd(AC, 'signal').get, abort = AC.abort",
+        "var s = scheduler, post = s.postTask, next = s.yield, C = TaskController, c = new C({ __proto__: null, priority: 'background' }),
+             set = protoOf(c).setPriority, any = TaskSignal.any;
+         var signal = Ap(sig, c, []), on = gopd(protoOf(signal), 'onprioritychange').set; Ap(on, signal, [function () { ran.p = 'p'; }]);
+         var follower = Ap(any, TaskSignal, [[], { __proto__: null, priority: signal }]);
+         Ap(post, s, [function () { ran.a = 'a'; Ap(next, s, []); }, { __proto__: null, signal, delay: undefined, priority: undefined }]);
+         Ap(post, s, [function () { ran.b = 'b'; }, { __proto__: null, delay: 5, priority: 'user-blocking', signal: undefined }]);
+         var other = new C(); Ap(post, s, [function () { ran.c = 'no'; }, { __proto__: null, signal: Ap(sig, other, []), delay: undefined, priority: undefined }]); Ap(abort, other, []);
+         Ap(set, c, ['user-blocking'])",
+        "ran.a + ran.b + ran.c + ran.p",
+    );
+    // Lo que lee un evento o resuelve una promesa lo manda el lenguaje.
+    assert_eq!((got.0.replace("Object.prototype.then", "").trim(), got.1.as_str()), ("", "abundefinedp"));
+}
+
+#[test]
+fn los_observables_no_usan_nada_de_la_pagina() {
+    let got = trapped(
+        "<button id=b></button>",
+        "var b = document.getElementById('b'), click = HTMLElement.prototype.click, when = b.when, total = 0",
+        "var O = Observable, P = O.prototype, sub = P.subscribe, map = P.map, filter = P.filter, take = P.take, arr = P.toArray, first = P.first, from = O.from,
+             flat = P.flatMap, inspect = P.inspect, fin = P.finally, until = P.takeUntil, N = null;
+         var o = new O(function (s) { s.next(1); s.next(2); s.next(3); s.complete(); });
+         var to = function (next) { return { __proto__: null, next, error: undefined, complete: undefined }; };
+         Ap(sub, Ap(take, Ap(filter, Ap(map, o, [function (v) { return v * 2; }]), [function (v) { return v > 2; }]), [5]), [function (v) { total += v; }]);
+         Ap(sub, Ap(flat, o, [function (v) { return Ap(from, O, [new O(function (s) { s.next(v); s.complete(); })]); }]), [to(function (v) { total += v; })]);
+         Ap(sub, Ap(inspect, Ap(fin, o, [function () {}]), [{ __proto__: null, next: function () {}, complete: function () {}, abort: function () {}, error: undefined, subscribe: undefined }]), [function () {}]);
+         Ap(sub, Ap(until, o, [new O(function () {})]), []);
+         Ap(arr, o, []); Ap(first, o, []);
+         Ap(sub, Ap(when, b, ['click']), [function () { total += 100; }]);
+         Ap(click, b, [])",
+        "total",
+    );
+    assert_eq!((got.0.replace("Object.prototype.then", "").trim(), got.1.as_str()), ("", "116"));
+}
+
+#[test]
+fn los_informes_no_usan_nada_de_la_pagina() {
+    let got = trapped(
+        "",
+        // La politica se pone en la cabecera antes de envolver nada.
+        "var m = document.createElement('meta'); m.httpEquiv = 'Content-Security-Policy'; m.content = \"img-src 'none'\"; document.head.appendChild(m);
+         var n = 0, I = Image, src = gopd(HTMLImageElement.prototype, 'src').set",
+        "var R = ReportingObserver, observe = R.prototype.observe;
+         var r = new R(function (list) { n += list.length; }, { __proto__: null, buffered: true, types: undefined }); Ap(observe, r, []);
+         Ap(src, new I(), ['http://test/x.png'])",
+        "n",
+    );
+    assert_eq!((got.0.replace("Object.prototype.then", "").trim(), got.1.as_str()), ("", "1"));
+}
+
 #[test]
 fn las_fuentes_no_usan_nada_de_la_pagina() {
     let got = trapped(

@@ -329,8 +329,19 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   da la red (opacos sin `Timing-Allow-Origin`, decidido en el navegador), anclados al reloj del documento y acotados entre
   su inicio y ahora; una imagen repetida da una entrada; el icono de la página no la tiene. Búfer de 250 con
   `setResourceTimingBufferSize`, `clearResourceTimings` y `resourcetimingbufferfull`. Aún sin entradas para los módulos
-  ni los marcos, sin distinguir `css` de `img` en las imágenes de las hojas ni `@import` de `link`, y sin `serverTiming`,
-  `contentType` ni `contentEncoding`.
+  ni los marcos, sin distinguir `css` de `img` en las imágenes de las hojas ni `@import` de `link`. `serverTiming`
+  (`PerformanceServerTiming`), `contentType` y `contentEncoding` salen de las cabeceras que el navegador deja ver con
+  las mismas condiciones que los tiempos; solo en las entradas que reciben tiempos de la red (`fetch()`, XHR, los
+  recursos y la navegación).
+- Planificación y avisos (`rsm-webapi-tasks`, en la ventana y en los workers, cada guion al usarlo):
+  `scheduler.postTask` y `yield` con `TaskController`, `TaskSignal` y `TaskPriorityChangeEvent`; `user-blocking` va
+  antes que las demás tareas, `user-visible` como ellas y `background` cuando no queda otra cosa. `yield()` hereda la
+  prioridad y la señal de la tarea del planificador mientras no pase a otra tarea (tras un `await` de red o de un
+  temporizador da `user-visible`, sin señal). `Observable`, `Subscriber` y `EventTarget.when`. `ReportingObserver` con
+  los informes `csp-violation` (no hay de otro tipo: ni obsolescencias, ni intervenciones, ni `Integrity-Policy`, ni
+  cabeceras `Reporting-Endpoints`). Los workers dedicados tienen `requestAnimationFrame`, a 60 por segundo.
+  Sin `navigator.scheduling.isInputPending`.
+- `IntersectionObserver` admite `rootMargin` y `scrollMargin`; no `delay`, `trackVisibility` ni `isVisible`.
 - La entrada `navigation` da los tiempos, tamaños y protocolo de la petición del documento, `type` (también
   `reload` y `back_forward`) y `redirectCount` (0 si alguna redirección pasó por otro origen).
 - `PerformanceObserver` (entrega en una tarea) con `element`, `event`, `first-input`, `largest-contentful-paint`,
@@ -341,7 +352,8 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   incluye lo que esperó en la cola del renderer antes de despacharse ni el pintado; en los saltos solo se siguen las
   cajas que pintan algo y no se cuenta lo transformado ni lo que está dentro de una caja desplazada; una
   `longtask` no dice de qué marco vino (`attribution` fija, como Chrome en la propia ventana). Sin
-  `long-animation-frame`, `soft-navigation`, `interaction-contentful-paint`, `back-forward-cache`,
+  `long-animation-frame`, `soft-navigation`, `interaction-contentful-paint`, `back-forward-cache`, `confidence`,
+  `notRestoredReasons`, el perfilador (`Profiler`),
   `performance.measureUserAgentSpecificMemory` (no sabríamos medirlo sin inventar) ni entradas en los marcos de
   lo que pasa en otros.
 - `document.fonts` enumera como conjunto las caras `@font-face`

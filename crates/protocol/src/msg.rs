@@ -43,7 +43,8 @@ wire_enum! {
         LoadDocument = 6 { page: PageId, doc: DocumentId, response: ResponseHead, secure_context: bool },
         DocumentData = 7 { page: PageId, doc: DocumentId, data: Bytes },
         DocumentEnd = 8 { page: PageId, doc: DocumentId, error: Option<NetErrorCode> },
-        NetResponse = 9 { page: PageId, request: RequestId, head: ResponseHead, timing: ResourceTiming },
+        // `timing` en caja: este mensaje viaja dentro de enums que se mueven por valor.
+        NetResponse = 9 { page: PageId, request: RequestId, head: ResponseHead, timing: Box<ResourceTiming> },
         NetData = 10 { page: PageId, request: RequestId, data: Bytes },
         /// `body`: fin y tamanos (Resource Timing) si termino bien.
         NetEnd = 11 { page: PageId, request: RequestId, error: Option<NetErrorCode>, body: Option<BodyTiming> },
@@ -115,7 +116,7 @@ wire_enum! {
             time_origin_ms: i64,
             /// Tiempos de la peticion del documento (Navigation Timing), contados desde
             /// `time_origin_ms`; opacos (todo a 0) si no hubo red o no se pueden saber.
-            navigation: ResourceTiming,
+            navigation: Box<ResourceTiming>,
             /// Como se llego al documento: 0 una navegacion, 1 una recarga, 2 por el historial.
             navigation_kind: u32,
             /// Redirecciones de su peticion (0 si alguna fue a otro origen).
@@ -628,7 +629,11 @@ fn check_timing(t: &ResourceTiming) -> Result<(), DecodeError> {
     check(t.marks.len() == limits::TIMING_MARKS, "marcas de tiempo")?;
     check(t.marks.iter().all(|m| *m <= limits::MAX_TIMING), "tiempo")?;
     // Opaca: todo a 0. Si no, de fetchStart a responseStart sin retroceder.
-    check(t.timing_allow_passed || (t.marks.iter().all(|m| *m == 0) && t.next_hop_protocol.is_empty() && !t.from_cache), "tiempos opacos")?;
+    let told = [&t.next_hop_protocol, &t.content_type, &t.content_encoding, &t.server_timing].iter().any(|s| !s.is_empty());
+    check(t.timing_allow_passed || (t.marks.iter().all(|m| *m == 0) && !told && !t.from_cache), "tiempos opacos")?;
+    max_len(&t.content_type, limits::MAX_BODY_TYPE, "tipo del cuerpo")?;
+    max_len(&t.content_encoding, limits::MAX_BODY_CODING, "codificacion del cuerpo")?;
+    max_len(&t.server_timing, limits::MAX_SERVER_TIMING, "Server-Timing")?;
     let seq = [2, 3, 4, 5, 6, 8, 10].map(|i| t.marks[i]);
     check(seq.windows(2).all(|w| w[0] <= w[1]), "orden de los tiempos")?;
     max_len(&t.next_hop_protocol, 16, "protocolo")

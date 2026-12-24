@@ -98,6 +98,11 @@ fn anchor(start: f64, ms: f64, now: f64) -> f64 {
     coarse((start + ms).min(now)).max(start)
 }
 
+/// Lo de las cabeceras que la entrada cuenta: atributo y valor.
+pub(crate) fn header_fields(t: &ResourceTiming) -> [(&'static str, &str); 3] {
+    [("contentType", &t.content_type), ("contentEncoding", &t.content_encoding), ("serverTimingHeader", &t.server_timing)]
+}
+
 /// Estado de la respuesta (0 si es opaca).
 pub fn status(cx: &Cx, rt: &mut Runtime, id: RequestId, status: u16, opaque: bool) -> Res<()> {
     let Some(p) = pending(cx, rt, id)? else { return Ok(()) };
@@ -131,6 +136,9 @@ pub fn timing(cx: &Cx, rt: &mut Runtime, id: RequestId, t: &ResourceTiming) -> R
         cx.slot_set(rt, p, "nextHopProtocol", proto)?;
         let d = rt.string(if t.from_cache { "cache" } else { "" })?;
         cx.slot_set(rt, p, "deliveryType", d)?;
+        for (key, v) in header_fields(t) {
+            crate::entry::text(cx, rt, p, key, v)?;
+        }
     }
     Ok(())
 }
@@ -170,6 +178,7 @@ pub fn finished(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) -> Res<()> {
     if ok {
         let mut keys: Vec<&str> = MARK_NAMES.to_vec();
         keys.extend(["nextHopProtocol", "deliveryType", "responseStatus", "transferSize", "encodedBodySize", "decodedBodySize"]);
+        keys.extend(["contentType", "contentEncoding", "serverTimingHeader"]);
         for k in keys {
             let v = cx.slot_get(rt, p, k)?;
             if !v.is_undefined() {

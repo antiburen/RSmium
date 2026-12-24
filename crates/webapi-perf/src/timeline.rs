@@ -123,22 +123,31 @@ fn at_start(name: &str) -> bool {
     )
 }
 
-/// `performance.timing` y `performance.navigation`, en desuso pero aun muy consultados.
-fn legacy_timing(cx: &Cx, rt: &mut Runtime) -> HostResult {
-    let o = rt.object();
+/// Un atributo de `performance.timing`: en ms desde la epoca, 0 si no se conoce.
+fn legacy_value(cx: &Cx, name: &str) -> f64 {
     let origin = coarse(cx.page.borrow().time_origin).floor();
-    for k in TIMING {
-        let v = timing_value(cx, k).unwrap_or(0.0);
-        // Sin dato, los de la peticion coinciden con el principio y los demas son 0.
-        let v = if v > 0.0 {
-            origin + v.floor()
-        } else if at_start(k) {
-            origin
-        } else {
-            0.0
-        };
-        define(cx, rt, o, k, Value::number(v))?;
+    let v = timing_value(cx, name).unwrap_or(0.0);
+    // Sin dato, los de la peticion coinciden con el principio y los demas son 0.
+    if v > 0.0 {
+        origin + v.floor()
+    } else if at_start(name) {
+        origin
+    } else {
+        0.0
     }
+}
+
+/// `performance.timing` o `performance.navigation`, en desuso pero aun muy consultados: siempre
+/// el mismo objeto.
+fn legacy_object(cx: &Cx, rt: &mut Runtime, class: &str, key: &str) -> HostResult {
+    let g = rt.global_object();
+    let v = cx.slot_get(rt, g, key)?;
+    if v.is_object() {
+        return Ok(v);
+    }
+    let c = cx.c().get(class);
+    let o = cx.new_obj(rt, c, ObjData::Plain)?;
+    cx.slot_set(rt, g, key, o)?;
     Ok(o)
 }
 
@@ -260,17 +269,20 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
     let pn = Cls::new(cx, "PerformanceNavigation")
         .getter("type", |cx, _, _| num(f64::from(crate::navigation::navigation_type(cx).1)))
         .getter("redirectCount", |cx, _, _| num(f64::from(cx.page.borrow().navigation.redirects)))
+        .method("toJSON", 0, |cx, rt, c| crate::entry::json(cx, rt, c.this, &["type", "redirectCount"]))
         .obj(rt, reg);
+    let mut timing = Cls::new(cx, "PerformanceTiming");
+    for &name in TIMING {
+        timing = timing.getter(name, move |cx, _, _| num(legacy_value(cx, name)));
+    }
+    timing.method("toJSON", 0, |cx, rt, c| crate::entry::json(cx, rt, c.this, TIMING)).obj(rt, reg);
     crate::classes::constants(rt, pn, &[("TYPE_NAVIGATE", 0), ("TYPE_RELOAD", 1), ("TYPE_BACK_FORWARD", 2), ("TYPE_RESERVED", 255)])?;
     let perf = Cls::new(cx, "Performance")
         .parent(reg.get("EventTarget"))
         .method("now", 0, |cx, _, _| num(coarse_now(cx)))
         .getter("timeOrigin", |cx, _, _| num(coarse(cx.page.borrow().time_origin)))
-        .getter("timing", |cx, rt, _| legacy_timing(cx, rt))
-        .getter("navigation", |cx, rt, _| {
-            let c = cx.c().get("PerformanceNavigation");
-            cx.new_obj(rt, c, ObjData::Plain)
-        })
+        .getter("timing", |cx, rt, _| legacy_object(cx, rt, "PerformanceTiming", "perfTiming"))
+        .getter("navigation", |cx, rt, _| legacy_object(cx, rt, "PerformanceNavigation", "perfNavigation"))
         .getter("eventCounts", |cx, rt, _| crate::input::event_counts(cx, rt))
         .getter("interactionCount", |cx, rt, _| num(crate::entry::state(cx, rt, "interactionCount")?))
         .method("mark", 1, |cx, rt, call| {
@@ -344,11 +356,10 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
         })
         .method("clearResourceTimings", 0, crate::resource::clear)
         .method("setResourceTimingBufferSize", 1, crate::resource::set_buffer_size)
-        .method("toJSON", 0, |cx, rt, _| {
-            let o = rt.object();
-            let t = Value::number(coarse(cx.page.borrow().time_origin));
-            define(cx, rt, o, "timeOrigin", t)?;
-            Ok(o)
+        .method("toJSON", 0, |cx, rt, c| {
+            // `timing` y `navigation` solo existen en la ventana.
+            let keys: &[&str] = if rsm_webapi_core::worker::is_worker(cx) { &["timeOrigin"] } else { &["timeOrigin", "timing", "navigation"] };
+            crate::entry::json(cx, rt, c.this, keys)
         });
     crate::events::handler_props(perf, &["resourcetimingbufferfull"]).obj(rt, reg);
     Ok(())

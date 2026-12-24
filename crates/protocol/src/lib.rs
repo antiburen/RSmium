@@ -23,7 +23,7 @@ pub use types::*;
 pub use wire::{Bytes, DecodeError};
 
 /// Version del protocolo; ambos extremos deben coincidir.
-pub const PROTOCOL_VERSION: u16 = 67;
+pub const PROTOCOL_VERSION: u16 = 68;
 
 /// Codigo de salida de un renderer al que llego del navegador un mensaje que no puede leer: esta
 /// base mas la etiqueta del mensaje (0 si no se llega a leer). Ver
@@ -52,6 +52,11 @@ pub mod limits {
     pub const MAX_HEADERS: usize = 128;
     /// Marcas de [`crate::ResourceTiming`].
     pub const TIMING_MARKS: usize = 11;
+    /// Lo de las cabeceras que va con ellas: el tipo abreviado, la codificacion del cuerpo y las
+    /// metricas de `Server-Timing`.
+    pub const MAX_BODY_TYPE: usize = 128;
+    pub const MAX_BODY_CODING: usize = 16;
+    pub const MAX_SERVER_TIMING: usize = 8192;
     /// Redirecciones que puede haber seguido la peticion de un documento.
     pub const MAX_REDIRECTS: u32 = 20;
     /// Historial de sesion: un estado serializado, una clave o identificador de entrada y las

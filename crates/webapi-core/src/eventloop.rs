@@ -52,7 +52,8 @@ type Turn = (u64, bool, u64);
 thread_local! {
     // Los contadores son del hilo: una ventana y los documentos en blanco de sus marcos comparten
     // bucle, y sus tareas se ordenan entre si.
-    static BATCH: Cell<u64> = const { Cell::new(0) };
+    // Empieza en 1: la tanda 0 es la de lo que va delante de todo ([`Lane::First`]).
+    static BATCH: Cell<u64> = const { Cell::new(1) };
     static ORDER: Cell<u64> = const { Cell::new(0) };
     /// El puerto cuyo mensaje se esta entregando, con la tanda en la que se entrega.
     static DELIVERING: Cell<(u64, u64)> = const { Cell::new((u64::MAX, 0)) };
@@ -95,6 +96,8 @@ pub struct LoopState {
     /// Mensajes al puerto cuyo mensaje se entregaba al mandarlos (su turno llega al acabar esa
     /// tarea).
     after_task: VecDeque<(Turn, TaskFn)>,
+    /// Las de [`Lane::Last`]: solo cuando no queda otra cosa.
+    last: VecDeque<(Turn, TaskFn)>,
     timers: BTreeMap<u32, Timer>,
     /// Los que esperan su instante, por instante y numero.
     delayed: BTreeSet<(u64, u32)>,
@@ -123,7 +126,7 @@ pub struct LoopState {
 
 impl LoopState {
     fn room(&mut self) -> bool {
-        let room = self.tasks.len() + self.after_task.len() < MAX_TASKS;
+        let room = self.tasks.len() + self.after_task.len() + self.last.len() < MAX_TASKS;
         if !room {
             self.dropped_tasks += 1;
         }
@@ -213,6 +216,7 @@ impl LoopState {
 
     fn first_turn(&self) -> Option<Turn> {
         let queued = self.tasks.front().map(|t| t.0).into_iter().chain(self.after_task.front().map(|t| t.0));
+        let queued = queued.chain(self.last.front().map(|t| t.0));
         queued.chain(self.ready.first().map(|t| t.0)).min()
     }
 }
@@ -223,6 +227,36 @@ pub fn queue_task(cx: &Cx, f: TaskFn) {
     let mut p = cx.page.borrow_mut();
     if p.ev.room() {
         p.ev.tasks.push_back((turn(false), None, f));
+    }
+}
+
+/// Sitio de una tarea entre las demas (las prioridades de `scheduler.postTask`).
+#[doc(hidden)] // para los crates de las areas
+#[derive(Clone, Copy)]
+pub enum Lane {
+    /// Antes que las corrientes que ya esperan, detras de las que van asi.
+    First,
+    Normal,
+    /// Cuando no queda ninguna corriente ni temporizador vencido.
+    Last,
+}
+
+/// Como [`queue_task`], en el sitio `lane`.
+#[doc(hidden)] // para los crates de las areas
+pub fn queue_ranked(cx: &Cx, lane: Lane, f: TaskFn) {
+    if matches!(lane, Lane::Normal) {
+        return queue_task(cx, f);
+    }
+    let ev = &mut cx.page.borrow_mut().ev;
+    if !ev.room() {
+        return;
+    }
+    let (_, _, order) = turn(false);
+    if matches!(lane, Lane::First) {
+        let at = ev.tasks.partition_point(|t| t.0.0 == 0);
+        ev.tasks.insert(at, ((0, false, order), None, f));
+    } else {
+        ev.last.push_back(((u64::MAX, false, order), f));
     }
 }
 
@@ -350,7 +384,12 @@ fn set_timer(cx: &Cx, rt: &mut Runtime, call: &CallInfo, repeat: bool) -> HostRe
 }
 fn clear_timer(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let id = to_u32(cx, rt, call.arg(0))?;
-    cx.page.borrow_mut().ev.remove_timer(id);
+    // Los de anidamiento 0 son del navegador (`AbortSignal.timeout`, plazos internos): la pagina
+    // no los conoce y no puede quitarlos adivinando su numero.
+    let ev = &mut cx.page.borrow_mut().ev;
+    if ev.timers.get(&id).is_some_and(|t| t.nesting > 0) {
+        ev.remove_timer(id);
+    }
     UNDEF
 }
 fn call_fn(cx: &Cx, rt: &mut Runtime, f: Value, args: &[Value]) -> HostResult {
@@ -386,6 +425,9 @@ pub fn take_task(cx: &Cx, now: f64) -> Option<TaskFn> {
     }
     if p.ev.after_task.front().is_some_and(|t| t.0 == next) {
         return p.ev.after_task.pop_front().map(|t| t.1);
+    }
+    if p.ev.last.front().is_some_and(|t| t.0 == next) {
+        return p.ev.last.pop_front().map(|t| t.1);
     }
     // Deja de esperar turno al sacarlo: `run_timer` lo vuelve a poner si repite.
     let (_, id) = p.ev.ready.pop_first()?;
@@ -800,7 +842,9 @@ pub fn add_algo(cx: &Cx, rt: &Runtime, signal: Value, a: Algo) {
     }
 }
 
-fn new_signal(cx: &Cx, rt: &mut Runtime) -> HostResult {
+/// Una `AbortSignal` sin abortar.
+#[doc(hidden)] // para los crates de las areas
+pub fn new_signal(cx: &Cx, rt: &mut Runtime) -> HostResult {
     let c = cx.c().get("AbortSignal");
     cx.new_obj(rt, c, ObjData::Abort(Box::new(AbortData { aborted: false, algos: Vec::new() })))
 }

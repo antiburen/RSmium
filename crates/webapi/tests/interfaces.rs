@@ -37,8 +37,13 @@ fn json_string(s: &str) -> String {
 
 /// El volcado de una ventana, o de un marco en blanco de ella.
 fn document(url: &str, framed: bool, before: &str) -> String {
+    document_with(url, framed, before, DUMP)
+}
+
+/// Lo que da `code` en una ventana, o en un marco en blanco de ella, tras ejecutar `before`.
+fn document_with(url: &str, framed: bool, before: &str, code: &str) -> String {
     let (mut w, _) = page(url);
-    let code = json_string(&format!("{before}\n{DUMP}"));
+    let code = json_string(&format!("{before}\n{code}"));
     if framed {
         js(&mut w, &format!("const f = document.createElement('iframe'); document.body.append(f); f.contentWindow.eval({code})"))
     } else {
@@ -78,17 +83,26 @@ fn receive(w: &mut Window, sh: &Shared, script: &str) -> String {
 #[derive(Clone, Copy)]
 enum Thread {
     Dedicated,
+    Module,
     Shared,
     Service,
 }
 
 fn thread(kind: Thread, before: &str) -> String {
+    in_thread(kind, before, DUMP)
+}
+
+/// Lo que da la expresion `code` en un hilo de esa clase, tras ejecutar `before`.
+fn in_thread(kind: Thread, before: &str, code: &str) -> String {
     let (mut w, sh) = page("https://example.test/dir/page.html");
     let url = "https://example.test/dir/w.js";
-    let script = format!("{before}\nconst texto = {DUMP};\nfetch('/volcado', {{ method: 'POST', body: texto }});");
+    let script = format!("{before}\nPromise.resolve({code}).then(texto => fetch('/volcado', {{ method: 'POST', body: texto }}));");
     match kind {
         Thread::Dedicated => {
             js(&mut w, "new Worker('w.js');");
+        }
+        Thread::Module => {
+            js(&mut w, "new Worker('w.js', { type: 'module' });");
         }
         Thread::Shared => w.start_shared_worker(url, "n", false, "same-origin", None),
         Thread::Service => {
@@ -163,6 +177,79 @@ fn service_worker() {
 fn marco_en_blanco_no_seguro() {
     let dump = |b: &str| document("http://example.test/dir/page.html", true, b);
     same("marco-http", dump, &["Node"], &["SubtleCrypto", "WebGL2RenderingContext"]);
+}
+
+// ---- los nombres de cada global ----
+
+/// Los nombres propios y heredados del global, con su forma: en que eslabon de la cadena estan,
+/// sus atributos y si son un dato (y de que tipo) o un accesor.
+const NAMES: &str = "(function () {
+  const out = [];
+  let depth = 0;
+  for (let o = globalThis; o !== null; o = Object.getPrototypeOf(o), depth++) {
+    const at = depth + ':' + Object.prototype.toString.call(o).slice(8, -1) + '.';
+    for (const key of Reflect.ownKeys(o)) {
+      const d = Object.getOwnPropertyDescriptor(o, key), data = 'value' in d;
+      const flags = (data && d.writable ? 'w' : '-') + (d.enumerable ? 'e' : '-') + (d.configurable ? 'c' : '-');
+      const kind = data ? typeof d.value : (d.get ? 'get' : '') + (d.set ? 'set' : '');
+      out.push(at + (typeof key === 'symbol' ? '[' + key.description + ']' : key) + ' ' + flags + ' ' + kind);
+    }
+  }
+  return out.sort().join(String.fromCharCode(10));
+})()";
+
+/// Cada clase de global tiene los nombres de su lista en `nombres/`, ni uno menos ni uno mas:
+/// quitar uno (o que un worker lo pierda) falla, y anadir uno obliga a apuntarlo. Las listas se
+/// reescriben con `RSM_NOMBRES=1`.
+#[test]
+fn cada_global_tiene_los_nombres_de_su_lista() {
+    let url = "https://example.test/dir/page.html";
+    let contexts = [
+        ("ventana", document_with(url, false, "", NAMES)),
+        ("marco", document_with(url, true, "", NAMES)),
+        ("worker", in_thread(Thread::Dedicated, "", NAMES)),
+        ("worker-modulo", in_thread(Thread::Module, "", NAMES)),
+        ("shared-worker", in_thread(Thread::Shared, "", NAMES)),
+        ("service-worker", in_thread(Thread::Service, "", NAMES)),
+    ];
+    let mut wrong = String::new();
+    for (name, got) in contexts {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/nombres").join(format!("{name}.txt"));
+        if std::env::var_os("RSM_NOMBRES").is_some() {
+            std::fs::write(&path, format!("{got}\n")).expect("lista");
+            continue;
+        }
+        let held = std::fs::read_to_string(&path).expect("lista");
+        let (held, got): (BTreeSet<&str>, BTreeSet<&str>) = (held.lines().collect(), got.lines().collect());
+        let gone: Vec<&&str> = held.difference(&got).collect();
+        let new: Vec<&&str> = got.difference(&held).collect();
+        if !gone.is_empty() || !new.is_empty() {
+            wrong.push_str(&format!("{name}: faltan {gone:#?}, sobran {new:#?}\n"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+/// La planificacion y los avisos funcionan dentro de cada clase de worker, no solo estan.
+#[test]
+fn planificador_y_avisos_en_cada_hilo() {
+    const PROBE: &str = "(async () => {
+      const log = [], c = new TaskController();
+      await scheduler.postTask(async () => { await scheduler.yield(); log.push('tarea'); }, { priority: 'user-blocking' });
+      log.push((await Observable.from([1, 2]).map(v => v * 2).toArray()).join(''));
+      const t = new EventTarget(), got = t.when('x').first();
+      t.dispatchEvent(new Event('x'));
+      log.push((await got).type);
+      const o = new ReportingObserver(() => {});
+      o.observe();
+      log.push(o.takeRecords().length);
+      c.setPriority('background');
+      log.push(c.signal.priority, scheduler === self.scheduler);
+      return log.join();
+    })()";
+    for kind in [Thread::Dedicated, Thread::Module, Thread::Shared, Thread::Service] {
+        assert_eq!(in_thread(kind, "", PROBE), "tarea,24,x,0,background,true");
+    }
 }
 
 // ---- las clases se construyen al pedirlas ----

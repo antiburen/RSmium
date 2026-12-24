@@ -27,6 +27,7 @@ rsm-webapi-perf.workspace = true
 rsm-webapi-navigation.workspace = true
 rsm-webapi-streams.workspace = true
 rsm-webapi-coord.workspace = true
+rsm-webapi-tasks.workspace = true
 rsm-webapi-credentials.workspace = true
 rsm-webapi-capture.workspace = true
 rsm-webapi-fonts.workspace = true

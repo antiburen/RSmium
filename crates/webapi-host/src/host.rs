@@ -535,6 +535,10 @@ pub struct ResourceTiming {
     pub next_hop_protocol: String,
     pub from_cache: bool,
     pub timing_allow_passed: bool,
+    /// `contentType` y `contentEncoding`, y los valores de `Server-Timing` juntados.
+    pub content_type: String,
+    pub content_encoding: String,
+    pub server_timing: String,
 }
 
 /// Fin del cuerpo (ms desde que empezo la peticion) y sus tamanos.
@@ -1317,10 +1321,11 @@ pub trait Host {
         let _ = (doc, node);
         (0.0, 0.0, 16.0)
     }
-    /// `root` es `None` para el viewport. `margin` es el `rootMargin`, con sus porcentajes aun
-    /// sin resolver.
-    fn intersection(&mut self, doc: &Document, target: NodeId, root: Option<NodeId>, margin: RootMargin) -> Option<Intersection> {
-        let _ = (doc, target, root, margin);
+    /// `root` es `None` para el viewport. `margin` es el `rootMargin` y `scroll` el `scrollMargin`
+    /// (lo que crece cada contenedor con desplazamiento por debajo de la raiz), con sus
+    /// porcentajes aun sin resolver.
+    fn intersection(&mut self, doc: &Document, target: NodeId, root: Option<NodeId>, margin: RootMargin, scroll: RootMargin) -> Option<Intersection> {
+        let _ = (doc, target, root, margin, scroll);
         None
     }
     /// Estado de la imagen de un `<img>`, este o no en el documento.

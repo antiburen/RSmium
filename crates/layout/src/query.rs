@@ -490,7 +490,9 @@ impl Layout {
     /// las que no lo contienen. Tocarse por un borde cuenta. `None` si `root` no es uno de esos
     /// bloques; `Some(None)` si no queda nada. Con `inside`, `r` es de algo sin caja que esta dentro
     /// de la de `node` (una forma de su `<svg>`): esa tambien recorta, y puede ser la raiz.
-    pub fn clip_to_root(&self, node: NodeId, inside: bool, root: Option<NodeId>, mut r: Rect) -> Option<Option<Rect>> {
+    /// `grow(ancho, alto)` da lo que crece por cada lado (arriba, derecha, abajo, izquierda) la
+    /// caja de cada contenedor con desplazamiento que recorta (`scrollMargin`).
+    pub fn clip_to_root(&self, node: NodeId, inside: bool, root: Option<NodeId>, mut r: Rect, grow: &dyn Fn(f32, f32) -> [f32; 4]) -> Option<Option<Rect>> {
         let b = self.tree.box_of(node)?;
         // Una caja en linea no tiene fragmento propio: la recorta tambien el bloque de sus lineas.
         let (g, rects) = self.local_rects(node)?;
@@ -508,7 +510,12 @@ impl Layout {
             }
             let (cx, cy) = self.clips_axes(f);
             if (cx || cy) && kept.is_some() {
-                let c = self.to_viewport(g, p).bounds(f.padding_box());
+                let mut c = self.to_viewport(g, p).bounds(f.padding_box());
+                let o = self.overflow_of(f.bx);
+                if [o.0, o.1].iter().any(|o| !matches!(o, Overflow::Visible | Overflow::Clip)) {
+                    let m = grow(c.w, c.h);
+                    c = Rect::new(c.x - m[3], c.y - m[0], (c.w + m[1] + m[3]).max(0.0), (c.h + m[0] + m[2]).max(0.0));
+                }
                 let (x0, x1) = if cx { (r.x.max(c.x), r.right().min(c.right())) } else { (r.x, r.right()) };
                 let (y0, y1) = if cy { (r.y.max(c.y), r.bottom().min(c.bottom())) } else { (r.y, r.bottom()) };
                 if x1 >= x0 && y1 >= y0 {

@@ -17,5 +17,6 @@ pub struct ObsData {
     pub targets: Vec<Target>,
     pub root: Option<NodeId>,
     pub margin: [String; 4],
+    pub scroll_margin: [String; 4],
     pub thresholds: Vec<f64>,
 }

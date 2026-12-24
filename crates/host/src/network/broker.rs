@@ -543,7 +543,7 @@ enum Gate {
     /// No se entrega nada (bloqueada): el renderer ve un cuerpo vacio.
     Withhold,
     /// Respuesta opaca en olfateo (ORB): cabecera y datos retenidos hasta decidir.
-    Sniff { head: p::ResponseHead, raw_type: String, orb: rsm_net::orb::Orb, held: Vec<Vec<u8>>, timing: Box<rsm_net::Timing> },
+    Sniff { head: p::ResponseHead, raw_type: String, orb: rsm_net::orb::Orb, held: Vec<Vec<u8>>, timing: Box<(rsm_net::Timing, rsm_net::Headers)> },
 }
 
 /// Cabecera opaca con el tipo que corresponde a la decision: la clase (con `charset` normalizado)
@@ -688,8 +688,8 @@ pub(crate) fn pump_parking(
     let release = |gate: &mut Gate, allow: bool, patience: &mut Option<Patience>| -> bool {
         let Gate::Sniff { head, raw_type, held, timing, .. } = std::mem::replace(gate, if allow { Gate::Open } else { Gate::Withhold }) else { return true };
         let head = decided_head(head, &raw_type, allow);
-        let timing = crate::timing::resource_timing(&timing, !allow);
-        let ok = send(&chan, &p::ToRenderer::NetResponse { page, request, head, timing }, patience);
+        let timing = crate::timing::resource_timing(&timing.0, !allow, &timing.1);
+        let ok = send(&chan, &p::ToRenderer::NetResponse { page, request, head, timing: Box::new(timing) }, patience);
         ok && (!allow || held.iter().all(|d| data(d, patience)))
     };
     let mut fetch = fetch;
@@ -760,7 +760,7 @@ pub(crate) fn pump_parking(
                 };
                 match decision {
                     rsm_net::orb::Start::Sniff(orb) => {
-                        gate = Gate::Sniff { head, raw_type, orb, held: Vec::new(), timing: Box::new(h.timing.clone()) };
+                        gate = Gate::Sniff { head, raw_type, orb, held: Vec::new(), timing: Box::new((h.timing.clone(), h.headers.clone())) };
                         true
                     }
                     d => {
@@ -774,8 +774,8 @@ pub(crate) fn pump_parking(
                         }
                         gate = if allow { Gate::Open } else { Gate::Withhold };
                         let head = decided_head(head, &raw_type, allow);
-                        let timing = crate::timing::resource_timing(&h.timing, !allow);
-                        let ok = send(&chan, &p::ToRenderer::NetResponse { page, request, head, timing }, &mut patience);
+                        let timing = crate::timing::resource_timing(&h.timing, !allow, &h.headers);
+                        let ok = send(&chan, &p::ToRenderer::NetResponse { page, request, head, timing: Box::new(timing) }, &mut patience);
                         if !allow {
                             if ok {
                                 end(&mut patience)
@@ -848,11 +848,11 @@ pub(crate) fn pump_parking(
     if let Some((h, (store, owner, place))) = opaque.zip(park) {
         let (mut head, _) = filter_head(&h);
         paced.set(false);
-        let timing = crate::timing::resource_timing(&h.timing, false);
+        let timing = crate::timing::resource_timing(&h.timing, false, &h.headers);
         let hide = !h.timing.timing_allow_passed;
         let (token, filling) = store.open(owner, &place, h);
         head.headers.push((format!("{}{token}", rsm_cache_wire::MARK_PARKED), "1".into()));
-        if send(&chan, &p::ToRenderer::NetResponse { page, request, head, timing }, &mut patience) {
+        if send(&chan, &p::ToRenderer::NetResponse { page, request, head, timing: Box::new(timing) }, &mut patience) {
             let (error, body) = match filling.fill(fetch, || *gone.lock().unwrap_or_else(PoisonError::into_inner)) {
                 Some(rsm_parked::Filled::Whole(t)) => (None, Some(crate::timing::body_timing(&t, hide))),
                 Some(rsm_parked::Filled::Over) => (None, None),

@@ -161,11 +161,18 @@ wire_struct! {
     /// renderer no decide nada. `marks`, en el orden de la interfaz: redirectStart, redirectEnd,
     /// fetchStart, domainLookupStart, domainLookupEnd, connectStart, connectEnd,
     /// secureConnectionStart, requestStart, firstInterimResponseStart, responseStart.
+    #[derive(Default)]
     pub struct ResourceTiming {
         pub marks: Vec<u32>,
         pub next_hop_protocol: String,
         pub from_cache: bool,
         pub timing_allow_passed: bool,
+        /// El tipo MIME abreviado de Resource Timing (`contentType`) y la codificacion con la
+        /// que llego el cuerpo (`contentEncoding`).
+        pub content_type: String,
+        pub content_encoding: String,
+        /// Los valores de `Server-Timing`, juntados.
+        pub server_timing: String,
     }
 }
 

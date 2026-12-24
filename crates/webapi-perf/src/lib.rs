@@ -23,6 +23,7 @@ pub mod navigation;
 pub mod observer;
 #[doc(hidden)]
 pub mod resource;
+mod server;
 #[doc(hidden)]
 pub mod timeline;
 
@@ -33,6 +34,7 @@ use std::rc::Rc;
 pub fn register_observers(cx: &Rc<cx::Cx>, rt: &mut Runtime, reg: &mut bind::Reg) -> cx::Res<()> {
     observer::register(cx, rt, reg)?;
     navigation::register(cx, rt, reg)?;
+    server::register(cx, rt, reg)?;
     kinds::register(cx, rt, reg)?;
     input::register(cx, rt, reg)
 }

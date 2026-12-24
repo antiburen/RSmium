@@ -2451,6 +2451,34 @@ fn intersection_roots_and_clipping_follow_the_containing_blocks() {
     assert_eq!(t.logs()[before..], ["b true"]);
 }
 
+/// `scrollMargin` agranda cada contenedor con desplazamiento que hay entre el elemento y la raiz
+/// (no uno que solo recorta).
+#[test]
+fn scroll_margin_grows_the_scroll_containers() {
+    let mut t = Test::scripted();
+    t.page.set_manual_clock(t.now);
+    t.load(
+        "<!DOCTYPE html><style>body{margin:0} .s{width:300px;height:100px;overflow:auto} .c{width:300px;height:100px;overflow:clip}
+         .s div,.c div{height:150px} i{display:block;width:10px;height:10px}</style>
+         <div class=s><div></div><i id=a></i></div><div class=c><div></div><i id=b></i></div>",
+    );
+    t.js("function see(id, scrollMargin) { new IntersectionObserver((l, o) => { console.log([id, o.scrollMargin, l[0].isIntersecting].join()); o.disconnect(); }, { scrollMargin }).observe(document.getElementById(id)); }
+         see('a'); see('a', '40px'); see('a', '0px 0px 50px'); see('a', '100%'); see('b', '100%');
+         try { new IntersectionObserver(() => {}, { scrollMargin: '1em' }) } catch (e) { console.log(e.name + ' ' + e.message) } 0");
+    frames(&mut t);
+    assert_eq!(
+        t.logs(),
+        [
+            "SyntaxError Failed to construct 'IntersectionObserver': scrollMargin must be specified in pixels or percent.",
+            "a,0px 0px 0px 0px,false",
+            "a,40px 40px 40px 40px,false",
+            "a,0px 0px 50px 0px,true",
+            "a,100% 100% 100% 100%,true",
+            "b,100% 100% 100% 100%,false",
+        ]
+    );
+}
+
 /// Una forma de un `<svg>` no tiene caja: la recortan su `<svg>` (si recorta) y las cajas de mas
 /// arriba, y su `<svg>` puede ser la raiz. Con una raiz que no lo contiene, todo a cero.
 #[test]

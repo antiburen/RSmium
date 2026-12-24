@@ -982,7 +982,7 @@ impl w::Host for Bridge {
             })
         })
     }
-    fn intersection(&mut self, doc: &Document, target: NodeId, root: Option<NodeId>, margin: w::RootMargin) -> Option<w::Intersection> {
+    fn intersection(&mut self, doc: &Document, target: NodeId, root: Option<NodeId>, margin: w::RootMargin, scroll: w::RootMargin) -> Option<w::Intersection> {
         // La raiz implicita es el viewport sin sus barras: lo que mide `clientWidth` en la raiz.
         let page = root.is_none().then(|| self.scroll_metrics(doc, None));
         self.fresh(doc, None, |v| {
@@ -996,7 +996,8 @@ impl w::Host for Bridge {
             };
             // Sin la raiz entre sus bloques contenedores no hay nada que comparar: todo a cero,
             // como Chrome.
-            let Some(seen) = v.layout.clip_to_root(host, !boxed, root, b) else { return Some(w::Intersection::default()) };
+            let grow = |w: f32, h: f32| scroll.resolve(f64::from(w), f64::from(h)).map(|x| if x.is_finite() { x as f32 } else { 0.0 });
+            let Some(seen) = v.layout.clip_to_root(host, !boxed, root, b, &grow) else { return Some(w::Intersection::default()) };
             let m = margin.resolve(f64::from(base.w), f64::from(base.h)).map(|x| if x.is_finite() { x as f32 } else { 0.0 });
             let r = rsm_layout::Rect::new(base.x - m[3], base.y - m[0], (base.w + m[1] + m[3]).max(0.0), (base.h + m[0] + m[2]).max(0.0));
             // Tocarse por un borde tambien cuenta.

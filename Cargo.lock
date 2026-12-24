@@ -472,6 +472,7 @@ dependencies = [
  "rsm-webapi-streams",
  "rsm-webapi-svg",
  "rsm-webapi-sw",
+ "rsm-webapi-tasks",
  "rsm-webapi-wasm",
  "rsm-webapi-webgl",
  "rsm-webapi-ws",
@@ -709,6 +710,14 @@ dependencies = [
  "rsm-sw",
  "rsm-webapi-core",
  "rsm-webapi-host",
+]
+
+[[package]]
+name = "rsm-webapi-tasks"
+version = "0.1.0"
+dependencies = [
+ "rsm-js",
+ "rsm-webapi-core",
 ]
 
 [[package]]

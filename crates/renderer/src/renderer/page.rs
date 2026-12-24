@@ -186,6 +186,9 @@ fn web_timing(t: &p::ResourceTiming) -> rsm_webapi::ResourceTiming {
         next_hop_protocol: t.next_hop_protocol.clone(),
         from_cache: t.from_cache,
         timing_allow_passed: t.timing_allow_passed,
+        content_type: t.content_type.clone(),
+        content_encoding: t.content_encoding.clone(),
+        server_timing: t.server_timing.clone(),
     }
 }
 

@@ -1288,7 +1288,7 @@ impl Processes {
             **view = history;
         }
         if !pdf && let ToRenderer::ScriptContext { time_origin_ms, navigation, navigation_kind, redirects, .. } = &mut context {
-            *navigation = crate::timing::navigation_timing(head);
+            **navigation = crate::timing::navigation_timing(head);
             (*navigation_kind, *redirects) = (kind, crate::timing::redirect_count(head));
             // El origen de tiempo del documento es el principio de su peticion.
             *time_origin_ms -= navigation.marks.last().map_or(0, |m| i64::from(*m / 10));

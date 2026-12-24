@@ -1101,7 +1101,7 @@ impl Processes {
             *a = agent;
             *hops = redirects;
             *time_origin_ms -= navigation.marks.last().map_or(0, |m| i64::from(*m / 10));
-            *timing = navigation;
+            **timing = navigation;
             *cookies_allowed = enabled && !opaque && !*data_blocked;
             *e = enabled;
             *cookies = seen.filter(|_| *cookies_allowed).unwrap_or_default();

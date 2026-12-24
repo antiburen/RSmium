@@ -65,6 +65,7 @@ rsm-webapi-net = { path = "crates/webapi-net" }
 rsm-webapi-perf = { path = "crates/webapi-perf" }
 rsm-webapi-streams = { path = "crates/webapi-streams" }
 rsm-webapi-coord = { path = "crates/webapi-coord" }
+rsm-webapi-tasks = { path = "crates/webapi-tasks" }
 rsm-webapi-credentials = { path = "crates/webapi-credentials" }
 rsm-webapi-capture = { path = "crates/webapi-capture" }
 rsm-capture = { path = "crates/capture" }

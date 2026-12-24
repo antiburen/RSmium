@@ -162,8 +162,12 @@ impl Window {
         let mut w = Window::around(Slot(Some(Box::new(rt))), cx, &o);
         if let Some(link) = worker {
             let cx = &w.cx;
+            let dedicated = !link.service && !link.shared_worker;
             w.rt.hold_values(|rt| {
                 crate::worker::setup_scope(cx, rt, &before, link)?;
+                if dedicated {
+                    rsm_webapi_tasks::dedicated_worker(cx, rt)?;
+                }
                 rsm_webapi_perf::observer::for_worker(cx, rt)
             })
             .map_err(|v| w.rt.to_js_error(v).to_string())?;
@@ -1785,11 +1789,12 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     webgl_context: crate::webgl::get_context,
     webgl_snapshot: crate::webgl::canvas_snapshot,
     webgl_is_global: crate::webgl::is_global,
-    lazy_is_global: |n| crate::idb::is_global(n) || rsm_webapi_coord::is_global(n),
+    lazy_is_global: |n| crate::idb::is_global(n) || rsm_webapi_coord::is_global(n) || rsm_webapi_tasks::is_global(n),
     lazy_install: |cx, rt| {
         rsm_webapi_streams::install_late(cx, rt)?;
         crate::idb::install(cx, rt)?;
-        rsm_webapi_coord::install(cx, rt)
+        rsm_webapi_coord::install(cx, rt)?;
+        rsm_webapi_tasks::install(cx, rt)
     },
     cache_install: rsm_webapi_cache::install,
     cache_relay: rsm_webapi_cache::relay_up,
@@ -1861,7 +1866,10 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     fullscreen_run_events: rsm_webapi_fullscreen::run_events,
     fullscreen_shadow_element: rsm_webapi_fullscreen::shadow_element,
     traversal_register: rsm_webapi_dom::traversal::register,
-    observers_register: rsm_webapi_dom::observers::register,
+    observers_register: |cx, rt, reg| {
+        rsm_webapi_dom::observers::register(cx, rt, reg)?;
+        rsm_webapi_tasks::register(cx, rt, reg)
+    },
     datatransfer_install: rsm_webapi_dom::datatransfer::install,
     websocket_register: rsm_webapi_ws::register,
     eventsource_install: rsm_webapi_ws::eventsource_install,

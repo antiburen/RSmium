@@ -1424,7 +1424,7 @@ impl Process {
                     history_length,
                     history: *history,
                     time_origin_ms,
-                    navigation,
+                    navigation: *navigation,
                     navigation_kind,
                     redirects,
                     permissions,
@@ -1706,7 +1706,7 @@ mod tests {
         };
         // Tiempos desordenados: la conexion empieza antes de acabar la resolucion.
         let marks = vec![0, 0, 1, 2, 9, 3, 10, 0, 11, 0, 12];
-        let timing = rsm_protocol::ResourceTiming { marks, next_hop_protocol: "h2".into(), from_cache: false, timing_allow_passed: true };
+        let timing = rsm_protocol::ResourceTiming { marks, next_hop_protocol: "h2".into(), from_cache: false, timing_allow_passed: true, ..Default::default() };
         let head = ResponseHead {
             url: "https://example.test/secreto".into(),
             status: 200,
@@ -1716,7 +1716,7 @@ mod tests {
             kind: ResponseKind::Basic,
             redirected: false,
         };
-        let bad = ToRenderer::NetResponse { page: PAGE, request: 1, head, timing };
+        let bad = ToRenderer::NetResponse { page: PAGE, request: 1, head, timing: Box::new(timing) };
         assert!(ToRenderer::decode(&bad.encode()).is_err());
         let (code, asked_to_close, _) = read(Some(bad.encode()));
         assert_eq!((code.and_then(ToRenderer::unreadable_kind), asked_to_close), (Some("NetResponse"), false));
@@ -1786,7 +1786,13 @@ mod tests {
                 history_length: 1,
                 history: Default::default(),
                 time_origin_ms: 0,
-                navigation: rsm_protocol::ResourceTiming { marks: Vec::new(), next_hop_protocol: String::new(), from_cache: false, timing_allow_passed: false },
+                navigation: rsm_protocol::ResourceTiming {
+                    marks: Vec::new(),
+                    next_hop_protocol: String::new(),
+                    from_cache: false,
+                    timing_allow_passed: false,
+                    ..Default::default()
+                },
                 navigation_kind: 0,
                 redirects: 0,
                 permissions: 0,
@@ -2184,7 +2190,13 @@ mod tests {
             history: Default::default(),
             history_length: 1,
             time_origin_ms: 0,
-            navigation: rsm_protocol::ResourceTiming { marks: Vec::new(), next_hop_protocol: String::new(), from_cache: false, timing_allow_passed: false },
+            navigation: Box::new(rsm_protocol::ResourceTiming {
+                marks: Vec::new(),
+                next_hop_protocol: String::new(),
+                from_cache: false,
+                timing_allow_passed: false,
+                ..Default::default()
+            }),
             navigation_kind: 0,
             redirects: 0,
             permissions: 0,

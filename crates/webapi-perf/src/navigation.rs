@@ -60,6 +60,9 @@ fn fill_navigation(cx: &Cx, rt: &mut Runtime, entry: Value) -> Res<()> {
         }
         crate::entry::text(cx, rt, entry, "nextHopProtocol", &n.response.next_hop_protocol)?;
         crate::entry::text(cx, rt, entry, "deliveryType", if n.response.from_cache { "cache" } else { "" })?;
+        for (key, v) in crate::resource::header_fields(&n.response) {
+            crate::entry::text(cx, rt, entry, key, v)?;
+        }
     }
     let b = &n.body;
     if b.response_end > 0.0 {
@@ -90,7 +93,7 @@ fn own_or(cx: &Cx, rt: &mut Runtime, c: &CallInfo, slot: &str, default: impl Fn(
 
 fn resource_keys() -> Vec<&'static str> {
     let mut keys = crate::entry::BASE_KEYS.to_vec();
-    keys.extend(["initiatorType", "deliveryType", "nextHopProtocol", "renderBlockingStatus", "workerStart"]);
+    keys.extend(["initiatorType", "deliveryType", "nextHopProtocol", "renderBlockingStatus", "contentType", "contentEncoding", "workerStart"]);
     keys.extend(&crate::resource::MARK_NAMES[..9]);
     keys.extend(["responseStart", "firstInterimResponseStart", "finalResponseHeadersStart", "responseEnd"]);
     keys.extend(["transferSize", "encodedBodySize", "decodedBodySize", "responseStatus", "serverTiming"]);
@@ -123,10 +126,19 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .getter("responseEnd", |cx, rt, c| own_or(cx, rt, c, "responseEnd", |_| num(cx.ex.interactive.get())))
         // Las cabeceras finales llegan con `responseStart`.
         .getter("finalResponseHeadersStart", |cx, rt, c| own_or(cx, rt, c, "responseStart", |_| num(0.0)))
-        .getter("serverTiming", |cx, rt, _| {
-            let a = rt.array(&[])?;
-            let fr = cx.misc(rt, "freeze");
-            call(cx, rt, fr, Value::UNDEFINED, &[a])
+        .getter("contentType", |cx, rt, c| own_or(cx, rt, c, "contentType", |rt| sv(rt, "")))
+        .getter("contentEncoding", |cx, rt, c| own_or(cx, rt, c, "contentEncoding", |rt| sv(rt, "")))
+        // El mismo array cada vez.
+        .getter("serverTiming", |cx, rt, c| {
+            let made = cx.slot_get(rt, c.this, "serverTiming")?;
+            if made.is_object() {
+                return Ok(made);
+            }
+            let header = cx.slot_get(rt, c.this, "serverTimingHeader")?;
+            let header = if header.is_string() { to_str(cx, rt, header)? } else { String::new() };
+            let list = crate::server::list(cx, rt, &header)?;
+            cx.slot_set(rt, c.this, "serverTiming", list)?;
+            Ok(list)
         })
         .method("toJSON", 0, |cx, rt, c| crate::entry::json(cx, rt, c.this, &resource_keys()));
     for name in RESOURCE_ZERO {

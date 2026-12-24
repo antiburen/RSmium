@@ -2473,6 +2473,10 @@ impl Runtime {
         };
         self.leave(r)
     }
+    /// Si `v` es una promesa (IsPromise), sin atenderla ni tocarla.
+    pub fn is_promise_value(&self, v: Value) -> bool {
+        self.is_promise(v).is_some()
+    }
     /// Estado de una promesa: `None` si esta pendiente; si no, su valor o motivo.
     pub fn promise_state(&self, promise: Value) -> Option<Result<Value, Value>> {
         let o = promise.as_obj()?;

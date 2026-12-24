@@ -673,7 +673,10 @@ impl Test {
                     let tao = !h.opaque;
                     let marks = if tao { vec![0.0, 0.0, 0.0, 0.1, 0.2, 0.2, 0.3, 0.0, 0.3, 0.0, 0.5] } else { vec![0.0; 11] };
                     let next_hop_protocol = if tao { "http/1.1".into() } else { String::new() };
-                    self.page.resource_timing(id, rsm_webapi::ResourceTiming { marks, next_hop_protocol, from_cache: false, timing_allow_passed: tao });
+                    self.page.resource_timing(
+                        id,
+                        rsm_webapi::ResourceTiming { marks, next_hop_protocol, from_cache: false, timing_allow_passed: tao, ..Default::default() },
+                    );
                     // Como el navegador: una respuesta opaca no deja ver su URL ni si se redirigio.
                     if h.opaque {
                         h.url.clear();

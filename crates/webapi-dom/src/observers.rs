@@ -231,6 +231,29 @@ fn parse_margin(s: &str) -> Option<[String; 4]> {
         _ => [g(0), g(1), g(2), g(3)],
     })
 }
+/// `rootMargin` o `scrollMargin` de las opciones del constructor.
+fn read_margin(cx: &Cx, rt: &mut Runtime, options: Value, name: &str) -> Res<[String; 4]> {
+    let text = dict_str(cx, rt, options, name)?.unwrap_or_else(|| "0px".into());
+    match parse_margin(&text) {
+        Some(m) => Ok(m),
+        None => {
+            let message = format!("Failed to construct 'IntersectionObserver': {name} must be specified in pixels or percent.");
+            Err(dom_err(cx, rt, "SyntaxError", &message))
+        }
+    }
+}
+
+/// Como lo dice el atributo: los cuatro lados, con `0px` donde se dio `0`.
+fn margin_text(cx: &Cx, rt: &mut Runtime, call: &CallInfo, which: fn(&ObsData) -> &[String; 4]) -> HostResult {
+    let d = this_obs(cx, rt, call, true)?;
+    let m = match cx.s.borrow().objs.get(d) {
+        Some(ObjData::Observer(o)) => which(o).join(" "),
+        _ => String::new(),
+    };
+    let m = m.split(' ').map(|p| if p == "0" { "0px" } else { p }).collect::<Vec<_>>().join(" ");
+    sv(rt, &m)
+}
+
 fn root_margin(m: &[String; 4]) -> RootMargin {
     let mut out = RootMargin::default();
     for (i, s) in m.iter().enumerate() {
@@ -247,17 +270,19 @@ pub fn run_intersection(cx: &Cx, rt: &mut Runtime) -> Res<()> {
     let list = active_observers(cx, rt, true)?;
     let now = rsm_webapi_core::window_api::coarse_now(cx);
     for (ov, d) in list {
-        let (targets, root, margin, thresholds) = match cx.s.borrow().objs.get(d) {
-            Some(ObjData::Observer(o)) => (o.targets.iter().map(|t| (t.node, t.last)).collect::<Vec<_>>(), o.root, o.margin.clone(), o.thresholds.clone()),
+        let (targets, root, margin, scroll, thresholds) = match cx.s.borrow().objs.get(d) {
+            Some(ObjData::Observer(o)) => {
+                let targets = o.targets.iter().map(|t| (t.node, t.last)).collect::<Vec<_>>();
+                (targets, o.root, root_margin(&o.margin), root_margin(&o.scroll_margin), o.thresholds.clone())
+            }
             _ => continue,
         };
-        let margin = root_margin(&margin);
         let mut entries = Vec::new();
         for (n, last) in targets {
             if cx.doc().get(n).is_none() {
                 continue;
             }
-            let info = cx.with_host(|h, doc| h.intersection(doc, n, root, margin)).unwrap_or_default();
+            let info = cx.with_host(|h, doc| h.intersection(doc, n, root, margin, scroll)).unwrap_or_default();
             let area = |r: &Rect| r.width.max(0.0) * r.height.max(0.0);
             let ba = area(&info.bounding);
             let ratio = if ba > 0.0 {
@@ -330,6 +355,7 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
                     targets: Vec::new(),
                     root: None,
                     margin: Default::default(),
+                    scroll_margin: Default::default(),
                     thresholds: Vec::new(),
                 })),
             )?;
@@ -363,10 +389,8 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
                     }
                 }
             };
-            let ms = dict_str(cx, rt, o, "rootMargin")?.unwrap_or_else(|| "0px".into());
-            let Some(margin) = parse_margin(&ms) else {
-                return Err(dom_err(cx, rt, "SyntaxError", "Failed to construct 'IntersectionObserver': rootMargin must be specified in pixels or percent."));
-            };
+            let margin = read_margin(cx, rt, o, "rootMargin")?;
+            let scroll_margin = read_margin(cx, rt, o, "scrollMargin")?;
             let tv = dict_get(cx, rt, o, "threshold")?;
             let mut thresholds = if tv.is_undefined() {
                 vec![0.0]
@@ -388,7 +412,12 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
             }
             thresholds.sort_by(f64::total_cmp);
             let c = cx.c().get("IntersectionObserver");
-            let v = cx.new_obj_for(rt, call, c, ObjData::Observer(Box::new(ObsData { intersection: true, targets: Vec::new(), root, margin, thresholds })))?;
+            let v = cx.new_obj_for(
+                rt,
+                call,
+                c,
+                ObjData::Observer(Box::new(ObsData { intersection: true, targets: Vec::new(), root, margin, scroll_margin, thresholds })),
+            )?;
             cx.slot_set(rt, v, "cb", call.arg(0))?;
             cx.slot_set(rt, v, "root", if root.is_some() { rootv } else { Value::NULL })?;
             let q = array(rt, &[])?;
@@ -396,15 +425,8 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
             Ok(v)
         })
         .getter("root", slot_getter("root"))
-        .getter("rootMargin", |cx, rt, call| {
-            let d = this_obs(cx, rt, call, true)?;
-            let m = match cx.s.borrow().objs.get(d) {
-                Some(ObjData::Observer(o)) => o.margin.join(" "),
-                _ => String::new(),
-            };
-            let m = m.split(' ').map(|p| if p == "0" { "0px" } else { p }).collect::<Vec<_>>().join(" ");
-            sv(rt, &m)
-        })
+        .getter("rootMargin", |cx, rt, call| margin_text(cx, rt, call, |o| &o.margin))
+        .getter("scrollMargin", |cx, rt, call| margin_text(cx, rt, call, |o| &o.scroll_margin))
         .getter("thresholds", |cx, rt, call| {
             let d = this_obs(cx, rt, call, true)?;
             let t: Vec<f64> = match cx.s.borrow().objs.get(d) {

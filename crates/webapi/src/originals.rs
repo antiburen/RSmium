@@ -31,6 +31,7 @@ const WANTED: &[(&str, &str)] = &[
     ("Symbol", ""),
     ("RegExp", "exec"),
     ("TypeError", ""),
+    ("RangeError", ""),
     ("Uint8Array", ""),
     ("DOMException", ""),
     ("QuotaExceededError", ""),

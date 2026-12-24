@@ -49,6 +49,10 @@ rsm:extras | - | solo corre al instalar: captura `defineProperty`
 rsm:fonts-def | - | solo corre al instalar: captura `defineProperty`
 rsm:frames | crates/engine/tests/internal.rs | las_ventanas_de_otro_origen_no_usan_nada_de_la_pagina
 rsm:names | - | lee los nombres del global antes de la pagina
+rsm:observable | crates/engine/tests/internal.rs | los_observables_no_usan_nada_de_la_pagina
+rsm:reporting | crates/engine/tests/internal.rs | los_informes_no_usan_nada_de_la_pagina
+rsm:scheduler | crates/engine/tests/internal.rs | el_planificador_no_usa_nada_de_la_pagina
+rsm:worker-frames | crates/webapi/tests/tasks.rs | los_fotogramas_del_worker_no_usan_nada_de_la_pagina
 rsm:pistas | - | solo corre al instalar
 rsm:plugins | - | solo corre al instalar
 rsm:probe | - | no es un guion interno: un bucle para probar la interrupcion

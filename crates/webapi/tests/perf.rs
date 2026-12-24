@@ -19,7 +19,13 @@ fn head(kind: &str) -> ResponseHead {
 }
 
 fn timing(marks: [f64; 11], tao: bool) -> ResourceTiming {
-    ResourceTiming { marks: marks.to_vec(), next_hop_protocol: if tao { "h2".into() } else { String::new() }, from_cache: false, timing_allow_passed: tao }
+    ResourceTiming {
+        marks: marks.to_vec(),
+        next_hop_protocol: if tao { "h2".into() } else { String::new() },
+        from_cache: false,
+        timing_allow_passed: tao,
+        ..Default::default()
+    }
 }
 
 /// Responde a `id` con sus tiempos, su cuerpo y su fin.
@@ -184,4 +190,57 @@ fn navigation_kind_redirects_and_protocol() {
         );
         assert_eq!(got, format!("{name},2,h2,{kind},2"));
     }
+}
+
+#[test]
+fn server_timing_and_body_info() {
+    let (mut w, sh) = window();
+    js(&mut w, "fetch('https://example.test/a'); fetch('https://otro.example/c', { mode: 'no-cors' }); 'ok'");
+    let reqs: Vec<RequestId> = sh.fetches.borrow().iter().map(|r| r.0).collect();
+    let told = ResourceTiming {
+        content_type: "application/json".into(),
+        content_encoding: "br".into(),
+        server_timing: "db;dur=53.5;desc=\"Base, de datos\", cache;desc=HIT".into(),
+        ..timing([0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 0.0, 2.0], true)
+    };
+    respond(&mut w, reqs[0], "basic", &told, 3.0);
+    respond(&mut w, reqs[1], "opaque", &timing([0.0; 11], false), 3.0);
+    w.run_tasks(10);
+    check(
+        &mut w,
+        r#"
+        const [e, opaque] = performance.getEntriesByType('resource');
+        eq(e.contentType, 'application/json'); eq(e.contentEncoding, 'br');
+        const t = e.serverTiming;
+        assert(t === e.serverTiming && Object.isFrozen(t)); eq(t.length, 2);
+        assert(t[0] instanceof PerformanceServerTiming);
+        eq(JSON.stringify(t), '[{"name":"db","duration":53.5,"description":"Base, de datos"},{"name":"cache","duration":0,"description":"HIT"}]');
+        eq(JSON.parse(JSON.stringify(e)).serverTiming.length, 2);
+        eq(Object.keys(e.toJSON()).slice(8, 11).join(), 'renderBlockingStatus,contentType,contentEncoding');
+        eq(opaque.contentType, ''); eq(opaque.contentEncoding, ''); eq(opaque.serverTiming.length, 0);
+        throws(() => new PerformanceServerTiming(), 'TypeError');
+        "#,
+    );
+}
+
+#[test]
+fn legacy_timing_and_navigation_are_interfaces() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const t = performance.timing, n = performance.navigation;
+        assert(t instanceof PerformanceTiming && t === performance.timing);
+        assert(n instanceof PerformanceNavigation && n === performance.navigation);
+        eq(String(t), '[object PerformanceTiming]');
+        assert(t.fetchStart >= t.navigationStart && t.loadEventEnd >= t.navigationStart);
+        eq(Object.keys(PerformanceTiming.prototype).length, 22); eq(Object.getOwnPropertyNames(t).length, 0);
+        eq(t.toJSON().navigationStart, t.navigationStart); eq(Object.keys(t.toJSON()).length, 21);
+        eq(JSON.stringify(n), '{"type":0,"redirectCount":0}');
+        const all = performance.toJSON();
+        eq(Object.keys(all).join(), 'timeOrigin,timing,navigation');
+        assert(all.timing === t && all.navigation === n);
+        throws(() => new PerformanceTiming(), 'TypeError');
+        "#,
+    );
 }

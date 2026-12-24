@@ -2,7 +2,8 @@
 //! consola y la decision de bloquear siguen en `rsm-webapi-core`).
 
 use crate::cx::{Cx, Res};
-use rsm_js::Runtime;
+use rsm_js::{Runtime, Value};
+use rsm_webapi_core::bind::sv;
 use rsm_webapi_core::csp::Violation;
 
 /// La fuente como se avisa (CSP, "strip URL for use in reports"): de una direccion de red, sin
@@ -52,5 +53,31 @@ pub(crate) fn fire(cx: &Cx, rt: &mut Runtime, v: &Violation) -> Res<()> {
         (Tgt::Node(root), cx.wrap(rt, root)?)
     };
     dispatch(cx, rt, target, tv, ev, d)?;
-    Ok(())
+    // Y, para `ReportingObserver`, el informe.
+    let body = body(cx, rt, v, &doc_url)?;
+    rsm_webapi_tasks::report(cx, rt, "csp-violation", &doc_url, &body)
+}
+
+/// Los campos de `CSPViolationReportBody`: lo mismo que lleva el evento, con `null` donde no se
+/// sabe desde que script fue.
+fn body(cx: &Cx, rt: &mut Runtime, v: &Violation, doc_url: &str) -> Res<[(&'static str, Value); 11]> {
+    let site = v.site.borrow().clone();
+    let (file, line, column) = match &site {
+        Some((name, line, column)) => (sv(rt, &source_file(name))?, Value::number(f64::from(*line)), Value::number(f64::from(*column))),
+        None => (Value::NULL, Value::NULL, Value::NULL),
+    };
+    let referrer = cx.page.borrow().referrer.clone();
+    Ok([
+        ("documentURL", sv(rt, doc_url)?),
+        ("referrer", sv(rt, &referrer)?),
+        ("blockedURL", sv(rt, &v.blocked)?),
+        ("effectiveDirective", sv(rt, &v.directive)?),
+        ("originalPolicy", sv(rt, &v.original)?),
+        ("sample", sv(rt, &v.sample)?),
+        ("disposition", sv(rt, if v.report_only { "report" } else { "enforce" })?),
+        ("statusCode", Value::number(200.0)),
+        ("sourceFile", file),
+        ("lineNumber", line),
+        ("columnNumber", column),
+    ])
 }

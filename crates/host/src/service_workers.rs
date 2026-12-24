@@ -588,7 +588,7 @@ impl Processes {
             kind: ResponseKind::Basic,
             redirected: false,
         };
-        self.send_page(page, ToRenderer::NetResponse { page, request, head, timing: crate::timing::no_timing() });
+        self.send_page(page, ToRenderer::NetResponse { page, request, head, timing: Box::new(crate::timing::no_timing()) });
         for c in s.body.chunks(limits::MAX_DATA_CHUNK) {
             self.send_page(page, ToRenderer::NetData { page, request, data: Bytes(c.to_vec()) });
         }

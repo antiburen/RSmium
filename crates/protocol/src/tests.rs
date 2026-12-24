@@ -40,16 +40,22 @@ fn head() -> ResponseHead {
 }
 
 fn timing() -> ResourceTiming {
-    ResourceTiming { marks: vec![0, 0, 1, 2, 3, 4, 5, 0, 6, 0, 7], next_hop_protocol: "h2".into(), from_cache: false, timing_allow_passed: true }
+    ResourceTiming {
+        marks: vec![0, 0, 1, 2, 3, 4, 5, 0, 6, 0, 7],
+        next_hop_protocol: "h2".into(),
+        from_cache: false,
+        timing_allow_passed: true,
+        ..Default::default()
+    }
 }
 
 /// Los tiempos de Resource Timing se validan: once marcas, acotadas, en orden, y todo a 0 si son
 /// opacos (el navegador ya decidio que lo son).
 #[test]
 fn resource_timing_is_validated() {
-    let msg = |t: ResourceTiming| ToRenderer::NetResponse { page: 1, request: 4, head: head(), timing: t };
+    let msg = |t: ResourceTiming| ToRenderer::NetResponse { page: 1, request: 4, head: head(), timing: Box::new(t) };
     assert!(msg(timing()).validate().is_ok());
-    let opaque = ResourceTiming { marks: vec![0; 11], next_hop_protocol: String::new(), from_cache: false, timing_allow_passed: false };
+    let opaque = ResourceTiming { marks: vec![0; 11], ..Default::default() };
     assert!(msg(opaque.clone()).validate().is_ok());
     for bad in [
         ResourceTiming { marks: vec![0; 10], ..timing() },
@@ -57,6 +63,13 @@ fn resource_timing_is_validated() {
         ResourceTiming { marks: vec![u32::MAX; 11], ..timing() },
         ResourceTiming { timing_allow_passed: false, ..timing() },
         ResourceTiming { next_hop_protocol: "h2".into(), ..opaque.clone() },
+        // Ni lo que decian sus cabeceras.
+        ResourceTiming { content_type: "text/html".into(), ..opaque.clone() },
+        ResourceTiming { content_encoding: "br".into(), ..opaque.clone() },
+        ResourceTiming { server_timing: "db".into(), ..opaque.clone() },
+        ResourceTiming { content_type: "x".repeat(limits::MAX_BODY_TYPE + 1), ..timing() },
+        ResourceTiming { content_encoding: "x".repeat(limits::MAX_BODY_CODING + 1), ..timing() },
+        ResourceTiming { server_timing: "x".repeat(limits::MAX_SERVER_TIMING + 1), ..timing() },
         // Opaca no dice si vino de la cache.
         ResourceTiming { from_cache: true, ..opaque },
     ] {
@@ -151,7 +164,7 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
             body: BodyTiming { response_end: 12, transfer_size: 400, encoded_body_size: 100, decoded_body_size: 300 },
         },
         ToRenderer::DocumentEnd { page: 1, doc: 9, error: Some(NetErrorCode::Aborted) },
-        ToRenderer::NetResponse { page: 1, request: 4, head: head(), timing: timing() },
+        ToRenderer::NetResponse { page: 1, request: 4, head: head(), timing: Box::new(timing()) },
         ToRenderer::NetData { page: 1, request: 4, data: Bytes(vec![0; 10]) },
         ToRenderer::NetEnd {
             page: 1,
@@ -220,12 +233,14 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
             history_length: 3,
             history: Box::new(history_view()),
             time_origin_ms: 1_700_000_000_000,
-            navigation: ResourceTiming {
+            navigation: Box::new(ResourceTiming {
                 marks: vec![0, 0, 0, 10, 20, 20, 30, 0, 40, 0, 90],
                 next_hop_protocol: "h2".into(),
                 from_cache: false,
                 timing_allow_passed: true,
-            },
+                server_timing: "app;dur=1".into(),
+                ..Default::default()
+            }),
             navigation_kind: 1,
             redirects: 2,
             permissions: decisions::with(decisions::with(0, PermissionKind::Notifications, Some(true)), PermissionKind::ClipboardRead, Some(false)),
