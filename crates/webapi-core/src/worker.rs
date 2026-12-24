@@ -2438,6 +2438,8 @@ fn scope_post(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 const WORKER_GLOBALS: &[&str] = &[
     // Del lenguaje, pero solo con `crossOriginIsolated` (se publica despues de `before`).
     "SharedArrayBuffer",
+    // Propiedad del propio global, que se crea al leerla por primera vez.
+    "console",
     "EventTarget",
     "Event",
     "CustomEvent",

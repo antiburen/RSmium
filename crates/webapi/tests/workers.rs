@@ -86,6 +86,35 @@ fn eco_y_ambito_del_worker() {
     assert_eq!(check_names(&mut w), "Worker:function|WorkerGlobalScope:undefined|WorkerNavigator:undefined|SharedWorker:function");
 }
 
+/// `console` es una propiedad del propio global: preparar el ambito de un worker, que quita del global
+/// lo que no existe en el, no se la lleva. Sin ella cae el script entero en su primera linea.
+#[test]
+fn un_worker_tiene_console() {
+    let (mut w, sh) = window();
+    let net = Net::new();
+    let mut served = 0;
+    js(
+        &mut w,
+        r#"
+        window.log = [];
+        const src = `
+          console.log('desde el worker');
+          const d = Object.getOwnPropertyDescriptor(self, 'console');
+          postMessage([typeof console, 'console' in self, d.writable, d.enumerable, d.configurable,
+            ['log', 'warn', 'error', 'info', 'debug', 'time', 'assert'].every(k => typeof console[k] === 'function')].join());
+        `;
+        for (const type of ['classic', 'module']) {
+          const w = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })), { type });
+          w.onmessage = e => log.push(e.data);
+          w.onerror = e => log.push(e.message);
+        }
+        "#,
+    );
+    let r = wait_log(&mut w, &sh, &net, &mut served, 2);
+    assert_eq!(r, "object,true,true,false,true,true|object,true,true,false,true,true");
+    assert_eq!(sh.console.borrow().iter().filter(|m| format!("{m:?}").contains("desde el worker")).count(), 2);
+}
+
 /// Hilos que leyeron el reloj espia de [`el_worker_mide_su_presupuesto_con_el_reloj_de_la_pagina`].
 static SPY_THREADS: std::sync::Mutex<Vec<std::thread::ThreadId>> = std::sync::Mutex::new(Vec::new());
 
