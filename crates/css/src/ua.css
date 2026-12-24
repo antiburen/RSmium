@@ -360,14 +360,13 @@ button, input:is([type=button i], [type=submit i], [type=reset i]), ::file-selec
 }
 button { white-space: normal; }
 
+/* Sin `width` ni `height`: el tamano es el propio del control, y asi se estiran como en Chrome. */
 input:is([type=checkbox i], [type=radio i]) {
   box-sizing: border-box;
-  width: 13px;
-  height: 13px;
   margin: 3px 3px 3px 4px;
 }
 input[type=radio i] { margin: 3px 3px 0 5px; border-radius: 50%; }
-input[type=range i] { width: 129px; height: 16px; margin: 2px; }
+input[type=range i] { margin: 2px; }
 input[type=color i] {
   box-sizing: border-box;
   width: 50px;

@@ -112,7 +112,18 @@ pub(crate) fn natural_size(doc: &Document, n: NodeId, st: &ComputedStyle, shaper
         }
         // Como en Chrome, un area de texto se apoya en la linea por su borde de abajo.
         Kind::Area => NaturalSize::control((num("cols", 20.0) * average_width(shaper, st)).ceil() + 15.0, num("rows", 2.0) * lh, None),
-        Kind::Check | Kind::Radio => NaturalSize::control(13.0, 13.0, Some(11.0)),
+        // Sin aspecto nativo no tienen tamano propio (Chrome).
+        Kind::Check | Kind::Radio if st.misc.appearance == Appearance::None => NaturalSize::control(0.0, 0.0, None),
+        // Con el miden 13 px de borde a borde, lleven el relleno y el borde que lleven.
+        Kind::Check | Kind::Radio => {
+            let q = &st.surround;
+            let edge = |style: CssBorder, width: f32| if matches!(style, CssBorder::None | CssBorder::Hidden) { 0.0 } else { width };
+            let top = q.padding_top.resolve(0.0) + edge(q.border_top_style, q.border_top_width.0);
+            let bottom = q.padding_bottom.resolve(0.0) + edge(q.border_bottom_style, q.border_bottom_width.0);
+            let left = q.padding_left.resolve(0.0) + edge(q.border_left_style, q.border_left_width.0);
+            let right = q.padding_right.resolve(0.0) + edge(q.border_right_style, q.border_right_width.0);
+            NaturalSize::control((13.0 - left - right).max(0.0), (13.0 - top - bottom).max(0.0), Some((11.0 - top).max(0.0)))
+        }
         Kind::Range => NaturalSize::control(129.0, 16.0, None),
         Kind::Color => NaturalSize::control(44.0, 23.0, None),
         Kind::File => NaturalSize::control(measure(shaper, st, FILE_BUTTON) + measure(shaper, st, FILE_NONE) + 22.0, lh + 6.0, Some(base + 3.0)),
@@ -289,6 +300,9 @@ pub(crate) fn paint_box(p: &mut Painter, n: NodeId, kind: Kind, st: &ComputedSty
     let px = p.s.max(1.0).floor();
     match kind {
         Kind::Check | Kind::Radio => {
+            // Estirado por su contenedor, el dibujo sigue cuadrado y centrado.
+            let side = r.w.min(r.h);
+            let r = Rect::new(r.x + ((r.w - side) / 2.0).floor(), r.y + ((r.h - side) / 2.0).floor(), side, side);
             let on = forms.checked(p.doc, n);
             let round = kind == Kind::Radio;
             let radii = Radii::uniform(if round { r.w / 2.0 } else { 2.0 * p.s });
