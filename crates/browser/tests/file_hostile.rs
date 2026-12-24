@@ -3,8 +3,9 @@
 //! El mismo binario de prueba hace de renderer (`hostile_child_entry`, solo si lo lanzo
 //! `sandbox::launch`). El renderer no conoce rutas: pide el selector, y lee o envia por el numero
 //! de un permiso. Se comprueba que sin gesto no hay selector, que un clic no da dos, que no se lee
-//! un permiso que no existe ni fuera del archivo, y que un mensaje que no cabe en los topes o de
-//! otra pagina acaba con el renderer.
+//! un permiso que no existe ni fuera del archivo, que un mensaje que no cabe en los topes o de
+//! otra pagina acaba con el renderer, y que ni pedir sin recoger ni enviar muchas veces un archivo
+//! hace crecer al navegador mas alla de sus topes.
 #![forbid(unsafe_code)]
 
 use rsm_net::{Client, Config, Request};
@@ -15,12 +16,12 @@ use rsm_protocol::{
 use rsm_sys::sandbox;
 use rsm_url::Url;
 use rsmium::host::fonts::FontShare;
-use rsmium::host::{GoneReason, HostConfig, NetContext, PageEvent, PageOptions, Processes, SiteKey};
+use rsmium::host::{GoneReason, HostConfig, NetContext, PageEvent, PageOptions, Processes, SiteKey, TestDelivery};
 use rsmium::storage::LocalStorage;
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 /// Proceso de GPU real en estas pruebas: el navegador lo lleva activado por defecto.
@@ -42,8 +43,10 @@ const SCENARIO: &str = "RSM_HOSTIL_ARCHIVOS";
 
 /// Cuerpos de las peticiones con `POST` que llegaron.
 type Posts = Arc<Mutex<Vec<Vec<u8>>>>;
+/// Cuantas de ellas puede contestar ya el servidor.
+type Answers = Arc<(Mutex<usize>, Condvar)>;
 
-fn server() -> (u16, Posts) {
+fn server(answers: Answers) -> (u16, Posts) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
     let posts: Posts = Arc::default();
@@ -51,7 +54,7 @@ fn server() -> (u16, Posts) {
     std::thread::spawn(move || {
         for s in l.incoming() {
             let Ok(mut s) = s else { continue };
-            let posts = kept.clone();
+            let (posts, answers) = (kept.clone(), answers.clone());
             std::thread::spawn(move || {
                 let mut buf = Vec::new();
                 let mut b = [0u8; 4096];
@@ -73,7 +76,13 @@ fn server() -> (u16, Posts) {
                     }
                 }
                 if head.starts_with("post ") {
-                    posts.lock().unwrap().push(buf[end..].to_vec());
+                    let nth = {
+                        let mut posts = posts.lock().unwrap();
+                        posts.push(buf[end..].to_vec());
+                        posts.len()
+                    };
+                    let (allowed, told) = &*answers;
+                    drop(told.wait_while(allowed.lock().unwrap(), |n| *n < nth));
                 }
                 let body = b"<!doctype html><title>x</title>";
                 let out = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
@@ -85,11 +94,16 @@ fn server() -> (u16, Posts) {
 }
 
 fn start(scenario: &str) -> (Processes, u32, Posts) {
-    let (port, posts) = server();
+    // Se contestan todas en cuanto llegan.
+    start_with(scenario, Arc::new((Mutex::new(usize::MAX), Condvar::new())), |_| {})
+}
+
+fn start_with(scenario: &str, answers: Answers, tweak: impl FnOnce(&mut HostConfig)) -> (Processes, u32, Posts) {
+    let (port, posts) = server(answers);
     let client = Client::new(Config { incognito: true, ..Config::default() }).unwrap();
     client.allow_http("127.0.0.1");
     let net = NetContext { client, storage: Arc::new(LocalStorage::new()), incognito: true };
-    let cfg = HostConfig {
+    let mut cfg = HostConfig {
         launch_args: ["hostile_child_entry", "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect(),
         launch_env: vec![(OsString::from(SCENARIO), OsString::from(scenario))],
         // Un renderer que tarda con la maquina cargada no deja de contestar.
@@ -97,6 +111,7 @@ fn start(scenario: &str) -> (Processes, u32, Posts) {
         hang_timeout: Duration::from_secs(120),
         ..HostConfig::default()
     };
+    tweak(&mut cfg);
     let mut p = Processes::new(cfg, Arc::new(FontShare::system()), Arc::new(|| {}));
     let url = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
     let (head, body, _) = net.client.fetch(Request::navigate(url)).collect().unwrap();
@@ -165,6 +180,70 @@ fn a_renderer_reads_only_what_the_user_chose() {
     }
     assert!(!console.contains("MAL"), "{console}");
     assert_eq!(*posts.lock().unwrap(), [b"<2345>".to_vec()]);
+}
+
+/// Pulsa en la pagina y da `file` al selector que abre.
+fn pick(p: &mut Processes, page: u32, file: std::path::PathBuf) {
+    p.input(page, InputEvent::MouseDown { button: MouseButton::Left, x: 10, y: 10, clicks: 1, mods: Modifiers::default() });
+    let evs = pump(p, |_, e| e.iter().any(|e| matches!(e, PageEvent::FileChooser { .. })));
+    let chooser = evs.iter().find_map(|e| match e {
+        PageEvent::FileChooser { chooser, .. } => Some(*chooser),
+        _ => None,
+    });
+    p.files_chosen(chooser.unwrap(), Some(vec![file]));
+    pump(p, |p, _| said(p, page, "elegido"));
+}
+
+/// Una carpeta propia de la prueba `name` con un archivo de `len` bytes.
+fn file_of(name: &str, len: usize) -> (std::path::PathBuf, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("rsmium-hostil-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("grande.bin");
+    std::fs::write(&file, vec![7u8; len]).unwrap();
+    (dir, file)
+}
+
+#[test]
+fn reads_that_are_not_collected_wait_instead_of_piling_up() {
+    let (dir, file) = file_of("lecturas", 2 << 20);
+    let (mut p, page, _) = start("no_recoge");
+    pick(&mut p, page, file);
+    // Lo que va en orden deja de salir; la entrada, que es un control, si le llega.
+    p.set_delivery(page, TestDelivery::Stalled);
+    p.input(page, InputEvent::MouseDown { button: MouseButton::Left, x: 20, y: 20, clicks: 1, mods: Modifiers::default() });
+    // Las 64 lecturas de 1 MiB llegaron: 16 MiB leidos y esperando salir, y las demas sin empezar.
+    pump(&mut p, |p, _| p.file_reads(page) == (16 << 20, 48) && p.queued_total() >= 16 << 20);
+    assert!(p.queued_total() < 17 << 20, "{}", p.queued_total());
+    // Al recoger salen todas.
+    p.set_delivery(page, TestDelivery::Normal);
+    pump(&mut p, |p, _| said(p, page, "llegaron 64"));
+    assert_eq!(p.file_reads(page), (0, 0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bodies_with_files_take_turns_in_the_upload_budget() {
+    let (dir, file) = file_of("envios", 3 << 20);
+    let answers: Answers = Arc::new((Mutex::new(0), Condvar::new()));
+    // Por sitio, la mitad: 4 MiB, donde solo cabe un cuerpo de 3 MiB a la vez.
+    let (mut p, page, posts) = start_with("envios", answers.clone(), |c| c.upload_budget = 8 << 20);
+    pick(&mut p, page, file);
+    p.input(page, InputEvent::MouseDown { button: MouseButton::Left, x: 20, y: 20, clicks: 1, mods: Modifiers::default() });
+    pump(&mut p, |p, _| said(p, page, "pedidos") && !posts.lock().unwrap().is_empty());
+    // El primero salio y ocupa su sitio hasta que la red lo suelta; los otros dos ni se juntan.
+    assert_eq!((posts.lock().unwrap().len(), p.uploads_waiting(page)), (1, 2));
+    // El que no cabria nunca no espera: falla.
+    pump(&mut p, |p, _| said(p, page, "doble: fallo"));
+    for n in 1..=3 {
+        *answers.0.lock().unwrap() = n;
+        answers.1.notify_all();
+        pump(&mut p, |p, _| said(p, page, &format!("enviado {}", 30 + n)));
+    }
+    assert_eq!(p.uploads_waiting(page), 0);
+    let posts = posts.lock().unwrap();
+    assert_eq!(posts.len(), 3);
+    assert!(posts.iter().all(|b| b.len() == (3 << 20) + 2 && b[1..b.len() - 1].iter().all(|&x| x == 7)));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -254,7 +333,51 @@ fn hostile_main() -> ! {
         });
     };
     let span = |at: u64, file: u64, offset: u64, len: u64| FileSpan { at, file, offset, len };
+    // El archivo que da el selector que abre el primer clic: su permiso.
+    let chosen = || {
+        while !matches!(next(), ToRenderer::Input { .. }) {}
+        choose(1, String::new());
+        let id = loop {
+            if let ToRenderer::FileChosen { files: Some(files), .. } = next() {
+                break files[0].id;
+            }
+        };
+        say("elegido".into());
+        while !matches!(next(), ToRenderer::Input { .. }) {}
+        id
+    };
     match scenario.as_str() {
+        "no_recoge" => {
+            let id = chosen();
+            for request in 0..64 {
+                read(100 + request, id, 0, 1 << 20);
+            }
+            let mut got = 0;
+            while got < 64 {
+                if let ToRenderer::FileData { data: Some(data), .. } = next() {
+                    got += u32::from(data.0.len() == 1 << 20);
+                }
+            }
+            say(format!("llegaron {got}"));
+        }
+        "envios" => {
+            let id = chosen();
+            let whole = || span(1, id, 0, 3 << 20);
+            for request in 31..=33 {
+                post(request, b"<>", vec![whole()]);
+            }
+            post(40, b"<>", vec![whole(), whole()]);
+            say("pedidos".into());
+            let mut done = 0;
+            while done < 4 {
+                match next() {
+                    ToRenderer::NetResponse { request, .. } => say(format!("enviado {request}")),
+                    ToRenderer::NetEnd { request: 40, error: Some(_), .. } => say("doble: fallo".into()),
+                    _ => continue,
+                }
+                done += 1;
+            }
+        }
         "accept_enorme" => choose(1, "x".repeat(rsm_protocol::limits::MAX_ACCEPT + 1)),
         "lectura_enorme" => read(1, 1, 0, rsm_protocol::limits::MAX_DATA_CHUNK as u32 + 1),
         "lectura_vacia" => read(1, 1, 0, 0),

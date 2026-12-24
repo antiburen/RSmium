@@ -498,7 +498,12 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   sin bloquear (`text`, `arrayBuffer`, `stream`, `FileReader`); esperan `FileReaderSync`, el XHR sincrono, resolver
   un `blob:`, `createImageBitmap`, `WebSocket.send` y clonar a otro proceso o a IndexedDB. Un archivo que cambio
   despues de elegirlo da `NotReadableError` y no se envia.
-- Al enviar, el cuerpo lo arma el navegador en memoria, con tope de 512 MiB; falta enviarlo leyendo del disco.
+- Al enviar, el cuerpo lo arma el navegador en memoria: como mucho 256 MiB, contados en el presupuesto de subidas
+  (512 MiB en total, la mitad por sitio) desde antes de reservarlos hasta que la red los suelta; lo que no cabe espera
+  su turno. Falta enviarlo leyendo del disco.
+- Las lecturas empezadas y sin salir hacia un renderer no pasan de 16 MiB: las demas esperan.
+- Un archivo pasado a otra ventana o marco (`postMessage`, IndexedDB) deja de poder leerse cuando se va el documento
+  que lo eligio; Chrome lo conserva.
 - Faltan: arrastrar desde el Explorador, el selector sin JavaScript, y las API de abrir y guardar
   (`showOpenFilePicker` y compania), `navigator.share` y `window.print`.
 

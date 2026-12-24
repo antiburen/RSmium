@@ -86,8 +86,7 @@ impl App {
         }
         let doc = self.s.procs.page_doc(page);
         let text = s::upload_folder_text(origin, false);
-        let mut dialog = PageDialog::new(page, 0, DialogKind::Confirm, &text, s::upload_folder_title(count), "").without_script(doc);
-        dialog.upload = Some(chooser);
+        let dialog = PageDialog::new(page, 0, DialogKind::Confirm, &text, s::upload_folder_title(count), "").without_script(doc).for_folder(chooser);
         let win = &mut self.windows[w];
         win.tabs[t].dialog = Some(dialog);
         if t == win.active {

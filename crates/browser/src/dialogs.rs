@@ -94,6 +94,14 @@ impl PageDialog {
         }
     }
 
+    /// El de dar una carpeta al selector `chooser`: como en Chrome parte de Cancelar, para que un
+    /// Intro mantenido no la de entera.
+    pub(crate) fn for_folder(mut self, chooser: u32) -> PageDialog {
+        self.upload = Some(chooser);
+        self.stop = Stop::Cancel;
+        self
+    }
+
     /// Uno sin script que espere, para revisar su aspecto (ver `testmode`).
     pub(crate) fn without_script(mut self, doc: Option<DocumentId>) -> PageDialog {
         self.doc = doc;

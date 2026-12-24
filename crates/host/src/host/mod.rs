@@ -2553,8 +2553,10 @@ impl Processes {
             return self.upload_begin(host_id, page, d, m, upload, out);
         }
         // Lleva archivos: se juntan fuera de este hilo y vuelve aqui.
-        if doc.is_some() && files::has_files(&m) {
-            return self.file_body(host_id, page, m);
+        if let Some(d) = doc
+            && files::has_files(&m)
+        {
+            return self.file_body(host_id, page, d, m, None);
         }
         match m {
             B::UploadChunk { request, offset, data, .. } => return self.upload_chunk(host_id, page, request, offset, &data.0, out),

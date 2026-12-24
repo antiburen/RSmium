@@ -113,3 +113,11 @@ fn one_owner_does_not_take_all_the_reading_threads() {
     drop(started);
     assert!(got.recv_timeout(wait).is_err(), "lo olvidado no corre");
 }
+
+#[test]
+fn without_a_single_thread_the_caller_is_told() {
+    let readers = Readers::default();
+    readers.refuse_threads();
+    assert!(!readers.available());
+    assert!(Readers::default().available());
+}

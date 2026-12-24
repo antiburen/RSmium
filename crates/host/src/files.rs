@@ -2,17 +2,66 @@
 //! llevan archivos. El renderer solo conoce numeros ([`rsm_files`]); lo que toca el disco va en
 //! sus hilos y el resultado vuelve por el buzon ([`FilesDone`]).
 
+use crate::delivery::Payer;
+use crate::host::broker;
 use crate::host::{Frozen, HostMsg, PageEvent, Processes, push_console};
-use crate::uploads::Arrived;
+use crate::uploads::{Arrived, Id, Waiting};
 use rsm_files::{Chosen, Part, ReadError, Readers};
+use rsm_net::uploads::Reserved;
 use rsm_protocol::{Bytes, Disposition, DocumentId, FileInfo, FileSpan, NetErrorCode, PageId, RequestId, ToBrowser, ToRenderer, limits};
-use std::collections::{HashMap, HashSet};
+use rsm_url::Site;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// Lecturas y cuerpos en marcha de un renderer, como mucho.
 const MAX_PENDING: u32 = 4096;
+/// Bytes de lecturas que un renderer tiene empezadas y cuya respuesta aun no ha salido hacia el,
+/// como mucho: las demas esperan su turno.
+const MAX_UNSENT_READ: usize = 16 << 20;
+/// Bytes de cuerpos que llegaron dentro de su mensaje y esperan sitio, por renderer.
+const MAX_HELD_INLINE: usize = 32 << 20;
+
+/// Lo que le falta a una peticion con archivos para tener su cuerpo.
+pub(crate) struct Join {
+    sources: Vec<(FileSpan, Arc<rsm_files::Source>)>,
+    /// El cuerpo que llego dentro del mensaje (vacio si llega en trozos).
+    inline: Vec<u8>,
+    pub ticket: u64,
+}
+
+/// Una lectura que espera su turno.
+struct Read {
+    page: PageId,
+    doc: DocumentId,
+    request: RequestId,
+    source: Arc<rsm_files::Source>,
+    offset: u64,
+    len: u32,
+}
+
+#[derive(Default)]
+struct Reads {
+    /// Bytes empezados a leer y aun sin salir hacia el renderer.
+    unsent: Arc<AtomicUsize>,
+    waiting: VecDeque<Read>,
+}
+
+/// El sitio que ocupa una lectura, hasta que su respuesta sale hacia el renderer o se descarta.
+pub(crate) struct Unsent {
+    count: Arc<AtomicUsize>,
+    len: usize,
+    /// Hay otras esperando: que haya una vuelta que empiece las que quepan.
+    wake: Box<dyn Fn() + Send + Sync>,
+}
+
+impl Drop for Unsent {
+    fn drop(&mut self) {
+        self.count.fetch_sub(self.len, Ordering::Relaxed);
+        (self.wake)();
+    }
+}
 
 /// Lo que un hilo de lectura termino.
 pub(crate) enum FilesDone {
@@ -29,14 +78,16 @@ pub(crate) enum FilesDone {
     Read {
         host: u32,
         message: ToRenderer,
+        room: Unsent,
     },
-    /// La peticion `message` con su cuerpo ya junto. `ticket`: el de su turno.
+    /// La peticion `message` con su cuerpo ya junto, que ocupa su sitio en el presupuesto de
+    /// subidas. `ticket`: el de su turno.
     Body {
         host: u32,
         message: ToBrowser,
         gesture: bool,
         ticket: u64,
-        body: Result<Vec<u8>, ReadError>,
+        body: Result<rsm_net::Body, ReadError>,
     },
 }
 
@@ -64,6 +115,8 @@ pub(crate) struct Files {
     choosers: HashMap<PageId, Chooser>,
     last_chooser: u32,
     pending: HashMap<u32, u32>,
+    /// Las lecturas de cada renderer.
+    reads: HashMap<u32, Reads>,
     /// Peticiones que esperan su cuerpo: las que ya no estan aqui se abandonaron.
     waiting: HashSet<u64>,
     /// De ellas, la navegacion de cada pestana y los `fetch` de cada pagina.
@@ -108,6 +161,13 @@ fn parts(raw: &[u8], files: Vec<(FileSpan, Arc<rsm_files::Source>)>) -> Vec<Part
         out.push(Part::Bytes(raw[at..].into()));
     }
     out
+}
+
+fn page_of(m: &ToBrowser) -> Option<PageId> {
+    match m {
+        ToBrowser::Fetch { page, .. } | ToBrowser::Navigate { page, .. } | ToBrowser::NavigateFrame { page, .. } => Some(*page),
+        _ => None,
+    }
 }
 
 fn info(id: u64, f: &Chosen) -> FileInfo {
@@ -165,6 +225,9 @@ impl Processes {
         let Some(mut paths) = paths.filter(|p| !p.is_empty()) else { return self.close_chooser(top, None) };
         let (directory, cancel, host) = (c.directory, c.cancel.clone(), self.pages.get(&c.page).map_or(0, |p| p.host));
         paths.truncate(if c.multiple { rsm_files::MAX_FILES } else { 1 });
+        if !self.files.readers.available() {
+            return self.close_chooser(top, None);
+        }
         let inbox = self.inbox.clone();
         self.files.readers.run(host, move || {
             let files = if directory { rsm_files::folder(&paths[0], &cancel) } else { Some(paths.iter().filter_map(|p| rsm_files::describe(p)).collect()) };
@@ -231,42 +294,74 @@ impl Processes {
     /// Un trozo de archivo. Toda peticion se contesta: el renderer puede estar esperando.
     pub(crate) fn on_file_read(&mut self, host: u32, m: ToBrowser) {
         let ToBrowser::FileRead { page, doc, request, file, offset, len } = m else { return };
-        let refused = ToRenderer::FileData { page, doc, request, data: None };
         let source = self.granted(host, file);
         let Some(source) = source.filter(|_| self.file_job(host)) else {
-            self.send(host, refused);
+            self.send(host, ToRenderer::FileData { page, doc, request, data: None });
             return;
         };
-        let inbox = self.inbox.clone();
-        self.files.readers.run(host, move || {
-            let part = Part::File { source, offset, len: u64::from(len) };
-            let data = rsm_files::assemble(&[part]).ok().map(Bytes);
-            inbox.push(HostMsg::Files(FilesDone::Read { host, message: ToRenderer::FileData { page, doc, request, data } }));
-        });
+        self.files.reads.entry(host).or_default().waiting.push_back(Read { page, doc, request, source, offset, len });
+        self.start_reads(host);
     }
 
-    /// Junta el cuerpo de una peticion que lleva archivos; despues sigue como las demas.
-    pub(crate) fn file_body(&mut self, host: u32, page: PageId, mut message: ToBrowser) {
-        let arrived = self.arrived.take();
-        let (spans, body) = take_body(&mut message);
-        let fresh = || self.pages.get(&page).is_some_and(|p| p.last_input.is_some_and(|t| t.elapsed() < self.cfg.user_activation));
-        let gesture = arrived.as_ref().map_or_else(fresh, |a| a.gesture);
-        let raw = arrived.map(|a| a.body).or_else(|| body.map(rsm_net::Body::from)).unwrap_or_default();
-        let total = spans.iter().fold(raw.len() as u64, |n, s| n.saturating_add(s.len));
-        let sources: Option<Vec<_>> = spans.iter().map(|s| self.granted(host, s.file).map(|source| (*s, source))).collect();
-        let Some(sources) = sources.filter(|_| total <= crate::uploads::BUDGET) else {
-            return self.file_body_failed(host, page, &message, "archivo no concedido o cuerpo demasiado grande");
-        };
-        if !self.file_job(host) {
-            return self.file_body_failed(host, page, &message, "demasiadas a la vez");
+    /// Empieza las lecturas de `host` que caben en lo que aun no ha salido hacia el.
+    fn start_reads(&mut self, host: u32) {
+        loop {
+            let Some(reads) = self.files.reads.get_mut(&host) else { return };
+            let unsent = reads.unsent.load(Ordering::Relaxed);
+            let fits = |r: &Read| unsent == 0 || unsent.saturating_add(r.len as usize) <= MAX_UNSENT_READ;
+            if !reads.waiting.front().is_some_and(fits) {
+                return;
+            }
+            let Some(Read { page, doc, request, source, offset, len }) = reads.waiting.pop_front() else { return };
+            let count = reads.unsent.clone();
+            // De un documento que ya se fue no se toca el disco, pero se contesta.
+            if self.pages.get(&page).is_none_or(|p| p.doc != doc) || !self.files.readers.available() {
+                self.file_job_done(host);
+                self.send(host, ToRenderer::FileData { page, doc, request, data: None });
+                continue;
+            }
+            count.fetch_add(len as usize, Ordering::Relaxed);
+            let wake = self.inbox.clone();
+            let room = Unsent { count, len: len as usize, wake: Box::new(move || wake.wake()) };
+            let inbox = self.inbox.clone();
+            self.files.readers.run(host, move || {
+                let part = Part::File { source, offset, len: u64::from(len) };
+                let data = rsm_files::assemble(&[part]).ok().map(Bytes);
+                let message = ToRenderer::FileData { page, doc, request, data };
+                inbox.push(HostMsg::Files(FilesDone::Read { host, message, room }));
+            });
         }
+    }
+
+    /// Aparta sitio en el presupuesto de subidas para una peticion con archivos; con el sitio (y
+    /// lo que mande detras, si `announced`), se junta su cuerpo y sigue como las demas.
+    pub(crate) fn file_body(&mut self, host: u32, page: PageId, doc: DocumentId, mut message: ToBrowser, announced: Option<(RequestId, u64)>) {
+        let (spans, body) = take_body(&mut message);
+        let inline = body.unwrap_or_default();
+        let length = announced.map_or(0, |a| a.1);
+        let total = spans.iter().fold(length + inline.len() as u64, |n, s| n.saturating_add(s.len));
+        let sources: Option<Vec<_>> = spans.iter().map(|s| self.granted(host, s.file).map(|source| (*s, source))).collect();
+        let held: usize = self.uploads.tags(host).filter_map(|w| w.join.as_ref()).map(|j| j.inline.len()).sum();
+        let busy = self.uploads.count(|k| k.0 == page) >= broker::MAX_FETCHES_PER_PAGE || held + inline.len() > MAX_HELD_INLINE;
+        let Some(p) = self.pages.get(&page) else { return };
+        let Some(site) = p.ctx.as_ref().map(|c| Site::from_origin(&c.origin)) else { return };
+        let gesture = p.last_input.is_some_and(|t| t.elapsed() < self.cfg.user_activation);
+        let why = if total > limits::MAX_UPLOAD_BODY || !self.uploads.fits(total) { "cuerpo demasiado grande" } else { "demasiadas a la vez" };
+        let fits = !busy && total <= limits::MAX_UPLOAD_BODY && self.uploads.fits(total);
+        let Some(sources) = sources.filter(|_| fits) else {
+            let why = if fits { "archivo no concedido" } else { why };
+            return match announced {
+                Some((request, _)) => self.upload_refused(host, (page, Id::Request(request)), &message, why),
+                None => self.file_body_failed(host, page, &message, why),
+            };
+        };
         self.files.ticket += 1;
         let ticket = self.files.ticket;
         self.files.waiting.insert(ticket);
         match &message {
             ToBrowser::Navigate { disposition: Disposition::CurrentTab, .. } => {
                 if let Some(old) = self.files.navigations.insert(page, ticket) {
-                    self.files.waiting.remove(&old);
+                    self.drop_join(page, old);
                 }
             }
             ToBrowser::Fetch { request, .. } => {
@@ -274,11 +369,48 @@ impl Processes {
             }
             _ => {}
         }
+        let key = (page, announced.map_or(Id::Joined(ticket), |a| Id::Request(a.0)));
+        let join = Some(Join { sources, inline, ticket });
+        self.uploads.push_join(key, host, site, length, total, Waiting { doc, message, gesture, join });
+        self.uploads_admit();
+    }
+
+    /// La peticion ya tiene su sitio y lo que venia de quien la pide: se juntan los archivos.
+    pub(crate) fn file_join(&mut self, host: u32, waiting: Waiting, raw: Vec<u8>, room: Reserved) {
+        let Waiting { message, gesture, join: Some(Join { sources, inline, ticket }), .. } = waiting else { return };
+        let Some(page) = page_of(&message) else { return };
+        // Abandonada: al soltar `room` se devuelve su sitio.
+        if !self.files.waiting.contains(&ticket) {
+            return;
+        }
+        if !self.files.readers.available() || !self.file_job(host) {
+            self.files.waiting.remove(&ticket);
+            return self.file_body_failed(host, page, &message, "demasiadas a la vez o sin hilos para leer");
+        }
+        let raw = if raw.is_empty() { inline } else { raw };
         let inbox = self.inbox.clone();
         self.files.readers.run(host, move || {
-            let body = rsm_files::assemble(&parts(raw.bytes(), sources));
+            let pieces = parts(&raw, sources);
+            drop(raw);
+            let body = rsm_files::assemble(&pieces).map(|data| room.body(data));
             inbox.push(HostMsg::Files(FilesDone::Body { host, message, gesture, ticket, body }));
         });
+    }
+
+    /// Una peticion con archivos que ya no va a hacerse: deja de esperar su sitio.
+    fn drop_join(&mut self, page: PageId, ticket: u64) {
+        self.files.waiting.remove(&ticket);
+        // Las que llegan en trozos las suelta quien corta la subida.
+        self.uploads.cancel((page, Id::Joined(ticket)));
+    }
+
+    /// La subida de una peticion se retiro sin hacerse.
+    pub(crate) fn forget_join(&mut self, waiting: &Waiting) {
+        if let Some(&Join { ticket, .. }) = waiting.join.as_ref() {
+            self.files.waiting.remove(&ticket);
+            self.files.navigations.retain(|_, t| *t != ticket);
+            self.files.fetches.retain(|_, t| *t != ticket);
+        }
     }
 
     fn file_body_failed(&mut self, host: u32, page: PageId, message: &ToBrowser, why: &str) {
@@ -293,24 +425,27 @@ impl Processes {
     /// Otra navegacion de la pestana (o pararla) sustituye a la que aun junta su cuerpo.
     pub(crate) fn drop_file_navigation(&mut self, page: PageId) {
         if let Some(ticket) = self.files.navigations.remove(&page) {
-            self.files.waiting.remove(&ticket);
+            self.drop_join(page, ticket);
+            self.uploads_admit();
         }
     }
 
     /// La pagina abandono un `fetch` que aun junta su cuerpo.
     pub(crate) fn cancel_file_fetch(&mut self, page: PageId, request: RequestId) {
         if let Some(ticket) = self.files.fetches.remove(&(page, request)) {
-            self.files.waiting.remove(&ticket);
+            self.drop_join(page, ticket);
+            self.uploads_admit();
         }
     }
 
     pub(crate) fn files_done(&mut self, done: FilesDone, out: &mut Vec<PageEvent>) {
         match done {
             FilesDone::Picked { chooser, paths } => self.files_chosen(chooser, paths),
-            FilesDone::Read { host, message } => {
+            FilesDone::Read { host, message, room } => {
                 self.file_job_done(host);
+                // Ocupa su sitio mientras espere en la cola del renderer.
                 if self.hosts.contains_key(&host) {
-                    self.send(host, message);
+                    self.deliver_credited(host, &message, Payer::Receiver(host), Some(Arc::new(room)));
                 }
             }
             FilesDone::Chosen { chooser, files } => {
@@ -331,17 +466,14 @@ impl Processes {
                 self.file_job_done(host);
                 self.files.navigations.retain(|_, t| *t != ticket);
                 self.files.fetches.retain(|_, t| *t != ticket);
-                let page = match &message {
-                    ToBrowser::Fetch { page, .. } | ToBrowser::Navigate { page, .. } | ToBrowser::NavigateFrame { page, .. } => *page,
-                    _ => return,
-                };
+                let Some(page) = page_of(&message) else { return };
                 // Abandonada, o ya no hay quien la pidio.
                 if !self.files.waiting.remove(&ticket) || self.pages.get(&page).is_none_or(|p| p.host != host) {
                     return;
                 }
                 match body {
                     Ok(body) => {
-                        self.arrived = Some(Arrived { body: rsm_net::Body::from(body), gesture });
+                        self.arrived = Some(Arrived { body, gesture });
                         self.on_page_message(host, message, None, out);
                         self.arrived = None;
                     }
@@ -366,5 +498,26 @@ impl Processes {
             self.files.grants.retain(|(page, doc)| pages.get(&page).is_some_and(|p| p.doc == doc));
         }
         self.files.pending.retain(|host, _| self.hosts.contains_key(host));
+        self.files.reads.retain(|host, _| self.hosts.contains_key(host));
+        let ready: Vec<u32> = self.files.reads.iter().filter(|(_, r)| !r.waiting.is_empty()).map(|(host, _)| *host).collect();
+        for host in ready {
+            self.start_reads(host);
+        }
+    }
+}
+
+/// Ganchos de las pruebas de integracion.
+#[cfg(feature = "pruebas")]
+impl Processes {
+    /// De las lecturas del renderer de `page`: bytes empezados que aun no han salido hacia el, y
+    /// cuantas esperan turno.
+    pub fn file_reads(&self, page: PageId) -> (usize, usize) {
+        let reads = self.pages.get(&page).and_then(|p| self.files.reads.get(&p.host));
+        reads.map_or((0, 0), |r| (r.unsent.load(Ordering::Relaxed), r.waiting.len()))
+    }
+
+    /// Peticiones de `page` que esperan su cuerpo o su sitio en el presupuesto de subidas.
+    pub fn uploads_waiting(&self, page: PageId) -> usize {
+        self.uploads.count(|k| k.0 == page)
     }
 }

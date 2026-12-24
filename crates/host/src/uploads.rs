@@ -1,7 +1,9 @@
 //! Cuerpos de peticion que no caben en su mensaje: llegan detras en trozos (`UploadChunk`), a
 //! medida que el navegador los admite (`UploadCredit`; ver [`rsm_net::uploads`]), y la peticion no
-//! se atiende hasta tenerlos enteros.
+//! se atiende hasta tenerlos enteros. Los que llevan archivos del equipo esperan aqui el mismo
+//! sitio, por su tamano entero, antes de juntarse.
 
+use crate::files::Join;
 use crate::host::{PageEvent, Processes, push_console};
 use crate::network::broker;
 use rsm_net::Body;
@@ -14,10 +16,12 @@ pub(crate) const BUDGET: u64 = 512 << 20;
 
 /// La peticion que espera su cuerpo.
 pub(crate) struct Waiting {
-    doc: DocumentId,
-    message: ToBrowser,
+    pub doc: DocumentId,
+    pub message: ToBrowser,
     /// Habia una pulsacion reciente al pedirla: la subida no la hace caducar.
-    gesture: bool,
+    pub gesture: bool,
+    /// Si lleva archivos del equipo.
+    pub join: Option<Join>,
 }
 
 /// Lo que trae la peticion que ya tiene su cuerpo.
@@ -26,7 +30,14 @@ pub(crate) struct Arrived {
     pub gesture: bool,
 }
 
-pub(crate) type Uploads = rsm_net::uploads::Uploads<(PageId, RequestId), Waiting>;
+/// Cada subida de una pagina: la que numera su renderer, o una con archivos que no manda nada.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Id {
+    Request(RequestId),
+    Joined(u64),
+}
+
+pub(crate) type Uploads = rsm_net::uploads::Uploads<(PageId, Id), Waiting>;
 
 /// Si es una navegacion del propio documento en su pestana.
 fn in_place(m: &ToBrowser) -> bool {
@@ -52,10 +63,13 @@ impl Processes {
         (request, length): (RequestId, u64),
         out: &mut Vec<PageEvent>,
     ) {
-        let key = (page, request);
+        let key = (page, Id::Request(request));
         let Some(p) = self.pages.get(&page) else { return };
         if self.uploads.contains(key) || p.fetches.contains_key(&request) {
             return self.violation(host, format!("subida {request} repetida"), out);
+        }
+        if crate::files::has_files(&message) {
+            return self.file_body(host, page, doc, message, Some((request, length)));
         }
         let Some(ctx) = &p.ctx else { return };
         let site = Site::from_origin(&ctx.origin);
@@ -63,41 +77,61 @@ impl Processes {
         if self.uploads.count(|k| k.0 == page) >= broker::MAX_FETCHES_PER_PAGE || !self.uploads.fits(length) {
             return self.upload_refused(host, key, &message, "demasiado grande o demasiadas a la vez");
         }
-        self.uploads.push(key, host, site, length, Waiting { doc, message, gesture });
+        self.uploads.push(key, host, site, length, Waiting { doc, message, gesture, join: None });
         self.uploads_admit();
     }
 
+    /// El renderer, si mandaba algo de esta subida, que lo suelte.
+    fn upload_grant_none(&mut self, host: u32, (page, id): (PageId, Id)) {
+        if let Id::Request(request) = id {
+            let _ = self.send(host, ToRenderer::UploadCredit { page, request, bytes: 0 });
+        }
+    }
+
     /// Se le dice al renderer que suelte el cuerpo y, si era un `fetch`, que fallo.
-    fn upload_refused(&mut self, host: u32, (page, request): (PageId, RequestId), message: &ToBrowser, why: &str) {
-        let _ = self.send(host, ToRenderer::UploadCredit { page, request, bytes: 0 });
-        if matches!(message, ToBrowser::Fetch { .. }) {
-            let _ = self.send(host, ToRenderer::NetEnd { page, request, error: Some(NetErrorCode::Failed), body: None });
+    pub(crate) fn upload_refused(&mut self, host: u32, (page, id): (PageId, Id), message: &ToBrowser, why: &str) {
+        self.upload_grant_none(host, (page, id));
+        // Una de `fetch` tiene siempre su numero en el mensaje, mande o no su cuerpo detras.
+        if let ToBrowser::Fetch { request, .. } = message {
+            let _ = self.send(host, ToRenderer::NetEnd { page, request: *request, error: Some(NetErrorCode::Failed), body: None });
         }
         if let Some(p) = self.pages.get_mut(&page) {
             push_console(p, format!("subida rechazada: {why}"));
         }
     }
 
-    fn upload_grant(&mut self, host: u32, (page, request): (PageId, RequestId), bytes: u64) {
-        if bytes > 0 {
+    fn upload_grant(&mut self, host: u32, (page, id): (PageId, Id), bytes: u64) {
+        if bytes > 0
+            && let Id::Request(request) = id
+        {
             let _ = self.send(host, ToRenderer::UploadCredit { page, request, bytes: u32::try_from(bytes).unwrap_or(u32::MAX) });
         }
     }
 
     /// Suelta lo de los documentos, paginas y renderers que ya no estan y da sitio a las que caben.
-    fn uploads_admit(&mut self) {
+    pub(crate) fn uploads_admit(&mut self) {
         let pages = &self.pages;
-        self.uploads.remove(|key, w| pages.get(&key.0).is_none_or(|p| p.doc != w.doc));
+        for gone in self.uploads.remove(|key, w| pages.get(&key.0).is_none_or(|p| p.doc != w.doc)) {
+            self.forget_join(&gone.tag);
+        }
         let hosts = &self.hosts;
         self.uploads.forget_peers(|host| hosts.contains_key(&host));
         for g in self.uploads.admit() {
             self.upload_grant(g.peer, g.key, g.bytes);
         }
+        for (peer, waiting, room) in self.uploads.take_ready() {
+            self.file_join(peer, waiting, Vec::new(), room);
+        }
     }
 
     pub(crate) fn upload_chunk(&mut self, host: u32, page: PageId, request: RequestId, offset: u64, data: &[u8], out: &mut Vec<PageEvent>) {
-        match self.uploads.chunk((page, request), host, offset, data) {
-            Chunk::More { grant } => self.upload_grant(host, (page, request), grant),
+        let key = (page, Id::Request(request));
+        match self.uploads.chunk(key, host, offset, data) {
+            Chunk::More { grant } => self.upload_grant(host, key, grant),
+            Chunk::Join(waiting, raw, room) => {
+                self.file_join(host, waiting, raw, room);
+                self.uploads_admit();
+            }
             // Entero: la peticion sigue su camino, con las comprobaciones de siempre.
             Chunk::Done(Waiting { message, gesture, .. }, body) => {
                 self.arrived = Some(Arrived { body, gesture });
@@ -105,8 +139,9 @@ impl Processes {
                 self.arrived = None;
                 self.uploads_admit();
             }
-            Chunk::NoMemory(Waiting { message, .. }) => {
-                self.upload_refused(host, (page, request), &message, "sin memoria");
+            Chunk::NoMemory(waiting) => {
+                self.forget_join(&waiting);
+                self.upload_refused(host, key, &waiting.message, "sin memoria");
                 self.uploads_admit();
             }
             Chunk::Late => {}
@@ -116,7 +151,7 @@ impl Processes {
 
     /// La pagina la abandono.
     pub(crate) fn upload_cancel(&mut self, page: PageId, request: RequestId) {
-        if self.uploads.cancel((page, request)) {
+        if self.uploads.cancel((page, Id::Request(request))) {
             self.uploads_admit();
         }
     }
@@ -125,8 +160,9 @@ impl Processes {
     /// posterior las sustituye, y no puede llegar despues de ella.
     fn drop_navigations(&mut self, page: PageId, which: impl Fn(&ToBrowser) -> bool) {
         let gone = self.uploads.remove(|k, w| k.0 == page && which(&w.message));
-        for Dropped { key, peer, .. } in gone {
-            let _ = self.send(peer, ToRenderer::UploadCredit { page: key.0, request: key.1, bytes: 0 });
+        for Dropped { key, peer, tag } in gone {
+            self.forget_join(&tag);
+            self.upload_grant_none(peer, key);
         }
         self.uploads_admit();
     }
@@ -158,6 +194,7 @@ impl Processes {
             return;
         }
         for Dropped { key, peer, tag } in self.uploads.stalled(self.cfg.upload_stall) {
+            self.forget_join(&tag);
             self.upload_refused(peer, key, &tag.message, "parada mientras otras esperan");
         }
         self.uploads_admit();

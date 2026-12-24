@@ -165,10 +165,18 @@ const reader = (blob, how) => new Promise(done => { const r = new FileReader(); 
   });
   check('worker', sync, 'hola\n');
 
+  // La pregunta parte de Cancelar: un Intro no da la carpeta.
+  await pick(carpeta, 'p8-');
+  check('carpeta con Intro', [events, carpeta.files.length], [['carpeta:cancel'], 0]);
+
   await pick(carpeta, 'p4-');
   const tree = Array.from(carpeta.files, f => f.webkitRelativePath + ' ' + f.name).sort();
   check('carpeta', tree, ['arbol/sub/y.txt y.txt', 'arbol/x.txt x.txt']);
   check('carpeta valor', carpeta.value.startsWith('C:\\fakepath\\'), true);
+
+  // Muchas lecturas a la vez, mas de lo que el navegador tiene de golpe: esperan y salen todas.
+  const many = await Promise.all(Array.from({ length: 40 }, (_, i) => big.slice(i, i + (1 << 20)).arrayBuffer()));
+  check('muchas', [many.length, many.every((b, i) => b.byteLength === 1 << 20 && new Uint8Array(b)[0] === i % 251)], [40, true]);
 
   await pick(uno, 'p5-');
   const m = uno.files[0];
@@ -187,6 +195,9 @@ const reader = (blob, how) => new Promise(done => { const r = new FileReader(); 
 
   await pick(uno, 'p6-');
   await fetch('/fetch', { method: 'POST', body: uno.files[0] });
+  // Con mas de 1 MiB del script delante del archivo, lo suyo llega en trozos.
+  const head = Uint8Array.from({ length: 2 << 20 }, (_, i) => i % 249);
+  await fetch('/mezcla', { method: 'POST', body: new Blob([head, uno.files[0]]) });
   await new Promise(done => { const x = new XMLHttpRequest(); x.open('POST', '/xhr'); x.onload = done; x.onerror = done; x.send(big); });
   await fetch('/datos', { method: 'POST', body: new FormData(f) });
   next = () => f.requestSubmit();
@@ -250,6 +261,7 @@ fn chosen_files_are_read_and_sent_byte_for_byte() {
          esperar_titulo p1- 120\nclic 450 400\n\
          esperar_titulo p2- 120\nelegir a.txt\nclic 450 400\n\
          esperar_titulo p3- 120\nelegir grande.bin|b.png\nclic 450 400\n\
+         esperar_titulo p8- 240\nelegir arbol\nclic 450 400\nesperar_dialogo 120\nreloj 500\ntecla enter\n\
          esperar_titulo p4- 240\nelegir arbol\nclic 450 400\nesperar_dialogo 120\nreloj 500\ninforme informe.txt\nclic_pregunta permitir\n\
          esperar_titulo p5- 120\nelegir muta.txt\nclic 450 400\n\
          esperar_titulo p6- 120\nelegir a.txt\nclic 450 400\n\
@@ -281,6 +293,8 @@ fn chosen_files_are_read_and_sent_byte_for_byte() {
     let post = |path: &str| posts.iter().find(|p| p.0 == path).unwrap_or_else(|| panic!("{path} no llego: {all}"));
     assert_eq!(post("/fetch").1, "text/plain");
     assert_eq!(post("/fetch").2, b"hola\n");
+    let mixed: Vec<u8> = (0..2 << 20).map(|i: usize| (i % 249) as u8).chain(*b"hola\n").collect();
+    assert!(post("/mezcla").2 == mixed, "mezcla: {} bytes", post("/mezcla").2.len());
     assert!(post("/xhr").2 == big(), "XHR: {} bytes", post("/xhr").2.len());
     for path in ["/datos", "/envio"] {
         let (_, content_type, body) = post(path);

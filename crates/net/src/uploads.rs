@@ -7,6 +7,9 @@
 //!
 //! La memoria se pide segun llegan los trozos y pudiendo fallar: un cuerpo sin sitio en el sistema
 //! se retira, en vez de acabar con el proceso.
+//!
+//! Un cuerpo que se junta aqui (con archivos del equipo) aparta sitio para su tamano entero con
+//! [`Uploads::push_join`]: de quien la pide llega, como mucho, una parte.
 
 use crate::request::{Body, BodyStore};
 use rsm_url::Site;
@@ -101,11 +104,37 @@ impl Store {
     }
 }
 
+/// El sitio apartado para un cuerpo que se junta aqui; se devuelve al soltarlo, o al soltar el
+/// cuerpo que se haga con el.
+pub struct Reserved(Room);
+
+impl std::fmt::Debug for Reserved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Reserved({} bytes)", self.0.bytes)
+    }
+}
+
+impl PartialEq for Reserved {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.bytes == other.0.bytes
+    }
+}
+
+impl Reserved {
+    /// El cuerpo ya junto, que conserva el sitio mientras alguien lo tenga.
+    pub fn body(self, data: Vec<u8>) -> Body {
+        Store { data, _room: self.0 }.into_body()
+    }
+}
+
 struct Upload<T> {
     peer: u32,
     /// Lo de quien la pide: se le devuelve con el cuerpo.
     tag: T,
+    /// Lo que llega de quien la pide.
     length: u64,
+    /// El tamano del cuerpo que se juntara aqui con ello; `None`: es lo que llega.
+    join: Option<u64>,
     site: Site,
     /// `None` mientras espera sitio.
     store: Option<Store>,
@@ -144,6 +173,9 @@ pub enum Chunk<T> {
     More { grant: u64 },
     /// El cuerpo esta entero.
     Done(T, Body),
+    /// Llego entera la parte de una de [`Uploads::push_join`]: se junta el resto y se hace el
+    /// cuerpo con el sitio que ya tiene.
+    Join(T, Vec<u8>, Reserved),
     /// No hay memoria para lo que va del cuerpo: la subida queda retirada.
     NoMemory(T),
     /// De una subida retirada con trozos aun de camino.
@@ -164,6 +196,8 @@ pub struct Uploads<K, T> {
     late: HashMap<K, (u32, u64)>,
     held: Arc<Mutex<Held>>,
     reserve: Reserve,
+    /// Las de [`Self::push_join`] sin parte que mandar que ya tienen sitio, en su orden.
+    ready: Vec<K>,
 }
 
 impl<K: Copy + Eq + Hash, T> Uploads<K, T> {
@@ -171,7 +205,8 @@ impl<K: Copy + Eq + Hash, T> Uploads<K, T> {
     /// se llama al soltarse un cuerpo, desde cualquier hilo.
     pub fn new(budget: u64, window: u64, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         let reserve: Reserve = |data, n| data.try_reserve_exact(n).is_ok();
-        Uploads { budget, window, wake, pending: HashMap::new(), waiting: VecDeque::new(), late: HashMap::new(), held: Arc::default(), reserve }
+        let (pending, waiting, late, held, ready) = Default::default();
+        Uploads { budget, window, wake, pending, waiting, late, held, reserve, ready }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -194,8 +229,36 @@ impl<K: Copy + Eq + Hash, T> Uploads<K, T> {
 
     /// Pone a la cola una subida (que [`fits`](Self::fits) y cuya clave no esta en curso).
     pub fn push(&mut self, key: K, peer: u32, site: Site, length: u64, tag: T) {
-        self.pending.insert(key, Upload { peer, tag, length, site, store: None, granted: 0, last: Instant::now() });
+        self.queue(key, Upload { peer, tag, length, join: None, site, store: None, granted: 0, last: Instant::now() });
+    }
+
+    /// Como [`Self::push`], para un cuerpo de `total` bytes (que [`fits`](Self::fits)) que se junta
+    /// aqui y del que quien la pide manda `length`, que puede ser 0: con sitio, sale por
+    /// [`take_ready`](Self::take_ready); si no, por [`Chunk::Join`] al llegar el ultimo trozo.
+    pub fn push_join(&mut self, key: K, peer: u32, site: Site, length: u64, total: u64, tag: T) {
+        self.queue(key, Upload { peer, tag, length, join: Some(total.max(length)), site, store: None, granted: 0, last: Instant::now() });
+    }
+
+    fn queue(&mut self, key: K, upload: Upload<T>) {
+        self.pending.insert(key, upload);
         self.waiting.push_back(key);
+    }
+
+    /// Lo de las que `peer` tiene en curso.
+    pub fn tags(&self, peer: u32) -> impl Iterator<Item = &T> {
+        self.pending.values().filter(move |u| u.peer == peer).map(|u| &u.tag)
+    }
+
+    /// Las que se juntan aqui enteras y ya tienen sitio: dejan de estar en curso.
+    pub fn take_ready(&mut self) -> Vec<(u32, T, Reserved)> {
+        let ready = std::mem::take(&mut self.ready);
+        ready
+            .into_iter()
+            .filter_map(|key| match self.pending.remove(&key)? {
+                Upload { peer, tag, store: Some(store), .. } => Some((peer, tag, Reserved(store._room))),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Da sitio a las que caben, en su orden: la de un sitio lleno no deja pasar a las suyas de
@@ -207,22 +270,27 @@ impl<K: Copy + Eq + Hash, T> Uploads<K, T> {
         while let Some(&key) = self.waiting.get(at) {
             let Some(u) = self.pending.get_mut(&key) else { break };
             let mut held = lock(&self.held);
-            if full.contains(&u.site) || held.sites.get(&u.site).copied().unwrap_or(0) + u.length > self.budget / 2 {
+            let size = u.join.unwrap_or(u.length);
+            if full.contains(&u.site) || held.sites.get(&u.site).copied().unwrap_or(0) + size > self.budget / 2 {
                 full.insert(u.site.clone());
                 at += 1;
                 continue;
             }
-            if held.total + u.length > self.budget {
+            if held.total + size > self.budget {
                 break;
             }
-            held.total += u.length;
-            *held.sites.entry(u.site.clone()).or_default() += u.length;
+            held.total += size;
+            *held.sites.entry(u.site.clone()).or_default() += size;
             drop(held);
-            let room = Room { held: self.held.clone(), site: u.site.clone(), bytes: u.length, wake: self.wake.clone() };
+            let room = Room { held: self.held.clone(), site: u.site.clone(), bytes: size, wake: self.wake.clone() };
             u.store = Some(Store { data: Vec::new(), _room: room });
             u.granted = u.length.min(self.window);
             u.last = Instant::now();
-            grants.push(Grant { key, peer: u.peer, bytes: u.granted });
+            if u.join.is_some() && u.length == 0 {
+                self.ready.push(key);
+            } else {
+                grants.push(Grant { key, peer: u.peer, bytes: u.granted });
+            }
             self.waiting.remove(at);
         }
         grants
@@ -258,6 +326,7 @@ impl<K: Copy + Eq + Hash, T> Uploads<K, T> {
             return Chunk::More { grant };
         }
         match self.pending.remove(&key) {
+            Some(Upload { tag, join: Some(_), store: Some(store), .. }) => Chunk::Join(tag, store.data, Reserved(store._room)),
             Some(Upload { tag, store: Some(store), .. }) => Chunk::Done(tag, store.into_body()),
             _ => Chunk::Refused,
         }
@@ -342,6 +411,35 @@ mod tests {
         assert_eq!(u.chunk(1, 7, 30, &[4; 10]), Chunk::Done("1", [[1u8; 10], [2; 10], [3; 10], [4; 10]].concat().into()));
         // El cuerpo entregado se solto al comparar: ya hay sitio.
         assert_eq!(grants(u.admit()), [(2, 10), (4, 10)]);
+    }
+
+    #[test]
+    fn a_joined_body_takes_its_whole_size_until_it_is_dropped() {
+        let mut u = new();
+        u.push_join(1, 7, site("a"), 0, 40, "1");
+        u.push_join(2, 7, site("a"), 0, 40, "2");
+        u.push_join(3, 8, site("b"), 4, 50, "3");
+        assert_eq!(u.tags(7).count(), 2);
+        // El 2 no cabe en su sitio con el 1; el 3, del que aun llega una parte, si.
+        assert_eq!(grants(u.admit()), [(3, 4)]);
+        let mut ready = u.take_ready();
+        assert_eq!(ready.len(), 1);
+        let (peer, tag, room) = ready.remove(0);
+        assert_eq!((peer, tag), (7, "1"));
+        assert!(u.take_ready().is_empty() && !u.contains(1));
+        let body = room.body(vec![1; 40]);
+        assert!(grants(u.admit()).is_empty() && u.take_ready().is_empty(), "el cuerpo sigue ocupando su sitio");
+        drop(body);
+        assert!(grants(u.admit()).is_empty());
+        assert_eq!(u.take_ready().len(), 1);
+        // Lo que llega de quien la pide sale con el sitio entero para juntar el resto.
+        let Chunk::Join("3", part, room) = u.chunk(3, 8, 0, &[5; 4]) else { panic!("la parte entera") };
+        assert_eq!(part, [5; 4]);
+        u.push(4, 9, site("c"), 50, "4");
+        u.push(5, 9, site("d"), 1, "5");
+        assert_eq!(grants(u.admit()), [(4, 10)], "lo del 2 ya se solto y lo del 3 sigue ocupado");
+        drop(room);
+        assert_eq!(grants(u.admit()), [(5, 1)]);
     }
 
     #[test]

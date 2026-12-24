@@ -75,6 +75,8 @@ struct Queue {
     running: Vec<u32>,
     threads: usize,
     idle: usize,
+    /// No pedir hilos al sistema: solo lo ponen las pruebas, para hacer como si no los diera.
+    no_threads: bool,
 }
 
 /// Los hilos de lectura, compartidos por todos los peticionarios.
@@ -86,19 +88,38 @@ impl Readers {
         self.0.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// `job` en uno de los hilos, cuando le toque a `owner`.
+    /// Si hay algun hilo de lectura, creando el primero si hace falta. `false`: el sistema no da
+    /// ninguno, nada de lo que se pidiera se haria y quien lo pide tiene que contestar con error.
+    #[must_use]
+    pub fn available(&self) -> bool {
+        let mut q = self.queue();
+        if q.threads == 0 {
+            self.add_thread(&mut q);
+        }
+        q.threads > 0
+    }
+
+    /// `job` en uno de los hilos, cuando le toque a `owner` (ver [`Self::available`]).
     pub fn run(&self, owner: u32, job: impl FnOnce() + Send + 'static) {
         let mut q = self.queue();
         q.waiting.push_back((owner, Box::new(job)));
         if q.idle == 0 && q.threads < THREADS {
-            q.threads += 1;
-            let readers = self.clone();
-            if std::thread::Builder::new().name("rsm-files".into()).spawn(move || readers.work()).is_err() {
-                q.threads -= 1;
-            }
+            self.add_thread(&mut q);
         }
         drop(q);
         self.0.1.notify_all();
+    }
+
+    fn add_thread(&self, q: &mut Queue) {
+        let readers = self.clone();
+        if !q.no_threads && std::thread::Builder::new().name("rsm-files".into()).spawn(move || readers.work()).is_ok() {
+            q.threads += 1;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn refuse_threads(&self) {
+        self.queue().no_threads = true;
     }
 
     /// Olvida lo que `owner` tenia esperando.
