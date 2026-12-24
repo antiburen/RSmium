@@ -50,6 +50,7 @@ Layout:: fn snap_scroll(&mut self, node: NodeId, from: Option<(f32, f32)>, to: (
 Layout:: fn snaps(&self, node: NodeId) -> bool
 Layout:: fn take_container_changes(&mut self) -> Vec<(NodeId, (f32, f32))>
 Layout:: fn update(&mut self, doc: &Document, styles: &StyleEngine, change: StyleChange) -> LayoutStats
+Layout:: fn used_margin(&self, node: NodeId, side: usize) -> Option<f32>
 Layout:: fn viewport_overflow(&self) -> (rsm_css::values::Overflow, rsm_css::values::Overflow)
 Lines:: fn items_of(&self, l: &Line) -> &[LineItem]
 MemoryUsage.box_bytes: usize
