@@ -271,6 +271,11 @@ impl Stream {
         let _ = self.tcp().set_read_timeout(d);
     }
 
+    /// Seguro que no ha llegado nada: leer ahora esperaria.
+    pub(crate) fn nothing_to_read(&self) -> bool {
+        self.peek() == Some(Pending::Nothing)
+    }
+
     /// Una conexion en reposo es inservible si el servidor la cerro o envio algo sin pedirlo.
     pub(crate) fn is_stale(&self) -> bool {
         self.peek() != Some(Pending::Nothing)

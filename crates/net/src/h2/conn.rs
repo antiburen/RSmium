@@ -42,6 +42,8 @@ const MAX_WRITE_BACKLOG: usize = 1024 * 1024;
 const UPLOAD_ROUNDS: usize = 8;
 /// Flujos concurrentes que suponemos hasta recibir SETTINGS.
 const DEFAULT_MAX_CONCURRENT: usize = 100;
+/// Espera al lector de un cuerpo del disco antes de volver a mirar el socket.
+const FEED_POLL: Duration = Duration::from_millis(5);
 /// Espera de lectura en cada vuelta del bucle.
 const LOOP_POLL: Duration = Duration::from_millis(20);
 /// Plazo para recibir los SETTINGS iniciales del servidor.
@@ -437,7 +439,19 @@ impl Worker {
             if !self.got_settings && self.started.elapsed() > SETTINGS_TIMEOUT {
                 return Err(ConnError(ErrorCode::SettingsTimeout, "sin SETTINGS".into()));
             }
-            match self.stream.read(&mut buf) {
+            // Con cuerpo por salir no se espera al socket, que puede no traer nada en mucho rato: se
+            // lee solo lo que ya llego. Y si lo que falta es que el disco lo de, se espera al
+            // lector, que despierta a este hilo en cuanto lo tiene.
+            let sending = self.can_send();
+            let read = if (sending || self.wants_disk()) && self.stream.nothing_to_read() {
+                if !sending {
+                    self.wait_for_disk();
+                }
+                Err(std::io::ErrorKind::WouldBlock.into())
+            } else {
+                self.stream.read(&mut buf)
+            };
+            match read {
                 Ok(0) => {
                     // Cierre del servidor: `run` avisa a los flujos que queden.
                     self.peer_closed = true;
@@ -694,6 +708,18 @@ impl Worker {
                 .streams
                 .values_mut()
                 .any(|s| s.body_sent < s.body.len() && s.send_window > 0 && s.feed.as_mut().is_none_or(|f| f.ready(None).map_or(true, |d| !d.is_empty())))
+    }
+
+    /// Algun flujo tiene ventana y solo espera a que se lea su cuerpo.
+    fn wants_disk(&self) -> bool {
+        self.conn_send_window > 0 && self.streams.values().any(|s| s.feed.is_some() && s.body_sent < s.body.len() && s.send_window > 0)
+    }
+
+    fn wait_for_disk(&mut self) {
+        if let Some(feed) = self.streams.values_mut().filter(|s| s.body_sent < s.body.len() && s.send_window > 0).find_map(|s| s.feed.as_mut()) {
+            // Lo que diga (tambien un error) lo recoge la vuelta siguiente.
+            let _ = feed.ready(Some(FEED_POLL));
+        }
     }
 
     /// Tras escribir: avisa de lo que salio y suelta los cuerpos enviados enteros.
