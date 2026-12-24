@@ -63,6 +63,7 @@ use rsm_webapi_wasm::wasm;
 use rsm_webapi_webgl::webgl;
 
 pub use rsm_webapi_core::limits;
+pub use rsm_webapi_core::window_api::clamp_time;
 mod clipboard;
 mod compat;
 mod editing;

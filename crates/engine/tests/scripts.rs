@@ -2853,3 +2853,44 @@ fn css_animations_and_transitions_are_driven_from_scripts() {
     t.js("d.style.animation = 'none'; d.getAnimations(); d.style.animation = 'ver 100s'; var q = d.getAnimations()[0]; d.style.animation = 'none'");
     assert_eq!(t.js("q.playState"), "idle");
 }
+
+/// Lo que las animaciones dicen del tiempo cae en la rejilla de `performance.now()` aunque el
+/// reloj avance mucho mas fino: ni leyendo posiciones ni restando las de dos tareas sale otro.
+#[test]
+fn animation_times_are_as_coarse_as_performance_now() {
+    // Pasos por milisegundo de la rejilla: 0,1 ms; aislado, 0,005 ms.
+    for (isolated, per_ms) in [(false, 10), (true, 200)] {
+        check_time_grid(isolated, per_ms);
+    }
+}
+
+fn check_time_grid(isolated: bool, per_ms: u32) {
+    let mut t = Test::scripted();
+    t.script.as_mut().unwrap().cross_origin_isolated = isolated;
+    t.page.set_manual_clock_step(std::time::Duration::from_micros(37));
+    t.load(
+        "<!DOCTYPE html><style>@keyframes fade { from { opacity: 0 } to { opacity: 1 } }
+         #a { animation: fade 1s linear; } #b { opacity: 0; transition: opacity 1s linear; }</style>
+         <div id=a>a</div><div id=b>b</div>
+         <script>window.seen = [];
+         a.addEventListener('animationcancel', e => seen.push(e.elapsedTime * 1000));
+         b.addEventListener('transitioncancel', e => seen.push(e.elapsedTime * 1000));</script>",
+    );
+    t.js("getComputedStyle(b).opacity; b.style.opacity = 1; getComputedStyle(b).opacity; 0");
+    for ms in 0..8 {
+        t.tick(13 + ms);
+        t.js("for (const e of [a, b]) { const x = e.getAnimations()[0];
+                seen.push(x.currentTime, x.startTime, +getComputedStyle(e).opacity * 1000); } 0");
+        t.tick(1);
+        t.js("{ const s = a.animate({ width: ['1px', '2px'] }, 1000); seen.push(a.getAnimations()[1].startTime ?? 0);
+              s.pause(); seen.push(s.currentTime, document.timeline.currentTime); s.cancel(); } 0");
+    }
+    t.js("a.style.animation = 'none'; b.style.transition = 'none'; getComputedStyle(a).opacity; getComputedStyle(b).opacity; 0");
+    t.tick(16);
+    t.tick(16);
+    // En la rejilla; el margen es el de `f32`, en el que se guardan los segundos.
+    let off = format!("seen.length > 60 && seen.filter(x => Math.abs(x * {per_ms} - Math.round(x * {per_ms})) > 0.02).join(' ')");
+    assert_eq!(t.js(&off), "", "aislado: {isolated}");
+    // La rejilla es la del documento: aislado, mas fina que la de los demas.
+    assert_eq!(t.js("String(seen.some(x => Math.abs(x * 10 - Math.round(x * 10)) > 0.02))"), isolated.to_string());
+}

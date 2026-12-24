@@ -188,16 +188,36 @@ pub(crate) struct DocTime {
     /// Con `fixed`, lo que avanza en cada lectura de los scripts (ver
     /// [`crate::Page::set_manual_clock_step`]).
     step: Duration,
+    /// La rejilla de `performance.now()` del documento, si ejecuta scripts.
+    grid: Option<Grid>,
+}
+
+/// Los instantes que da `performance.now()`: multiplos de su resolucion desde su origen. Lo que
+/// llega a la vista y a las animaciones cae en ellos; con el instante exacto, leer una posicion
+/// o una opacidad daria un reloj mucho mas fino.
+#[derive(Clone, Copy, Debug)]
+struct Grid {
+    origin: Instant,
+    res_ms: f64,
+}
+
+impl Grid {
+    /// `at` como lo daria `performance.now()`: el mismo redondeo, con el mismo salto.
+    fn snap(self, at: Instant) -> Instant {
+        let ms = at.saturating_duration_since(self.origin).as_secs_f64() * 1000.0;
+        let steps = (rsm_webapi::clamp_time(ms, self.res_ms) / self.res_ms).round();
+        self.origin + Duration::from_nanos(steps as u64 * (self.res_ms * 1e6).round() as u64)
+    }
 }
 
 impl DocTime {
     /// El del sistema, `ahead` por delante.
     pub(crate) fn ahead(ahead: Duration) -> DocTime {
-        DocTime { ahead, fixed: None, step: Duration::ZERO }
+        DocTime { ahead, fixed: None, step: Duration::ZERO, grid: None }
     }
     /// Parado en `at` hasta el siguiente `tick`.
     pub(crate) fn fixed(at: Instant) -> DocTime {
-        DocTime { ahead: Duration::ZERO, fixed: Some(at), step: Duration::ZERO }
+        DocTime { ahead: Duration::ZERO, fixed: Some(at), step: Duration::ZERO, grid: None }
     }
     /// El mismo, avanzando `step` en cada lectura de los scripts si esta parado.
     pub(crate) fn with_step(self, step: Duration) -> DocTime {
@@ -207,8 +227,26 @@ impl DocTime {
     pub(crate) fn fixed_at(self) -> Option<Instant> {
         self.fixed
     }
-    pub(crate) fn now(self) -> Instant {
+    /// El mismo, con los instantes en la rejilla de un documento creado en `origin`.
+    fn with_grid(self, origin: Instant, isolated: bool) -> DocTime {
+        let res_ms = if isolated { rsm_webapi::limits::ISOLATED_TIMER_RESOLUTION_MS } else { rsm_webapi::limits::TIMER_RESOLUTION_MS };
+        DocTime { grid: Some(Grid { origin, res_ms }), ..self }
+    }
+    /// El mismo, con la rejilla de `other`: la del documento no cambia con cada `tick`.
+    pub(crate) fn on_grid_of(self, other: DocTime) -> DocTime {
+        DocTime { grid: other.grid, ..self }
+    }
+    /// El instante exacto, para plazos y temporizadores.
+    fn raw(self) -> Instant {
         self.fixed.unwrap_or_else(|| Instant::now() + self.ahead)
+    }
+    /// `at` en la rejilla del documento.
+    pub(crate) fn snap(self, at: Instant) -> Instant {
+        self.grid.map_or(at, |g| g.snap(at))
+    }
+    /// El instante de la vista.
+    pub(crate) fn now(self) -> Instant {
+        self.snap(self.raw())
     }
 }
 
@@ -223,20 +261,24 @@ struct Clock {
 }
 
 impl Clock {
-    fn now(&self) -> Instant {
+    fn read(&self) -> DocTime {
         let t = self.time.get();
         if let Some(at) = t.fixed
             && !t.step.is_zero()
         {
             self.time.set(DocTime { fixed: Some(at + t.step), ..t });
         }
-        t.now()
+        t
+    }
+    fn now(&self) -> Instant {
+        self.read().now()
     }
     fn view_now(&self) -> Instant {
         self.held.get().unwrap_or_else(|| self.now())
     }
     fn ms(&self) -> f64 {
-        self.now().saturating_duration_since(self.start).as_secs_f64() * 1000.0
+        // Sin redondear: los temporizadores lo quieren exacto, y `performance.now()` lo redondea.
+        self.read().raw().saturating_duration_since(self.start).as_secs_f64() * 1000.0
     }
 }
 
@@ -273,6 +315,7 @@ impl Script {
         // ha pasado. `responseStart` es la ultima marca.
         let waited = o.navigation.response.marks.last().copied().unwrap_or(0.0).clamp(0.0, 3_600_000.0);
         let start = start.checked_sub(std::time::Duration::from_secs_f64(waited / 1000.0)).unwrap_or(start);
+        let time = time.with_grid(start, o.cross_origin_isolated);
         let clock = Rc::new(Clock { start, time: Cell::new(time), held: Cell::new(None) });
         let bridge = Bridge {
             view: loan.clone(),
@@ -328,7 +371,7 @@ impl Script {
     }
 
     pub(crate) fn set_clock(&self, time: DocTime) {
-        self.clock.time.set(time);
+        self.clock.time.set(time.on_grid_of(self.clock.time.get()));
     }
 
     /// El reloj tal como lo dejaron las lecturas de los scripts.

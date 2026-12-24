@@ -127,10 +127,14 @@ pub fn coarse(ms: f64) -> f64 {
     clamp_time(ms, TIMER_RESOLUTION_MS)
 }
 
-/// El instante actual con la resolucion del documento: la de un contexto aislado si lo es.
+/// La resolucion de los relojes del documento (ms): la de un contexto aislado si lo es.
+pub fn timer_resolution(cx: &Cx) -> f64 {
+    if cx.page.borrow().cross_origin_isolated { ISOLATED_TIMER_RESOLUTION_MS } else { TIMER_RESOLUTION_MS }
+}
+
+/// El instante actual con la resolucion del documento.
 pub fn coarse_now(cx: &Cx) -> f64 {
-    let res = if cx.page.borrow().cross_origin_isolated { ISOLATED_TIMER_RESOLUTION_MS } else { TIMER_RESOLUTION_MS };
-    clamp_time(cx.now(), res)
+    clamp_time(cx.now(), timer_resolution(cx))
 }
 
 /// Resolucion `res` con salto aleatorio, como Chrome: dentro de cada intervalo de `res` el valor

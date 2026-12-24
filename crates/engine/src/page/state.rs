@@ -189,13 +189,16 @@ impl Doc {
         }
         self.report(host);
         let doc = self.dom.doc();
+        // Lo que mueve la vista se ve desde la pagina: va en la rejilla de sus relojes. Los
+        // plazos, con el instante exacto.
+        let seen = self.clock.snap(now);
         if let Some((at, n, from)) = self.input.snap_after
             && at <= now
         {
             self.input.snap_after = None;
-            self.view.settle_snap(doc, n, Some(from), now);
+            self.view.settle_snap(doc, n, Some(from), seen);
         }
-        let mut moved = !self.view.advance_glides(doc, now).is_empty();
+        let mut moved = !self.view.advance_glides(doc, seen).is_empty();
         if self.advance_frame_glides(now) {
             // Su `scroll` lo da el siguiente paso.
             host.request_frame();
@@ -207,7 +210,7 @@ impl Doc {
         if self.fragment_pending && self.parsed {
             self.fragment_pending = false;
             let u = self.url.clone();
-            self.view.flush(self.dom.doc(), now);
+            self.view.flush(self.dom.doc(), seen);
             self.go_to_fragment(&u);
         }
         if self.parsed && self.restored_at.is_none() {

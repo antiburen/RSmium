@@ -1025,6 +1025,11 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
                     (frame as f64 / f64::from(x.graph.sample_rate()), age)
                 })
                 .unwrap_or((0.0, 0.0));
+                // La posicion del dispositivo llega al fotograma y su antiguedad sin redondear:
+                // las dos, a la resolucion de `performance.now()`.
+                let res = rsm_webapi_core::window_api::timer_resolution(cx);
+                let time = (time * 1000.0 / res).floor() * res / 1000.0;
+                let age = rsm_webapi_core::window_api::clamp_time(age, res);
                 Ok(rt.array(&[Value::number(time), Value::number(age)])?)
             }),
         ),

@@ -647,7 +647,9 @@ impl View {
         match (visible, self.hidden_since) {
             (false, None) => self.hidden_since = Some(now),
             (true, Some(t)) => {
-                self.anims.shift(now.saturating_duration_since(t));
+                // Por pasos de 100 us, para que los inicios sigan en la rejilla de los relojes.
+                let away = now.saturating_duration_since(t).as_micros() as u64;
+                self.anims.shift(Duration::from_micros(away - away % 100));
                 self.hidden_since = None;
                 self.animate = self.anims.running();
             }

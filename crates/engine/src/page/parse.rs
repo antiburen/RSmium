@@ -75,6 +75,8 @@ impl Doc {
             )
             .ok()
         });
+        // Con scripts, los instantes de la vista caen desde el principio en su rejilla.
+        let clock = window.as_ref().map_or(clock, |s| s.clock_time());
         let dom = match window {
             Some(mut s) => {
                 s.window.set_on_screen(env.visible);

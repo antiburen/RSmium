@@ -101,7 +101,8 @@ impl Doc {
         let mut moved = false;
         for step in self.frame_steps(View::gliding) {
             self.in_frame(step, |d| {
-                moved |= !d.view.advance_glides(d.dom.doc(), now).is_empty();
+                let seen = d.clock.snap(now);
+                moved |= !d.view.advance_glides(d.dom.doc(), seen).is_empty();
                 moved |= d.advance_frame_glides(now);
             });
         }

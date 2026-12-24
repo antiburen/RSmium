@@ -21,6 +21,8 @@ const STALL: Duration = Duration::from_secs(3);
 pub const MAX_SOURCES: usize = 64;
 /// Promesas de `play()` pendientes; al pasar de aqui se rechazan las mas antiguas.
 const MAX_PROMISES: usize = 1024;
+/// 100 us en [`TICKS`](crate::TICKS): la rejilla de `currentTime` mientras el reloj anda.
+const CLOCK_GRID: i64 = 1_000;
 /// Velocidades admitidas (fuera de ellas `playbackRate` lanza `NotSupportedError`).
 pub const RATES: std::ops::RangeInclusive<f64> = 0.0625..=16.0;
 
@@ -334,7 +336,16 @@ impl Element {
         match clock {
             // Parado manda la posicion anotada al parar: la orden tarda en llegar al reproductor
             // y su reloj avanza un poco mas.
-            Some(c) if self.running && !self.seeking && self.ready >= 1 && !self.ended => self.clamp(to_seconds(c)),
+            Some(c) if self.running && !self.seeking && self.ready >= 1 && !self.ended => {
+                // El reloj del reproductor acumula el del sistema a 100 ns: se da de 100 en
+                // 100 us, como `performance.now()`. Llegado al final, el final justo.
+                let exact = self.clamp(to_seconds(c));
+                if exact >= self.duration {
+                    return exact;
+                }
+                // Sin bajar de la posicion anotada: recien saltado se lee lo que se escribio.
+                self.clamp(to_seconds(c - c.rem_euclid(CLOCK_GRID))).max(self.position.min(exact))
+            }
             _ => self.position,
         }
     }
@@ -1214,6 +1225,24 @@ mod tests {
         assert_eq!(log(&mut e), ["timeupdate", "pause", "no[1, 2]:AbortError"]);
         e.pause(None);
         assert!(log(&mut e).is_empty());
+    }
+
+    /// Mientras el reloj anda, `currentTime` va de 100 en 100 us; lo escrito se lee tal cual.
+    #[test]
+    fn current_time_is_coarse_while_the_clock_runs() {
+        let m = src("a");
+        let mut e = loaded(&m);
+        e.play(None, true, Some(0));
+        e.update(Update::Ready(4), &m, true, Some(0));
+        assert_eq!(e.current_time(Some(TICKS + 12_345)), 1.0012);
+        let x = 2.000_000_3;
+        e.seek(x, Some(TICKS));
+        assert_eq!(e.current_time(Some(TICKS)), x);
+        e.update(Update::Seeked { seq: 1, ticks: to_ticks(x) }, &m, true, Some(to_ticks(x)));
+        let read = e.current_time(Some(to_ticks(x)));
+        assert_eq!(read, to_seconds(to_ticks(x)));
+        assert_eq!(e.current_time(Some(to_ticks(x) + 500)), read);
+        assert_eq!(e.current_time(Some(to_ticks(x) + 5_678)), 2.0005);
     }
 
     /// La pausa de la pagina lleva la posicion que fijo (`currentTime` al parar): el reproductor,

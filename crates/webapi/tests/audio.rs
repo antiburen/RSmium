@@ -144,6 +144,9 @@ fn autoplay_waits_for_a_user_gesture() {
     assert!((1.0..=1.06).contains(&t) && (t * 48000.0 / 128.0).fract() == 0.0, "{t}");
     let heard: f64 = js(&mut w, "c.getOutputTimestamp().contextTime").parse().unwrap();
     assert!((0.99..=1.0).contains(&heard), "{heard}");
+    // Ni la posicion que se oye ni su instante dicen mas que `performance.now()`.
+    let fine = "const s = c.getOutputTimestamp(); [s.contextTime * 1e4, s.performanceTime * 10].filter(x => Math.abs(x - Math.round(x)) > 1e-6).join()";
+    assert_eq!(js(&mut w, fine), "");
     let frames = sh.audio_samples.get() / 2;
     assert!((47_000..=48_000 + 3 * 2400).contains(&frames), "{frames}");
     assert!(sh.audio_peak.get() > 0.9 && sh.audio_peak.get() <= 1.0, "el oscilador suena: {}", sh.audio_peak.get());

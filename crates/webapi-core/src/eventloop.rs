@@ -949,10 +949,11 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
     Cls::new(cx, "IdleDeadline")
         .method("timeRemaining", 0, |cx, rt, call| {
             let dl = cx.slot_get(rt, call.this, "deadline")?.as_number().unwrap_or(0.0);
-            let now = cx.now();
-            // Una duracion: hacia abajo, sin el salto de los instantes.
-            let res = crate::limits::TIMER_RESOLUTION_MS;
-            num(((dl - now).max(0.0) / res).floor() * res)
+            // Entre dos instantes ya redondeados como `performance.now()`: la resta de los
+            // exactos cambiaria de valor en instantes mas finos.
+            let res = crate::window_api::timer_resolution(cx);
+            let left = crate::window_api::clamp_time(dl, res) - crate::window_api::coarse_now(cx);
+            num((left.max(0.0) / res).round() * res)
         })
         .getter("didTimeout", |cx, rt, call| {
             let v = cx.slot_get(rt, call.this, "timeout")?;

@@ -1207,7 +1207,7 @@ impl Page {
         self.read_ahead = std::time::Duration::ZERO;
         self.clock = DocTime::fixed(now).with_step(self.step);
         if let Some(d) = self.doc.as_mut() {
-            d.clock = self.clock;
+            d.clock = self.clock.on_grid_of(d.clock);
         }
     }
 
@@ -1238,7 +1238,7 @@ impl Page {
             DocTime::ahead(now.saturating_duration_since(Instant::now()))
         };
         let d = self.doc.as_mut()?;
-        d.clock = self.clock;
+        d.clock = self.clock.on_grid_of(d.clock);
         let next = d.tick(host, now);
         self.sync(host);
         next
