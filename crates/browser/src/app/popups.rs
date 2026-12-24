@@ -19,7 +19,7 @@ const POPUP_SIZE: (u32, u32) = (1200, 720);
 impl App {
     /// Una navegacion que pide el documento de la pestana `from`; con `into`, en esa pestana sin
     /// mirar adonde decia.
-    pub(super) fn page_navigate(&mut self, el: &EventLoop, from: (usize, usize), nav: PageNavigation, into: Option<(usize, usize)>) {
+    pub(crate) fn page_navigate(&mut self, el: &EventLoop, from: (usize, usize), nav: PageNavigation, into: Option<(usize, usize)>) {
         let (w, t) = from;
         // Solo GET y POST con los tipos de un formulario: el renderer no elige otra cosa.
         let Some((method, ct, body)) = crate::host::broker::form_navigation(&nav.method, nav.content_type.as_deref(), nav.body.clone()) else {

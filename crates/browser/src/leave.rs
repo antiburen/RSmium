@@ -17,7 +17,10 @@
 //! pida otra ventana, en cambio, se descarta: no decide ella sobre lo que el usuario no quiso
 //! perder.
 
-use super::{App, Cmd, Focus, Internal, Transition, View, tab};
+use crate::app::App;
+use crate::app::cmd::Cmd;
+use crate::app::tab::{self, Internal, Transition, View};
+use crate::app::window::Focus;
 use crate::host::{PageEvent, PageNavigation};
 use crate::strings as s;
 use rsm_protocol::{DialogKind, DocumentId};

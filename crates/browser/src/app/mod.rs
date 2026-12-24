@@ -3,7 +3,6 @@
 mod bfcache;
 pub use crate::cmdline::{ChildLaunch, Options, parse_args};
 pub use crate::commands as cmd;
-mod leave;
 mod legacy;
 pub mod nav;
 mod passkeys;
@@ -207,7 +206,7 @@ pub struct App {
     /// Pruebas: el guion acabo porque un paso agoto su espera.
     script_failed: bool,
     /// Se esta repitiendo una navegacion de la pagina que ya paso por `beforeunload` (ver `leave`).
-    leave_replay: bool,
+    pub(crate) leave_replay: bool,
     /// Descargas que esperan plaza.
     pub(crate) waiting: DownloadQueue,
     /// La ventana flotante de un video, si la hay.
@@ -975,7 +974,7 @@ impl App {
         }
     }
 
-    fn close_window(&mut self, w: usize) {
+    pub(crate) fn close_window(&mut self, w: usize) {
         if w >= self.windows.len() {
             return;
         }
@@ -1186,7 +1185,7 @@ impl App {
         }
     }
 
-    fn navigate_internal(&mut self, w: usize, t: usize, i: Internal, tr: Transition) {
+    pub(crate) fn navigate_internal(&mut self, w: usize, t: usize, i: Internal, tr: Transition) {
         self.cancel_nav(w, t);
         let Ok(url) = Url::parse(i.url()) else { return };
         let tab = &mut self.windows[w].tabs[t];
@@ -1334,7 +1333,7 @@ impl App {
     }
 
     /// `user`: desde la interfaz (no lo pide la pagina).
-    fn go_history(&mut self, w: usize, t: usize, delta: i32, user: bool) {
+    pub(crate) fn go_history(&mut self, w: usize, t: usize, delta: i32, user: bool) {
         let tab = &mut self.windows[w].tabs[t];
         let Some(i) = tab.index else { return };
         let j = if user {
@@ -1703,7 +1702,7 @@ impl App {
         }
     }
 
-    fn on_page_event(&mut self, el: &EventLoop, e: PageEvent) {
+    pub(crate) fn on_page_event(&mut self, el: &EventLoop, e: PageEvent) {
         let page = match &e {
             PageEvent::Frame { page, .. }
             | PageEvent::Title { page, .. }

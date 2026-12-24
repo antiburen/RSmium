@@ -27,6 +27,7 @@ pub mod history;
 mod history_menu;
 pub mod identity;
 mod instance;
+mod leave;
 mod media_panel;
 mod notice;
 pub mod omnibox;

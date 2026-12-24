@@ -249,7 +249,7 @@ pub struct Tab {
     /// El documento actual podria entrar en ella (HTTP(S), sin `Cache-Control: no-store`).
     pub cacheable: bool,
     /// Lo que espera a `beforeunload` (ver `leave`).
-    pub leaving: Option<super::leave::Leave>,
+    pub leaving: Option<crate::leave::Leave>,
     /// Valor de `input_seq` cuando el usuario se quedo en la pagina ante una pregunta que ella
     /// provoco: hasta otra entrada suya, la pagina no consigue otra (ver `leave`).
     pub leave_refused: Option<u64>,
