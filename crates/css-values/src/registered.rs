@@ -9,7 +9,7 @@ use crate::limits::MAX_VAR_BYTES;
 use crate::parser::Parser;
 use crate::token::{Token, tokenize};
 use crate::util::{write_number, write_unit};
-use crate::values::{CssValue, Image, Transform};
+use crate::values::{CssValue, Image, Transform, TransformOp};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -126,6 +126,152 @@ fn is_wide(s: &str) -> bool {
     ["initial", "inherit", "unset", "revert", "revert-layer"].iter().any(|k| s.eq_ignore_ascii_case(k))
 }
 
+/// Como se escribio una funcion de transformacion: el valor computado de una propiedad
+/// registrada conserva su nombre y cuantos argumentos llevaba.
+#[derive(Clone, Copy, PartialEq)]
+struct Form {
+    name: &'static str,
+    args: u8,
+}
+
+const FUNCTIONS: [&str; 21] = [
+    "translate",
+    "translateX",
+    "translateY",
+    "translateZ",
+    "translate3d",
+    "scale",
+    "scaleX",
+    "scaleY",
+    "scaleZ",
+    "scale3d",
+    "rotate",
+    "rotateX",
+    "rotateY",
+    "rotateZ",
+    "rotate3d",
+    "skew",
+    "skewX",
+    "skewY",
+    "matrix",
+    "matrix3d",
+    "perspective",
+];
+
+impl Form {
+    /// La forma del resultado de mezclar o sumar dos funciones: la suya si es la misma.
+    fn join(a: Option<Self>, b: Option<Self>) -> Option<Self> {
+        match (a, b) {
+            (Some(a), Some(b)) if a.name == b.name => Some(Self { name: a.name, args: a.args.max(b.args) }),
+            _ => None,
+        }
+    }
+
+    /// Escribe `op` como esta forma; `false` si ya no es de su clase.
+    fn write(self, op: &TransformOp, out: &mut String) -> bool {
+        let mut list = |v: &[(f32, &str)]| {
+            out.push_str(self.name);
+            for (i, (x, unit)) in v.iter().enumerate() {
+                out.push_str(if i > 0 { ", " } else { "(" });
+                write_unit(*x, unit, out);
+            }
+            out.push(')');
+            true
+        };
+        match (self.name, op) {
+            ("translate" | "translateX" | "translateY" | "translateZ" | "translate3d", TransformOp::Translate(x, y, z)) => {
+                out.push_str(self.name);
+                out.push('(');
+                match self.name {
+                    "translateX" => x.write(out),
+                    "translateY" => y.write(out),
+                    "translateZ" => write_unit(*z, "px", out),
+                    _ => {
+                        x.write(out);
+                        if self.name == "translate3d" || self.args > 1 {
+                            out.push_str(", ");
+                            y.write(out);
+                        }
+                        if self.name == "translate3d" {
+                            out.push_str(", ");
+                            write_unit(*z, "px", out);
+                        }
+                    }
+                }
+                out.push(')');
+                true
+            }
+            ("scale", TransformOp::Scale(x, y, _)) if self.args < 2 && x == y => list(&[(*x, "")]),
+            ("scale", TransformOp::Scale(x, y, _)) => list(&[(*x, ""), (*y, "")]),
+            ("scaleX", TransformOp::Scale(x, ..)) => list(&[(*x, "")]),
+            ("scaleY", TransformOp::Scale(_, y, _)) => list(&[(*y, "")]),
+            ("scaleZ", TransformOp::Scale(_, _, z)) => list(&[(*z, "")]),
+            ("scale3d", TransformOp::Scale(x, y, z)) => list(&[(*x, ""), (*y, ""), (*z, "")]),
+            ("rotate" | "rotateX" | "rotateY" | "rotateZ", TransformOp::Rotate(.., a)) => list(&[(*a, "deg")]),
+            ("skew", TransformOp::Skew(x, y)) if self.args < 2 && *y == 0.0 => list(&[(*x, "deg")]),
+            ("skew", TransformOp::Skew(x, y)) => list(&[(*x, "deg"), (*y, "deg")]),
+            ("skewX", TransformOp::Skew(x, _)) => list(&[(*x, "deg")]),
+            ("skewY", TransformOp::Skew(_, y)) => list(&[(*y, "deg")]),
+            _ => false,
+        }
+    }
+}
+
+/// Una lista de funciones con la forma de cada una.
+#[derive(Clone, PartialEq)]
+struct Functions {
+    value: Transform,
+    forms: Vec<Option<Form>>,
+}
+
+impl Functions {
+    /// Lee una funcion.
+    fn parse_one(&mut self, ops: &mut Vec<TransformOp>, p: &mut Parser, cx: &Ctx) -> Option<()> {
+        let (name, mut inner) = p.clone().any_function()?;
+        let name = FUNCTIONS.iter().find(|f| f.eq_ignore_ascii_case(name))?;
+        let mut args = 1u8;
+        while let Some(t) = inner.peek() {
+            args = args.saturating_add(u8::from(*t == Token::Comma));
+            inner.skip_component();
+        }
+        ops.push(TransformOp::parse(p, cx)?);
+        self.forms.push(Some(Form { name, args }));
+        Some(())
+    }
+
+    fn parse(p: &mut Parser, cx: &Ctx, list: bool) -> Option<Self> {
+        let mut out = Self { value: Transform::none(), forms: Vec::new() };
+        let mut ops = Vec::new();
+        out.parse_one(&mut ops, p, cx)?;
+        while list && !p.at_end() {
+            out.parse_one(&mut ops, p, cx)?;
+        }
+        out.value = Transform(ops.into());
+        Some(out)
+    }
+
+    /// `value`, resultado de juntar `self` y `other` funcion a funcion.
+    fn joined(&self, other: &Self, value: Transform) -> Self {
+        let at = |f: &Self, i: usize| f.forms.get(i).copied().flatten();
+        let forms = (0..value.0.len()).map(|i| match (at(self, i), at(other, i)) {
+            (a, b) if i >= self.forms.len() || i >= other.forms.len() => a.or(b),
+            (a, b) => Form::join(a, b),
+        });
+        Self { forms: forms.collect(), value }
+    }
+
+    fn write(&self, out: &mut String) {
+        for (i, op) in self.value.0.iter().enumerate() {
+            if i > 0 {
+                out.push(' ');
+            }
+            if !self.forms.get(i).copied().flatten().is_some_and(|f| f.write(op, out)) {
+                op.write(out);
+            }
+        }
+    }
+}
+
 /// Un valor ya leido segun un tipo, para escribirlo computado o interpolarlo.
 #[derive(Clone, PartialEq)]
 enum Item {
@@ -137,7 +283,9 @@ enum Item {
     Time(f32),
     Resolution(f32),
     Color(Color),
-    Transform(Transform),
+    /// Una sola funcion (`<transform-function>`) o una lista.
+    Function(Functions),
+    List(Functions),
     /// Sin interpolacion.
     Text(Rc<str>),
 }
@@ -173,11 +321,8 @@ impl Item {
                 }
                 Some(Self::Text(image.to_css().into()))
             })?,
-            Kind::TransformFunction | Kind::TransformList => p.attempt(|p| {
-                let t = Transform::parse(p, cx)?;
-                let count = if *kind == Kind::TransformList { usize::MAX } else { 1 };
-                (!t.is_none() && t.0.len() <= count).then_some(Self::Transform(t))
-            })?,
+            Kind::TransformFunction => p.attempt(|p| Functions::parse(p, cx, false).map(Self::Function))?,
+            Kind::TransformList => p.attempt(|p| Functions::parse(p, cx, true).map(Self::List))?,
             Kind::CustomIdent => p.attempt(|p| {
                 let s = p.ident().filter(|s| !is_wide(s) && !s.eq_ignore_ascii_case("default"))?;
                 let mut out = String::new();
@@ -211,7 +356,7 @@ impl Item {
             // Lo computado es el color, no como se escribio.
             Self::Color(Color::Written(c)) => Color::Abs(c.0).write(out),
             Self::Color(c) => c.write(out),
-            Self::Transform(t) => t.write(out),
+            Self::Function(t) | Self::List(t) => t.write(out),
             Self::Text(t) => out.push_str(t),
         }
     }
@@ -227,7 +372,35 @@ impl Item {
             (Self::Time(a), Self::Time(b)) => Self::Time(mix(*a, *b)),
             (Self::Resolution(a), Self::Resolution(b)) => Self::Resolution(mix(*a, *b).max(0.0)),
             (Self::Color(a), Self::Color(b)) => Self::Color(a.lerp(b, t)),
-            (Self::Transform(a), Self::Transform(b)) => Self::Transform(a.lerp(b, t)?),
+            (Self::Function(a), Self::Function(b)) => Self::Function(a.joined(b, a.value.lerp(&b.value, t)?)),
+            (Self::List(a), Self::List(b)) => Self::List(a.joined(b, a.value.lerp(&b.value, t)?)),
+            _ => return None,
+        })
+    }
+
+    /// `self`, lo de debajo, mas `over` (`animation-composition: add` y `accumulate`); `None` si
+    /// no se suman.
+    fn composite(&self, over: &Self, accumulate: bool) -> Option<Self> {
+        Some(match (self, over) {
+            (Self::Length(a), Self::Length(b)) => Self::Length(a.add(b)?),
+            (Self::Number(a), Self::Number(b)) => Self::Number(a + b),
+            (Self::Integer(a), Self::Integer(b)) => Self::Integer(a.saturating_add(*b)),
+            (Self::Percentage(a), Self::Percentage(b)) => Self::Percentage(a + b),
+            (Self::Angle(a), Self::Angle(b)) => Self::Angle(a + b),
+            (Self::Time(a), Self::Time(b)) => Self::Time(a + b),
+            (Self::Resolution(a), Self::Resolution(b)) => Self::Resolution(a + b),
+            (Self::Color(a), Self::Color(b)) => Self::Color(a.add(b)?),
+            // Una funcion sola no se puede poner detras de otra: se suman sus argumentos, si es
+            // la misma clase.
+            (Self::Function(a), Self::Function(b)) => {
+                let same = matches!((a.value.0.first(), b.value.0.first()), (Some(x), Some(y)) if std::mem::discriminant(x) == std::mem::discriminant(y));
+                Self::Function(a.joined(b, same.then(|| a.value.accumulate(&b.value)).flatten()?))
+            }
+            (Self::List(a), Self::List(b)) if accumulate => Self::List(a.joined(b, a.value.accumulate(&b.value)?)),
+            (Self::List(a), Self::List(b)) => {
+                let value = a.value.add(&b.value)?;
+                Self::List(Functions { value, forms: a.forms.iter().chain(&b.forms).copied().collect() })
+            }
             _ => return None,
         })
     }
@@ -290,6 +463,20 @@ impl Syntax {
             return None;
         }
         let items = a.items.iter().zip(&b.items).map(|(a, b)| a.lerp(b, t)).collect::<Option<Vec<_>>>()?;
+        self.write(&Typed { component: a.component, items })
+    }
+
+    /// `over` sumado a `under`, valores computados. `None` si no se suman y queda `over`.
+    pub fn composite(&self, under: &str, over: &str, accumulate: bool) -> Option<Rc<str>> {
+        if self.is_universal() {
+            return None;
+        }
+        let cx = Ctx::parse_time(false, None);
+        let (a, b) = (self.typed(under, &cx)?, self.typed(over, &cx)?);
+        if a.component != b.component || a.items.len() != b.items.len() {
+            return None;
+        }
+        let items = a.items.iter().zip(&b.items).map(|(a, b)| a.composite(b, accumulate)).collect::<Option<Vec<_>>>()?;
         self.write(&Typed { component: a.component, items })
     }
 
@@ -429,6 +616,16 @@ impl Registry {
             Some(v) => (Some(v), true),
             None => (if t < 0.5 { a.clone() } else { b.clone() }, false),
         }
+    }
+
+    /// El valor de `name` en un fotograma clave con `add` o `accumulate`, sobre lo que haya
+    /// debajo. Lo que no se suma queda como `over`.
+    pub fn composite(&self, name: &str, under: &Option<Rc<str>>, over: &Option<Rc<str>>, accumulate: bool) -> Option<Rc<str>> {
+        let sum = match (self.get(name), under, over) {
+            (Some(r), Some(a), Some(b)) => r.syntax.composite(a, b, accumulate),
+            _ => None,
+        };
+        sum.or_else(|| over.clone())
     }
 
     pub fn base(&self) -> &Rc<CustomMap> {

@@ -114,8 +114,9 @@ struct Frame {
     custom: Vec<AnimatedCustom>,
     /// El `animation-composition` del fotograma, si lo dice.
     composite: Option<AnimationComposition>,
-    /// Las de `values` que el fotograma no declara: valen lo que haya debajo.
+    /// Las de `values` y de `custom` que el fotograma no declara: valen lo que haya debajo.
     implicit: Vec<LonghandId>,
+    implicit_custom: Vec<Rc<str>>,
 }
 
 /// Los tiempos que un script ha cambiado en una animacion de CSS.
@@ -1280,12 +1281,31 @@ impl Animation {
             out.values.insert(id, v);
         }
         let names: HashSet<&Rc<str>> = self.frames.iter().flat_map(|f| f.custom.iter().map(|c| &c.0)).collect();
+        let stacked = !out.custom.is_empty();
         for name in names {
-            let find = |f: &Frame| f.custom.iter().find(|c| c.0 == *name).map(|c| c.1.clone());
+            let find = |f: &Frame| {
+                let v = f.custom.iter().find(|c| c.0 == *name)?.1.clone();
+                Some((v, (!f.implicit_custom.contains(name)).then(|| f.composite.unwrap_or(self.composite))))
+            };
             let Some((va, to)) = self.around(p, find) else { continue };
+            // Como con las demas propiedades.
+            let compose = |(v, how): (Custom, Option<AnimationComposition>)| {
+                if how == Some(AnimationComposition::Replace) {
+                    return v;
+                }
+                let under = if stacked { out.custom.get(name) } else { None };
+                if how.is_none() && under.is_none() && self.source.is_some() {
+                    return v;
+                }
+                let Some(below) = under.cloned().or_else(|| base.map(|b| b.custom.get(name).cloned())) else { return v };
+                match how {
+                    None => below,
+                    Some(how) => registry.composite(name, &below, &v, how == AnimationComposition::Accumulate),
+                }
+            };
             let v = match to {
-                Some((vb, k)) => registry.mix(name, &va, &vb, k).0,
-                None => va,
+                Some((vb, k)) => registry.mix(name, &compose(va), &compose(vb), k).0,
+                None => compose(va),
             };
             out.custom.insert(name.clone(), v);
         }
@@ -1358,7 +1378,10 @@ fn frames(doc: &Document, styles: &mut StyleEngine, state: &dyn ElementState, ke
                     f.easing = easing.clone().or(f.easing.take());
                     f.composite = composite.or(f.composite);
                 }
-                None => out.push(Frame { at: *at, easing: easing.clone(), values: values.clone(), custom: custom.clone(), composite, implicit: Vec::new() }),
+                None => {
+                    let (values, custom, easing) = (values.clone(), custom.clone(), easing.clone());
+                    out.push(Frame { at: *at, easing, values, custom, composite, implicit: Vec::new(), implicit_custom: Vec::new() });
+                }
             }
         }
     }
@@ -1368,7 +1391,8 @@ fn frames(doc: &Document, styles: &mut StyleEngine, state: &dyn ElementState, ke
     for at in [0.0, 1.0] {
         if !out.iter().any(|f| f.at == at) {
             let i = if at == 0.0 { 0 } else { out.len() };
-            out.insert(i, Frame { at, easing: None, values: Vec::new(), custom: Vec::new(), composite: None, implicit: Vec::new() });
+            let frame = Frame { at, easing: None, values: Vec::new(), custom: Vec::new(), composite: None, implicit: Vec::new(), implicit_custom: Vec::new() };
+            out.insert(i, frame);
         }
         if let Some(f) = out.iter_mut().find(|f| f.at == at) {
             for id in &ids {
@@ -1380,6 +1404,7 @@ fn frames(doc: &Document, styles: &mut StyleEngine, state: &dyn ElementState, ke
             for name in &names {
                 if f.custom.iter().all(|c| c.0 != *name) {
                     f.custom.push((name.clone(), base.custom.get(name).cloned()));
+                    f.implicit_custom.push(name.clone());
                 }
             }
         }

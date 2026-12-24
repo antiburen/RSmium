@@ -397,8 +397,8 @@ fn registered_properties_animate_by_their_type() {
           ['--i','0','3',500], ['--a-n','0deg','1turn',500], ['--lp','10px','50%',500], ['--k','a','b',400], ['--k','a','b',600],
           ['--t','translateX(0px)','translateX(10px) rotate(90deg)',500], ['--ll','1px, 2px','3px, 6px',500],
           ['--ll','1px','3px, 6px',500], ['--u','x','y',400], ['--u','x','y',600]].map(c => mid(...c)).join('|')");
-    // Como Chrome, salvo que `translateX` sale escrito `translate` a mitad de la interpolacion.
-    assert_eq!(got, "13.5px|rgb(128, 0, 128)|rgba(0, 0, 255, 0.5)|1.3|2|180deg|calc(25% + 5px)|a|b|translate(5px, 0px) rotate(45deg)|2px, 4px|3px, 6px|x|y");
+    // Como Chrome, que conserva las funciones como se escribieron.
+    assert_eq!(got, "13.5px|rgb(128, 0, 128)|rgba(0, 0, 255, 0.5)|1.3|2|180deg|calc(25% + 5px)|a|b|translateX(5px) rotate(45deg)|2px, 4px|3px, 6px|x|y");
 }
 
 #[test]

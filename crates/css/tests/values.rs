@@ -1021,6 +1021,18 @@ fn motion_paths_interpolate_within_the_same_function() {
     assert_eq!(lerp("ray(10deg sides contain)", "ray(50deg sides contain)", 0.25), "ray(20deg sides contain)");
     assert_eq!(lerp("ray(0deg at 0px 0px)", "ray(90deg at 10% 20px)", 0.5), "ray(45deg at 5% 10px)");
     assert_eq!(lerp("path('M 0 0 H 10')", "path('M 10 10 H 30')", 0.5), "path(\"M 5 5 H 20\")");
+    // `stroke-dasharray`: las listas se repiten hasta el comun multiplo y no bajan de cero.
+    let dashes = |a: &str, b: &str, t: f32| {
+        let (a, b) = (style_of(&format!("stroke-dasharray: {a}")), style_of(&format!("stroke-dasharray: {b}")));
+        let id = LonghandId::stroke_dasharray;
+        interpolate(&a.get(id), &b.get(id), t).to_css()
+    };
+    assert_eq!(dashes("5 10", "15 0 25", 0.5), "10px, 5px, 15px, 12.5px, 2.5px, 17.5px");
+    assert_eq!(dashes("5 5", "10 15", -2.0), "0px, 0px");
+    assert_eq!(dashes("none", "10", 0.4), "none");
+    // La esquina que falta es cero en las unidades de la otra, y solo se calla en `0px`.
+    assert_eq!(lerp("inset(10px)", "inset(20px round 50%)", 0.0), "inset(10px round 0%)");
+    assert_eq!(lerp("inset(10px)", "inset(20px round 8px)", 0.0), "inset(10px)");
     // Las marcas de un arco no se quedan a medias.
     assert_eq!(lerp("path('M 0 0 A 10 10 0 1 0 20 0')", "path('M 0 0 A 30 30 0 0 1 40 0')", 0.25), "path(\"M 0 0 A 15 15 0 1 1 25 0\")");
     assert_eq!(lerp("inset(0px) content-box", "inset(10px) content-box", 0.5), "inset(5px) content-box");

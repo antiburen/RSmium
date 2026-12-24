@@ -119,6 +119,9 @@ impl CssValue for SvgRadius {
 #[derive(Clone, PartialEq, Debug)]
 pub struct DashArray(pub Rc<[SvgLength]>);
 
+/// Trazos que admite la mezcla de dos listas.
+const MAX_MIXED_DASHES: usize = 1024;
+
 impl DashArray {
     pub fn none() -> Self {
         Self(Rc::new([]))
@@ -156,6 +159,34 @@ impl CssValue for DashArray {
             }
             l.write(out);
         }
+    }
+
+    /// Las dos listas repetidas hasta el minimo comun multiplo de sus largos; `none` cambia de
+    /// golpe. No se suman (SVG 2).
+    fn lerp(&self, o: &Self, t: f32) -> Option<Self> {
+        let (a, b) = (self.0.len(), o.0.len());
+        if a == 0 || b == 0 {
+            return None;
+        }
+        let (mut x, mut y) = (a, b);
+        while y != 0 {
+            (x, y) = (y, x % y);
+        }
+        let n = a / x * b;
+        if n > MAX_MIXED_DASHES {
+            return None;
+        }
+        let dash = |i: usize| {
+            let value = self.0[i % a].value.lerp(&o.0[i % b].value, t)?;
+            // Una curva que se pasa no da trazos negativos.
+            let value = match value {
+                LengthPercentage::Px(v) => LengthPercentage::Px(v.max(0.0)),
+                LengthPercentage::Percent(v) => LengthPercentage::Percent(v.max(0.0)),
+                calc => calc,
+            };
+            Some(SvgLength { value, number: false })
+        };
+        (0..n).map(dash).collect::<Option<Vec<_>>>().map(|v| Self(v.into()))
     }
 }
 

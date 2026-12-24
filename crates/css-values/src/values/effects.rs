@@ -166,7 +166,7 @@ impl TransformOp {
         })
     }
 
-    fn parse(p: &mut Parser, cx: &Ctx) -> Option<Self> {
+    pub(crate) fn parse(p: &mut Parser, cx: &Ctx) -> Option<Self> {
         let (name, mut f) = p.any_function()?;
         let f = &mut f;
         let name = lower(name);
@@ -260,7 +260,7 @@ impl TransformOp {
         }
     }
 
-    fn write(&self, out: &mut String) {
+    pub(crate) fn write(&self, out: &mut String) {
         let list = |name: &str, v: &[f32], unit: &str, out: &mut String| {
             out.push_str(name);
             for (i, x) in v.iter().enumerate() {
@@ -785,11 +785,18 @@ impl BasicShape {
                 let radii = if p.is_none() && q.is_none() {
                     None
                 } else {
-                    let zero = [Pair::ZERO, Pair::ZERO, Pair::ZERO, Pair::ZERO];
-                    let (p, q) = (p.as_deref().unwrap_or(&zero), q.as_deref().unwrap_or(&zero));
-                    let mut out = zero.clone();
-                    for i in 0..4 {
-                        out[i] = Pair { x: non_negative(f(&p[i].x, &q[i].x)?), y: non_negative(f(&p[i].y, &q[i].y)?) };
+                    // La esquina que falta es cero en las unidades de la otra (`round 0%`).
+                    let zero = |l: &LengthPercentage| match l {
+                        LengthPercentage::Percent(_) => LengthPercentage::Percent(0.0),
+                        _ => LengthPercentage::ZERO,
+                    };
+                    let flat = |c: &Pair| Pair { x: zero(&c.x), y: zero(&c.y) };
+                    let mut out = [Pair::ZERO, Pair::ZERO, Pair::ZERO, Pair::ZERO];
+                    for (i, out) in out.iter_mut().enumerate() {
+                        let (a, b) = (p.as_deref().map(|r| &r[i]), q.as_deref().map(|r| &r[i]));
+                        let a = a.cloned().or_else(|| b.map(flat))?;
+                        let b = b.cloned().unwrap_or_else(|| flat(&a));
+                        *out = Pair { x: non_negative(f(&a.x, &b.x)?), y: non_negative(f(&a.y, &b.y)?) };
                     }
                     Some(Box::new(out))
                 };
@@ -900,7 +907,8 @@ impl CssValue for ClipPath {
                     out.push_str(if i > 0 { " " } else { "" });
                     s.write(out);
                 }
-                if let Some(r) = radii {
+                // Como Chrome: se omite con todo en `0px`, no en `0%`.
+                if let Some(r) = radii.as_deref().filter(|r| r.iter().any(|p| *p != Pair::ZERO)) {
                     out.push_str(" round ");
                     write_radii(r, out);
                 }

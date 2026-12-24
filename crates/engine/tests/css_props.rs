@@ -507,3 +507,27 @@ fn offset_path_is_a_containing_block_and_counts_as_scrollable_overflow() {
         "path(\"M 0 0 H 2\") 50% reverse|auto 180deg"
     );
 }
+
+#[test]
+fn registered_custom_properties_compose_and_keep_their_functions() {
+    let mut t = page("<div id=d></div>");
+    t.js("CSS.registerProperty({ name: '--n', syntax: '<number>+', inherits: false, initialValue: '1 2' })");
+    t.js("CSS.registerProperty({ name: '--t', syntax: '<transform-list>', inherits: false, initialValue: 'translateX(100px) scale(2)' })");
+    let value = |name: &str| format!("getComputedStyle(d).getPropertyValue('{name}')");
+    // El valor computado conserva las funciones como se escribieron, con las longitudes en px.
+    t.js("d.style.setProperty('--t', 'translateX(10em) skewX(5deg)')");
+    assert_eq!(t.js(&value("--t")), "translateX(160px) skewX(5deg)");
+    t.js("d.style.removeProperty('--t')");
+    let half = |t: &mut Test, frames: &str| {
+        t.js(&format!("var a = d.animate({frames}, {{ duration: 1000, composite: 'add' }}); a.pause(); a.currentTime = 500"));
+    };
+    half(&mut t, "{ '--n': ['10 20', '30 40'] }");
+    assert_eq!(t.js(&value("--n")), "21 32");
+    t.js("a.cancel()");
+    // El fotograma que falta es lo de debajo, sin sumarlo otra vez.
+    half(&mut t, "{ '--n': '30 40' }");
+    assert_eq!(t.js(&value("--n")), "16 22");
+    t.js("a.cancel()");
+    half(&mut t, "{ '--t': ['translateX(200px) scale(3)', 'translateX(300px) scale(4)'] }");
+    assert_eq!(t.js(&value("--t")), "translateX(100px) scale(2) translateX(250px) scale(3.5)");
+}
