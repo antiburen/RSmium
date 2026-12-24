@@ -38,14 +38,18 @@ use std::time::{Duration, Instant};
 use tab::{Entry, Internal, NavInFlight, Security, Tab, Transition, View};
 use window::{BrowserWindow, Focus, Overlay};
 
-/// Presentaciones de lienzos WebGL compuestos por la GPU que pidieron volver a presentar la ventana
-/// (diagnostico: modo de prueba).
-pub(crate) static GL_FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// Pinturas de ventana presentadas por GDI, sin el proceso de GPU (diagnostico: modo de prueba).
-pub(crate) static GDI_FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Veces que una pagina se dio por colgada (diagnostico: modo de prueba).
-pub(crate) static HANGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Cuentas de este navegador (diagnostico: modo de prueba). No son estaticas: en un binario de
+/// pruebas arrancan varios, y cada uno cuenta lo suyo.
+#[derive(Default)]
+pub(crate) struct Counts {
+    /// Presentaciones de lienzos WebGL compuestos por la GPU que pidieron volver a presentar la
+    /// ventana.
+    pub gl_frames: std::cell::Cell<u64>,
+    /// Pinturas de ventana presentadas por GDI, sin el proceso de GPU.
+    pub gdi_frames: std::cell::Cell<u64>,
+    /// Veces que una pagina se dio por colgada.
+    pub hangs: std::cell::Cell<u64>,
+}
 
 /// Niveles de zoom (como Chrome).
 pub const ZOOM_LEVELS: [f32; 17] = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0];
@@ -101,6 +105,7 @@ pub type GpuDecoders = [(bool, bool, Option<(u32, u32)>, Option<(u32, u32)>); 2]
 
 /// Estado compartido por todas las ventanas.
 pub struct Shared {
+    pub(crate) counts: Counts,
     pub fonts: Arc<FontShare>,
     pub ui: Fonts,
     pub raster: rsm_gfx::Renderer,
@@ -413,6 +418,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
     let test = opts.test_script.is_some();
     let raster = rsm_gfx::Renderer::new(rsm_gfx::RenderOptions::default(), 4 << 20, 1 << 20);
     let s = Shared {
+        counts: Counts::default(),
         ui: Fonts::new(fonts.db.clone()),
         fonts,
         raster,
@@ -1835,7 +1841,7 @@ impl App {
                 if active && win.gpu.is_some() {
                     win.gpu_video_dirty = true;
                     win.win.request_redraw();
-                    GL_FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    self.s.counts.gl_frames.set(self.s.counts.gl_frames.get() + 1);
                 }
             }
             PageEvent::Title { title, .. } => {
@@ -1991,7 +1997,7 @@ impl App {
             PageEvent::BeforeUnload { ask, frame, .. } => self.on_before_unload(el, w, t, ask, frame),
             PageEvent::Unresponsive { hung, .. } => {
                 if hung {
-                    HANGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    self.s.counts.hangs.set(self.s.counts.hangs.get() + 1);
                 }
                 self.windows[w].tabs[t].hung = hung;
                 self.windows[w].redraw();

@@ -16,7 +16,9 @@
 //! no este disponible), `esperar_video_gpu <n> [s]` (a que haya `n`
 //! videos decodificandose en el proceso de GPU), `esperar_video_compuesto [s]` (a que la ventana
 //! presente por GPU un fotograma de video compuesto debajo de la pagina), `esperar_video_perdido [s]`
-//! (a que algun video deje la GPU por la ultima `gpu_matar`), `esperar_gdi [s]` (a que alguna
+//! (a que algun video deje la GPU por la ultima `gpu_matar`), `repetir_hasta_vaciado <js>` (ejecuta
+//! `js`, que repite un video acabado, hasta que la GPU deba contestar a su vaciado), `esperar_caida
+//! <texto>` (a que una caida anotada de la GPU lo diga), `esperar_gdi [s]` (a que alguna
 //! ventana se haya pintado por GDI desde la ultima `gpu_matar`), `esperar_incognito_sin_gpu [s]`
 //! (a que el proceso de GPU de incognito se haya cerrado), `esperar_color <rrggbb> <n> [s]` (a que
 //! la captura de la ventana tenga al menos `n` pixeles de ese color), `capturar_ventana <archivo.png>`
@@ -128,6 +130,11 @@ pub struct Runner {
     wait_video_shown: Option<Instant>,
     /// `esperar_video_perdido`: plazo (solo un tope contra cuelgues).
     wait_video_lost: Option<Instant>,
+    /// `repetir_hasta_vaciado`: guion de la pagina que repite el video, y plazo (solo un tope
+    /// contra cuelgues).
+    wait_drain: Option<(String, Instant)>,
+    /// `esperar_caida`: texto que ha de decir alguna caida anotada, y plazo (igual).
+    wait_crash: Option<(String, Instant)>,
     /// `esperar_fotogramas_gpu`: fotogramas de video mostrados en la GPU (`gpu_stats`) a los que
     /// llegar, y plazo (solo un tope contra cuelgues).
     wait_gpu_frames: Option<(u32, Instant)>,
@@ -239,6 +246,8 @@ impl Runner {
             wait_gl_layers: None,
             wait_video_shown: None,
             wait_video_lost: None,
+            wait_drain: None,
+            wait_crash: None,
             wait_gpu_frames: None,
             lost_at_kill: 0,
             gdi_at_kill: 0,
@@ -449,7 +458,7 @@ impl Runner {
             self.wait_floating = None;
         }
         if let Some(limit) = self.wait_video_lost {
-            let lost = crate::host::media::gpu_stats()[3] > self.lost_at_kill;
+            let lost = app.s.procs.media.gpu_stats()[3] > self.lost_at_kill;
             if !lost && now < limit {
                 return false;
             }
@@ -458,8 +467,34 @@ impl Runner {
                 return true;
             }
         }
+        if let Some((js, limit)) = &self.wait_drain {
+            let asked = app.s.procs.gpu.video_drains() > 0;
+            if !asked && now < *limit {
+                let w = self.window.min(app.windows.len().saturating_sub(1));
+                if let Some(p) = app.windows.get(w).and_then(|x| x.tab().page) {
+                    app.s.procs.test_eval(p, js);
+                }
+                self.wait_until = Some(now + Duration::from_millis(200));
+                return false;
+            }
+            self.wait_drain = None;
+            if !asked && self.gave_up("ningun video pidio a la GPU el vaciado de su final") {
+                return true;
+            }
+        }
+        if let Some((text, limit)) = &self.wait_crash {
+            let log = app.s.procs.gpu.crash_log();
+            let seen = log.iter().any(|c| c.contains(text.as_str()));
+            if !seen && now < *limit {
+                return false;
+            }
+            self.wait_crash = None;
+            if !seen && self.gave_up(&format!("caidas {log:?}")) {
+                return true;
+            }
+        }
         if let Some(limit) = self.wait_gdi {
-            let painted = crate::app::GDI_FRAMES.load(std::sync::atomic::Ordering::Relaxed) > self.gdi_at_kill;
+            let painted = app.s.counts.gdi_frames.get() > self.gdi_at_kill;
             if !painted && now < limit {
                 return false;
             }
@@ -490,7 +525,7 @@ impl Runner {
             }
         }
         if let Some((target, limit)) = self.wait_gpu_frames {
-            let shown = crate::host::media::gpu_stats()[2];
+            let shown = app.s.procs.media.gpu_stats()[2];
             if shown < target && now < limit {
                 return false;
             }
@@ -977,6 +1012,21 @@ impl Runner {
                     self.wait_gl_layers = Some((n, now + Duration::from_secs(secs)));
                     return false;
                 }
+                "repetir_hasta_vaciado" => {
+                    // `repetir_hasta_vaciado <js>`: hasta que el proceso de GPU deba contestar al
+                    // vaciado del final de un video. Mientras no, ejecuta en la pagina `js`, que
+                    // vuelve a poner el video desde el principio si ya termino: con el equipo cargado
+                    // puede haber pasado a software y terminado sin pedirle nada a la GPU (el tope, 180 s,
+                    // solo protege de una prueba colgada).
+                    self.wait_drain = Some((rest.to_string(), now + Duration::from_secs(180)));
+                    return false;
+                }
+                "esperar_caida" => {
+                    // `esperar_caida <texto>`: hasta que alguna caida anotada del proceso de GPU lo
+                    // diga (el tope, 180 s, solo protege de una prueba colgada).
+                    self.wait_crash = Some((rest.to_string(), now + Duration::from_secs(180)));
+                    return false;
+                }
                 "esperar_video_perdido" => {
                     // `esperar_video_perdido [s]`: hasta que, desde la ultima `gpu_matar`, algun video
                     // haya dejado la GPU por la caida. Con el equipo cargado puede volver a ella antes de
@@ -991,7 +1041,7 @@ impl Runner {
                     // video mas (el tope, 180 s por defecto, solo protege de una prueba colgada).
                     let n = args.first().and_then(|a| a.parse::<u32>().ok()).unwrap_or(1);
                     let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
-                    self.wait_gpu_frames = Some((crate::host::media::gpu_stats()[2].saturating_add(n), now + Duration::from_secs(secs)));
+                    self.wait_gpu_frames = Some((app.s.procs.media.gpu_stats()[2].saturating_add(n), now + Duration::from_secs(secs)));
                     return false;
                 }
                 "esperar_video_compuesto" => {
@@ -1487,9 +1537,9 @@ impl Runner {
                         "bloqueo_max {}\nvideos_gpu {}\nvideo_gpu_paquetes_fotogramas_mostrados_perdidas {:?}\nvideo_gpu_fotogramas_por_pid {:?}\nvideo_gpu_error {}\n",
                         self.max_gap.as_millis(),
                         app.s.procs.media.gpu_players(),
-                        crate::host::media::gpu_stats(),
-                        crate::host::media::gpu_frames_by_pid(),
-                        crate::host::media::gpu_last_error()
+                        app.s.procs.media.gpu_stats(),
+                        app.s.procs.media.gpu_frames_by_pid(),
+                        app.s.procs.media.gpu_last_error()
                     ));
                     out.push_str(&format!("flujos_gpu {} {}\n", app.s.procs.gpu.video_streams(), app.s.procs.gpu_incognito.video_streams()));
                     self.max_gap = Duration::ZERO;
@@ -1499,10 +1549,10 @@ impl Runner {
                         let copy = win.gpu.as_ref().map_or(0, |g| g.copy_bytes());
                         out.push_str(&format!("pixeles {i} superficie {} copia {copy}\n", win.win.surface_bytes()));
                     }
-                    out.push_str(&format!("presentaciones_lienzo {}\n", crate::app::GL_FRAMES.load(std::sync::atomic::Ordering::Relaxed)));
-                    out.push_str(&format!("pinturas_gdi {}\n", crate::app::GDI_FRAMES.load(std::sync::atomic::Ordering::Relaxed)));
+                    out.push_str(&format!("presentaciones_lienzo {}\n", app.s.counts.gl_frames.get()));
+                    out.push_str(&format!("pinturas_gdi {}\n", app.s.counts.gdi_frames.get()));
                     out.push_str(&format!("contextos_gl {}\n", app.s.procs.gpu.gl_contexts()));
-                    out.push_str(&format!("colgadas {}\n", crate::app::HANGS.load(std::sync::atomic::Ordering::Relaxed)));
+                    out.push_str(&format!("colgadas {}\n", app.s.counts.hangs.get()));
                     for (i, win) in app.windows.iter().enumerate() {
                         let how = win.gpu.as_ref().map_or("gdi".to_string(), |g| format!("gpu {}", g.pid()));
                         out.push_str(&format!("ventana {i} {} {how}\n", if win.incognito { "incognito" } else { "normal" }));
@@ -1562,8 +1612,8 @@ impl Runner {
                     return false;
                 }
                 "gpu_matar" => {
-                    self.gdi_at_kill = crate::app::GDI_FRAMES.load(std::sync::atomic::Ordering::Relaxed);
-                    self.lost_at_kill = crate::host::media::gpu_stats()[3];
+                    self.gdi_at_kill = app.s.counts.gdi_frames.get();
+                    self.lost_at_kill = app.s.procs.media.gpu_stats()[3];
                     app.s.procs.gpu.crash_for_test();
                 }
                 "ajustes_cookies" => {

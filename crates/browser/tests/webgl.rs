@@ -1153,7 +1153,7 @@ fn origin_rules(tag: &str, mode: Option<&str>) {
         .find_map(|l| l.strip_prefix("video_gpu_paquetes_fotogramas_mostrados_perdidas "))
         .and_then(|l| l.trim_matches(|c| c == '[' || c == ']').split(", ").nth(1)?.parse::<u32>().ok())
         .unwrap_or(0);
-    // (Los contadores son del proceso de pruebas entero: sin GPU se mira que ningun video este alli.)
+    // (Sin GPU para el video se mira que ninguno este alli.)
     if mode.is_none() {
         assert!(frames > 0, "{tag}: {gpu}");
     } else {

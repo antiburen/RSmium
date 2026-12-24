@@ -496,6 +496,8 @@ pub(crate) struct Inner {
     epoch: AtomicU32,
     /// La espera mas larga de la interfaz a este proceso (ms) desde que se leyo.
     max_wait: AtomicU64,
+    /// Vaciados de video que algun proceso quedo debiendo contestar.
+    drains: AtomicU32,
 }
 
 /// El proceso de GPU del navegador (se clona barato: todos los clones son el mismo).
@@ -520,6 +522,7 @@ impl GpuHost {
             next_surface: AtomicU32::new(1),
             epoch: AtomicU32::new(0),
             max_wait: AtomicU64::new(0),
+            drains: AtomicU32::new(0),
         });
         if start {
             Inner::start(&inner);
@@ -712,7 +715,23 @@ impl GpuHost {
         if let ToGpu::VideoClose { stream } = &m {
             lock(&p.videos).remove(stream);
         }
-        send_then_note(&p.gl, || p.send(&m), |g| g.video_order(&m))
+        let mut drain = false;
+        let note = |g: &mut GlTable| {
+            let owed = g.video_sent;
+            g.video_order(&m);
+            drain = matches!(m, ToGpu::VideoDrain { .. }) && g.video_sent > owed;
+        };
+        let sent = send_then_note(&p.gl, || p.send(&m), note);
+        if drain {
+            self.inner.drains.fetch_add(1, Ordering::AcqRel);
+        }
+        sent
+    }
+
+    /// Vaciados de video que sus procesos han quedado debiendo contestar (pruebas: que el vaciado
+    /// del final de un video llego a la GPU y no acabo por software).
+    pub fn video_drains(&self) -> u32 {
+        self.inner.drains.load(Ordering::Acquire)
     }
 }
 

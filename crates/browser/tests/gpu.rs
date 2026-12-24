@@ -1962,6 +1962,9 @@ fn gpu_to_software_without_a_keyframe_ahead_keeps_playing() {
     assert!(title.starts_with("gpu: bien true hasta el final true saltos 0 girado true"), "la imagen sigue tras pasar a software: {title}");
 }
 
+/// Vuelve a poner desde el principio un video que ya termino (para `repetir_hasta_vaciado`).
+const REPLAY: &str = "{ const x = document.querySelector('video'); if (x.ended) { document.title = 'avance'; x.currentTime = 0; x.play(); } }";
+
 /// Un proceso de GPU que contesta al latido pero no al vaciado del final de un video dejaria al
 /// reproductor esperando para siempre (sin plazo de reloj): el navegador lleva la cuenta de las
 /// respuestas de video que debe (tambien las de los vaciados) y, al llegar un latido que las deja
@@ -1978,7 +1981,7 @@ fn gpu_that_leaves_a_drain_unanswered_is_expelled_and_the_video_ends() {
     }
     let port = video_server(clip());
     let script = format!(
-        "esperar_gpu\nnavegar http://127.0.0.1:{port}/\nesperar_video_gpu 1\njs {{ const x = document.querySelector('video'); x.loop = false; x.addEventListener('ended', () => document.title = 'fin: terminado'); x.addEventListener('error', () => document.title = 'fin: error ' + x.error.code + ' ' + x.error.message); setInterval(() => {{ if (!document.title.startsWith('fin:')) document.title = 'avance ' + x.currentTime.toFixed(1) + ' ' + x.readyState + ' ' + x.paused; }}, 200); }}\nesperar_titulo fin: 60 avance\ntitulo titulos.txt\ngpu gpu.txt\nsalir\n"
+        "esperar_gpu\nnavegar http://127.0.0.1:{port}/\nesperar_video_gpu 1\njs {{ const x = document.querySelector('video'); x.loop = false; x.addEventListener('ended', () => document.title = 'fin: terminado'); x.addEventListener('error', () => document.title = 'fin: error ' + x.error.code + ' ' + x.error.message); setInterval(() => {{ if (!document.title.startsWith('fin:')) document.title = 'avance ' + x.currentTime.toFixed(1) + ' ' + x.readyState + ' ' + x.paused; }}, 200); }}\nrepetir_hasta_vaciado {REPLAY}\nesperar_titulo fin: 60 avance\ntitulo titulos.txt\nesperar_caida deja sin respuesta a WebGL o al video\ngpu gpu.txt\nsalir\n"
     );
     let o = run_app("vaciado-mudo", &script, Some("vaciado-mudo"), None, false);
     assert_not_hung(&o);
@@ -2005,7 +2008,7 @@ fn gpu_that_hangs_at_the_final_drain_lets_the_video_end() {
     }
     let port = video_server(clip());
     let script = format!(
-        "esperar_gpu\nnavegar http://127.0.0.1:{port}/\nesperar_video_gpu 1\njs {{ const x = document.querySelector('video'); x.loop = false; x.addEventListener('ended', () => document.title = 'fin: terminado ' + x.currentTime.toFixed(2) + ' ' + x.duration.toFixed(2)); x.addEventListener('error', () => document.title = 'fin: error ' + x.error.code + ' ' + x.error.message); setInterval(() => {{ if (!document.title.startsWith('fin:')) document.title = 'avance ' + x.currentTime.toFixed(1) + ' ' + x.readyState + ' ' + x.paused; }}, 200); }}\nesperar_titulo fin: 60 avance\ntitulo titulos.txt\ngpu gpu.txt\nsalir\n"
+        "esperar_gpu\nnavegar http://127.0.0.1:{port}/\nesperar_video_gpu 1\njs {{ const x = document.querySelector('video'); x.loop = false; x.addEventListener('ended', () => document.title = 'fin: terminado ' + x.currentTime.toFixed(2) + ' ' + x.duration.toFixed(2)); x.addEventListener('error', () => document.title = 'fin: error ' + x.error.code + ' ' + x.error.message); setInterval(() => {{ if (!document.title.startsWith('fin:')) document.title = 'avance ' + x.currentTime.toFixed(1) + ' ' + x.readyState + ' ' + x.paused; }}, 200); }}\nrepetir_hasta_vaciado {REPLAY}\nesperar_titulo fin: 60 avance\ntitulo titulos.txt\ngpu gpu.txt\nesperar_caida no responde\ngpu gpu.txt\nsalir\n"
     );
     let o = run_app("colgado-al-vaciar", &script, Some("colgado-al-vaciar"), None, false);
     assert_not_hung(&o);
@@ -2013,6 +2016,8 @@ fn gpu_that_hangs_at_the_final_drain_lets_the_video_end() {
     let r = o.reports();
     println!("{title} {r:?}");
     assert!(title.starts_with("fin: terminado"), "el video llega al final: {title}");
+    // El proceso que recibio el vaciado se colgo de verdad: el latido lo expulsa.
+    assert!(r.last().is_some_and(|r| r.contains("no responde")), "expulsado por colgado: {r:?}");
     let r = r.first().cloned().unwrap_or_default();
     assert!(r.contains("videos_gpu 0"), "el video dejo la GPU: {r}");
 }
@@ -2157,13 +2162,12 @@ fn vp9_mse_plays_on_gpu_and_falls_back_to_software() {
         let title = std::fs::read_to_string(o.dir.join("titulo.txt")).unwrap_or_default().trim().to_string();
         (title, o.reports().pop().unwrap_or_default())
     };
-    // Los contadores son de todo el proceso de pruebas: se mira lo que cambia en cada video.
-    let before = rsmium::host::media::gpu_stats();
+    // Los contadores de cada informe son solo los de su navegador.
     // 352x288: por la GPU, sus 2 fotogramas.
     let (title, r) = run("vp90-2-03-size-352x288.webm", false, false);
     assert_eq!(title, "fin 2 352x288", "{r}");
     let c = counters(&r);
-    assert!(c[1] - before[1] >= 2 && c[3] == before[3], "se decodifica en el proceso de GPU sin perdidas: {before:?} -> {c:?} {r}");
+    assert!(c[1] >= 2 && c[3] == 0, "se decodifica en el proceso de GPU sin perdidas: {c:?} {r}");
     let (normal, private) = frames_by_process(&r);
     assert!(normal >= 2 && private == 0, "en el proceso de GPU normal: {normal} {private} {r}");
     // En incognito igual, en su propio proceso de GPU: lo que anuncia es lo que reproduce, y
@@ -2171,18 +2175,15 @@ fn vp9_mse_plays_on_gpu_and_falls_back_to_software() {
     let (title, r) = run("vp90-2-03-size-352x288.webm", true, false);
     assert_eq!(title, "fin 2 352x288", "{r}");
     let i = counters(&r);
-    // Solo lo que crece: los contadores son de todo el binario y otra prueba en paralelo puede
-    // sumar perdidas (la de la caida del proceso de GPU).
-    assert!(i[1] - c[1] >= 2, "incognito decodifica en su proceso de GPU: {c:?} -> {i:?} {r}");
+    assert!(i[1] >= 2, "incognito decodifica en su proceso de GPU: {i:?} {r}");
     assert!(r.contains("incognito Running"), "{r}");
     // Por pid, de esta ejecucion: los fotogramas salen del de incognito y el normal no suma.
     let (normal, private) = frames_by_process(&r);
     assert!(private >= 2 && normal == 0, "en el proceso de GPU de incognito: {normal} {private} {r}");
-    let c = i;
     // 66x66: el controlador no tiene configuracion; se pasa al VP9 propio y llega al final.
     let (title, r) = run("vp90-2-02-size-66x66.webm", false, false);
     assert_eq!(title, "fin 10 66x66", "{r}");
-    assert!(counters(&r)[3] > c[3] && r.contains("no decodifica este tamano"), "la GPU lo rechaza: {r}");
+    assert!(counters(&r)[3] > 0 && r.contains("no decodifica este tamano"), "la GPU lo rechaza: {r}");
     // Con el proceso de GPU arrancando 3 s tarde, `isTypeSupported` espera a saber que decodifica
     // en vez de negar el VP9 (por donde se decodifique luego, segun llegue la presentacion por
     // GPU).

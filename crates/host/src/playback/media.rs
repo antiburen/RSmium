@@ -48,14 +48,6 @@ const START_CPU_LIMIT: Duration = Duration::from_secs(60);
 /// Lo que se espera a la lista de formatos tras pedirla a un proceso que ya saludo.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Contadores del video por GPU (diagnostico: pagina de estado y pruebas): paquetes enviados,
-/// fotogramas decodificados, fotogramas mostrados y perdidas.
-static GPU_STATS: [AtomicU32; 4] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
-
-pub fn gpu_stats() -> [u32; 4] {
-    [0, 1, 2, 3].map(|i| GPU_STATS[i].load(Ordering::Relaxed))
-}
-
 /// Videos de un mismo renderer que decodifican a la vez en el proceso de GPU: una pagina hostil
 /// no se queda con los decodificadores (y su memoria de video) de las demas.
 const MAX_GPU_VIDEOS_PER_RENDERER: usize = 8;
@@ -144,41 +136,6 @@ pub fn with_gpu(base: &Formats, caps: GpuCaps) -> Formats {
         }
     }
     Formats::new(names)
-}
-
-fn count(i: usize) {
-    GPU_STATS[i].fetch_add(1, Ordering::Relaxed);
-}
-
-/// Fotogramas decodificados por cada proceso de GPU (su pid), los ultimos [`MAX_GPU_PIDS`]
-/// (diagnostico, como [`gpu_stats`]: que el video de incognito se decodifica en el suyo).
-static GPU_FRAMES_BY_PID: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
-const MAX_GPU_PIDS: usize = 16;
-
-pub fn gpu_frames_by_pid() -> Vec<(u32, u32)> {
-    lock(&GPU_FRAMES_BY_PID).clone()
-}
-
-fn count_frame(pid: Option<u32>) {
-    count(1);
-    let Some(pid) = pid else { return };
-    let mut g = lock(&GPU_FRAMES_BY_PID);
-    match g.iter_mut().find(|e| e.0 == pid) {
-        Some(e) => e.1 = e.1.saturating_add(1),
-        None => {
-            if g.len() >= MAX_GPU_PIDS {
-                g.remove(0);
-            }
-            g.push((pid, 1));
-        }
-    }
-}
-
-/// Ultimo error de un decodificador del proceso de GPU (diagnostico, como [`gpu_stats`]).
-static GPU_ERROR: Mutex<String> = Mutex::new(String::new());
-
-pub fn gpu_last_error() -> String {
-    lock(&GPU_ERROR).clone()
 }
 
 /// Numero de los saltos que da el navegador por su cuenta: la vuelta de `loop`, la vuelta a la
@@ -466,8 +423,45 @@ struct Launching {
 /// Nombres de formato del perfil estricto y del de extensiones.
 type Probed = (Option<Vec<String>>, Option<Vec<String>>);
 
+/// Contadores del video por GPU de un navegador (diagnostico: modo de prueba). Son suyos y no del
+/// proceso: una prueba que leyera los de las que corrieron antes en su binario pasaria sin mirar
+/// nada.
+#[derive(Default)]
+struct GpuCounters {
+    /// Paquetes enviados, fotogramas decodificados, fotogramas mostrados y perdidas.
+    stats: [AtomicU32; 4],
+    /// Fotogramas decodificados por cada proceso de GPU (su pid), los ultimos [`MAX_GPU_PIDS`].
+    by_pid: Mutex<Vec<(u32, u32)>>,
+    /// Ultimo error de un decodificador del proceso de GPU.
+    error: Mutex<String>,
+}
+
+const MAX_GPU_PIDS: usize = 16;
+
+impl GpuCounters {
+    fn count(&self, i: usize) {
+        self.stats[i].fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn count_frame(&self, pid: Option<u32>) {
+        self.count(1);
+        let Some(pid) = pid else { return };
+        let mut g = lock(&self.by_pid);
+        match g.iter_mut().find(|e| e.0 == pid) {
+            Some(e) => e.1 = e.1.saturating_add(1),
+            None => {
+                if g.len() >= MAX_GPU_PIDS {
+                    g.remove(0);
+                }
+                g.push((pid, 1));
+            }
+        }
+    }
+}
+
 pub(crate) struct Inner {
     cfg: MediaConfig,
+    gpu_counters: Arc<GpuCounters>,
     processes: Mutex<HashMap<(u32, MediaProfile), Arc<Process>>>,
     /// Lanzamientos en curso, por la misma clave. El arranque puede tardar minutos (ver
     /// [`crate::startup`]) y se espera sin el candado de `processes`: cerrar un renderer o apagar
@@ -860,7 +854,7 @@ impl Inner {
             }
             F::GpuOpen { codec, width, height, config, .. } => self.gpu_open(&p, codec, width, height, config.0),
             F::GpuPacket { generation, time, duration, key: k, data, .. } => {
-                count(0);
+                self.gpu_counters.count(0);
                 self.to_gpu(&p, ToGpu::VideoPacket { stream: key, generation, time, duration, key: k, data })
             }
 
@@ -875,7 +869,7 @@ impl Inner {
                 if !show_on_gpu(&p.gpu_active, &p.gpu_frame, frame) {
                     return;
                 }
-                count(2);
+                self.gpu_counters.count(2);
                 // El anterior sigue en pantalla hasta la proxima presentacion: el proceso de GPU
                 // conserva el que se muestra aunque se suelte.
                 if frame > 1 {
@@ -947,19 +941,20 @@ impl Inner {
         let weak = Arc::downgrade(p);
         let inner = Arc::downgrade(self);
         let pid = gpu.pid();
+        let counters = Arc::clone(&self.gpu_counters);
         let sink: crate::graphics::gpu::VideoSink = Arc::new(move |m: FromGpu| {
             let Some(p) = weak.upgrade() else { return };
             let player = p.key;
             let to = match m {
                 FromGpu::VideoOpened { ok, .. } => ToMedia::GpuOpened { player, ok },
                 FromGpu::VideoFrame { generation, frame, time, duration, width, height, .. } => {
-                    count_frame(pid);
+                    counters.count_frame(pid);
                     ToMedia::GpuFrame { player, generation, frame, time, duration, width, height }
                 }
                 FromGpu::VideoDrained { generation, .. } => ToMedia::GpuDrained { player, generation },
                 m => {
                     if let FromGpu::VideoError { message, .. } = m {
-                        *lock(&GPU_ERROR) = message;
+                        *lock(&counters.error) = message;
                     }
                     // Error del decodificador o proceso de GPU perdido: el reproductor sigue por
                     // software y este video deja de componerse desde la GPU. La perdida se cuenta
@@ -968,7 +963,7 @@ impl Inner {
                     if let Some(inner) = inner.upgrade() {
                         inner.left_gpu(&p, was, false);
                     }
-                    return count(3);
+                    return counters.count(3);
                 }
             };
             if let Some(proc) = &*lock(&p.process) {
@@ -1098,6 +1093,7 @@ impl MediaHub {
         MediaHub {
             inner: Arc::new(Inner {
                 cfg,
+                gpu_counters: Arc::default(),
                 processes: Mutex::default(),
                 launching: Mutex::default(),
                 players: Mutex::default(),
@@ -1232,6 +1228,24 @@ impl MediaHub {
     /// no es la de su posicion).
     pub fn seeking(&self) -> bool {
         lock(&self.inner.mixer).as_ref().is_some_and(|m| m.seeking())
+    }
+
+    /// Paquetes enviados a la GPU, fotogramas decodificados y mostrados alli y perdidas, en este
+    /// navegador (diagnostico: modo de prueba).
+    pub fn gpu_stats(&self) -> [u32; 4] {
+        let stats = &self.inner.gpu_counters.stats;
+        [0, 1, 2, 3].map(|i| stats[i].load(Ordering::Relaxed))
+    }
+
+    /// Fotogramas decodificados por cada proceso de GPU (su pid), como [`Self::gpu_stats`]: que el
+    /// video de incognito se decodifica en el suyo.
+    pub fn gpu_frames_by_pid(&self) -> Vec<(u32, u32)> {
+        lock(&self.inner.gpu_counters.by_pid).clone()
+    }
+
+    /// Ultimo error de un decodificador del proceso de GPU, como [`Self::gpu_stats`].
+    pub fn gpu_last_error(&self) -> String {
+        lock(&self.inner.gpu_counters.error).clone()
     }
 
     /// Reproductores cuyo video se decodifica ahora en el proceso de GPU.
