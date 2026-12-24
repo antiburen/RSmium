@@ -8,7 +8,7 @@ use super::tab::{Internal, Security, View};
 use super::window::*;
 use crate::strings as s;
 use crate::ui::{Align, Icon, Painter, origin, theme::Theme, url_view};
-use rsm_gfx::{Color, ImageQuality, Rect, Transform};
+use rsm_gfx::{Color, DisplayList, ImageQuality, Item, Rect, Transform};
 use rsm_sys::window::{HitArea, Rect as SRect};
 use std::time::Instant;
 
@@ -45,6 +45,31 @@ fn punch(img: &rsm_gfx::Image, origin: (i32, i32), px: &mut [u8], stride: usize,
                 && let Some(d) = px.get_mut(y as usize * stride + x as usize * 4..y as usize * stride + x as usize * 4 + 4)
             {
                 d.copy_from_slice(src);
+            }
+        }
+    }
+}
+
+/// Pinta en `r`, sobre lo de la pagina que ya hay en `px`, la interfaz que flota (lo de `list` desde
+/// `from`), sin el fondo de la ventana ni la pagina en memoria: sobre un video de la GPU, sus
+/// esquinas redondeadas, sombras y partes translucidas se mezclan con lo que la GPU pone debajo.
+fn float_over(raster: &rsm_gfx::Renderer, list: &DisplayList, from: usize, px: &mut [u8], stride: usize, r: &SRect) {
+    let mut over = list.clone();
+    over.background = Color::TRANSPARENT;
+    // La escala de la ventana (el primer elemento) sigue; delante, el origen de `r`.
+    over.items.drain(1..from);
+    over.items.insert(0, Item::PushTransform(Transform::translate(-(r.x as f32), -(r.y as f32))));
+    over.items.push(Item::PopTransform);
+    let row = r.width as usize * 4;
+    let mut buf = vec![0; row * r.height as usize];
+    raster.render(&over, &mut buf, r.width as u32, r.height as u32, row, &[]);
+    for (y, line) in buf.chunks_exact(row).enumerate() {
+        let at = (r.y as usize + y) * stride + r.x as usize * 4;
+        let Some(dst) = px.get_mut(at..at + row) else { continue };
+        for (d, s) in dst.as_chunks_mut::<4>().0.iter_mut().zip(line.as_chunks::<4>().0) {
+            let inv = 255 - u32::from(s[3]);
+            for k in 0..4 {
+                d[k] = (u32::from(s[k]) + (u32::from(d[k]) * inv + 127) / 255).min(255) as u8;
             }
         }
     }
@@ -200,9 +225,23 @@ impl BrowserWindow {
                     }
                 }
             }
-            if let Some(list) = &list {
+            if let Some((list, _)) = &list {
                 let irects: Vec<rsm_gfx::IRect> = ui.iter().map(|r| rsm_gfx::IRect::new(r.x, r.y, r.width, r.height)).collect();
                 sh.raster.render(list, px, w, h, stride, &irects);
+            }
+            // Lo que flota sobre un video o un lienzo de la GPU se vuelve a pintar sobre lo de la
+            // pagina tal cual: con la pagina compuesta en memoria, alli quedaba otro fotograma.
+            if let (Some(img), Some((list, from)), Some(page)) = (&content, &list, page) {
+                for area in gpu_layers.iter().map(|l| l.1.area).chain(gl_layers.iter().map(|l| l.area)) {
+                    let area = SRect::new(area.x, area.y, area.width, area.height);
+                    for r in ui.iter().filter_map(|u| u.intersect(&area)) {
+                        for r in overlays.iter().filter_map(|o| o.intersect(&r)) {
+                            copy_rows(img, (cx, cy), px, stride, &r);
+                            sh.procs.composite_videos_except(page, (r.x - cx, r.y - cy, r.width, r.height), px, stride, (cx, cy), &on_gpu);
+                            float_over(&sh.raster, list, *from, px, stride, &r);
+                        }
+                    }
+                }
             }
             // Donde la pagina deja ver un video de la GPU y la interfaz no tapa, transparente:
             // el proceso de GPU pone el video debajo.
@@ -302,7 +341,8 @@ impl BrowserWindow {
     }
 
     /// Lista de dibujo de la ventana entera, con la pagina debajo de la interfaz.
-    fn record_ui(&mut self, sh: &Shared) -> rsm_gfx::DisplayList {
+    /// Con el numero del primer elemento de lo que flota sobre la pagina.
+    fn record_ui(&mut self, sh: &Shared) -> (DisplayList, usize) {
         let t = *self.theme();
         let mut p: P = Painter::new(&sh.ui, t.frame);
         p.b.push_transform(Transform::scale(self.scale, self.scale));
@@ -327,8 +367,9 @@ impl BrowserWindow {
             let r = Rect::new(r.x * s, r.y * s, r.w * s, r.h * s).round_out();
             SRect::new(r.x, r.y, r.w, r.h)
         };
-        self.overlays = list.items[above.min(floating)..floating].iter().filter_map(|i| i.bounds()).chain(notice).map(outer).collect();
-        list
+        let from = above.min(floating);
+        self.overlays = list.items[from..floating].iter().filter_map(|i| i.bounds()).chain(notice).map(outer).collect();
+        (list, from)
     }
 
     /// Devuelve cuantos elementos quedan debajo de la interfaz que flota sobre la pagina.

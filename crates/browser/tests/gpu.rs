@@ -1506,10 +1506,13 @@ fn translucent_page_over_gpu_video_blends_with_the_current_frame() {
 /// Cuando el guion pone `window.parar`, para el video en un tramo de gris claro y conocido; con
 /// un clic lo pone a pantalla completa. No antes: un video parado por software no pasa a la GPU
 /// hasta que vuelve a reproducirse, y arrancar su proceso puede tardar mas que ese tramo.
+/// Al parar salta a donde esta: `esperar_videos_quietos` espera entonces a la imagen de ese
+/// instante. Con el equipo cargado el decodificador va por detras del reloj y, sin el salto, la
+/// captura podia mostrar la de un segundo antes.
 const FULL_SCRIPT: &str = "
 const v = document.querySelector('video');
 v.onclick = () => v.requestFullscreen().then(() => document.title = 'dentro');
-const iv = setInterval(() => { if (window.parar && v.currentTime > 2.2 && v.currentTime < 3.5) { clearInterval(iv); v.pause(); document.title = 'listo'; } }, 20);
+const iv = setInterval(() => { if (window.parar && v.currentTime > 2.2 && v.currentTime < 3.5) { clearInterval(iv); v.pause(); v.currentTime = v.currentTime; document.title = 'listo'; } }, 20);
 ";
 
 /// El aviso de pantalla completa queda encima de un video que compone el proceso de GPU debajo
@@ -1575,6 +1578,17 @@ salir
     for (near, far) in [((left - at(6), low), (left - at(40), low)), ((w / 2, last + at(6)), (w / 2, last + at(40)))] {
         let (a, b) = (px(near.0, near.1), px(far.0, far.1));
         assert!(a[1].abs_diff(b[1]) <= 8, "junto al aviso, en {near:?}, {a:?}; video {b:?} ({})", o.dir.display());
+    }
+    // Tambien las esquinas de abajo de su caja, fuera del borde redondeado (antes quedaba alli la
+    // pagina en memoria: otro fotograma, o negro). Los lados de la caja se miran a media altura,
+    // donde alrededor hay banda negra; el pie, por el centro.
+    let mid = (first + last) / 2;
+    let lit = |x: usize| px(x, mid)[1] > 16;
+    let (west, east) = ((0..w).find(|&x| lit(x)).unwrap(), (0..w).rfind(|&x| lit(x)).unwrap());
+    let foot = (last..last + at(8)).rfind(|&y| px(w / 2, y)[1].abs_diff(px(at(20), y)[1]) > 8).unwrap_or(last) - 1;
+    for (corner, side) in [(west + 1, west - at(6)), (east - 1, east + at(6))] {
+        let (a, b) = (px(corner, foot), px(side, foot));
+        assert!(a[1].abs_diff(b[1]) <= 8, "esquina del aviso en ({corner}, {foot}), {a:?}; video {b:?} ({})", o.dir.display());
     }
 }
 
