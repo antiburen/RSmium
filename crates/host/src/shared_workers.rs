@@ -76,6 +76,12 @@ impl SharedWorkers {
         self.workers.iter().any(|w| w.page == page)
     }
 
+    /// El primer documento conectado al de la pagina oculta `page`, que es quien lo pidio.
+    pub(crate) fn creator(&self, page: PageId) -> Option<(u32, PageId, DocumentId)> {
+        let c = self.workers.iter().find(|w| w.page == page)?.clients.first()?;
+        Some((c.host, c.page, c.doc))
+    }
+
     /// Las cabeceras CSP que rigen la pagina oculta `page`: las de la respuesta de su script y,
     /// mientras no llegan, una que lo niega todo. `None`: no es de un `SharedWorker`.
     pub(crate) fn policies(&self, page: PageId) -> Option<Vec<String>> {

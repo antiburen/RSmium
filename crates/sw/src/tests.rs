@@ -556,6 +556,33 @@ fn se_guarda_y_se_recupera() {
 }
 
 #[test]
+fn la_precarga_de_navegacion_es_del_registro_y_se_guarda_con_el() {
+    let mut w = World::active();
+    let reg = w.registrations()[0].list().unwrap()[0].clone();
+    let ask = |w: &mut World, set: Item, value: Item| {
+        w.send(page(1), Item::List(vec![n(op::PRELOAD as f64), n(7.0), reg.clone(), set, value])).unwrap();
+        let answer = w.take().pop().unwrap();
+        answer.list().unwrap()[2].clone()
+    };
+    let state = |enabled, value| Item::List(vec![Item::Bool(enabled), s(value)]);
+    assert_eq!(ask(&mut w, Item::Null, Item::Null), state(false, "true"));
+    assert_eq!(ask(&mut w, Item::Null, s(" hola ")), state(false, "hola"));
+    assert_eq!(ask(&mut w, Item::Bool(true), Item::Null), state(true, "hola"));
+    // Lo que no vale como cabecera no cambia nada.
+    assert_eq!(ask(&mut w, Item::Null, s("a\nb")), s("TypeError"));
+    let v = w.version(5).unwrap();
+    assert_eq!(w.r.navigation_preload(v), Some("hola"));
+    let saved = w.r.take_dirty();
+    let mut other = World::new();
+    other.r.load(&saved[0].0, &saved[0].1);
+    other.pump();
+    assert_eq!(ask(&mut other, Item::Null, Item::Null), state(true, "hola"));
+    // De un registro que no es suyo no sabe nada.
+    other.send(page(1), Item::List(vec![n(op::PRELOAD as f64), n(8.0), n(12345.0), Item::Bool(true), Item::Null])).unwrap();
+    assert_eq!(other.take().pop().unwrap().list().unwrap()[2], s("InvalidStateError"));
+}
+
+#[test]
 fn sin_sitio_en_la_cuota_no_se_registra() {
     let mut w = World::new();
     w.r.set_room(Box::new(|_, total| total <= 1));

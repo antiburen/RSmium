@@ -58,6 +58,10 @@ impl Processes {
     pub(super) fn on_coord_gone(&mut self, host: u32, page: PageId, doc: DocumentId, ctx: u32) {
         self.coord.gone(|c| *c == Client { host, page, doc, ctx });
         self.deliver_coord();
+        // Un worker que se va deja de ser cliente; del hilo de un service worker ya se sabe.
+        if !self.sw.is_hidden(page) {
+            self.sw_worker_gone(rsm_idb::Client { host, page, doc, ctx });
+        }
     }
 
     /// Se van los clientes de IndexedDB, Cache Storage, `BroadcastChannel` y Web Locks de la pagina y

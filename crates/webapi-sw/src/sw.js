@@ -26,7 +26,7 @@
 
   // Codigos de `rsm_sw::op`.
   const REGISTER = 300, GET_REGISTRATION = 301, GET_REGISTRATIONS = 302, UNREGISTER = 303, UPDATE = 304, READY = 305,
-    POST = 306, SKIP_WAITING = 310, EVENT_DONE = 311, CLAIM = 314, MATCH_ALL = 315, CLIENT_GET = 316, CLIENT_POST = 317,
+    POST = 306, PRELOAD = 307, SKIP_WAITING = 310, EVENT_DONE = 311, CLAIM = 314, MATCH_ALL = 315, CLIENT_GET = 316, CLIENT_POST = 317,
     R_OK = 350, R_ERROR = 351, REG = 360, STATE = 361, UPDATE_FOUND = 362, CONTROLLER = 363, MESSAGE = 364, CONTROLLER_STATE = 365,
     DISPATCH = 371, CREDIT = 372, ABORT = 373, FALLBACK = 319, FAIL = 323;
   const STATES = ['parsed', 'installing', 'installed', 'activating', 'activated', 'redundant'];
@@ -175,6 +175,39 @@
     });
   });
   handlers(RP, ['updatefound']);
+
+  // `registration.navigationPreload`: se pide al navegador, que lo guarda con el registro.
+  class NavigationPreloadManager {
+    constructor(t = void 0) { illegal(t); }
+  }
+  const NP = NavigationPreloadManager.prototype;
+  getter(RP, 'navigationPreload', function navigationPreload() {
+    const d = own(this, 'reg');
+    if (d.preload === undefined) {
+      d.preload = new NavigationPreloadManager(KEY);
+      bind(d.preload, { kind: 'preload', id: d.id });
+    }
+    return d.preload;
+  });
+  const preload = (id, enabled, value, read) => call(req => [PRELOAD, req, id, enabled, value], read);
+  method(NP, 'enable', function enable() {
+    return run(() => preload(own(this, 'preload').id, true, null, () => undefined));
+  });
+  method(NP, 'disable', function disable() {
+    return run(() => preload(own(this, 'preload').id, false, null, () => undefined));
+  });
+  method(NP, 'setHeaderValue', function setHeaderValue(value) {
+    const got = arguments.length;
+    return run(() => {
+      const d = own(this, 'preload');
+      need(got, 'setHeaderValue', 'NavigationPreloadManager');
+      return preload(d.id, null, StringC(value), () => undefined);
+    });
+  });
+  method(NP, 'getState', function getState() {
+    return run(() => preload(own(this, 'preload').id, null, null, v => ({ enabled: v[0], headerValue: v[1] })));
+  });
+  expose('NavigationPreloadManager', NavigationPreloadManager);
   // `[id, scope, updateViaCache, installing, waiting, active]`, o `undefined`.
   function registration(desc) {
     if (desc === undefined || desc === null) return undefined;
@@ -407,6 +440,8 @@
     // Por evento: las que el navegador aun espera.
     const answers = new MapC();
     const reqURL = W['Request.url'], respBody = W['Response.body'], stopNow = W['Event.stopImmediatePropagation'];
+    // El `fetch` del global, antes de que corra el script: con el se piden las precargas.
+    const netFetch = g.fetch;
     const settled = p => { then(p, () => {}, () => {}); return p; };
     // La respuesta quedo dada, o ya no se va a dar: cumple `handled` y deja acabar el evento.
     const finish = (d, ok) => {
@@ -644,6 +679,7 @@
       let ev;
       if (type === 'fetch') {
         const init = { __proto__: null, request: m[3], clientId: m[4], resultingClientId: m[5], cancelable: true };
+        if (m[6] !== undefined) init.preloadResponse = settled(apply(netFetch, g, [m[6]]));
         ev = new FetchEvent('fetch', init);
       } else if (type === 'message') {
         const source = m[3], data = m[4];

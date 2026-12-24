@@ -8,7 +8,7 @@
 //! la final, las del iniciador y las de `Referer` o `Location`) los valores de la consulta
 //! tambien (queda el nombre de cada parametro), el fragmento entero y las credenciales.
 
-use rsm_net::{Headers, ResponseHead};
+use crate::{Headers, ResponseHead};
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{BufWriter, Write};

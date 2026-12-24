@@ -296,6 +296,14 @@ pub(crate) enum HostMsg {
     },
     /// Termino una peticion con `keepalive` (ver [`keepalive`]).
     KeepaliveDone(u64),
+    /// Lo que pide un reproductor de `page` cuando hay service workers (ver
+    /// [`crate::service_workers::media_source`]).
+    SwMedia {
+        page: PageId,
+        doc: DocumentId,
+        request: Box<rsm_net::Request>,
+        reply: std::sync::mpsc::Sender<rsm_net::Fetch>,
+    },
     /// Termino la descarga de un script de service worker.
     SwFetched {
         token: u64,
@@ -1777,6 +1785,12 @@ impl Processes {
                 HostMsg::Frame { frame, nav, ev } => self.on_frame_event(frame, nav, ev, out),
                 HostMsg::SwFetched { token, result } => self.sw_fetched(token, result),
                 HostMsg::SwFeed { key, feed } => self.sw_feed(key, feed),
+                HostMsg::SwMedia { page, doc, request, reply } => {
+                    // Sin quien lo reciba, al soltarlo se cancela.
+                    if let Some(fetch) = self.sw_fetch_media((page, doc), *request) {
+                        let _ = reply.send(fetch);
+                    }
+                }
             }
         }
         if !self.inbox.is_empty() {
@@ -2287,7 +2301,8 @@ impl Processes {
         }
         // Las que hay en vuelo, acotadas por sitio y por perfil; lo que no cabe espera turno (ver
         // [`keepalive`]).
-        let queued = keepalive::Queued { host: host_id, site, incognito, size, request: req, client: net.client.clone() };
+        let sw = self.sw.registry(incognito).and_then(|r| r.departed(page, doc));
+        let queued = keepalive::Queued { host: host_id, site, incognito, size, request: req, client: net.client.clone(), sw };
         self.keepalive.expire(Instant::now());
         self.start_queued();
         if let Some(q) = self.keepalive.admit(queued) {
@@ -2297,8 +2312,11 @@ impl Processes {
 
     /// Envia una peticion con `keepalive` de un documento retirado.
     fn send_keepalive(&mut self, q: keepalive::Queued) {
-        let fetch = q.client.fetch(q.request);
+        let (fetch, intercepted) = self.sw_fetch_departed(q.sw, q.incognito, &q.client, q.request);
         let id = self.keepalive.start(q.host, q.site, q.incognito, q.size, fetch.canceller());
+        if intercepted {
+            self.keepalive.limit(id);
+        }
         let inbox = self.inbox.clone();
         // Nadie espera la respuesta: basta con que la peticion salga; la descarga se corta al
         // llegar la cabecera.
@@ -2850,6 +2868,8 @@ impl Processes {
                     true => self.shared.lists(page, (&url, destination, mode), csp_src).unwrap_or_default(),
                     false => p.tree.workers.lists((p.doc, &p.tree.csp, &own), (worker, &url, destination, mode), csp_src),
                 };
+                // El script principal de un worker que el navegador aun no conocia.
+                let new_worker = slot.is_some() && worker != 0;
                 if !lists.is_empty() && Url::parse(&url).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && !crate::csp::allowed(&lists, &u, &own)) {
                     let _ = self.send(host_id, ToRenderer::NetEnd { page, request, error: Some(NetErrorCode::Blocked), body: None });
                     return;
@@ -2869,6 +2889,7 @@ impl Processes {
                     let _ = self.send(host_id, reply_err(NetErrorCode::TooManyRequests));
                     return;
                 };
+                let range = headers.iter().find(|h| h.0.eq_ignore_ascii_case("range")).map(|h| h.1.clone());
                 let mut req = match broker::build_request(ctx, &url, &method, &headers, body, destination, mode, credentials, cache, redirect, referrer_policy)
                 {
                     Ok(r) => r,
@@ -2887,10 +2908,15 @@ impl Processes {
                     rsm_protocol::FetchPriority::Low => rsm_net::Priority::Low,
                     rsm_protocol::FetchPriority::High => rsm_net::Priority::High,
                 };
-                // El `fetch(event.request)` de una navegacion desde un hilo: sale la peticion del
-                // navegador.
-                if mode == rsm_protocol::RequestMode::Navigate
-                    && let Some(saved) = self.sw.saved_navigation(page, &req.url, req.method.as_str())
+                // El `fetch(event.request)` de una peticion del navegador (una navegacion, un
+                // medio) desde un hilo: sale la suya, con lo que el hilo no puede poner.
+                // La de una precarga ya esta en camino.
+                // (De un hilo, `build_request` deja `navigate` en `same-origin`: se mira lo que pidio.)
+                let navigate = mode == rsm_protocol::RequestMode::Navigate;
+                let marked = navigate && headers.iter().any(|h| h.0.eq_ignore_ascii_case(rsm_sw::op::PRELOAD_HEADER));
+                let early = if marked { self.sw.take_preload(page, &req.url) } else { None };
+                if early.is_none()
+                    && let Some(saved) = self.sw.saved_request(page, &req, navigate, range.as_deref())
                 {
                     req = saved;
                 }
@@ -2919,14 +2945,20 @@ impl Processes {
                 let pace = paced.then(|| broker::Pace::new(h.unread.clone()));
                 // Los de una pestana (y sus marcos) no dejan sin hilos de red a las demas.
                 let client = p.net.client.clone();
-                let doc = (worker == 0 && !keepalive).then_some(page);
+                let asker = match new_worker {
+                    true => Asker::WorkerScript { top, page, worker },
+                    false => Asker::Subresource { top, client: (page, worker) },
+                };
                 // Solo `fetch()` sin CORS deja una opaca que la pagina puede guardar.
                 let script = destination == rsm_protocol::Destination::Empty && mode == rsm_protocol::RequestMode::NoCors && !keepalive;
-                // O la redireccion de una navegacion que el hilo pide por el navegador.
-                let script = script || req.mode == rsm_net::Mode::Navigate;
+                // O la redireccion de una navegacion que el hilo pide por el navegador, o su precarga.
+                let script = script || early.is_some() || req.mode == rsm_net::Mode::Navigate;
                 let place = rsm_parked::Place { incognito: p.net.incognito, key: idb::origin_key(ctx, &p.net) };
                 let park = script.then(|| (self.sw.parked.clone(), (page, p.doc), place));
-                let fetch = self.fetch_as(Asker::Subresource { top, client: doc }, &client, req);
+                let fetch = match early {
+                    Some(fetch) => fetch,
+                    None => self.fetch_as(asker, &client, req),
+                };
                 let Some(p) = self.pages.get_mut(&page) else { return };
                 let id = self.keepalive.number();
                 p.fetches.insert(request, keepalive::PageFetch { id, cancel: fetch.canceller(), beacon, gone: gone.clone(), pace: pace.clone() });
@@ -2994,7 +3026,11 @@ impl Processes {
                 match req {
                     Ok(r) => {
                         let Some(h) = self.hosts.get(&host_id) else { return };
-                        self.media.open(host_id, (page, doc), player, h.process.clone(), h.chan.clone(), p.net.client.clone(), r, mime, h.key.incognito);
+                        let source = match self.cfg.service_workers.is_some() {
+                            true => crate::service_workers::media_source(self.inbox.clone(), (page, doc)),
+                            false => crate::playback::mediastream::Source::Net(p.net.client.clone()),
+                        };
+                        self.media.open(host_id, (page, doc), player, h.process.clone(), h.chan.clone(), source, r, mime, h.key.incognito);
                     }
                     Err(broker::Reject::Policy(why)) => {
                         push_console(p, format!("{}: {why}", crate::strings::FETCH_REJECTED));

@@ -169,6 +169,7 @@ fn blank_reply(it: &Item) -> Option<Item> {
         op::REGISTER => op::error(req, "InvalidStateError", "Failed to register a ServiceWorker: not supported in the initial document of a frame."),
         op::GET_REGISTRATION => op::ok(req, Item::Null),
         op::GET_REGISTRATIONS => op::ok(req, Item::List(Vec::new())),
+        op::PRELOAD => op::error(req, "InvalidStateError", "The registration does not have an active worker."),
         _ => return None,
     })
 }
@@ -416,8 +417,8 @@ fn fetch_event(cx: &Cx, rt: &mut Runtime, l: &[Item]) -> Res<Value> {
     let at = |l: &[Item], i: usize| l.get(i).and_then(op::text).unwrap_or_default();
     let parts = l.get(3).and_then(Item::list).unwrap_or(&[]);
     let pairs = parts.get(2).and_then(Item::list).unwrap_or(&[]).iter().filter_map(Item::list);
-    let headers = pairs.map(|h| (at(h, 0), at(h, 1))).collect();
-    let data = RequestData {
+    let headers: Vec<(String, String)> = pairs.map(|h| (at(h, 0), at(h, 1))).collect();
+    let data = || RequestData {
         url: at(parts, 0),
         method: at(parts, 1),
         body: match parts.get(3) {
@@ -436,20 +437,33 @@ fn fetch_event(cx: &Cx, rt: &mut Runtime, l: &[Item]) -> Res<Value> {
         priority: Default::default(),
         used: false,
     };
-    let request = fetchobj::request_object(cx, rt, data, HeadersData { list: headers, guard: Guard::Immutable })?;
+    // Con precarga, la peticion que el hilo hace en cuanto llega el evento: la marca dice al
+    // navegador que es la de su precarga, que ya esta en camino.
+    let marked = l.get(6).and_then(Item::bool).unwrap_or(false).then(|| {
+        let mut marked = headers.clone();
+        marked.push((op::PRELOAD_HEADER.into(), "true".into()));
+        marked
+    });
+    let request = fetchobj::request_object(cx, rt, data(), HeadersData { list: headers, guard: Guard::Immutable })?;
     let keep = rt.root(request);
-    let mut out = Vec::with_capacity(6);
-    let mut held = Vec::with_capacity(6);
-    for i in 0..6 {
+    let preload = match marked {
+        Some(list) => fetchobj::request_object(cx, rt, data(), HeadersData { list, guard: Guard::Immutable })?,
+        None => Value::UNDEFINED,
+    };
+    let keep_preload = rt.root(preload);
+    let mut out = Vec::with_capacity(7);
+    let mut held = Vec::with_capacity(7);
+    for i in 0..7 {
         let v = match i {
             3 => request,
+            6 => preload,
             _ => to_js(cx, rt, l.get(i).unwrap_or(&Item::Undef))?,
         };
         held.push(rt.root(v));
         out.push(v);
     }
     let a = rt.array(&out).map_err(|e| cx.jerr(e));
-    drop((held, keep));
+    drop((held, keep, keep_preload));
     a
 }
 

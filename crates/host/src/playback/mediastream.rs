@@ -19,6 +19,7 @@ use rsm_sys::ipc::{IpcError, SharedAccess, SharedMemory};
 use rsm_sys::sandbox::MediaProfile;
 use std::os::windows::io::AsHandle;
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 /// Tramas del anillo de audio (algo mas de un segundo a 48 kHz).
@@ -40,8 +41,33 @@ enum Step {
     Broken,
 }
 
+/// Por donde salen las peticiones de un reproductor.
+pub(crate) enum Source {
+    Net(Client),
+    /// Con service workers, se piden al hilo principal, que sabe quien las responde.
+    Asked(Box<dyn Fn(Request) -> Receiver<Fetch> + Send>),
+}
+
+impl Source {
+    /// `None`: el reproductor se cerro mientras esperaba.
+    fn fetch(&self, p: &Player, request: Request) -> Option<Fetch> {
+        let reply = match self {
+            Source::Net(client) => return Some(client.fetch(request)),
+            Source::Asked(ask) => ask(request),
+        };
+        while !p.closed() {
+            match reply.recv_timeout(Duration::from_millis(100)) {
+                Ok(fetch) => return Some(fetch),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        None
+    }
+}
+
 struct Download<'a> {
-    client: &'a Client,
+    source: &'a Source,
     request: &'a Request,
     fetch: Option<Fetch>,
     /// Proximo byte que se entregara.
@@ -74,7 +100,7 @@ impl Download<'_> {
             req.url = u.clone();
             req.redirect = rsm_net::RedirectMode::Error;
         }
-        let mut fetch = self.client.fetch(req.with_range(from, None, validator));
+        let Some(mut fetch) = self.source.fetch(p, req.with_range(from, None, validator)) else { return Err((2, String::new())) };
         // Antes de tener nada, un fallo es que la fuente no sirve; despues, que fallo la red.
         let code = if self.validator.is_none() && offset == 0 { 4 } else { 2 };
         let head = loop {
@@ -212,14 +238,14 @@ fn send(p: &Player, proc: &Process, m: &ToMedia) -> bool {
 }
 
 /// Abre el medio y atiende su descarga hasta que se cierre. Se ejecuta en su propio hilo.
-pub(crate) fn run(inner: &Arc<Inner>, p: &Arc<Player>, client: &Client, request: &Request, mime: &str) -> Result<(), Failure> {
+pub(crate) fn run(inner: &Arc<Inner>, p: &Arc<Player>, source: &Source, request: &Request, mime: &str) -> Result<(), Failure> {
     // Lo mas probable es MP4, MP3, AAC o WAV: su proceso arranca mientras llegan los primeros
     // bytes. Solo WebM necesita el otro perfil, y se adivina por lo que dice la pagina.
     let hint = |s: &str| s.to_ascii_lowercase().contains("webm");
     if !hint(mime) && !hint(request.url.path()) {
         inner.prewarm(p.host, MediaProfile::Strict);
     }
-    let mut d = Download { client, request, fetch: None, pos: 0, rest: Vec::new(), skip: 0, ranges: true, validator: None, final_url: None };
+    let mut d = Download { source, request, fetch: None, pos: 0, rest: Vec::new(), skip: 0, ranges: true, validator: None, final_url: None };
     let head = d.start(p, 0)?;
     // Primeros bytes, para saber que es.
     let mut first = Vec::new();

@@ -7,6 +7,8 @@
 //! - `[GET_REGISTRATION, req, url]`, `[GET_REGISTRATIONS, req]`, `[READY, req]`
 //! - `[UNREGISTER, req, scope]`, `[UPDATE, req, registro]`
 //! - `[POST, version, datos]`: `ServiceWorker.postMessage`
+//! - `[PRELOAD, req, registro, activada|null, valor|null]`: `registration.navigationPreload`; con los
+//!   dos `null` solo lee. La respuesta, `[activada, valor]`
 //!
 //! Solo del service worker: `[SKIP_WAITING, req]`, `[EVENT_DONE, evento, ok]`, `[EVALUATED, ok, fetch]`
 //! (tras ejecutar su script principal; `fetch`: si lo escucha), `[CLAIM, req]`, `[MATCH_ALL, req, noControlados, tipo]`,
@@ -27,7 +29,7 @@
 //! `[MESSAGE, version, datos]` (de un service worker a su cliente); al service worker, `[START,
 //! registro, version]` y `[DISPATCH, evento, tipo]`, que en `"message"` lleva ademas el origen
 //! (`["client", cliente]` o `["serviceworker", version]`) y los datos, y en `"fetch"` la peticion,
-//! `clientId` y `resultingClientId`; la peticion es `[url, metodo, cabeceras, cuerpo, destino,
+//! `clientId`, `resultingClientId` y si hay precarga de navegacion en camino; la peticion es `[url, metodo, cabeceras, cuerpo, destino,
 //! modo, credenciales, cache, redirect, referrer, referrerPolicy]`. `[CREDIT, evento, bytes]` deja
 //! mandar otros tantos de su cuerpo; `[ABORT, evento]` dice que quien pidio lo dejo (se aborta su
 //! senal) y `[ABORT, evento, ok]`, que la respuesta ya esta decidida y de su cuerpo no se quiere nada.
@@ -49,6 +51,7 @@ pub const UNREGISTER: u32 = 303;
 pub const UPDATE: u32 = 304;
 pub const READY: u32 = 305;
 pub const POST: u32 = 306;
+pub const PRELOAD: u32 = 307;
 pub const SKIP_WAITING: u32 = 310;
 pub const EVENT_DONE: u32 = 311;
 pub const EVALUATED: u32 = 312;
@@ -76,6 +79,8 @@ pub const DISPATCH: u32 = 371;
 pub const CREDIT: u32 = 372;
 pub const ABORT: u32 = 373;
 
+/// La cabecera de una precarga de navegacion, con el valor de su registro.
+pub const PRELOAD_HEADER: &str = "service-worker-navigation-preload";
 /// Longitud maxima de una URL de script, de ambito o de cliente (la de Chrome, 2 MiB).
 pub const MAX_URL: usize = 2 << 20;
 /// Bytes de los datos de un mensaje (los de los workers).
@@ -172,6 +177,10 @@ pub fn check(it: &Item) -> Result<(), &'static str> {
         GET_REGISTRATION => l.len() == 3 && req() && url_ok(&l[2]),
         GET_REGISTRATIONS | READY | SKIP_WAITING => l.len() == 2 && req(),
         UNREGISTER => l.len() == 3 && req() && url_ok(&l[2]),
+        PRELOAD => {
+            let set = |it: &Item| it.is_nullish() || it.bool().is_some();
+            l.len() == 5 && req() && l[2].uint().is_some() && set(&l[3]) && (l[4].is_nullish() || short(&l[4], MAX_HEADER))
+        }
         UPDATE => l.len() == 3 && req() && l[2].uint().is_some(),
         EVENT_DONE => l.len() == 3 && l[1].uint().is_some() && l[2].bool().is_some(),
         EVALUATED => l.len() == 3 && l[1].bool().is_some() && l[2].bool().is_some(),

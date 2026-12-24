@@ -17,7 +17,7 @@ use crate::media;
 use rsm_media::mime::Formats;
 use rsm_media::scale::{Cover, Placement, compose};
 use rsm_media::shared::{FrameLayout, FrameReader, SharedBytes};
-use rsm_net::{Client, Request};
+use rsm_net::Request;
 use rsm_protocol::VideoRect;
 use rsm_protocol::gpu::{FromGpu, ToGpu};
 use rsm_protocol::media::{FromMedia, ToMedia};
@@ -1394,14 +1394,14 @@ impl MediaHub {
 
     /// Abre un reproductor. `request` es la peticion ya construida por el intermediario.
     #[allow(clippy::too_many_arguments)]
-    pub fn open(
+    pub(crate) fn open(
         &self,
         host: u32,
         (page, doc): (PageId, DocumentId),
         id: PlayerId,
         renderer: Arc<SandboxedProcess>,
         chan: Arc<AsyncChannel>,
-        client: Client,
+        source: mediastream::Source,
         request: Request,
         mime: String,
         incognito: bool,
@@ -1446,7 +1446,7 @@ impl MediaHub {
         lock(&inner.players).insert(key, p.clone());
         let i2 = inner.clone();
         let spawned = std::thread::Builder::new().name("rsm-medios-red".into()).stack_size(512 << 10).spawn(move || {
-            if let Err((code, why)) = mediastream::run(&i2, &p, &client, &request, &mime)
+            if let Err((code, why)) = mediastream::run(&i2, &p, &source, &request, &mime)
                 && !p.closed()
             {
                 p.fail(code, &why);

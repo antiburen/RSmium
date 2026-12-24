@@ -11,7 +11,7 @@
 use super::fetch::{self, Intercept};
 use super::*;
 use crate::frames::storage_access::partition_of;
-use rsm_net::{AddressSpace, CacheMode, CertificateInfo, ConnectionInfo, Fetch, Headers, Method, RedirectMode, Request, ResponseHead, TlsVersion};
+use rsm_net::{AddressSpace, CacheMode, CertificateInfo, ConnectionInfo, Fetch, Headers, Method, Mode, RedirectMode, Request, ResponseHead, TlsVersion};
 
 /// De quien es una navegacion: su documento sera el cliente reservado.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -89,9 +89,21 @@ impl Processes {
         let Some(profile) = self.sw.profiles[usize::from(net.incognito)].as_mut() else { return send(request) };
         let (address_space, _) = connection_of(profile.reg.script_info(version));
         profile.sites.entry(key).or_insert(SiteInfo { top_site, top_origin, address_space });
-        let event = profile.reg.dispatch_navigation(version, &id, item);
+        let preload = profile.reg.navigation_preload(version).filter(|_| request.method == Method::Get).map(str::to_string);
+        let event = profile.reg.dispatch_navigation(version, &id, item, preload.is_some());
         // Para su `fetch(event.request)`, mientras el evento viva.
-        self.sw.navigations.insert((net.incognito, event), (version, request.clone()));
+        self.sw.saved.insert((net.incognito, event), (version, request.clone()));
+        if let Some(value) = preload {
+            // La precarga sale ya, sin esperar a que el hilo arranque.
+            let mut early = request.clone();
+            early.headers.set(op::PRELOAD_HEADER, &value);
+            (early.redirect, early.stepwise) = (RedirectMode::Manual, false);
+            let fetch = match group {
+                Some(group) => client.fetch_for(group, early),
+                None => client.fetch(early),
+            };
+            self.sw.preloads.insert((net.incognito, event), (version, request.url.clone(), fetch));
+        }
         // El que lee es el navegador, no un renderer.
         self.sw_await((net.incognito, event, version), (0, group, client), request)
     }
@@ -99,7 +111,7 @@ impl Processes {
     /// Cuantas navegaciones se recuerdan: clientes reservados sin documento y peticiones que un
     /// hilo aun puede pedir. Para las pruebas y el diagnostico.
     pub fn remembered_navigations(&self) -> (usize, usize) {
-        (self.sw.reserved.len(), self.sw.navigations.len())
+        (self.sw.reserved.len(), self.sw.saved.len())
     }
 
     /// El cliente reservado para el documento de `page`, con URL `url`: su identificador y si nace
@@ -126,23 +138,46 @@ impl Processes {
 }
 
 impl ServiceWorkers {
-    /// El `fetch(event.request)` de una navegacion desde el hilo de `page`: sale la peticion que
-    /// hizo el navegador, con su iniciador, sus cookies y sus cabeceras, y la redireccion se
-    /// entrega sin seguirla. Cada una vale una vez y mientras viva su evento; lo demas que pida el
-    /// hilo es suyo, del mismo origen.
-    pub(crate) fn saved_navigation(&mut self, page: PageId, url: &Url, method: &str) -> Option<Request> {
+    /// El `fetch(event.request)` desde el hilo de `page` de una peticion del navegador, que es
+    /// `asked` (`navigate`: en ese modo) con la cabecera `Range` `range`: sale la que hizo el navegador, con su iniciador,
+    /// sus cookies y sus cabeceras; la redireccion de una navegacion se entrega sin seguirla. Cada
+    /// una vale una vez y mientras viva su evento; lo demas que pida el hilo es suyo.
+    pub(crate) fn saved_request(&mut self, page: PageId, asked: &Request, navigate: bool, range: Option<&str>) -> Option<Request> {
+        // De lo que no es navegacion solo se guardan medios, que piden siempre un rango.
+        if !navigate && range.is_none() {
+            return None;
+        }
         let h = self.hidden.get(&page)?;
         let (incognito, version) = (h.incognito, h.version);
         let registry = &self.profiles[usize::from(incognito)].as_ref()?.reg;
-        let url = url.without_fragment();
+        let url = asked.url.without_fragment();
         // La del evento mas antiguo que el hilo ya tiene: es el orden en que le llegaron.
-        let (&key, _) = self.navigations.iter().find(|&(&(i, event), (v, r))| {
-            let same = r.method.as_str() == method && r.url.without_fragment() == url;
+        let (&key, _) = self.saved.iter().find(|&(&(i, event), (v, r))| {
+            let same = r.method == asked.method && r.url.without_fragment() == url && (r.mode == Mode::Navigate) == navigate;
+            let same = same && (navigate || (r.mode == asked.mode && r.headers.get("range") == range));
             i == incognito && *v == version && same && registry.fetch_worker(version, event).is_some()
         })?;
-        let (_, mut r) = self.navigations.remove(&key)?;
-        (r.redirect, r.stepwise) = (RedirectMode::Manual, false);
+        let (_, mut r) = self.saved.remove(&key)?;
+        if r.mode == Mode::Navigate {
+            (r.redirect, r.stepwise) = (RedirectMode::Manual, false);
+        }
         Some(r)
+    }
+
+    /// La precarga de navegacion a `url` que espera al hilo de `page`: es suya una vez.
+    pub(crate) fn take_preload(&mut self, page: PageId, url: &Url) -> Option<Fetch> {
+        let h = self.hidden.get(&page)?;
+        let (incognito, version) = (h.incognito, h.version);
+        let url = url.without_fragment();
+        let key = *self.preloads.iter().find(|(key, (v, of, _))| key.0 == incognito && *v == version && of.without_fragment() == url)?.0;
+        Some(self.preloads.remove(&key)?.2)
+    }
+
+    /// El evento `event` acabo o nadie espera ya su respuesta: lo guardado para el se suelta, y
+    /// una precarga sin pedir se corta.
+    pub(super) fn forget_event(&mut self, incognito: bool, event: u64) {
+        self.saved.remove(&(incognito, event));
+        self.preloads.remove(&(incognito, event));
     }
 
     /// La pestana `tab` se cerro o el marco `frame` ya no existe: sin documento que reservar.

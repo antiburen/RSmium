@@ -298,6 +298,25 @@ const say = t => console.log('R:' + t);
 const when = n => new Promise(r => v.addEventListener(n, r, { once: true }));
 </script>";
 
+/// Deja pasar a la red lo de `/clip.mp4?...`, sirve a trozos `/troceado.mp4` desde lo que se bajo
+/// entero y apunta como le llega cada peticion de un medio.
+const MEDIOS_SW: &str = "
+const seen = new Set();
+let file;
+addEventListener('activate', e => e.waitUntil(clients.claim()));
+addEventListener('fetch', e => {
+  const r = e.request, url = new URL(r.url), range = r.headers.get('range');
+  if (url.pathname === '/visto') return e.respondWith(new Response([...seen].sort().join(' ')));
+  if (url.pathname.endsWith('.mp4') && r.destination === 'video') seen.add([url.pathname + url.search, r.mode, /^bytes=[0-9]+-$/.test(range)].join(','));
+  if (url.pathname === '/clip.mp4' && url.search) e.respondWith(fetch(r));
+  else if (url.pathname === '/troceado.mp4') e.respondWith((async () => {
+    file = file || await (await fetch('/clip.mp4')).arrayBuffer();
+    const from = Number(range.slice(6, -1)), all = file.byteLength;
+    const headers = { 'content-type': 'video/mp4', 'content-range': 'bytes ' + from + '-' + (all - 1) + '/' + all };
+    return new Response(file.slice(from), { status: 206, headers });
+  })());
+});";
+
 /// Un `MediaSource` en un worker con el audio de [`opus_webm`]. `entero` termina el flujo,
 /// `abierto` no, y `bucle` quita y vuelve a anadir sin parar.
 const TRABAJADOR: &str = "onmessage = m => {
@@ -430,6 +449,25 @@ fn html(path: &str) -> Option<String> {
              };
              await caso('play-dentro', true, true); await caso('pausa-dentro', false, true);
              await caso('play-fuera', true, false); await caso('pausa-fuera', false, false);
+             say('FIN');",
+        ),
+        "/sw-video" => page(
+            "<video></video>",
+            "const sw = navigator.serviceWorker;
+             await sw.register('/medios-sw.js');
+             if (!sw.controller) await new Promise(r => sw.addEventListener('controllerchange', r));
+             const play = async src => {
+               const v = document.createElement('video'); v.muted = true; document.body.append(v);
+               const got = new Promise(r => { v.addEventListener('canplaythrough', () => r('ok'), { once: true }); v.addEventListener('error', () => r('error ' + v.error.code), { once: true }); });
+               v.src = src;
+               if (await got !== 'ok') return await got;
+               const seeked = new Promise(r => v.addEventListener('seeked', r, { once: true })); v.currentTime = 2.5; await seeked;
+               const out = v.videoWidth + ' ' + v.duration.toFixed(1); v.remove(); return out;
+             };
+             say('directo ' + await play('/clip.mp4?directo'));
+             say('ajeno ' + await play('http://localhost:' + location.port + '/clip.mp4?ajeno'));
+             say('troceado ' + await play('/troceado.mp4'));
+             say('visto ' + await (await fetch('/visto')).text());
              say('FIN');",
         ),
         "/calidad" => page(
@@ -978,8 +1016,10 @@ fn server() -> Server {
                     .and_then(|r| r.split('-').next()?.parse::<usize>().ok());
                 let (ct, body, ranges): (&str, Vec<u8>, bool) = if let Some(h) = html(&path) {
                     ("text/html; charset=utf-8", h.into_bytes(), false)
-                } else if path == "/clip.mp4" {
+                } else if path.split('?').next() == Some("/clip.mp4") {
                     ("video/mp4", clip().to_vec(), true)
+                } else if path == "/medios-sw.js" {
+                    ("text/javascript", MEDIOS_SW.as_bytes().to_vec(), false)
                 } else if path == "/s.vtt" {
                     let vtt = "WEBVTT\n\nuno\n00:00.200 --> 00:00.700\nuno\n\ndos\n00:01.000 --> 00:01.500\n<b>MMMMMMMM</b>\n";
                     ("text/vtt", vtt.as_bytes().to_vec(), false)
@@ -1760,6 +1800,24 @@ fn paused_video_without_poster_shows_its_first_frame() {
     r.wait_for(|r| near(r.light(160, 90), shown(luma(0))));
     assert!(near(r.light(160, 90), shown(luma(0))), "luz {} esperada {} ({said:?})", r.light(160, 90), shown(luma(0)));
     assert_eq!(r.p.media.gpu_players(), 0, "sin componer por la GPU, el H.264 va por software");
+    assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
+}
+
+/// Con un service worker, un video pide por el: con su rango, y el `fetch(event.request)` sale
+/// con la peticion del navegador, tambien a otro origen.
+#[test]
+fn a_service_worker_answers_the_ranges_of_a_video() {
+    let mut r = open_host("/sw-video", false, true, gpu_off(), |cfg| cfg.service_workers = Some(Default::default()), |_| {});
+    let said = r.until("FIN");
+    let w = format!("{W} 3.0");
+    assert_eq!(said[..3], [format!("directo {w}"), format!("ajeno {w}"), format!("troceado {w}")], "{said:?}");
+    assert_eq!(said[3], "visto /clip.mp4?ajeno,no-cors,true /clip.mp4?directo,no-cors,true /troceado.mp4,no-cors,true", "{said:?}");
+    let reqs: Vec<String> = r.server.log.lock().unwrap().iter().map(|q| q.to_ascii_lowercase()).collect();
+    for what in ["get /clip.mp4?directo", "get /clip.mp4?ajeno"] {
+        let mine: Vec<_> = reqs.iter().filter(|q| q.starts_with(what)).collect();
+        assert!(!mine.is_empty() && mine.iter().all(|q| q.contains("range: bytes=")), "{what}: {mine:?}");
+    }
+    assert!(!reqs.iter().any(|q| q.starts_with("get /troceado.mp4")), "lo sirve el service worker");
     assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
 }
 

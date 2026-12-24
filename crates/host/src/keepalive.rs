@@ -73,6 +73,8 @@ pub(crate) struct Queued {
     pub size: usize,
     pub request: rsm_net::Request,
     pub client: rsm_net::Client,
+    /// El service worker que controlaba a su documento, con el identificador de este.
+    pub sw: Option<(rsm_sw::VerId, String)>,
 }
 
 impl Queued {
@@ -153,6 +155,14 @@ impl Keepalive {
         let id = self.number();
         self.live.insert(id, Flight { host, site, incognito, size, cancel, until: None });
         id
+    }
+
+    /// La de `id` tiene desde ya el plazo de las demas: su respuesta no es de la red, que se lo
+    /// pondria.
+    pub(crate) fn limit(&mut self, id: u64) {
+        if let Some(f) = self.live.get_mut(&id) {
+            f.until = Some(Instant::now() + TIMEOUT);
+        }
     }
 
     /// El documento que las pidio se va (otro documento, o la pagina se cierra): corta sus
@@ -259,6 +269,7 @@ mod tests {
     fn what_does_not_fit_waits_its_turn_in_a_bounded_queue() {
         let client = rsm_net::Client::new(rsm_net::Config { incognito: true, ..rsm_net::Config::default() }).unwrap();
         let queued = |host: &str, size: usize| Queued {
+            sw: None,
             host: 1,
             site: site(host),
             incognito: false,

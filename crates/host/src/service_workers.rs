@@ -17,6 +17,7 @@ pub(crate) mod ports;
 mod store;
 
 pub use fetch::Asker;
+pub(crate) use fetch::media_source;
 
 use crate::cache::{INCOGNITO_QUOTA, SharedUsage};
 use crate::frames::storage_access::storage_partition;
@@ -98,9 +99,11 @@ pub(crate) enum SwResponse {
 pub(crate) struct ServiceWorkers {
     /// El cliente que tendra el documento de cada navegacion en curso.
     reserved: HashMap<navigate::Slot, navigate::Reserved>,
-    /// Las navegaciones con su evento vivo, por perfil (`true`, incognito) y numero de evento, con
-    /// la version que las atiende.
-    navigations: BTreeMap<(bool, u64), (VerId, rsm_net::Request)>,
+    /// Las peticiones del navegador (navegaciones y medios) con su evento vivo, por perfil
+    /// (`true`, incognito) y numero de evento, con la version que las atiende.
+    saved: BTreeMap<(bool, u64), (VerId, rsm_net::Request)>,
+    /// Las precargas de navegacion en camino, hasta que el hilo pide la suya.
+    preloads: BTreeMap<(bool, u64), (VerId, Url, rsm_net::Fetch)>,
     /// `[normal, incognito]`.
     profiles: [Option<Box<Profile>>; 2],
     hidden: HashMap<PageId, Hidden>,
@@ -126,7 +129,7 @@ impl ServiceWorkers {
         self.hidden.contains_key(&page)
     }
 
-    fn registry(&mut self, incognito: bool) -> Option<&mut Registry> {
+    pub(crate) fn registry(&mut self, incognito: bool) -> Option<&mut Registry> {
         self.profiles[usize::from(incognito)].as_mut().map(|p| &mut p.reg)
     }
 
@@ -202,7 +205,7 @@ impl Processes {
                 }
             }
             let req = it.list().and_then(|l| l.get(1)).and_then(Item::u32).unwrap_or(0);
-            let promise = matches!(code, op::REGISTER | op::GET_REGISTRATION | op::GET_REGISTRATIONS | op::UNREGISTER | op::UPDATE);
+            let promise = matches!(code, op::REGISTER | op::GET_REGISTRATION | op::GET_REGISTRATIONS | op::UNREGISTER | op::UPDATE | op::PRELOAD);
             // Sitio con los datos bloqueados: ni registra ni ve registros (`ready` no llega nunca).
             if blocked && (promise || code == op::READY) {
                 if promise && op::check(&it).is_ok() {
@@ -302,6 +305,29 @@ impl Processes {
             self.sw_run(incognito);
         }
         self.sw_focus(page);
+    }
+
+    /// El worker `worker` del documento de `page`, con el script `url`, es cliente desde que pide
+    /// su script: su controlador es el del registro de esa URL, como manda el estandar.
+    fn sw_add_worker(&mut self, page: PageId, worker: u32, url: &Url) -> Option<Client> {
+        let timeouts = self.cfg.service_workers.clone()?;
+        let p = self.pages.get(&page)?;
+        let c = p.ctx.as_ref()?;
+        let secure = !c.origin.is_opaque() && c.origin.is_potentially_trustworthy() && c.top_origin.is_potentially_trustworthy();
+        if !secure || !matches!(url.scheme(), "http" | "https") || blocked(p, c) {
+            return None;
+        }
+        let key: Key = (storage_partition(c, &p.net), c.origin.serialize());
+        let kind = if self.shared.is_hidden(page) { ClientKind::SharedWorker } else { ClientKind::Worker };
+        let info = ClientInfo { id: crate::coord::client_id()?, url: url.clone(), kind, frame: FrameKind::None, secure, bypass: false };
+        let client = Client { host: p.host, page, doc: p.doc, ctx: worker };
+        let (site, net) = (site_of(c), p.net.clone());
+        let usage = self.cache.usage(net.incognito);
+        let profile = self.sw.profile(&net, timeouts, &key, usage);
+        profile.sites.insert(key.clone(), site);
+        let added = profile.reg.client_added(client, &key, info);
+        self.sw_run(net.incognito);
+        added.then_some(client)
     }
 
     fn sw_add_client(&mut self, page: PageId, timeouts: Timeouts) {
@@ -687,6 +713,14 @@ impl Processes {
         }
     }
 
+    /// Se va un worker.
+    pub(crate) fn sw_worker_gone(&mut self, worker: Client) {
+        self.sw_gone(|c| *c == worker);
+        for incognito in [false, true] {
+            self.sw_run(incognito);
+        }
+    }
+
     /// Cae un renderer: sus paginas ocultas no son de nadie mas y se van sin aviso.
     pub(crate) fn sw_host_gone(&mut self, host: u32) {
         let pages: Vec<PageId> = self.sw.hidden.keys().copied().filter(|p| self.pages.get(p).is_some_and(|x| x.host == host)).collect();
@@ -789,7 +823,8 @@ impl Processes {
         self.sw.profiles[1] = None;
         // Sin su registro nadie las contestaria: al soltarlas, error de red.
         self.sw.intercepts.retain(|key, _| key & 1 == 0);
-        self.sw.navigations.retain(|key, _| !key.0);
+        self.sw.saved.retain(|key, _| !key.0);
+        self.sw.preloads.retain(|key, _| !key.0);
         self.sw.reserved.retain(|_, r| !r.incognito);
         let pages: Vec<PageId> = self.sw.hidden.iter().filter(|(_, h)| h.incognito).map(|(&p, _)| p).collect();
         for page in pages {

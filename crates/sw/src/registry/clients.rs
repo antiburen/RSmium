@@ -94,12 +94,22 @@ impl Registry {
         let (unread, unread_bytes) = (VecDeque::new(), 0);
         let cl = Cl { key: key.clone(), info, controller, cached: false, focused: false, visible: true, seq, focus_seq: 0, unread, unread_bytes };
         self.clients.insert(c, cl);
-        if let Some((_, v)) = controller {
+        if let Some((_, v)) = controller.filter(|_| self.is_window(&c)) {
             self.subs.insert(c, key.clone());
             let it = Item::List(vec![n(op::CONTROLLER), self.ver_desc(Some(v)), Item::Bool(false)]);
             self.send(c, it);
         }
         true
+    }
+
+    /// `c` esta apuntado como cliente.
+    pub fn has_client(&self, c: &Client) -> bool {
+        self.clients.contains_key(c)
+    }
+
+    /// Los workers no tienen la API: nada de lo del registro va hacia ellos.
+    pub(super) fn is_window(&self, c: &Client) -> bool {
+        self.clients.get(c).is_none_or(|x| x.info.kind == ClientKind::Window)
     }
 
     /// La version que controla a `c`.
@@ -119,11 +129,17 @@ impl Registry {
         }
     }
 
-    /// El documento de `c` entra en la cache de atras/adelante o sale de ella.
+    /// El documento de `c`, y con el sus workers, entra en la cache de atras/adelante o sale de
+    /// ella.
     pub fn client_cached(&mut self, c: Client, cached: bool) {
-        let Some(x) = self.clients.get_mut(&c) else { return };
-        x.cached = cached;
-        if let (true, Some((r, _))) = (cached, x.controller) {
+        let mut used = Vec::new();
+        for (_, x) in self.clients.iter_mut().filter(|(x, _)| (x.host, x.page, x.doc) == (c.host, c.page, c.doc)) {
+            x.cached = cached;
+            used.extend(x.controller.map(|x| x.0).filter(|_| cached));
+        }
+        used.sort_unstable();
+        used.dedup();
+        for r in used {
             self.released(r);
         }
     }
@@ -151,6 +167,9 @@ impl Registry {
         }
         x.controller = Some((r, v));
         let key = x.key.clone();
+        if !self.is_window(&c) {
+            return;
+        }
         self.subs.insert(c, key);
         let it = Item::List(vec![n(op::CONTROLLER), self.ver_desc(Some(v)), Item::Bool(true)]);
         self.send(c, it);
@@ -255,7 +274,7 @@ impl Registry {
     /// parada no hace crecer la memoria.
     pub(super) fn client_post(&mut self, key: &Key, v: VerId, id: &str, message: &[Item]) {
         let Some((data @ Item::Bytes(bytes), ports)) = message.split_first() else { return };
-        let Some(to) = self.client_by_id(key, id).map(|x| x.0) else { return };
+        let Some(to) = self.client_by_id(key, id).filter(|x| x.1.info.kind == ClientKind::Window).map(|x| x.0) else { return };
         let cost = bytes.len() + MESSAGE_COST;
         let total: usize = self.clients.values().filter(|x| &x.key == key).map(|x| x.unread_bytes).sum();
         let Some(x) = self.clients.get_mut(&to) else { return };

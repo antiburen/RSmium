@@ -1240,7 +1240,6 @@ struct Parent {
     /// Workers que hablaron con IndexedDB (al terminar, el navegador cierra lo suyo).
     idb_users: HashSet<u32>,
     /// Workers que usaron `BroadcastChannel` o Web Locks (lo mismo).
-    coord_users: HashSet<u32>,
     /// El hilo del service worker de esta pagina (si es la oculta de uno).
     service: Option<u32>,
     /// El del `SharedWorker`, lo mismo.
@@ -1428,7 +1427,6 @@ fn new_parent(cx: &Cx, services: Arc<dyn ThreadServices>) -> Parent {
         ws_routes: HashMap::new(),
         owners: HashMap::new(),
         idb_users: HashSet::new(),
-        coord_users: HashSet::new(),
         service: None,
         shared_thread: None,
     }
@@ -1816,13 +1814,7 @@ pub fn pump(cx: &Cx) -> bool {
                 }
             }
             Up::Coord(op) => {
-                let alive = match cx.wk.parent.borrow_mut().as_mut() {
-                    Some(p) if p.workers.get(&id).is_some_and(|h| !h.shared.closing.load(Ordering::SeqCst)) => {
-                        p.coord_users.insert(id);
-                        true
-                    }
-                    _ => false,
-                };
+                let alive = cx.wk.parent.borrow().as_ref().and_then(|p| p.workers.get(&id)).is_some_and(|h| !h.shared.closing.load(Ordering::SeqCst));
                 if alive && op != crate::host::CoordOp::Gone {
                     cx.host().coord_send(id, op);
                 }
@@ -1906,7 +1898,6 @@ pub fn pump(cx: &Cx) -> bool {
             Up::Exited => {
                 (crate::areas::areas().media_gone)(cx, id);
                 let mut gone = None;
-                let coord_gone;
                 let aborts = {
                     let mut slot = cx.wk.parent.borrow_mut();
                     let Some(p) = slot.as_mut() else { continue };
@@ -1919,7 +1910,6 @@ pub fn pump(cx: &Cx) -> bool {
                     for s in &socks {
                         p.ws_routes.remove(s);
                     }
-                    coord_gone = p.coord_users.remove(&id);
                     if p.idb_users.remove(&id) {
                         let mut b = Vec::new();
                         rsm_idb::tlv::frame(&rsm_idb::Item::List(vec![rsm_idb::Item::Num(f64::from(rsm_idb::engine::op::GONE))]), &mut b);
@@ -1937,9 +1927,8 @@ pub fn pump(cx: &Cx) -> bool {
                 if cx.wk.parent.borrow().as_ref().is_some_and(|p| p.shared_thread == Some(id)) {
                     cx.host().shared_worker_closed(false);
                 }
-                if coord_gone {
-                    cx.host().coord_send(id, crate::host::CoordOp::Gone);
-                }
+                // Siempre: el navegador lo tiene por cliente aunque no usara nada de esto.
+                cx.host().coord_send(id, crate::host::CoordOp::Gone);
                 for a in aborts.0 {
                     cx.host().abort_fetch(a);
                 }

@@ -26,7 +26,7 @@ pub mod host;
 pub mod idb;
 pub mod inbox;
 mod keepalive;
-pub mod netlog;
+pub use rsm_net::netlog;
 mod network;
 pub mod page_events;
 mod playback;

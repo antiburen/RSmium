@@ -9,6 +9,8 @@
 //! descargo la red, que guarda el navegador ([`rsm_parked`]).
 
 use super::*;
+use crate::inbox::Inbox;
+use crate::playback::mediastream::Source;
 use rsm_net::{
     BlockReason, Body, CacheMode as Cache, CredentialsMode, Destination as Dest, Event, Feed, Feeder, Fetch, Headers, Method, Mode, NetError,
     RedirectMode as Redirect, ReferrerPolicy as Referrer, Request, ResponseHead, ResponseType,
@@ -19,9 +21,11 @@ use rsm_sw::answer::{self, Answer, Kind, Verdict};
 /// Quien pide: de ello depende que service worker puede responder y el cupo de hilos de red.
 #[derive(Debug, Clone, Copy)]
 pub enum Asker {
-    /// Un documento de la pestana `top`, o un worker suyo: un subrecurso. `client`: el documento
-    /// que lo pide, si su service worker puede responderlo (no un worker ni con `keepalive`).
-    Subresource { top: PageId, client: Option<PageId> },
+    /// Un documento de la pestana `top`, o un worker suyo: un subrecurso. `client`: la pagina y el
+    /// worker (0, el documento) que lo piden.
+    Subresource { top: PageId, client: (PageId, u32) },
+    /// El script principal del worker nuevo `worker` de la pagina `page`.
+    WorkerScript { top: PageId, page: PageId, worker: u32 },
     /// El marco `frame` de la pestana `top`, que navega. Las pestanas, con [`Processes::fetch_tab`].
     Frame { top: PageId, frame: FrameId },
 }
@@ -52,6 +56,16 @@ impl Intercept {
     }
 }
 
+/// Por donde pide un reproductor del documento `doc` de `page` cuando hay service workers: cada
+/// peticion (y cada rango) pasa por el hilo principal, que sabe quien las responde.
+pub(crate) fn media_source(inbox: Arc<Inbox<HostMsg>>, (page, doc): (PageId, DocumentId)) -> Source {
+    Source::Asked(Box::new(move |request| {
+        let (reply, fetch) = std::sync::mpsc::channel();
+        inbox.push(HostMsg::SwMedia { page, doc, request: Box::new(request), reply });
+        fetch
+    }))
+}
+
 /// Numero de un evento `fetch` entre los de los dos perfiles.
 fn key_of(incognito: bool, event: u64) -> u64 {
     event << 1 | u64::from(incognito)
@@ -68,24 +82,51 @@ impl Processes {
     /// del perfil de quien pide.
     pub fn fetch_as(&mut self, asker: Asker, client: &rsm_net::Client, request: Request) -> Fetch {
         match asker {
-            Asker::Subresource { top, client: doc } => {
+            Asker::Subresource { top, client: (page, worker) } => {
                 let group = u64::from(top);
-                let target = doc.filter(|_| interceptable(&request)).and_then(|page| self.sw_fetch_target(page));
+                let target = if interceptable(&request) { self.sw_fetch_target(page, worker) } else { None };
                 match target {
                     Some(target) => self.sw_intercept(target, group, client, request),
                     None => client.fetch_for(group, request),
                 }
             }
+            Asker::WorkerScript { top, page, worker } => self.sw_fetch_worker(u64::from(top), (page, worker), client, request),
             Asker::Frame { top, frame } => self.sw_fetch_frame(top, frame, client, request),
         }
     }
 
-    /// La version que responde por el documento de `page`, con su perfil y el cliente.
-    fn sw_fetch_target(&mut self, page: PageId) -> Option<(bool, VerId, Client)> {
+    /// La version que responde por quien pide, con su perfil y el cliente.
+    fn sw_fetch_target(&mut self, page: PageId, worker: u32) -> Option<(bool, VerId, Client)> {
         let p = self.pages.get(&page)?;
-        let (who, incognito) = (Client { host: p.host, page, doc: p.doc, ctx: 0 }, p.net.incognito);
-        let version = self.sw.registry(incognito)?.fetch_version(&who)?;
+        let (mut who, incognito) = (Client { host: p.host, page, doc: p.doc, ctx: worker }, p.net.incognito);
+        let reg = self.sw.registry(incognito)?;
+        // Un worker que no es cliente (`blob:`, `data:`) hereda el controlador de su documento.
+        if !reg.has_client(&who) {
+            who.ctx = 0;
+        }
+        let version = reg.fetch_version(&who)?;
         Some((incognito, version, who))
+    }
+
+    /// El script de un worker nuevo lo responde el service worker de su URL, controle o no a
+    /// quien lo crea; el worker es cliente desde ahora.
+    fn sw_fetch_worker(&mut self, group: u64, (page, worker): (PageId, u32), net: &rsm_net::Client, request: Request) -> Fetch {
+        let target = self.sw_add_worker(page, worker, &request.url).and_then(|who| {
+            let incognito = self.pages.get(&page)?.net.incognito;
+            // A un `SharedWorker` lo pidio el primer documento que conecto.
+            let creator = match self.shared.creator(page) {
+                Some((host, page, doc)) => Client { host, page, doc, ctx: 0 },
+                None => Client { ctx: 0, ..who },
+            };
+            let p = self.pages.get(&page)?;
+            let key = (storage_partition(p.ctx.as_ref()?, &p.net), request.url.origin().serialize());
+            let version = self.sw.registry(incognito)?.navigation_version(&key, &request.url).filter(|_| interceptable(&request))?;
+            Some((incognito, version, creator, who))
+        });
+        let Some((incognito, version, creator, who)) = target else { return net.fetch_for(group, request) };
+        let (Some(item), Some(reg)) = (request_item(&request), self.sw.registry(incognito)) else { return net.fetch_for(group, request) };
+        let event = reg.dispatch_worker(version, &creator, &who, item);
+        self.sw_await((incognito, event, version), (who.host, Some(group), net.clone()), request)
     }
 
     fn sw_intercept(&mut self, (incognito, version, who): (bool, VerId, Client), group: u64, net: &rsm_net::Client, request: Request) -> Fetch {
@@ -93,6 +134,29 @@ impl Processes {
         let Some(reg) = self.sw.registry(incognito) else { return net.fetch_for(group, request) };
         let event = reg.dispatch_fetch(version, &who, item);
         self.sw_await((incognito, event, version), (who.host, Some(group), net.clone()), request)
+    }
+
+    /// La peticion de un reproductor: la responde el service worker que controla a su documento, o
+    /// la red. `None`: el documento ya no esta.
+    pub(crate) fn sw_fetch_media(&mut self, (page, doc): (PageId, DocumentId), request: Request) -> Option<Fetch> {
+        let client = self.pages.get(&page).filter(|p| p.doc == doc)?.net.client.clone();
+        let target = if interceptable(&request) { self.sw_fetch_target(page, 0) } else { None };
+        let Some(((incognito, version, who), item)) = target.zip(request_item(&request)) else { return Some(client.fetch(request)) };
+        let Some(reg) = self.sw.registry(incognito) else { return Some(client.fetch(request)) };
+        let event = reg.dispatch_fetch(version, &who, item);
+        // El hilo no puede pedirla igual por su cuenta: el `Range` se le quitaria.
+        self.sw.saved.insert((incognito, event), (version, request.clone()));
+        Some(self.sw_await((incognito, event, version), (who.host, None, client), request))
+    }
+
+    /// Lo que un documento ya retirado pide con `keepalive`: pasa por el service worker que lo
+    /// controlaba (`target`), si aun responde. Devuelve tambien si paso por el.
+    pub(crate) fn sw_fetch_departed(&mut self, target: Option<(VerId, String)>, incognito: bool, net: &rsm_net::Client, request: Request) -> (Fetch, bool) {
+        let target = target.filter(|_| interceptable(&request)).zip(request_item(&request));
+        let reg = target.as_ref().and_then(|((v, _), _)| self.sw.registry(incognito).filter(|r| r.answers_fetch(*v)));
+        let (Some(((version, client), item)), Some(reg)) = (target, reg) else { return (net.fetch(request), false) };
+        let event = reg.dispatch_departed(version, &client, item);
+        (self.sw_await((incognito, event, version), (0, None, net.clone()), request), true)
     }
 
     /// La respuesta del evento `event`, que ya espera en `version`.
@@ -115,7 +179,7 @@ impl Processes {
     /// [`resendable`] deja; lo demas es un error de red.
     pub(super) fn sw_unanswered(&mut self, incognito: bool, event: u64, sent: bool) {
         let key = key_of(incognito, event);
-        self.sw.navigations.remove(&(incognito, event));
+        self.sw.forget_event(incognito, event);
         let Some(mut i) = self.sw.intercepts.remove(&key) else { return };
         let reader = i.reader;
         if let Some(r) = i.request.take().filter(|r| resendable(r, sent)) {
@@ -249,7 +313,7 @@ impl Processes {
                 self.sw.credits.close(key);
                 let (incognito, event) = (key & 1 == 1, key >> 1);
                 // Nadie la espera: tampoco se guarda para el hilo.
-                self.sw.navigations.remove(&(incognito, event));
+                self.sw.forget_event(incognito, event);
                 if let Some(i) = self.sw.intercepts.remove(&key)
                     && let Some(reg) = self.sw.registry(incognito)
                 {
@@ -296,8 +360,6 @@ pub(super) fn interceptable(r: &Request) -> bool {
         && r.url.origin().is_potentially_trustworthy()
         && !r.url.has_credentials()
         && r.url.as_str().len() <= op::MAX_URL
-        // Los medios piden rangos: de momento van directos.
-        && !matches!(r.destination, Dest::Media | Dest::Worker | Dest::SharedWorker)
         // Con lo demas de la peticion, que quepa en un mensaje.
         && r.body.len() <= op::MAX_MESSAGE - (1 << 20)
 }

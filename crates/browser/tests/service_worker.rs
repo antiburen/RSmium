@@ -191,6 +191,148 @@ addEventListener('fetch', e => {
   }
 });";
 
+// ---- precarga de navegacion ----
+
+const PRECARGA: &str = "<script>run(async () => {
+  const r = await sw().register('/sw/precarga.js', { scope: '/sw/pre/' });
+  await until(r.installing || r.waiting || r.active, 'activated');
+  const np = r.navigationPreload;
+  const show = async () => Object.entries(await np.getState()).join(';');
+  const out = [np === r.navigationPreload && np instanceof NavigationPreloadManager, await show()];
+  await np.setHeaderValue('hola');
+  out.push(await np.enable(), await show());
+  out.push(await np.setHeaderValue('a\\nb').then(() => 'ok', e => e.name));
+  return out.join('|');
+});</script>";
+
+const PRECARGA_FUERA: &str = "<script>run(async () => {
+  const r = await sw().getRegistration('/sw/pre/');
+  await r.navigationPreload.disable();
+  return (await r.navigationPreload.getState()).enabled;
+});</script>";
+
+/// Contesta cada navegacion con su precarga, y dice si no la hay.
+const SW_PRECARGA: &str = "
+addEventListener('fetch', e => {
+  if (e.request.mode !== 'navigate') return;
+  const none = what => new Response('<title>' + what + '</title>', { headers: { 'content-type': 'text/html' } });
+  e.respondWith((async () => (await e.preloadResponse) || none('sin precarga ' + e.request.method))());
+});";
+
+#[test]
+fn a_navigation_is_asked_ahead_when_the_registration_wants_it() {
+    let (port, served) = server();
+    let mut t = Tabs::on();
+    let net = net(false);
+    let base = format!("http://127.0.0.1:{port}");
+    let page = t.load(&net, &format!("{base}/sw/precarga"));
+    assert_eq!(t.title(page), "true|enabled,false;headerValue,true||enabled,true;headerValue,hola|TypeError");
+    assert_eq!(t.go(page, &net, &format!("{base}/sw/precarga-fuera")), "false");
+    let asked = || served.lock().unwrap().preloads.clone();
+    let count = |path: &str| served.lock().unwrap().log.iter().filter(|x| x.0 == path).count();
+    // Desactivada: no hay `preloadResponse` ni sale nada.
+    let visit = |t: &mut Tabs, path: &str| t.visit(1, &net, Request::navigate(Url::parse(&format!("{base}{path}")).unwrap())).unwrap().1;
+    assert_eq!(visit(&mut t, "/sw/pre/pagina"), "sin precarga GET");
+    assert_eq!((count("/sw/pre/pagina"), asked().len()), (0, 0));
+    assert_eq!(t.go(page, &net, &format!("{base}/sw/precarga")), "true|enabled,false;headerValue,hola||enabled,true;headerValue,hola|TypeError");
+    // Activada: una sola peticion, con su cabecera, que es la respuesta.
+    assert_eq!(visit(&mut t, "/sw/pre/pagina"), "precargada");
+    assert_eq!((count("/sw/pre/pagina"), asked()), (1, vec![("/sw/pre/pagina".to_string(), "hola".to_string())]));
+    // Una redireccion precargada se sigue como las demas.
+    assert_eq!(visit(&mut t, "/sw/pre/salta"), "127.0.0.1 false");
+    assert_eq!(count("/sw/pre/salta"), 1);
+    t.clean();
+}
+
+// ---- workers y `keepalive` ----
+
+const OBREROS: &str = "<script>run(async () => {
+  await sw().register('/sw/obreros.js');
+  if (!sw().controller) await new Promise(r => sw().addEventListener('controllerchange', r));
+  const said = w => new Promise((res, bad) => { w.onmessage = e => res(e.data); w.onerror = () => bad(new Error('worker')); });
+  const text = async (u, o) => (await fetch(u, o)).text();
+  // El primero, para que el service worker sepa cual es la pagina.
+  await text('api/lista');
+  const w = new Worker('obrero.js');
+  const out = [await said(w), await text('api/pedido')];
+  const m = new Worker('obrero-modulo.js', { type: 'module' });
+  out.push(await said(m));
+  const s = new SharedWorker('compartido.js');
+  out.push(await new Promise(res => { s.port.onmessage = e => res(e.data); }));
+  const f = new Worker('/fuera-obrero.js');
+  out.push(await said(f));
+  const code = \"fetch('\" + location.origin + \"/sw/api/synth').then(r => r.text()).then(t => postMessage(t))\";
+  out.push(await said(new Worker(URL.createObjectURL(new Blob([code])))));
+  out.push(await text('api/synth', { keepalive: true }));
+  out.push(await text('api/lista'));
+  w.terminate();
+  m.terminate();
+  let left;
+  do { left = await text('api/lista'); } while (/obrero|modulo/.test(left));
+  out.push(left);
+  addEventListener('pagehide', () => navigator.sendBeacon('api/baliza', 'adios'));
+  return out.join('|');
+});</script>";
+
+/// Apunta el identificador que da a cada worker y lo reconoce en lo que pide despues.
+const SW_OBREROS: &str = "
+const ids = {};
+let page = '', asked = '';
+const who = id => id === page ? 'pagina' : Object.keys(ids).find(k => ids[k] === id) || 'otro';
+addEventListener('activate', e => e.waitUntil(clients.claim()));
+addEventListener('fetch', e => {
+  const r = e.request, name = r.url.split('/').pop();
+  const say = (body, type) => e.respondWith(new Response(body, { headers: { 'content-type': type || 'text/plain' } }));
+  if (['obrero.js', 'obrero-modulo.js', 'compartido.js'].includes(name)) {
+    ids[name] = e.resultingClientId;
+    if (name === 'obrero.js') asked = [r.destination, r.mode, who(e.clientId), e.resultingClientId.length > 0].join();
+    e.respondWith(fetch(r));
+  } else if (name === 'synth') say('del sw ' + who(e.clientId));
+  else if (name === 'pedido') say(asked);
+  else if (name === 'imp.js') say(\"self.imp = 'importado';\", 'text/javascript');
+  else if (name === 'mod.js') say(\"export const x = 'modulo';\", 'text/javascript');
+  else if (name === 'lista') {
+    page = e.clientId;
+    const line = c => [c.type, who(c.id), c.frameType].join(':');
+    e.respondWith(clients.matchAll({ type: 'all' }).then(all => new Response(all.map(line).sort().join())));
+  } else if (name === 'baliza') e.respondWith(fetch('api/baliza-vista?' + who(e.clientId) + r.method));
+});";
+
+#[test]
+fn workers_are_clients_and_their_requests_reach_the_worker() {
+    let (port, served) = server();
+    let mut t = Tabs::on();
+    let net = net(false);
+    let page = t.load(&net, &format!("http://127.0.0.1:{port}/sw/obreros"));
+    let got = t.title(page);
+    let parts: Vec<&str> = got.split('|').collect();
+    let all = "sharedworker:compartido.js:none,window:pagina:top-level,worker:obrero-modulo.js:none,worker:obrero.js:none";
+    let expected = [
+        "importado del sw obrero.js",
+        "worker,same-origin,pagina,true",
+        "modulo",
+        "del sw compartido.js",
+        // Fuera de su ambito no lo controla, aunque controle a quien lo crea.
+        "red synth",
+        // Uno `blob:` hereda el controlador de su documento.
+        "del sw pagina",
+        "del sw pagina",
+        all,
+        "sharedworker:compartido.js:none,window:pagina:top-level",
+    ];
+    assert_eq!(parts, expected);
+    // Lo que el documento manda al irse pasa por el service worker que lo controlaba.
+    t.go(page, &net, &format!("http://127.0.0.1:{port}/sw/cuenta"));
+    let end = Instant::now() + Duration::from_secs(30);
+    let beacons = || served.lock().unwrap().heads.iter().filter(|h| h.0.contains("baliza")).map(|h| h.0.clone()).collect::<Vec<_>>();
+    while beacons().is_empty() {
+        assert!(Instant::now() < end, "sin baliza");
+        t.pump();
+    }
+    assert_eq!(beacons(), ["/sw/api/baliza-vista?paginaPOST"]);
+    t.clean();
+}
+
 // ---- navegaciones ----
 
 /// Registra el que responde las navegaciones y espera a que la controle.
@@ -951,6 +1093,8 @@ struct Served {
     log: Vec<(String, bool)>,
     /// Ruta, y metodo y `Sec-Fetch-Mode` de cada peticion.
     heads: Vec<(String, String)>,
+    /// Ruta y valor de las que llevaban la cabecera de precarga.
+    preloads: Vec<(String, String)>,
 }
 
 fn server() -> (u16, Arc<Mutex<Served>>) {
@@ -984,6 +1128,9 @@ fn server() -> (u16, Arc<Mutex<Served>>) {
                 let head = (path.to_string(), format!("{method} {}", mode.unwrap_or_default()));
                 state.lock().unwrap().log.push((path.to_string(), marked));
                 state.lock().unwrap().heads.push(head);
+                if let Some(v) = req.lines().find_map(|l| l.strip_prefix("service-worker-navigation-preload: ")) {
+                    state.lock().unwrap().preloads.push((path.to_string(), v.to_string()));
+                }
                 let (status, kind, extra, body) = route(path, &state);
                 let body = body.replace("PORT", &port.to_string());
                 let extra = extra.replace("PORT", &port.to_string());
@@ -1071,6 +1218,18 @@ fn route(path: &str, state: &Mutex<Served>) -> (&'static str, &'static str, &'st
         "/sw/api/foto.svg" => ("200 OK", "image/svg+xml", "", FOTO.to_string()),
         "/sw/api/ajena" => ("200 OK", "text/plain", "", "secreto".into()),
         "/sw/dato" => ("200 OK", "text/plain", "", "red".into()),
+        "/sw/precarga" => page(PRECARGA),
+        "/sw/precarga-fuera" => page(PRECARGA_FUERA),
+        "/sw/precarga.js" => js(SW_PRECARGA),
+        "/sw/pre/pagina" => ("200 OK", "text/html", "", says("'precargada'")),
+        "/sw/pre/salta" => ("302 Found", "text/plain", "Location: /fuera\r\n", String::new()),
+        "/sw/obreros" => page(OBREROS),
+        "/sw/obreros.js" => js(SW_OBREROS),
+        "/sw/obrero.js" => js("importScripts('api/imp.js'); fetch('api/synth').then(r => r.text()).then(t => postMessage(self.imp + ' ' + t));"),
+        "/sw/obrero-modulo.js" => js("import { x } from './api/mod.js'; postMessage(x);"),
+        "/sw/compartido.js" => js("onconnect = e => fetch('api/synth').then(r => r.text()).then(t => e.ports[0].postMessage(t));"),
+        "/fuera-obrero.js" => js("fetch('/sw/api/synth').then(r => r.text()).then(t => postMessage(t));"),
+        "/sw/api/synth" => ("200 OK", "text/plain", "", "red synth".into()),
         "/sw/registra-nav" => page(CON_NAV),
         "/sw/nav.js" => js(SW_NAV),
         "/sw/nav/marcos" => page(MARCOS),

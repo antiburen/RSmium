@@ -35,6 +35,8 @@ pub type VerId = u64;
 /// Registros por particion y origen. Chrome no pone tope; este es una defensa ante una pagina
 /// que registre sin fin.
 pub const MAX_REGISTRATIONS: usize = 32;
+/// Documentos controlados que se recuerdan despues de irse.
+const MAX_DEPARTED: usize = 32;
 /// Trabajos en cola por ambito.
 pub const MAX_JOBS: usize = 64;
 /// Scripts por version (el principal y los de `importScripts`).
@@ -206,6 +208,20 @@ struct Reg {
     active: Option<VerId>,
     /// Ultima comprobacion por red, en segundos desde 1970.
     last_check: Option<f64>,
+    /// `navigationPreload`.
+    preload: Preload,
+}
+
+#[derive(Clone, PartialEq)]
+struct Preload {
+    enabled: bool,
+    value: String,
+}
+
+impl Default for Preload {
+    fn default() -> Preload {
+        Preload { enabled: false, value: "true".into() }
+    }
 }
 
 #[derive(Clone)]
@@ -218,8 +234,8 @@ enum EvKind {
         /// El elemento de puertos del mensaje, que para el registro es opaco (ver [`op`]).
         ports: Option<Arc<Item>>,
     },
-    /// `[peticion, clientId, resultingClientId]`.
-    Fetch(Arc<[Item; 3]>),
+    /// `[peticion, clientId, resultingClientId, precarga]`.
+    Fetch(Arc<[Item; 4]>),
 }
 
 struct Ev {
@@ -299,6 +315,8 @@ pub struct Registry {
     subs: HashMap<Client, Key>,
     ready: Vec<(Client, u32, Url)>,
     clients: HashMap<Client, clients::Cl>,
+    /// Los ultimos documentos controlados que se fueron.
+    departed: VecDeque<(Client, VerId, String)>,
     out: VecDeque<Action>,
     dirty: HashSet<Key>,
     next: u64,
@@ -322,6 +340,7 @@ impl Registry {
             queues: HashMap::new(),
             fetches: HashMap::new(),
             subs: HashMap::new(),
+            departed: VecDeque::new(),
             ready: Vec::new(),
             clients: HashMap::new(),
             out: VecDeque::new(),
@@ -394,7 +413,9 @@ impl Registry {
     }
 
     fn send(&mut self, c: Client, it: Item) {
-        self.out.push_back(Action::Send(c, it));
+        if self.is_window(&c) {
+            self.out.push_back(Action::Send(c, it));
+        }
     }
 
     fn broadcast(&mut self, key: &Key, it: Item) {
@@ -478,13 +499,14 @@ impl Registry {
         }
         let req = l.get(1).and_then(Item::u32).unwrap_or(0);
         let c = caller.client;
-        let promise = matches!(code, op::REGISTER | op::GET_REGISTRATION | op::GET_REGISTRATIONS | op::READY | op::UNREGISTER | op::UPDATE);
+        let promise = matches!(code, op::REGISTER | op::GET_REGISTRATION | op::GET_REGISTRATIONS | op::READY | op::UNREGISTER | op::UPDATE | op::PRELOAD);
         if promise && self.pending_of(c) >= MAX_PENDING_PER_CLIENT {
             self.send(c, op::error(req, "AbortError", "Too many pending service worker operations."));
             return Ok(());
         }
         match code {
             op::REGISTER => self.on_register(&caller, req, l),
+            op::PRELOAD => self.preload(c, caller.key, req, l),
             op::GET_REGISTRATION => {
                 let Some(url) = op::text(&l[2]).and_then(|s| Url::parse(&s).ok()) else {
                     self.send(c, op::error(req, "TypeError", "The provided documentURL is invalid."));
@@ -724,7 +746,8 @@ impl Registry {
                 return self.finish(qk);
             }
             let r = self.id();
-            self.regs.insert(r, Reg { key: qk.0.clone(), scope, via, installing: None, waiting: None, active: None, last_check: None });
+            self.regs
+                .insert(r, Reg { key: qk.0.clone(), scope, via, installing: None, waiting: None, active: None, last_check: None, preload: Preload::default() });
             self.map.insert(qk.clone(), r);
         }
         self.update_job(qk);
@@ -1131,27 +1154,82 @@ impl Registry {
     /// La version que intercepta las peticiones del documento `c`: la que lo controla, si escucha
     /// `fetch`.
     pub fn fetch_version(&self, c: &Client) -> Option<VerId> {
-        let v = self.controller_of(c)?;
-        self.vers.get(&v).filter(|x| x.fetch && matches!(x.state, State::Activating | State::Activated)).map(|_| v)
+        self.controller_of(c).filter(|v| self.answers_fetch(*v))
     }
 
     /// La version que responde a la navegacion a `url`: la activa del registro que le corresponde,
     /// si escucha `fetch`.
     pub fn navigation_version(&self, key: &Key, url: &Url) -> Option<VerId> {
         let v = self.regs.get(&self.match_reg(key, url)?)?.active?;
-        self.vers.get(&v).filter(|x| x.fetch && matches!(x.state, State::Activating | State::Activated)).map(|_| v)
+        self.answers_fetch(v).then_some(v)
     }
 
     /// Como [`Self::dispatch_fetch`] para una navegacion: aun no hay documento, solo el
     /// identificador que tendra (`resulting`).
-    pub fn dispatch_navigation(&mut self, v: VerId, resulting: &str, request: Item) -> u64 {
-        let item = [request, Item::str(""), Item::str(resulting)];
+    pub fn dispatch_navigation(&mut self, v: VerId, resulting: &str, request: Item, preload: bool) -> u64 {
+        let item = [request, Item::str(""), Item::str(resulting), Item::Bool(preload)];
         self.dispatch(v, EvKind::Fetch(Arc::new(item)), None)
+    }
+
+    /// Como [`Self::dispatch_fetch`] para el script principal de un worker nuevo, que pide el
+    /// documento `creator` y que sera el cliente `worker`.
+    pub fn dispatch_worker(&mut self, v: VerId, creator: &Client, worker: &Client, request: Item) -> u64 {
+        let id = |c| self.clients.get(c).map(|x| x.info.id.as_str()).unwrap_or_default();
+        let item = [request, Item::str(id(creator)), Item::str(id(worker)), Item::Bool(false)];
+        self.dispatch(v, EvKind::Fetch(Arc::new(item)), None)
+    }
+
+    /// El valor de la cabecera de precarga del registro de `v`, si la tiene activada.
+    pub fn navigation_preload(&self, v: VerId) -> Option<&str> {
+        let p = &self.regs.get(&self.vers.get(&v)?.reg)?.preload;
+        p.enabled.then_some(p.value.as_str())
+    }
+
+    /// `registration.navigationPreload`: cambia lo que venga y contesta como queda.
+    fn preload(&mut self, c: Client, key: &Key, req: u32, l: &[Item]) {
+        let (enabled, value) = (l[3].bool(), op::text(&l[4]));
+        let set = enabled.is_some() || value.is_some();
+        let found = l[2].uint().filter(|r| self.regs.get(r).is_some_and(|x| &x.key == key && (!set || x.active.is_some())));
+        let Some(reg) = found.and_then(|r| self.regs.get_mut(&r)) else {
+            let m = "The registration does not have an active worker.";
+            return self.send(c, op::error(req, "InvalidStateError", m));
+        };
+        // Un valor de cabecera (bytes, sin saltos ni nulos), sin blancos alrededor.
+        if value.as_ref().is_some_and(|v| v.chars().any(|c| matches!(c, '\0' | '\r' | '\n') || u32::from(c) > 255)) {
+            return self.send(c, op::error(req, "TypeError", "The navigation preload header value is not a valid HTTP header value."));
+        }
+        let mut new = reg.preload.clone();
+        new.enabled = enabled.unwrap_or(new.enabled);
+        if let Some(v) = value {
+            new.value = v.trim_matches([' ', '\t']).to_string();
+        }
+        if new != reg.preload {
+            reg.preload = new.clone();
+            self.dirty.insert(key.clone());
+        }
+        self.send(c, op::ok(req, Item::List(vec![Item::Bool(new.enabled), Item::str(&new.value)])));
     }
 
     /// [`Script::info`] del script principal de `v`.
     pub fn script_info(&self, v: VerId) -> Option<&Item> {
         self.vers.get(&v)?.scripts.first()?.info.as_ref()
+    }
+
+    /// La version `v` puede responder peticiones.
+    pub fn answers_fetch(&self, v: VerId) -> bool {
+        self.vers.get(&v).is_some_and(|x| x.fetch && matches!(x.state, State::Activating | State::Activated))
+    }
+
+    /// La version que respondia por el documento `doc` de la pagina `page`, que ya se fue, con su
+    /// identificador de cliente: por lo que aun mande con `keepalive`.
+    pub fn departed(&self, page: u32, doc: u64) -> Option<(VerId, String)> {
+        self.departed.iter().find(|x| x.0.page == page && x.0.doc == doc).map(|x| (x.1, x.2.clone()))
+    }
+
+    /// Como [`Self::dispatch_fetch`] para lo que pide un cliente que ya no esta.
+    pub fn dispatch_departed(&mut self, v: VerId, client: &str, request: Item) -> u64 {
+        let item = [request, Item::str(client), Item::str(""), Item::Bool(false)];
+        self.dispatch(v, EvKind::Fetch(Arc::new(item)), None)
     }
 
     /// La version `v` escucha `fetch`.
@@ -1163,7 +1241,7 @@ impl Registry {
     /// numero del evento. Espera a que la version este activada.
     pub fn dispatch_fetch(&mut self, v: VerId, c: &Client, request: Item) -> u64 {
         let id = self.clients.get(c).map(|x| x.info.id.as_str()).unwrap_or_default();
-        let item = [request, Item::str(id), Item::str("")];
+        let item = [request, Item::str(id), Item::str(""), Item::Bool(false)];
         self.dispatch(v, EvKind::Fetch(Arc::new(item)), None)
     }
 
@@ -1272,6 +1350,12 @@ impl Registry {
     /// Los clientes que cumplen `pred` ya no existen. Si uno era el hilo de una version, sus
     /// eventos fallan.
     pub fn client_gone(&mut self, pred: impl Fn(&Client) -> bool) {
+        let gone = self.clients.iter().filter(|(c, x)| x.info.kind == ClientKind::Window && pred(c));
+        let gone: Vec<_> = gone.filter_map(|(c, x)| self.fetch_version(c).map(|v| (*c, v, x.info.id.clone()))).collect();
+        for x in gone {
+            self.departed.truncate(MAX_DEPARTED - 1);
+            self.departed.push_front(x);
+        }
         self.subs.retain(|c, _| !pred(c));
         self.ready.retain(|r| !pred(&r.0));
         for q in self.queues.values_mut() {
@@ -1426,7 +1510,12 @@ impl Registry {
             if x.waiting.is_none() && x.active.is_none() {
                 continue;
             }
-            out.push(Item::List(vec![Item::str(x.scope.as_str()), n(x.via.code()), x.last_check.map_or(Item::Null, Item::Num), ver(x.waiting), ver(x.active)]));
+            let preload = match x.preload == Preload::default() {
+                true => Item::Null,
+                false => Item::List(vec![Item::Bool(x.preload.enabled), Item::str(&x.preload.value)]),
+            };
+            let last = x.last_check.map_or(Item::Null, Item::Num);
+            out.push(Item::List(vec![Item::str(x.scope.as_str()), n(x.via.code()), last, ver(x.waiting), ver(x.active), preload]));
         }
         out
     }
@@ -1444,7 +1533,8 @@ impl Registry {
     }
 
     fn load_one(&mut self, key: &Key, it: &Item) -> Option<()> {
-        let l = it.list().filter(|l| l.len() == 5)?;
+        // Lo guardado antes de `navigationPreload` tiene cinco.
+        let l = it.list().filter(|l| matches!(l.len(), 5 | 6))?;
         let scope = Url::parse(&op::text(&l[0])?).ok()?;
         let via = ViaCache::from_code(l[1].u32()?)?;
         let last_check = l[2].num();
@@ -1485,7 +1575,9 @@ impl Registry {
         if waiting.is_none() && active.is_none() {
             return None;
         }
-        let mut reg = Reg { key: key.clone(), scope, via, installing: None, waiting: None, active: None, last_check };
+        let saved = l.get(5).and_then(Item::list).filter(|p| p.len() == 2);
+        let preload = saved.and_then(|p| Some(Preload { enabled: p[0].bool()?, value: op::text(&p[1])? })).unwrap_or_default();
+        let mut reg = Reg { key: key.clone(), scope, via, installing: None, waiting: None, active: None, last_check, preload };
         for (v, slot) in [(waiting, &mut reg.waiting), (active, &mut reg.active)] {
             if let Some(v) = v {
                 let id = self.next + 1;

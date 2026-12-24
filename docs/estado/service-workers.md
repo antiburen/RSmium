@@ -100,7 +100,8 @@ El tope de 32 registros por origen y particion es una decision nuestra, no de Ch
 
 ## Lo que falta en los clientes
 
-- Los workers dedicados y compartidos no son clientes: `matchAll` con `type: 'worker'` da una lista vacia.
+- Los workers `blob:` y `data:` no son clientes (abajo, «Workers y `keepalive`»), y `postMessage` a un cliente que es
+  un worker no llega a ninguna parte.
 - Los documentos `about:blank`, `about:srcdoc`, `data:` y `blob:` no son clientes ni heredan el controlador.
 - El identificador del cliente de una navegacion se reserva al pedirla (es el `resultingClientId`), pero el
   controlador se decide al crearse el documento: un registro que se active entre la peticion y la respuesta ya lo
@@ -113,14 +114,14 @@ El tope de 32 registros por origen y particion es una decision nuestra, no de Ch
 - Los envios no esperan como los de `window.postMessage`: su cupo es el de los envios de WebSocket (80 000 de golpe y
   40 000 por segundo, contando los avisos de recibido); por encima, el renderer se expulsa.
 
-Despues: `FetchEvent` e intercepcion (abajo). Fuera: push, sincronizacion, notificaciones y `navigationPreload`.
+Despues: `FetchEvent` e intercepcion (abajo). Fuera: push, sincronizacion y notificaciones.
 
 ## Intercepcion de `fetch`
 
 Entregas: (1, hecha) el punto unico y la respuesta alimentada, sin cambio de conducta; (2, hecha) subrecursos de los
 documentos: el evento, `respondWith`, vuelta a la red y cuerpo a trozos; (3, hecha) navegaciones de pestanas y marcos;
-(4) workers como clientes, `keepalive` y rangos de medios; (5) encender la opcion, que es decision aparte y pide pasar
-antes `service-workers/` de WPT. Hasta entonces sigue apagada y `navigator.serviceWorker`, oculto.
+(4, hecha) workers como clientes, `keepalive`, medios y `navigationPreload`; (5) encender la opcion, que es decision
+aparte y pide pasar antes `service-workers/` de WPT. Hasta entonces sigue apagada y `navigator.serviceWorker`, oculto.
 
 - Decide el navegador. Toda peticion de un documento controlado y toda navegacion de marco o de pestana pasa por
   `Processes::fetch_as` (`rsm-host`, `service_workers/fetch.rs`), que devuelve un `rsm_net::Fetch` como el de la red.
@@ -145,7 +146,8 @@ antes `service-workers/` de WPT. Hasta entonces sigue apagada y `navigator.servi
   (desalojada o guardada sin contenido) se pide a la red como si no se hubiera contestado.
 - Nunca se controlan: marcos con `sandbox` sin `allow-same-origin`, `data:` y origenes opacos. Los de terceros, en su
   particion, con la regla de IndexedDB. La recarga forzada no pasa por el service worker. Incognito, aparte.
-- Medios: hasta la entrega 4 van a la red; no se mezclan rangos de respuestas opacas distintas.
+- Medios (abajo): cada rango pasa por el service worker del documento; no se mezclan respuestas de otra URL ni
+  opacas con las que no lo son.
 - Fallos: si el hilo no arranca, a la red; si `respondWith` se rechaza o el hilo muere con la respuesta a medias,
   error de red. Vale el plazo de 5 minutos. Lo que ya se entrego al hilo pudo salir con su `fetch(event.request)`:
   sin respuesta, solo se repite en la red una navegacion `GET` o `HEAD`; un formulario es error de red (enviado dos
@@ -155,8 +157,36 @@ antes `service-workers/` de WPT. Hasta entonces sigue apagada y `navigator.servi
   que se va leyendo, `Feed::Read`): un cliente que no lee lo frena, no acumula. Un renderer que manda cuerpo sin
   credito o fuera de orden se expulsa.
 - Coste: al evaluar el script se anota si escucha `fetch`; si no, no se arranca el hilo.
-- Falta en lo interceptado: workers, `keepalive` y medios van a la red; `navigationPreload` no existe
-  (`preloadResponse` se cumple con `undefined`).
+
+## Workers y `keepalive`
+
+- Un worker de red es cliente (`worker` o `sharedworker`) desde que pide su script, que responde el service worker de
+  la URL del script, controle o no a quien lo crea; su controlador sale de esa URL. Lo que pide despues (con sus
+  `import` e `importScripts`) va por su controlador. Deja de ser cliente al terminar.
+- Uno `blob:` o `data:` no es cliente: lo que pide va por el controlador de su documento, con su identificador. Los
+  anidados van como el que los crea.
+- El navegador no manda nada del registro a un worker (no tienen `navigator.serviceWorker`).
+- `keepalive`: como lo demas. Lo que un documento manda al irse pasa por el service worker que lo controlaba (se
+  recuerdan los 32 ultimos), con el plazo de las demas `keepalive`.
+
+## Medios
+
+- Lo que pide un reproductor (`video`, `audio`) pasa por el hilo principal cuando la opcion esta encendida, y de ahi
+  al service worker que controla al documento, con su `Range`. El `fetch(event.request)` del hilo sale con esa
+  peticion (rango y credenciales), tambien a otro origen: el hilo por su cuenta no puede poner un `Range` en
+  `no-cors`.
+- Vale lo que ya se exige a la red: misma URL y misma opacidad en todos los rangos, el rango pedido y el mismo
+  validador cuando lo hay.
+- Limites: `destination` es `video` tambien para `audio`; un medio de un `MediaSource` no pide nada.
+
+## `navigationPreload`
+
+- `registration.navigationPreload` (`enable`, `disable`, `setHeaderValue`, `getState`); se guarda con el registro.
+- Con ella, una navegacion `GET` sale a la red a la vez que se avisa al service worker, con
+  `Service-Worker-Navigation-Preload`; `preloadResponse` es esa respuesta. La que el hilo no llega a recoger se corta
+  al acabar el evento. Sin `respondWith`, la vuelta a la red es otra peticion, como en Chrome.
+- El hilo la recoge con una peticion suya en cuanto recibe el evento, que pasa por la `connect-src` del service
+  worker (en Chrome no).
 
 ## Navegaciones
 
@@ -187,6 +217,8 @@ los de marco pasan por el mismo sitio.
 Limites conocidos:
 
 - Los marcos de una pagina cargada con recarga forzada si pasan por el service worker.
-- No hay un plazo corto propio de las navegaciones: con un hilo que no contesta, la carga espera los plazos del
-  arranque y del evento (60 s y 5 min) o a que el usuario la detenga.
+- No hay un plazo corto propio de las navegaciones, como en Chrome: con un hilo que no contesta, la carga espera
+  los plazos del arranque y del evento (60 s y 5 min) o a que el usuario la detenga (o recargue forzando). Se
+  estudio uno de 10 s: con un servidor lento, un `fetch` del hilo con un `Request` nuevo acabaria en un `GET`
+  repetido, algo que ninguna web espera.
 - Una `opaqueredirect` sacada de Cache Storage no tiene la `Location` guardada: va a la red.
