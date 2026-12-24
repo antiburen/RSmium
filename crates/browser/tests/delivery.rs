@@ -576,3 +576,127 @@ fn the_heaviest_writer_that_keeps_to_its_budget_is_not_expelled() {
     b.eval(two, "document.title = 'largo ' + localStorage.getItem('k').length");
     b.title(two, &format!("largo {}", (4 << 20) - 39));
 }
+
+fn area_of_tab(path: &str, _: u16) -> &'static str {
+    match path {
+        // La pestana: escribe, pone un marco de su origen y atiende lo que el escriba.
+        "/pestana" => {
+            r#"<!DOCTYPE html><body><script>
+let oidos = [];
+sessionStorage.setItem('arriba', 'si');
+onstorage = e => oidos.push([e.key, e.newValue, e.storageArea === sessionStorage].join());
+onmessage = e => setTimeout(function espera() {
+  if (!oidos.length) return setTimeout(espera, 5);
+  document.title = ['hecho', e.data, sessionStorage.getItem('marco'), oidos.join(';')].join('|');
+}, 0);
+document.body.appendChild(document.createElement('iframe')).src = '/marco';
+</script>"#
+        }
+        "/marco" => {
+            r#"<script>let n = 0; onstorage = () => n++;
+const antes = sessionStorage.getItem('arriba');
+sessionStorage.setItem('marco', 'tambien');
+parent.postMessage(antes + ',' + n, '*');</script>"#
+        }
+        "/otra" => "<script>document.title = 'otra ' + sessionStorage.length</script>",
+        // Escribe al irse; `/llega` lo lee al cargar.
+        "/sale" => {
+            "<script>onpagehide = () => { sessionStorage.setItem('s', 'sesion'); localStorage.setItem('l', 'local') }; document.title = 'puesto'</script>"
+        }
+        "/llega" => "<script>document.title = ['llega', sessionStorage.getItem('s'), localStorage.getItem('l')].join(' ')</script>",
+        _ => "",
+    }
+}
+
+impl Browser {
+    /// Abre `url` en una pestana con su `sessionStorage`.
+    fn open_tab(&mut self, url: &str, apart: &str) -> u32 {
+        let mut key = SiteKey::for_url(&Url::parse(url).unwrap(), true);
+        key.site.push_str(apart);
+        let options = PageOptions { key, net: self.net.clone(), width: 320, height: 200, scale: 1.0, zoom: 1.0, visible: true };
+        let page = self.p.create_page(options).unwrap();
+        self.p.set_session_storage(page, Arc::new(LocalStorage::new()));
+        self.load(page, url);
+        page
+    }
+
+    fn load(&mut self, page: u32, url: &str) {
+        let (head, body, _) = self.net.client.fetch(rsm_net::Request::navigate(Url::parse(url).unwrap())).collect().unwrap();
+        let doc = self.p.load_document(page, &head, String::new(), 1).unwrap();
+        assert!(self.p.document_data(page, doc, &body));
+        self.p.document_end(page, doc, None);
+    }
+}
+
+/// Los documentos de una pestana con el mismo origen comparten `sessionStorage`, tambien en marcos,
+/// con su evento; otra pestana no lo ve.
+#[test]
+fn the_frames_of_a_tab_share_its_session_storage() {
+    let port = serve(area_of_tab);
+    let url = |path: &str| format!("http://127.0.0.1:{port}{path}");
+    let mut b = Browser::new();
+    let tab = b.open_tab(&url("/pestana"), "");
+    // El marco leyo lo de arriba sin oir lo suyo; la pestana lee lo del marco y recibe su evento.
+    b.title(tab, "hecho|si,0|tambien|marco,tambien,true");
+    let other = b.open_tab(&url("/otra"), "aparte");
+    b.title(other, "otra 0");
+}
+
+/// Lo que un documento escribe al irse lo ve el que llega, aunque su contexto saliera antes.
+#[test]
+fn what_a_document_writes_while_leaving_is_there_for_the_next_one() {
+    let port = serve(area_of_tab);
+    let mut b = Browser::new();
+    let tab = b.open_tab(&format!("http://127.0.0.1:{port}/sale"), "");
+    b.title(tab, "puesto");
+    b.load(tab, &format!("http://127.0.0.1:{port}/llega"));
+    b.title(tab, "llega sesion local");
+}
+
+/// Un proceso que no lee no paga los cambios que otro provoca: se expulsa a quien escribe, y lo que
+/// el navegador ya aplico le llega igual.
+#[test]
+fn a_process_that_does_not_read_does_not_pay_for_what_another_stores() {
+    let port = serve(area_pages);
+    let mut b = Browser::new();
+    let origin = format!("http://127.0.0.1:{port}");
+    let one = b.open(&format!("{origin}/area?a"), "");
+    let two = b.open(&format!("{origin}/area?b"), "aparte");
+    b.title(one, "listo");
+    b.title(two, "listo");
+    b.p.set_queue_limits(1 << 20, 64 << 20);
+    b.p.set_delivery(two, TestDelivery::Stalled);
+    b.eval(one, "for (let i = 10; i < 25; i++) localStorage.setItem('k', i + 'x'.repeat(100000));");
+    b.until("expulsion", |p, _| !p.violations.is_empty());
+    b.until("aviso", |_, evs| evs.iter().any(|e| matches!(e, PageEvent::Gone { page, .. } if *page == one)));
+    assert!(b.p.violations.iter().all(|v| v.contains("hace esperar")), "{:?}", b.p.violations);
+    assert!(!b.gone(two));
+    let stored = b.net.storage.area("http://127.0.0.1", &origin);
+    let last: u32 = stored[0].1[..2].parse().unwrap();
+    b.p.set_delivery(two, TestDelivery::Normal);
+    b.eval(two, "setTimeout(() => document.title = 'queda ' + localStorage.getItem('k').slice(0, 2) + ' ' + n)");
+    // Tambien lo que esperaba a cargo del expulsado: un evento por cada escritura que llego.
+    b.answer(two, "queda ");
+    b.title(two, &format!("queda {last} {}", last - 9));
+    assert_eq!(b.p.violations.len(), 1, "{:?}", b.p.violations);
+}
+
+/// Los cambios seguidos de una clave que esperan a un proceso sin evento que dar (su pagina esta
+/// congelada) se funden en el ultimo: quien escribe mucho no llega a hacer esperar demasiado.
+#[test]
+fn what_waits_for_a_frozen_document_is_only_the_last_value() {
+    let (mut b, one, two) = Browser::two_in_one_area(|_| {});
+    b.p.freeze(two);
+    b.until("congelada", |_, evs| evs.iter().any(|e| matches!(e, PageEvent::Frozen { page, ok: true } if *page == two)));
+    b.p.set_queue_limits(1 << 20, 64 << 20);
+    b.p.set_delivery(two, TestDelivery::Stalled);
+    b.eval(one, "for (let i = 10; i < 50; i++) localStorage.setItem('k', i + 'x'.repeat(100000)); document.title = 'escrito';");
+    b.title(one, "escrito");
+    assert!(b.p.violations.is_empty() && !b.gone(one), "{:?}", b.p.violations);
+    assert!(b.p.queued_total() < 300 << 10, "{}", b.p.queued_total());
+    b.p.set_delivery(two, TestDelivery::Normal);
+    b.p.set_visible(two, true);
+    b.p.thaw(two);
+    b.eval(two, "setTimeout(() => document.title = 'vuelve ' + localStorage.getItem('k').slice(0, 2) + ' ' + n)");
+    b.title(two, "vuelve 49 0");
+}

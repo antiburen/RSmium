@@ -28,10 +28,13 @@ de otro sitio o de cookies `HttpOnly`, que el renderer no puede ver, no lo provo
 que esta pide. Preguntar tiene además un tope en el renderer (1 000 de golpe y 500 por segundo), por debajo del ritmo que
 el navegador admite.
 
-## `localStorage`
-El renderer lee y escribe en su copia; cada escritura sale numerada (`Storage`) y el navegador, que las pone en orden,
+## `localStorage` y `sessionStorage`
+El renderer lee y escribe en su copia; cada escritura sale numerada (`Storage`, `SessionStorage`) y el navegador, que las pone en orden,
 la contesta siempre con un `StorageChanged` (también si la rechaza: trae el valor que manda). A los demás procesos del
-área (perfil, partición y origen) se lo cuenta solo si algo cambió. Lo escrito y sin contestar no lo pisa lo ajeno,
+área (perfil o pestaña, partición y origen) se lo cuenta solo si algo cambió, y esas copias, si esperan, las paga quien
+escribió: quien no lee no es quien se expulsa (si el que escribe ya pasa su tope, se le expulsa y la copia espera a
+cargo de quien la recibe, que la recibe igual). A un proceso que solo tiene documentos congelados no se le debe evento,
+así que los cambios seguidos de una clave que le esperan se funden en el último. Lo escrito y sin contestar no lo pisa lo ajeno,
 que el navegador aplicó antes. El mensaje lleva el valor anterior salvo con más de 7 MiB entre todo (el proceso usa el
 que tenía). Cada proceso manda como mucho 32 MiB de golpe y 8 MiB/s (con otros 32 MiB de deuda cuando lo escrito tiene
 que salir antes que una petición) y lo demás espera; el navegador expulsa al que pase de 128 MiB y 16 MiB/s, medidos

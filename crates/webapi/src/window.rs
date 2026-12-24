@@ -1272,9 +1272,15 @@ impl Window {
     pub fn set_frame_tree(&mut self, tree: crate::FrameTree) {
         self.cx.page.borrow_mut().frame.tree = Some(tree);
     }
-    /// Otro documento cambio el `localStorage` de este.
-    pub fn storage_changed(&mut self, key: Option<String>, old: Option<String>, new: Option<String>, url: String) {
-        rsm_webapi_core::data::storage_changed(&self.cx, key, old, new, url);
+    /// El navegador avisa de que las cookies de este documento pudieron cambiar (una vez por
+    /// lectura, ver `document.cookie`): aqui lo atiende quien las escucha. `true` si dejo algo por
+    /// hacer.
+    pub fn cookies_changed(&mut self) -> bool {
+        false
+    }
+    /// Otro documento cambio un area que este comparte (`session`: `sessionStorage`).
+    pub fn storage_changed(&mut self, session: bool, key: Option<String>, old: Option<String>, new: Option<String>, url: String) {
+        rsm_webapi_core::data::storage_changed(&self.cx, session, key, old, new, url);
     }
     /// Lo que el navegador dice de esta ventana y de las que conoce.
     pub fn window_state(&mut self, state: crate::WindowState) {

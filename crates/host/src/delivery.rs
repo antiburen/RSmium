@@ -320,6 +320,27 @@ struct Waiting {
     broadcast: Option<(DocumentId, u32, u64)>,
     charge: Charge,
     credit: Option<crate::coord::Held>,
+    folds: Option<Fold>,
+}
+
+/// Un cambio de almacenamiento sin evento que dar: quien lo recibe solo necesita el ultimo valor, asi
+/// que otro igual justo detras lo sustituye mientras espera.
+#[derive(PartialEq, Eq)]
+struct Fold {
+    to: Vec<(PageId, DocumentId)>,
+    session: bool,
+    key: Option<String>,
+}
+
+impl Fold {
+    fn of(m: &ToRenderer) -> Option<Fold> {
+        match m {
+            ToRenderer::StorageChanged { to, change } if !change.event && change.write == 0 => {
+                Some(Fold { to: to.clone(), session: change.session, key: change.key.clone() })
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -331,6 +352,9 @@ enum Kind {
     Tree,
     /// Estado de la pagina: sigue valiendo si cambia su documento.
     Freezing,
+    /// Un cambio de un area: el navegador ya lo aplico, asi que se entrega aunque quien escribio se
+    /// expulse.
+    Storage,
     Other,
 }
 
@@ -340,6 +364,7 @@ impl Kind {
             ToRenderer::Input { .. } => Kind::Input,
             ToRenderer::FrameTree { .. } => Kind::Tree,
             ToRenderer::Freeze { .. } | ToRenderer::Thaw { .. } => Kind::Freezing,
+            ToRenderer::StorageChanged { .. } => Kind::Storage,
             _ => Kind::Other,
         }
     }
@@ -387,13 +412,19 @@ impl Ordered {
             }
         }
         // Un documento que no cabe cancela su navegacion; no es motivo para expulsar a nadie.
-        let blame = !matches!(m, ToRenderer::DocumentData { .. });
+        // Ni los cambios de almacenamiento que ya paga quien los recibe (ver `storage_events`).
+        let own_change = kind == Kind::Storage && matches!(payer, Payer::Receiver(_));
+        let blame = !own_change && !matches!(m, ToRenderer::DocumentData { .. });
         let Some(charge) = accounts.charge(payer, bytes.len() + ENTRY_COST, blame) else { return false };
         let broadcast = match m {
             ToRenderer::Broadcast { doc, ctx, data, .. } => Some((*doc, *ctx, data.0.len() as u64)),
             _ => None,
         };
-        self.q.push_back(Waiting { bytes, page, kind, broadcast, charge, credit: None });
+        let folds = Fold::of(m);
+        if folds.is_some() && self.q.back().is_some_and(|w| w.folds == folds) {
+            self.q.pop_back();
+        }
+        self.q.push_back(Waiting { bytes, page, kind, broadcast, charge, credit: None, folds });
         true
     }
 
@@ -431,7 +462,7 @@ impl Ordered {
     fn forget_sender(&mut self, host: u32) -> Vec<(PageId, DocumentId, u32, u64)> {
         let mut dropped = Vec::new();
         self.q.retain(|w| {
-            let keep = w.charge.who != Payer::Sender(host);
+            let keep = w.charge.who != Payer::Sender(host) || w.kind == Kind::Storage;
             if !keep && let (Some(page), Some((doc, ctx, bytes))) = (w.page, w.broadcast) {
                 dropped.push((page, doc, ctx, bytes));
             }

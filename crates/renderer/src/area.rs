@@ -1,15 +1,18 @@
-//! Las areas de `localStorage` de los documentos de este proceso. Los de un mismo origen, en
-//! pestanas o en marcos, comparten la suya: lo que uno escribe los demas lo leen en el acto, como en
-//! Chrome. Lo que escriben otros procesos lo cuenta el navegador, que pone las escrituras en orden
+//! Las areas de `localStorage` y de `sessionStorage` de los documentos de este proceso. Los de un
+//! mismo origen, en pestanas o en marcos (en `sessionStorage`, de la misma pestana), comparten la
+//! suya: lo que uno escribe los demas lo leen en el acto, como en Chrome. Lo que escriben otros procesos lo cuenta el navegador, que pone las escrituras en orden
 //! (`StorageChanged`). Lo escrito aqui y aun sin contestar manda sobre lo que llegue, que el
 //! navegador aplico antes: por eso cada escritura lleva un numero.
 
-use rsm_protocol::{RequestId, StorageOp};
+use rsm_engine::host as e;
+use rsm_protocol::{PageId, RequestId, StorageChange, StorageOp};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::{Rc, Weak};
 use std::time::Instant;
 
+/// Bytes de claves y valores que admite un area.
+pub(crate) const QUOTA: usize = 5 << 20;
 /// Bytes de claves y valores que los scripts de este proceso mandan de golpe.
 pub(crate) const BYTE_BURST: u32 = 32 << 20;
 /// Los que se reponen por segundo.
@@ -82,8 +85,19 @@ impl Area {
         }
     }
 
+    /// Aplica lo que cuenta el navegador y devuelve el valor que la clave tenia antes del cambio.
+    pub(crate) fn changed(&mut self, change: &StorageChange) -> Option<String> {
+        let key = change.key.as_deref();
+        let old = match key {
+            Some(k) if change.old_omitted => self.items.get(k).cloned(),
+            _ => change.old.clone(),
+        };
+        self.remote(key, change.new.as_deref());
+        old
+    }
+
     /// Lo que el navegador tenia guardado al cargar un documento, sin pisar lo que aun no sabe.
-    fn load(&mut self, stored: Vec<(String, String)>) {
+    pub(crate) fn load(&mut self, stored: Vec<(String, String)>) {
         let mine: Vec<(String, Option<String>)> = self.pending.keys().map(|k| (k.clone(), self.items.get(k).cloned())).collect();
         self.items = if self.clearing.is_some() { BTreeMap::new() } else { stored.into_iter().collect() };
         self.count();
@@ -99,26 +113,85 @@ impl Area {
 
 pub(crate) type Shared = Rc<RefCell<Area>>;
 
-type Areas = HashMap<(String, bool), Weak<RefCell<Area>>>;
+/// Por pestana (`None`: `localStorage`), particion y origen.
+type Areas = HashMap<(Option<PageId>, String, String), Weak<RefCell<Area>>>;
 
 thread_local! {
-    /// Por origen y por si es un marco de terceros con las cookies bloqueadas (otra particion).
     static AREAS: RefCell<Areas> = RefCell::default();
     static NUMBER: Cell<RequestId> = const { Cell::new(0) };
     /// Bytes que quedan por mandar y cuando se repuso.
     static BUDGET: Cell<(f64, Option<Instant>)> = const { Cell::new((0.0, None)) };
 }
 
-/// El area de `origin` para un documento que carga, con lo que el navegador tiene guardado.
+/// El `localStorage` de `origin` para un documento que carga, con lo que el navegador tiene guardado.
+/// Un marco de terceros con las cookies bloqueadas (`third_party`) tiene otra particion.
 pub(crate) fn open(origin: &str, third_party: bool, stored: Vec<(String, String)>) -> Shared {
+    opened((None, if third_party { "3p".into() } else { String::new() }, origin.to_string()), stored)
+}
+
+/// El `sessionStorage` de la pestana `tab` para `origin` y `partition` (ver `SessionStorageView`).
+pub(crate) fn open_session(tab: PageId, partition: String, origin: &str, stored: Vec<(String, String)>) -> Shared {
+    opened((Some(tab), partition, origin.to_string()), stored)
+}
+
+fn opened(key: (Option<PageId>, String, String), stored: Vec<(String, String)>) -> Shared {
     AREAS.with_borrow_mut(|areas| {
         areas.retain(|_, a| a.strong_count() > 0);
-        let key = (origin.to_string(), third_party);
         let area = areas.get(&key).and_then(Weak::upgrade).unwrap_or_default();
         area.borrow_mut().load(stored);
         areas.insert(key, Rc::downgrade(&area));
         area
     })
+}
+
+/// Lo que `op`, de un script, hace en una copia: lo que se le contesta y, si cambio algo, lo que hay
+/// que contar.
+pub(crate) fn run(
+    items: &mut BTreeMap<String, String>,
+    bytes: &mut usize,
+    op: e::StorageOp<'_>,
+) -> Result<(e::StorageReply, Option<StorageOp>), e::StorageError> {
+    let done = e::StorageReply::Done;
+    let change = match op {
+        e::StorageOp::Get(k) => return Ok((e::StorageReply::Value(items.get(k).cloned()), None)),
+        e::StorageOp::Keys => return Ok((e::StorageReply::Keys(items.keys().cloned().collect()), None)),
+        e::StorageOp::Set(k, v) => {
+            let old = items.get(k).map_or(0, |o| k.len() + o.len());
+            let new = *bytes - old + k.len() + v.len();
+            if new > QUOTA {
+                return Err(e::StorageError::Quota);
+            }
+            if items.get(k).map(String::as_str) == Some(v) {
+                return Ok((done, None));
+            }
+            items.insert(k.to_string(), v.to_string());
+            *bytes = new;
+            StorageOp::Set { key: k.to_string(), value: v.to_string() }
+        }
+        e::StorageOp::Remove(k) => {
+            let Some(v) = items.remove(k) else { return Ok((done, None)) };
+            *bytes -= k.len() + v.len();
+            StorageOp::Remove { key: k.to_string() }
+        }
+        e::StorageOp::Clear => {
+            if items.is_empty() {
+                return Ok((done, None));
+            }
+            items.clear();
+            *bytes = 0;
+            StorageOp::Clear {}
+        }
+    };
+    Ok((done, Some(change)))
+}
+
+/// Aplica un cambio a la copia con la que un documento que aun carga va a empezar.
+pub(crate) fn patch(items: &mut Vec<(String, String)>, change: &StorageChange) {
+    let key = change.key.as_deref();
+    items.retain(|i| key.is_some_and(|k| i.0 != k));
+    if let (Some(k), Some(v)) = (key, &change.new) {
+        items.push((k.to_string(), v.clone()));
+    }
 }
 
 /// La escritura `n` ya esta contestada, o no va a salir. No puede llamarse con un area prestada.
@@ -147,7 +220,7 @@ pub(crate) fn spend(len: usize, debt: u32, now: Instant) -> bool {
     ok
 }
 
-/// Una escritura de `localStorage` que aun no salio. Si se descarta sin salir, deja de mandar sobre
+/// Una escritura que aun no salio. Si se descarta sin salir, deja de mandar sobre
 /// lo que llegue.
 pub(crate) struct Write {
     pub(crate) n: RequestId,

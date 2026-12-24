@@ -4837,7 +4837,7 @@ fn hostile_isolated(send: &dyn Fn(&ToBrowser) -> bool, recv: &dyn Fn() -> Option
                     "almacen" => {
                         send(&storage(1, StorageOp::Get { key: "k".into() }));
                         send(&storage(2, StorageOp::Set { key: "robada".into(), value: "1".into() }));
-                        send(&ToBrowser::SessionStorage { page: t, doc: d, op: StorageOp::Set { key: "robada".into(), value: "1".into() } });
+                        send(&ToBrowser::SessionStorage { page: t, doc: d, request: 0, op: StorageOp::Set { key: "robada".into(), value: "1".into() } });
                         send(&storage(3, StorageOp::Get { key: "robada".into() }));
                     }
                     "idb" => {

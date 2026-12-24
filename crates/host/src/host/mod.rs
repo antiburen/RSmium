@@ -481,7 +481,7 @@ pub(crate) struct PageState {
     pub(crate) clip: clipboard::PageClipboard,
     /// Dialogo por cuya respuesta espera su script (ver `dialogs`).
     pub(crate) dialog: Option<u32>,
-    /// El `sessionStorage` de su pestana (solo las paginas de pestana, no los marcos).
+    /// El `sessionStorage` de su pestana (los marcos lo reciben al cargar su documento).
     pub(crate) session_storage: Option<Arc<LocalStorage>>,
     /// Documento que obtuvo acceso a sus cookies sin particionar (Storage Access API).
     pub(crate) storage_access: Option<DocumentId>,
@@ -508,13 +508,6 @@ pub(crate) struct PageState {
 }
 
 impl PageState {
-    /// El `sessionStorage` de la pestana para el origen del documento, si es suyo verlo.
-    fn session_area(&self) -> Option<Vec<(String, String)>> {
-        let store = self.session_storage.as_ref()?;
-        let c = self.ctx.as_ref().filter(|c| !c.origin.is_opaque() && !self.data_blocked)?;
-        Some(store.area("", &c.origin.serialize()))
-    }
-
     /// Lo que el usuario haga va al documento actual. Si aun ve el anterior, el renderer lo descarta
     /// y no es un gesto para el nuevo.
     pub(crate) fn sees_current(&self) -> bool {
@@ -1325,9 +1318,9 @@ impl Processes {
         }
         if !pdf
             && let ToRenderer::ScriptContext { enabled: true, session, .. } = &mut context
-            && let Some(items) = p.session_area()
+            && let Some(view) = p.session_view()
         {
-            (session.kept, session.items) = (true, items);
+            **session = view;
         }
         if !pdf && let ToRenderer::ScriptContext { permissions, .. } = &mut context {
             *permissions = decided;
@@ -2852,7 +2845,7 @@ impl Processes {
                     p.net.client.cookies().set_from_script(&storage_access::script_cookies(p, c, &url, cross), &line);
                 }
             }
-            B::Storage { request, op, .. } if storage_events::is_write(&op) => self.storage_message(host_id, page, request, &op),
+            B::Storage { request, op, .. } if storage_events::is_write(&op) => self.storage_message(host_id, page, false, request, &op),
             B::Storage { request, op, .. } => {
                 let result = match &p.ctx {
                     Some(c) if !c.origin.is_opaque() && !p.data_blocked => {
@@ -2862,15 +2855,7 @@ impl Processes {
                 };
                 let _ = self.send(host_id, ToRenderer::StorageReply { page, request, result });
             }
-            B::SessionStorage { op, .. } => {
-                if let (Some(store), Some(c)) = (&p.session_storage, &p.ctx)
-                    && !c.origin.is_opaque()
-                    && !p.data_blocked
-                    && matches!(op, rsm_protocol::StorageOp::Set { .. } | rsm_protocol::StorageOp::Remove { .. } | rsm_protocol::StorageOp::Clear {})
-                {
-                    let _ = store.apply("", &c.origin.serialize(), &op);
-                }
-            }
+            B::SessionStorage { request, op, .. } => self.storage_message(host_id, page, true, request, &op),
             B::Console { level, message, source, line, .. } => {
                 let text = format!("[{level:?}] {source}:{line} {message}");
                 if self.cfg.log_console {

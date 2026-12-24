@@ -469,10 +469,13 @@ pub type StorageItems = Vec<(String, String)>;
 
 wire_struct! {
     /// El `sessionStorage` de la pestana y el origen de un documento. `kept`: lo guarda el
-    /// navegador (documentos superiores); si no, vive solo en el renderer.
+    /// navegador, y lo comparten los documentos de la pestana con su origen y su `partition` (el sitio
+    /// de nivel superior en un marco de otro sitio; vacia en los demas); si no, vive solo en el
+    /// renderer.
     #[derive(Default)]
     pub struct SessionStorageView {
         pub kept: bool,
+        pub partition: String,
         pub items: StorageItems,
     }
 }
@@ -489,8 +492,9 @@ wire_enum! {
 }
 
 wire_struct! {
-    /// Un cambio de un area de `localStorage`, contado a un proceso que la tiene: la escritura de un
-    /// documento, o el borrado de los datos por el usuario. Es tambien la respuesta a cada escritura.
+    /// Un cambio de un area de `localStorage` o `sessionStorage`, contado a un proceso que la tiene: la
+    /// escritura de un documento, o el borrado de los datos por el usuario. Es tambien la respuesta a
+    /// cada escritura.
     #[derive(Default)]
     pub struct StorageChange {
         /// El numero de la escritura de este proceso que se contesta, o 0.
@@ -508,6 +512,8 @@ wire_struct! {
         pub url: String,
         /// Si sus documentos reciben el evento `storage` (cambio algo que hizo un script).
         pub event: bool,
+        /// Es del `sessionStorage` de la pestana de esos documentos.
+        pub session: bool,
     }
 }
 

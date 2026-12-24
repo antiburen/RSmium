@@ -146,8 +146,14 @@ fn read_browser(chan: &Channel, replies: &fonts::FontReplies, comp: &mpsc::Sende
             Ok(ToRenderer::Gl { ctx, data }) => webgl::deliver(ctx, data.0),
             // Un hilo la esta esperando.
             Ok(ToRenderer::FileData { request, data, .. }) if files::waited(request) => files::deliver(request, data.map(|d| d.0)),
-            // Se cuenta aqui, sin esperar al motor: el script que esta corriendo ya lo ve.
-            Ok(ToRenderer::CookiesChanged {}) => crate::jar::changed(),
+            // Se cuenta aqui, sin esperar al motor: el script que esta corriendo ya lo ve. Al motor llega
+            // despues, para quien lo escuche.
+            Ok(m @ ToRenderer::CookiesChanged {}) => {
+                crate::jar::changed();
+                if tx.send(Wake::Message(m)).is_err() {
+                    break SALIDA_SIN_COMPOSITOR;
+                }
+            }
             // El hilo principal esta esperandola.
             Ok(m @ (ToRenderer::DialogReply { .. } | ToRenderer::CookieReply { .. })) => dialogs::on_message(&m),
             Ok(m) => {
@@ -600,8 +606,8 @@ impl EngineHost for PageCtx {
     fn storage(&mut self, request: RequestId, op: StorageOp) {
         self.out.push(ToBrowser::Storage { page: self.id, doc: self.doc, request, op });
     }
-    fn session_storage(&mut self, op: StorageOp) {
-        self.out.push(ToBrowser::SessionStorage { page: self.id, doc: self.doc, op });
+    fn session_storage(&mut self, request: RequestId, op: StorageOp) {
+        self.out.push(ToBrowser::SessionStorage { page: self.id, doc: self.doc, request, op });
     }
     fn console(&mut self, level: ConsoleLevel, message: &str, source: &str, line: u32) {
         self.out.push(ToBrowser::Console { page: self.id, doc: self.doc, level, message: message.into(), source: source.into(), line });
@@ -967,18 +973,26 @@ impl Process {
             crate::area::settle(change.write);
         }
         for &(page, doc) in to {
-            self.lend(page);
-            if let Some(p) = self.pages.get_mut(&page) {
+            self.tell_page(page, |p| {
                 let tell = change.event && doc != change.writer && !p.frozen;
                 p.engine.storage_changed(&mut p.ctx, doc, change, tell);
-                if tell {
-                    p.engine.settle(&mut p.ctx);
-                    p.next_tick = Some(Instant::now());
-                }
-                Self::flush(&self.chan, &mut self.outbox, &mut p.ctx);
-            }
-            self.give_back(page);
+                tell
+            });
         }
+    }
+
+    /// Algo del navegador que no va dirigido a una pagina: `f` se lo da al motor de `page` y dice si
+    /// dejo algo por hacer.
+    fn tell_page(&mut self, page: PageId, f: impl FnOnce(&mut Page) -> bool) {
+        self.lend(page);
+        if let Some(p) = self.pages.get_mut(&page) {
+            if f(p) {
+                p.engine.settle(&mut p.ctx);
+                p.next_tick = Some(Instant::now());
+            }
+            Self::flush(&self.chan, &mut self.outbox, &mut p.ctx);
+        }
+        self.give_back(page);
     }
 
     /// Devuelve `false` para terminar.
@@ -990,7 +1004,13 @@ impl Process {
                 self.send(&ToBrowser::Pong { seq: *seq });
                 return true;
             }
-            T::Init { .. } | T::FontData { .. } | T::Gl { .. } | T::CookiesChanged {} => return true,
+            T::Init { .. } | T::FontData { .. } | T::Gl { .. } => return true,
+            T::CookiesChanged {} => {
+                for page in self.pages.keys().copied().collect::<Vec<_>>() {
+                    self.tell_page(page, |p| !p.frozen && p.engine.cookies_changed(&mut p.ctx));
+                }
+                return true;
+            }
             T::StorageChanged { to, change } => {
                 self.storage_changed(to, change);
                 return true;
@@ -1482,7 +1502,7 @@ impl Process {
                     data_blocked,
                     cookies,
                     local,
-                    session: session.kept.then_some(session.items),
+                    session: session.kept.then_some(*session),
                     visited,
                     referrer,
                     history_length,

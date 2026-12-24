@@ -42,7 +42,8 @@ const JS_HEAP: usize = 384 << 20;
 /// la pagina por colgada: el usuario ve antes el aviso y puede esperar o cerrarla.
 const JS_TASK_TIME: Duration = Duration::from_secs(20);
 /// Cuota de un area de almacenamiento: la misma que aplica el navegador.
-const STORAGE_QUOTA: usize = 5 << 20;
+#[cfg(test)]
+const STORAGE_QUOTA: usize = area::QUOTA;
 /// Mensajes de cookies y almacenamiento por segundo, y cuantos se guardan en espera.
 const OUT_RATE: f64 = 400.0;
 const OUT_BURST: f64 = 800.0;
@@ -140,7 +141,7 @@ fn budget(tab: p::PageId) -> e::PageBudget {
 enum Out {
     SetCookie(String),
     Storage(area::Write),
-    SessionStorage(p::StorageOp),
+    SessionStorage(area::Write),
     /// `document.requestStorageAccess()` con este numero de la pagina.
     StorageAccess(u32),
     /// Un permiso que pide la pagina, con su numero.
@@ -160,10 +161,10 @@ struct Services {
     local: area::Shared,
     /// El origen admite `localStorage` (no es opaco y hay scripts).
     storage_allowed: bool,
-    /// `sessionStorage` por origen.
+    /// `sessionStorage` por origen, cuando el navegador no lo guarda.
     session: HashMap<String, (BTreeMap<String, String>, usize)>,
-    /// El navegador guarda el del documento actual: hay que mandarle las escrituras.
-    session_synced: bool,
+    /// El del documento actual cuando lo guarda el navegador (ver [`area`]).
+    session_kept: Option<area::Shared>,
     origin: String,
     history: rsm_webapi::HistoryList,
     /// Lo que el usuario ya decidio sobre los permisos que ve el documento (ver
@@ -208,7 +209,7 @@ impl Out {
     /// Los bytes que cuentan para el cupo: los de las claves y valores que lleva.
     fn weight(&self) -> usize {
         match self {
-            Out::Storage(area::Write { op, .. }) | Out::SessionStorage(op) => match op {
+            Out::Storage(w) | Out::SessionStorage(w) => match &w.op {
                 p::StorageOp::Set { key, value } => key.len() + value.len(),
                 p::StorageOp::Get { key } | p::StorageOp::Remove { key } => key.len(),
                 p::StorageOp::Clear {} | p::StorageOp::Keys {} => 0,
@@ -225,7 +226,10 @@ impl Out {
                 w.sent.set(true);
                 host.storage(w.n, w.op.clone());
             }
-            Out::SessionStorage(op) => host.session_storage(op),
+            Out::SessionStorage(w) => {
+                w.sent.set(true);
+                host.session_storage(w.n, w.op.clone());
+            }
             other => return Some(other),
         }
         None
@@ -243,11 +247,11 @@ impl Services {
         let m = match out {
             Out::SetCookie(line) => p::ToBrowser::SetCookie { page, doc, line: line.clone() },
             Out::Storage(w) => p::ToBrowser::Storage { page, doc, request: w.n, op: w.op.clone() },
-            Out::SessionStorage(op) => p::ToBrowser::SessionStorage { page, doc, op: op.clone() },
+            Out::SessionStorage(w) => p::ToBrowser::SessionStorage { page, doc, request: w.n, op: w.op.clone() },
             _ => return false,
         };
         let sent = chan.send(&m.encode()).is_ok();
-        if let (true, Out::Storage(w)) = (sent, out) {
+        if let (true, Out::Storage(w) | Out::SessionStorage(w)) = (sent, out) {
             w.sent.set(true);
         }
         sent
@@ -509,56 +513,26 @@ impl e::ScriptServices for Services {
         if !self.storage_allowed {
             return Err(e::StorageError::Denied);
         }
-        let shared = self.local.clone();
-        let mut local = shared.borrow_mut();
-        let (area, bytes) = if session {
+        let shared = if session { self.session_kept.clone() } else { Some(self.local.clone()) };
+        let Some(shared) = shared else {
+            // El navegador no lo guarda: vive aqui.
             let a = self.session.entry(self.origin.clone()).or_default();
-            (&mut a.0, &mut a.1)
-        } else {
-            let a = &mut *local;
-            (&mut a.items, &mut a.bytes)
+            return Ok(area::run(&mut a.0, &mut a.1, op)?.0);
         };
-        let sent = match op {
-            e::StorageOp::Get(k) => return Ok(e::StorageReply::Value(area.get(k).cloned())),
-            e::StorageOp::Keys => return Ok(e::StorageReply::Keys(area.keys().cloned().collect())),
-            e::StorageOp::Set(k, v) => {
-                let old = area.get(k).map_or(0, |o| k.len() + o.len());
-                let new = *bytes - old + k.len() + v.len();
-                if new > STORAGE_QUOTA {
-                    return Err(e::StorageError::Quota);
-                }
-                if area.get(k).map(String::as_str) == Some(v) {
-                    return Ok(e::StorageReply::Done);
-                }
-                area.insert(k.to_string(), v.to_string());
-                *bytes = new;
-                p::StorageOp::Set { key: k.to_string(), value: v.to_string() }
-            }
-            e::StorageOp::Remove(k) => {
-                let Some(v) = area.remove(k) else { return Ok(e::StorageReply::Done) };
-                *bytes -= k.len() + v.len();
-                p::StorageOp::Remove { key: k.to_string() }
-            }
-            e::StorageOp::Clear => {
-                if area.is_empty() {
-                    return Ok(e::StorageReply::Done);
-                }
-                area.clear();
-                *bytes = 0;
-                p::StorageOp::Clear {}
-            }
+        let (reply, sent) = {
+            let a = &mut *shared.borrow_mut();
+            area::run(&mut a.items, &mut a.bytes, op)?
         };
-        drop(local);
-        if !session || self.session_synced {
+        if let Some(sent) = sent {
             let clear = matches!(sent, p::StorageOp::Clear {});
-            let message = if session { Out::SessionStorage(sent) } else { Out::Storage(area::Write::new(&shared, sent)) };
+            let write = area::Write::new(&shared, sent);
             if clear {
                 // Lo que quedara por enviar de esta area ya no importa.
                 self.out.retain(|m| !matches!((m, session), (Out::Storage(_), false) | (Out::SessionStorage(_), true)));
             }
-            self.push(message);
+            self.push(if session { Out::SessionStorage(write) } else { Out::Storage(write) });
         }
-        Ok(e::StorageReply::Done)
+        Ok(reply)
     }
     fn history_length(&mut self) -> u32 {
         self.history.length.max(1)
@@ -1165,31 +1139,25 @@ impl PageEngine for Engine {
     fn script_context(&mut self, _host: &mut dyn EngineHost, ctx: ScriptContext) {
         self.context = Some(ctx);
     }
+    fn cookies_changed(&mut self, host: &mut dyn EngineHost) -> bool {
+        self.page.cookies_changed(&mut Bridge(host, &self.services))
+    }
     fn storage_changed(&mut self, host: &mut dyn EngineHost, doc: p::DocumentId, change: &p::StorageChange, tell: bool) {
-        let (key, new) = (change.key.as_deref(), change.new.as_deref());
-        // La copia con la que un documento que aun carga va a empezar.
         if let Some(c) = self.context.as_mut().filter(|c| c.doc == doc) {
-            c.local.retain(|i| key.is_some_and(|k| i.0 != k));
-            if let (Some(k), Some(v)) = (key, new) {
-                c.local.push((k.to_string(), v.to_string()));
-            }
+            let items = if change.session { c.session.as_mut().map(|s| &mut s.items) } else { Some(&mut c.local) };
+            items.into_iter().for_each(|items| area::patch(items, change));
         }
         if host.document() != doc {
             return;
         }
         let s = self.services.borrow();
-        if !s.storage_allowed {
-            return;
-        }
-        let old = match key {
-            Some(k) if change.old_omitted => s.local.borrow().items.get(k).cloned(),
-            _ => change.old.clone(),
-        };
-        s.local.borrow_mut().remote(key, new);
+        let shared = if change.session { s.session_kept.as_ref() } else { Some(&s.local) };
+        let Some(shared) = shared.filter(|_| s.storage_allowed) else { return };
+        let old = shared.borrow_mut().changed(change);
         drop(s);
         if tell {
             let (key, new, url) = (change.key.clone(), change.new.clone(), change.url.clone());
-            self.page.storage_changed(&mut Bridge(host, &self.services), key, old, new, url);
+            self.page.storage_changed(&mut Bridge(host, &self.services), change.session, key, old, new, url);
         }
     }
     fn window_state(&mut self, host: &mut dyn EngineHost, doc: u64, state: p::WindowState) {
@@ -1400,9 +1368,10 @@ impl PageEngine for Engine {
                 });
             }
             s.out.clear();
-            s.local = Default::default();
+            // Las copias del documento que se va siguen vivas hasta abrir las del nuevo: si son la misma
+            // area, lo que escribio al irse no se pierde.
+            let _old = (std::mem::take(&mut s.local), s.session_kept.take());
             (s.storage_allowed, s.cookies_allowed) = (false, false);
-            s.session_synced = false;
             (s.third_party, s.access) = (cookies_blocked, false);
             s.jar.load(String::new());
             s.permissions = ctx.as_ref().map_or(0, |c| c.permissions);
@@ -1419,12 +1388,8 @@ impl PageEngine for Engine {
                     if s.storage_allowed {
                         s.local = area::open(&s.origin, s.third_party, c.local);
                     }
-                    if let Some(items) = c.session {
-                        s.session_synced = true;
-                        // Lo que esta pagina ya tenga manda: mientras vive, solo ella lo escribe.
-                        let bytes = items.iter().map(|i| i.0.len() + i.1.len()).sum();
-                        let origin = s.origin.clone();
-                        s.session.entry(origin).or_insert_with(|| (items.into_iter().collect(), bytes));
+                    if let Some(view) = c.session.filter(|_| s.storage_allowed) {
+                        s.session_kept = Some(area::open_session(tab, view.partition, &s.origin, view.items));
                     }
                     c.enabled.then(|| e::ScriptOptions {
                         canvas_noise: true,
@@ -1660,11 +1625,8 @@ impl PageEngine for Engine {
         ok
     }
     fn session_storage_changed(&mut self, items: Vec<(String, String)>) {
-        let mut s = self.services.borrow_mut();
-        if s.session_synced {
-            let origin = s.origin.clone();
-            let bytes = items.iter().map(|i| i.0.len() + i.1.len()).sum();
-            s.session.insert(origin, (items.into_iter().collect(), bytes));
+        if let Some(a) = &self.services.borrow().session_kept {
+            a.borrow_mut().load(items);
         }
     }
     fn thaw(&mut self, host: &mut dyn EngineHost) {

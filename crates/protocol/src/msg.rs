@@ -363,9 +363,9 @@ wire_enum! {
         ScrollPosition = 38 { page: PageId, doc: DocumentId, x: f32, y: f32 },
         /// Lo que hay escrito sin enviar en los formularios del documento (ver [`FormState`]).
         FormState = 37 { page: PageId, doc: DocumentId, state: Box<FormState> },
-        /// Escritura en el `sessionStorage` del documento superior (solo si su `ScriptContext` lo
-        /// traia), sin respuesta.
-        SessionStorage = 39 { page: PageId, doc: DocumentId, op: StorageOp },
+        /// Escritura en el `sessionStorage` que guarda el navegador (solo si su `ScriptContext` lo
+        /// traia), numerada y contestada como las de `Storage`.
+        SessionStorage = 39 { page: PageId, doc: DocumentId, request: RequestId, op: StorageOp },
         Console = 16 { page: PageId, doc: DocumentId, level: ConsoleLevel, message: String, source: String, line: u32 },
         PermissionRequest = 17 { page: PageId, doc: DocumentId, request: RequestId, kind: PermissionKind },
         Fetch = 18 {
@@ -827,6 +827,7 @@ impl ToRenderer {
                 permissions,
                 ..
             } => {
+                max_len(&session.partition, limits::MAX_URL, "particion")?;
                 let session = session.items.iter().map(|i| i.0.len() + i.1.len()).sum::<usize>();
                 check(session <= limits::MAX_STORAGE_ITEM, "almacenamiento de sesion")?;
                 check(history.is_valid(), "historial")?;

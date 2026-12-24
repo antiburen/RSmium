@@ -1091,6 +1091,9 @@ impl Processes {
         self.set_agent(page, agent);
         let decided = self.page_permissions(page);
         self.storage_cleared();
+        // El `sessionStorage` es el de la pestana.
+        let store = self.pages.get(&top).and_then(|t| t.session_storage.clone());
+        self.pages.get_mut(&page)?.session_storage = store;
         let p = self.pages.get(&page)?;
         let mut context = self.scripts.context(page, doc, p.ctx.as_ref()?, &p.net, referrer.unwrap_or_default(), 1);
         // Donde las cookies de terceros estan bloqueadas, el documento solo ve y escribe las
@@ -1127,6 +1130,11 @@ impl Processes {
         }
         self.note_data_blocked(page, &context);
         self.frame_document(page, &mut context);
+        if let ToRenderer::ScriptContext { enabled: true, session, .. } = &mut context
+            && let Some(view) = self.pages.get(&page).and_then(|p| p.session_view())
+        {
+            **session = view;
+        }
         self.send_page(page, context);
         // Los origenes de sus antepasados, del mas cercano a la pestana: solo los pone el navegador.
         let ancestors = self.ancestor_origins(parent).iter().map(Origin::serialize).collect();

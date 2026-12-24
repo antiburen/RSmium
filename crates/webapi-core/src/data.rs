@@ -543,14 +543,16 @@ fn decode_text(c: &mut CodecData, input: &[u8], stream: bool) -> Option<String> 
 
 // ---- Storage ----
 
-/// Otro documento cambio el `localStorage` que este comparte: el evento `storage`, como tarea.
+/// Otro documento cambio un area que este comparte (`session`: `sessionStorage`): el evento `storage`,
+/// como tarea.
 #[doc(hidden)] // interno de rsm-webapi
-pub fn storage_changed(cx: &Cx, key: Option<String>, old: Option<String>, new: Option<String>, url: String) {
+pub fn storage_changed(cx: &Cx, session: bool, key: Option<String>, old: Option<String>, new: Option<String>, url: String) {
     crate::eventloop::queue_task(
         cx,
         Box::new(move |cx, rt| {
             // Sin acceso al area no hay evento.
-            let Ok(area) = storage(cx, rt, StorageKind::Local) else { return Ok(()) };
+            let kind = if session { StorageKind::Session } else { StorageKind::Local };
+            let Ok(area) = storage(cx, rt, kind) else { return Ok(()) };
             let (ev, d) = crate::events::new_trusted_event(cx, rt, "StorageEvent", "storage", false, false)?;
             crate::events::with_event(cx, d, |e| {
                 for (name, value) in [("key", key), ("oldValue", old), ("newValue", new), ("url", Some(url))] {

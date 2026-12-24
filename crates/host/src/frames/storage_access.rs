@@ -10,7 +10,7 @@
 use crate::host::{DocContext, NetContext, PageEvent, PageState, Processes};
 use crate::storage_events::{Writer, is_write};
 use rsm_net::cookies::{CookieContext, CookieJar, SameSiteContext, SiteRule};
-use rsm_protocol::{DocumentId, PageId, RequestId, StorageOp, ToRenderer, limits, sandbox};
+use rsm_protocol::{DocumentId, PageId, RequestId, ToRenderer, limits, sandbox};
 use rsm_url::{Origin, Site, Url};
 
 /// Peticiones con `keepalive` de un documento retirado, y sus cuerpos en total (los topes del
@@ -37,8 +37,8 @@ pub(crate) struct Retired {
     cross: bool,
     access: bool,
     partition: String,
-    /// El `sessionStorage` de su pestana.
-    session: Option<std::sync::Arc<crate::storage::LocalStorage>>,
+    /// El `sessionStorage` de su pestana y su particion en el.
+    session: Option<(std::sync::Arc<crate::storage::LocalStorage>, String)>,
     /// Sus cabeceras `Content-Security-Policy` (para `connect-src` de sus ultimas peticiones).
     csp: Vec<String>,
     left: usize,
@@ -66,6 +66,7 @@ impl Retired {
 /// `csp`: las cabeceras `Content-Security-Policy` del documento que se retira. `window`: el plazo.
 pub(crate) fn retire(p: &mut PageState, cross: bool, csp: Vec<String>, window: std::time::Duration) -> Option<Retired> {
     let access = has_access(p);
+    let session = p.area_of(true).map(|(store, partition, _)| (store.clone(), partition));
     let ctx = p.ctx.take()?;
     let partition = storage_partition(&ctx, &p.net);
     Some(Retired {
@@ -76,7 +77,7 @@ pub(crate) fn retire(p: &mut PageState, cross: bool, csp: Vec<String>, window: s
         cross,
         access,
         partition,
-        session: p.session_storage.clone(),
+        session,
         csp,
         left: limits::MAX_RETIRED_WRITES,
         beacons: KEEPALIVE_REQUESTS,
@@ -137,7 +138,7 @@ impl ClosedPages {
     }
 }
 
-/// Aplica la escritura `m` del documento retirado, salvo las de `localStorage`: esas se devuelven
+/// Aplica la escritura `m` del documento retirado, salvo las de almacenamiento: esas se devuelven
 /// a quien las reparte entre procesos.
 fn write(r: &mut Retired, net: &NetContext, host: u32, doc: DocumentId, m: &rsm_protocol::ToBrowser) -> Option<Writer> {
     use rsm_protocol::ToBrowser as B;
@@ -153,20 +154,13 @@ fn write(r: &mut Retired, net: &NetContext, host: u32, doc: DocumentId, m: &rsm_
                 net.client.cookies().set_from_script(&cc, line);
             }
         }
-        B::SessionStorage { op: op @ (StorageOp::Set { .. } | StorageOp::Remove { .. } | StorageOp::Clear {}), .. } => {
+        B::Storage { op, .. } | B::SessionStorage { op, .. } if is_write(op) => {
             r.left -= 1;
-            if let Some(store) = &r.session
-                && !r.ctx.origin.is_opaque()
-                && !r.data_blocked
-            {
-                let _ = store.apply("", &r.ctx.origin.serialize(), op);
-            }
-        }
-        B::Storage { op, .. } if is_write(op) => {
-            r.left -= 1;
+            let session = matches!(m, B::SessionStorage { .. });
             if !r.ctx.origin.is_opaque() && !r.data_blocked {
-                let (store, partition) = (net.storage.clone(), r.partition.clone());
-                return Some(Writer { doc, store, partition, origin: r.ctx.origin.serialize(), url: r.ctx.url.as_str().to_string() });
+                let (store, partition) = if session { r.session.clone()? } else { (net.storage.clone(), r.partition.clone()) };
+                let (origin, url) = (r.ctx.origin.serialize(), r.ctx.url.as_str().to_string());
+                return Some(Writer { doc, store, partition, origin, url, session });
             }
         }
         _ => {}

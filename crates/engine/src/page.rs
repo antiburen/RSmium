@@ -435,10 +435,18 @@ impl Page {
         self.sync(host);
     }
 
-    /// Otro documento cambio el `localStorage` de este: el evento `storage`.
-    pub fn storage_changed(&mut self, host: &mut dyn Host, key: Option<String>, old: Option<String>, new: Option<String>, url: String) {
+    /// Las cookies del documento pudieron cambiar. `true` si dejo algo por hacer.
+    pub fn cookies_changed(&mut self, host: &mut dyn Host) -> bool {
+        let pending = self.doc.as_mut().and_then(|d| d.js(|w| w.cookies_changed())) == Some(true);
+        self.sync(host);
+        pending
+    }
+
+    /// Otro documento cambio un area que este comparte (`session`: `sessionStorage`): el evento
+    /// `storage`.
+    pub fn storage_changed(&mut self, host: &mut dyn Host, session: bool, key: Option<String>, old: Option<String>, new: Option<String>, url: String) {
         if let Some(d) = &mut self.doc {
-            d.js(|w| w.storage_changed(key, old, new, url));
+            d.js(|w| w.storage_changed(session, key, old, new, url));
         }
         self.sync(host);
     }

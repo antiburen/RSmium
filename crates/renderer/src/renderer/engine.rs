@@ -61,7 +61,7 @@ pub struct ScriptContext {
     pub cookies: String,
     pub local: Vec<(String, String)>,
     /// El `sessionStorage` de su pestana y origen, que guarda el navegador; `None`: solo vive aqui.
-    pub session: Option<rsm_protocol::StorageItems>,
+    pub session: Option<rsm_protocol::SessionStorageView>,
     pub visited: Vec<String>,
     pub referrer: String,
     pub history_length: u32,
@@ -230,8 +230,8 @@ pub trait EngineHost {
     fn set_cookie(&mut self, line: &str);
     /// Escritura numerada en el `localStorage` (ver `area`).
     fn storage(&mut self, request: RequestId, op: StorageOp);
-    /// Una escritura del `sessionStorage` que guarda el navegador.
-    fn session_storage(&mut self, op: StorageOp);
+    /// La del `sessionStorage` que guarda el navegador.
+    fn session_storage(&mut self, request: RequestId, op: StorageOp);
     fn console(&mut self, level: ConsoleLevel, message: &str, source: &str, line: u32);
     fn request_permission(&mut self, kind: PermissionKind) -> RequestId;
     /// Con `command_id`, la respuesta a `edit` de copiar o cortar; sin el, lo que escribe un
@@ -477,7 +477,11 @@ pub trait PageEngine {
     fn thaw(&mut self, host: &mut dyn EngineHost) {}
     /// El `sessionStorage` que guarda el navegador cambio mientras la pagina estaba congelada.
     fn session_storage_changed(&mut self, items: Vec<(String, String)>) {}
-    /// El `localStorage` del documento `doc` cambio en el navegador (ver `area`); con `tell`, lo hizo
+    /// Las cookies del navegador pudieron cambiar (ver `jar`). `true` si dejo algo por hacer.
+    fn cookies_changed(&mut self, host: &mut dyn EngineHost) -> bool {
+        false
+    }
+    /// Un area de almacenamiento del documento `doc` cambio en el navegador (ver `area`); con `tell`, lo hizo
     /// otro documento y este recibe el evento `storage`.
     fn storage_changed(&mut self, host: &mut dyn EngineHost, doc: rsm_protocol::DocumentId, change: &rsm_protocol::StorageChange, tell: bool) {}
     /// El navegador va a dejar el documento: `beforeunload`, con plazo. Verdadero si sus oyentes

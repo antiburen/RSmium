@@ -140,8 +140,9 @@ No soportado o pendiente:
   de la pestaña, con un máximo de 50.
 - `beforeunload` de lo que empieza la propia página llega cuando termina el script que navega; en Chrome, dentro de
   la misma llamada (antes de que vuelva `location.href = ...`).
-- Las pestañas y marcos de un origen comparten `localStorage`; entre procesos las escrituras pasan por el navegador, que
-  las pone en orden, y cada documento menos el que escribió recibe el evento `storage`. No lo reciben los `about:blank` de
+- Las pestañas y marcos de un origen comparten `localStorage`, y los marcos de una pestaña, su `sessionStorage` (los de
+  otro sitio, aparte de los documentos de ese origen que sean del sitio de la pestaña); entre procesos las escrituras
+  pasan por el navegador, que las pone en orden, y cada documento menos el que escribió recibe el evento `storage`. No lo reciben los `about:blank` de
   un marco sin cargar (se dispara en la ventana de la pestaña o del marco), ni hay evento al borrar datos del sitio; una
   escritura de un `about:blank` así tampoco avisa a la ventana que lo contiene.
 - Con varias escrituras sin contestar y el cupo de envío agotado, las que un documento que se va no llegó a mandar se
@@ -215,9 +216,8 @@ No soportado o pendiente:
   sitios que se borran al salir, y al quitar la opción salen del disco (Chrome las guarda siempre y decide al arrancar si
   las recupera, también tras un cierre brusco; aquí solo llegan al disco con la opción). El `sessionStorage` de cada
   pestaña lo guarda el navegador (sigue al cambiar de sitio) y vuelve igual, en `sesion-almacen.bin`, cifrado, con 5 MiB
-  por pestaña y 16 MiB en total; no el de los marcos, ni lo que una página escriba mientras el navegador se cierra. Lo
-  escrito en `pagehide` o `unload` puede no verlo aún la página siguiente del mismo origen al cargar (Chrome sí). Las
-  direcciones de la línea de órdenes se abren en pestañas nuevas tras restaurar; con `--incognito` no se restaura ni se
+  por pestaña y 16 MiB en total; no el de los marcos de otro sitio, ni lo que una página escriba mientras el navegador
+  se cierra. Las direcciones de la línea de órdenes se abren en pestañas nuevas tras restaurar; con `--incognito` no se restaura ni se
   toca la sesión. Se carga sola la pestaña delantera de cada ventana y las demás al seleccionarlas; si la vez anterior el
   navegador cayó mientras cargaba, no carga ninguna.
 - `sessionStorage` en ventanas nuevas: la que conoce a quien la abrió (`window.open`, `rel=opener`) estrena una copia, y
