@@ -113,7 +113,8 @@ fn los_ajustes_tomados_conservan_los_cambios_de_la_sesion() {
     assert!(p.save());
     let file = d.join(F_SETTINGS);
     let original = std::fs::read(&file).unwrap();
-    let held = hold(&file, 0);
+    // Tambien la copia: sin ninguna de las dos no se sabe nada.
+    let held = (hold(&file, 0), hold(&d.join(settings_file::F_SETTINGS_COPY), 0));
     let mut p = Profile::open(&d);
     assert_eq!(p.settings.theme, THEME_SYSTEM);
     assert!(p.session.is_empty(), "sin saber si habia que restaurarla");
@@ -148,7 +149,7 @@ fn restablecer_permisos_sin_leerlos_se_cumple_al_arrancar_otra_vez() {
     p.settings.permissions.push(("preferencia".into(), 1));
     p.dirty_settings = true;
     assert!(p.save());
-    let held = hold(&d.join(F_SETTINGS), 0);
+    let held = [F_SETTINGS, settings_file::F_SETTINGS_COPY].map(|f| hold(&d.join(f), 0));
     let mut p = Profile::open_with(&d, Some(reset));
     p.reset_site_settings(reset);
     drop(p);

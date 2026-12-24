@@ -52,6 +52,8 @@ pub enum Hit {
     AppMenu,
     Bookmark(usize),
     Content,
+    /// El boton de la barra de los ajustes sin leer.
+    RetrySettings,
     FindField,
     FindPrev,
     FindNext,
@@ -193,6 +195,8 @@ pub struct Layout {
     pub strip: Rect,
     pub toolbar: Rect,
     pub bookmarks: Option<Rect>,
+    /// La barra de aviso (ver `notice`).
+    pub notice: Option<Rect>,
     pub content: Rect,
     /// Contenido en pixeles fisicos (x, y, ancho, alto).
     pub content_px: (i32, i32, u32, u32),
@@ -231,6 +235,8 @@ pub struct BrowserWindow {
     /// que compuso la GPU en el ultimo pintado y donde (para repintar su caja entera si cambia).
     pub gpu_video_boxes: Vec<(u64, SRect)>,
     pub incognito: bool,
+    /// No se saben los ajustes: se avisa en una barra.
+    pub settings_notice: bool,
     pub tabs: Vec<Tab>,
     pub active: usize,
     pub w: u32,
@@ -311,6 +317,7 @@ impl BrowserWindow {
         BrowserWindow {
             win,
             incognito,
+            settings_notice: false,
             tabs: Vec::new(),
             active: 0,
             w,
@@ -435,6 +442,10 @@ impl BrowserWindow {
         if show_bm {
             l.bookmarks = Some(Rect::new(0.0, top, w, BOOKMARKS_H));
             ctop += BOOKMARKS_H;
+        }
+        if self.settings_notice && !fullscreen {
+            l.notice = Some(Rect::new(0.0, ctop, w, crate::notice::HEIGHT));
+            ctop += crate::notice::HEIGHT;
         }
         // Contenido alineado a pixeles fisicos.
         let cy = (ctop * s).round() as i32;
@@ -1013,6 +1024,7 @@ impl BrowserWindow {
             Hit::Forward => out.push(Cmd::Forward),
             Hit::Reload => out.push(if self.tab().loading { Cmd::Stop } else { Cmd::Reload }),
             Hit::Home => out.push(Cmd::Home),
+            Hit::RetrySettings => out.push(Cmd::RetrySettings),
             Hit::SiteInfo => {
                 self.overlay = if matches!(self.overlay, Some(Overlay::SiteInfo)) { None } else { Some(Overlay::SiteInfo) };
                 self.blur_omnibox();

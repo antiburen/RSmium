@@ -65,6 +65,8 @@ pub enum PageAction {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
+    /// Volver a leer los ajustes, desde la barra que avisa de que no se puede.
+    RetrySettings,
     NewTab,
     NewWindow,
     NewIncognito,

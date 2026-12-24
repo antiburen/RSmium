@@ -27,6 +27,7 @@ mod history_menu;
 pub mod identity;
 mod instance;
 mod media_panel;
+mod notice;
 pub mod omnibox;
 pub mod page_fullscreen;
 pub mod page_pip;

@@ -341,6 +341,9 @@ impl BrowserWindow {
         if let Some(bm) = l.bookmarks {
             self.paint_bookmarks(p, sh, t, bm);
         }
+        if let Some(r) = l.notice {
+            self.paint_notice(p, t, r);
+        }
         // Contenido.
         let c = l.content;
         p.hit(c, Hit::Content);

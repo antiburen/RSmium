@@ -11,8 +11,8 @@ use std::cell::Cell;
 /// «restablecer permisos».
 const URL: u8 = 1;
 const SINCE: u8 = 2;
-const PERMISSIONS: u8 = 3;
-const SITES: u8 = 4;
+pub(super) const PERMISSIONS: u8 = 3;
+pub(super) const SITES: u8 = 4;
 
 /// Los archivos de las pestanas de la sesion, como bits.
 pub(super) const BACK: u8 = 1;
@@ -27,6 +27,8 @@ pub type ResetSites = fn(&mut Vec<(String, u32)>);
 pub(super) struct Unread {
     /// Con `Some`, no se ha leido todavia; dentro, lo que se le ha borrado desde entonces.
     pub settings: Option<Notes>,
+    /// Con los ajustes sin leer, los de la copia de los que partio la sesion.
+    pub base: Option<Settings>,
     pub history: Option<Notes>,
     pub bookmarks: Option<Notes>,
     pub downloads: Option<Notes>,
@@ -39,10 +41,10 @@ pub(super) struct Unread {
     storage_retry: Backoff,
     /// Los de las pestanas que no se han podido leer: no se reescriben.
     pub tabs: Cell<u8>,
-    reset: Option<ResetSites>,
+    pub reset: Option<ResetSites>,
     retry: Backoff,
     /// Esperar a quien tenga tomado un archivo: al arrancar y al salir, no a media sesion.
-    patient: bool,
+    pub patient: bool,
 }
 
 impl Unread {
@@ -78,7 +80,7 @@ pub struct Recovered {
 
 /// Lee y decodifica un archivo; dentro, `None` si no esta (o estaba danado y se ha apartado).
 /// `None`: ahora no se puede.
-fn read_state<T>(path: &Path, entropy: Option<&[u8]>, patient: bool, decode: impl Fn(&[u8]) -> Option<T>) -> Option<Option<T>> {
+pub(super) fn read_state<T>(path: &Path, entropy: Option<&[u8]>, patient: bool, decode: impl Fn(&[u8]) -> Option<T>) -> Option<Option<T>> {
     let read = if patient { read_file } else { read_file_now };
     let value = match read(path, entropy) {
         Stored::Value(data) => decode(&data),
@@ -104,27 +106,18 @@ fn saved<T>(notes: &mut Notes, path: &Path, entropy: Option<&[u8]>, patient: boo
     read_state(path, entropy, patient, decode)
 }
 
-/// Lo que `session` cambio de los ajustes de partida, sobre `disk`.
-fn overlay(session: &Settings, disk: &mut Settings) {
-    let start = Settings::default();
-    macro_rules! changed {
-        ($($field:ident),*) => {$(if session.$field != start.$field { disk.$field.clone_from(&session.$field); })*};
-    }
-    changed!(theme, show_bookmarks_bar, show_home_button, search_engine, custom_search, startup, ask_download_location, download_dir);
-    for (host, zoom) in &session.zoom_levels {
-        disk.set_zoom(host, *zoom);
-    }
-    for (key, value) in &session.permissions {
-        disk.set_permission(key, value >> 1, Some(value & 1 == 1));
+/// Cumple en `settings` los borrados apuntados.
+pub(super) fn apply_notes(settings: &mut Settings, notes: &Notes, reset: Option<ResetSites>) {
+    for note in notes.list() {
+        match (note.kind, reset) {
+            (PERMISSIONS, _) => settings.permissions.retain(|(k, _)| *k != note.what),
+            (SITES, Some(reset)) => reset(&mut settings.permissions),
+            _ => {}
+        }
     }
 }
 
 impl Profile {
-    /// Los ajustes guardados estan y no se han podido leer.
-    pub fn settings_unread(&self) -> bool {
-        self.unread.settings.is_some()
-    }
-
     /// Carga en `storage` el `localStorage` guardado. Si no se puede leer queda retenido: no se
     /// escribe encima y lo que se borre se apunta.
     pub fn open_storage(&mut self, storage: &LocalStorage) {
@@ -177,8 +170,8 @@ impl Profile {
 
     fn read_session(&mut self, dir: &Path, got: &mut Recovered) {
         let Some(mut notes) = self.unread.session.take() else { return };
-        // Sin los ajustes no se sabe si habia que restaurarla; borrarla no los necesita.
-        let waits = self.unread.settings.is_some() && !notes.all();
+        // Sin saber los ajustes no se sabe si habia que restaurarla; borrarla no los necesita.
+        let waits = self.settings_unread() && !notes.all();
         let decode = |d: &[u8]| decode::<Vec<SessionWindow>>(d).ok();
         let read = if waits { None } else { saved(&mut notes, &dir.join(F_SESSION), Some(E_SESSION), self.unread.patient, decode) };
         match read {
@@ -188,33 +181,6 @@ impl Profile {
             }
             None => self.unread.session = Some(notes),
         }
-    }
-
-    fn read_settings(&mut self, dir: &Path, got: &mut Recovered) {
-        let Some(mut notes) = self.unread.settings.take() else { return };
-        let reset = self.unread.reset;
-        let patient = self.unread.patient;
-        let waits = !notes.ready(patient) || (reset.is_none() && notes.list().iter().any(|n| n.kind == SITES));
-        // Los ajustes no van cifrados: lo que dice si uno vale es poder leerlo entero.
-        let read = if waits { None } else { read_state(&dir.join(F_SETTINGS), None, patient, |d| decode::<Settings>(d).ok()) };
-        let Some(saved) = read else {
-            self.unread.settings = Some(notes);
-            return;
-        };
-        if let Some(mut disk) = saved {
-            for note in notes.list() {
-                match (note.kind, reset) {
-                    (PERMISSIONS, _) => disk.permissions.retain(|(k, _)| *k != note.what),
-                    (SITES, Some(reset)) => reset(&mut disk.permissions),
-                    _ => {}
-                }
-            }
-            self.dirty_settings |= !notes.list().is_empty();
-            overlay(&self.settings, &mut disk);
-            self.settings = disk;
-            got.settings = true;
-        }
-        notes.done();
     }
 
     fn read_history(&mut self, dir: &Path) {
@@ -398,27 +364,6 @@ impl Profile {
             } else {
                 self.unread.downloads = Some(notes);
             }
-        }
-    }
-
-    /// Quita las decisiones guardadas de `key` (un origen u otra clave de permisos).
-    pub fn remove_permissions(&mut self, key: &str) {
-        self.settings.permissions.retain(|(k, _)| k != key);
-        self.dirty_settings = true;
-        self.purge(&[F_SETTINGS]);
-        if let Some(notes) = &mut self.unread.settings {
-            notes.add(Note { kind: PERMISSIONS, what: key.into(), since: 0 });
-        }
-    }
-
-    /// «Restablecer permisos» de los sitios, con `reset`.
-    pub fn reset_site_settings(&mut self, reset: ResetSites) {
-        reset(&mut self.settings.permissions);
-        self.dirty_settings = true;
-        self.purge(&[F_SETTINGS]);
-        self.unread.reset = Some(reset);
-        if let Some(notes) = &mut self.unread.settings {
-            notes.add(Note { kind: SITES, what: String::new(), since: 0 });
         }
     }
 

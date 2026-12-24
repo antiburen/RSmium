@@ -144,16 +144,24 @@ No soportado o pendiente:
 - Si otro programa tiene abierto un archivo del perfil y no deja sustituirlo, lo nuevo queda al lado
   (`<archivo>.nuevo`, siempre entero) y es lo que se lee; lo que se borró no vuelve. El archivo tomado conserva lo viejo
   en disco hasta el siguiente guardado o arranque que pueda sustituirlo.
+- Los ajustes se guardan dos veces, en `ajustes.bin` y en `ajustes-copia.bin`, con un número que sube en cada
+  escritura; la copia va antes, y lo que se borra de ellos se quita de las dos en el acto. Si al arrancar el principal
+  está tomado o dañado, valen los de la copia. Solo si no se lee ninguno de los dos se arranca sin ellos: ninguna
+  página ejecuta JavaScript y una barra lo dice, con un botón para reintentar; al leerlos se va y las páginas se
+  vuelven a cargar (no las que llegaron de enviar un formulario). En ese caso un sitio con las cookies y los datos
+  bloqueados puede usarlos mientras tanto.
+- Lo que se lee entero y no se descifra en tres arranques, pasadas 24 horas desde el primero, se aparta y se empieza
+  de nuevo. Al arrancar, las esperas a quien tenga tomados los archivos comparten un plazo de 250 ms.
 - Ajustes, historial, marcadores, descargas y sesión que están y no se pueden leer (tomados, o sin descifrar) no se
   escriben encima: el navegador arranca sin ellos, reintenta (de un segundo a un minuto y al salir) y al leerlos los
   junta con lo de la sesión; lo que se borrara mientras tanto se apunta en `<archivo>.borrar` y se aplica antes, y lo
   que alcanza a todo se cumple sin leerlos. La sesión sin leer no se restaura sola: sus pestañas quedan en «cerradas»,
-  sin su atrás y adelante. Límites: de los ajustes, un cambio de vuelta al valor de fábrica hecho sin haberlos leído no
+  sin su atrás y adelante. Límites: sin haber leído los ajustes ni su copia, un cambio de vuelta al valor de fábrica no
   se conserva, y un permiso o un zoom quitados sin «borrar datos» ni el panel del sitio vuelven; borrar el historial
   por periodo descarta entera la sesión anterior sin leer. Lo dañado se aparta (se guardan el primero y el último); «borrar datos»
   quita lo apartado y los temporales `.*.tmp` de lo que borra.
 - Lo mismo con cookies, HSTS y `localStorage`: sin leer, la sesión empieza sin ellos y al leerlos se juntan (manda lo de
-  ahora). Sin haber leído los ajustes no se sabe qué cookies no debían pasar de sesión: las guardadas se usan, lo que se
+  ahora). Sin los ajustes ni su copia no se sabe qué cookies no debían pasar de sesión: las guardadas se usan, lo que se
   borre se cumple, pero no se escribe ninguna nueva. Límites: como mucho 10 000 borrados apuntados por almacén, y si el
   disco deja de escribir justo entre leer y guardar y el navegador se cierra, lo apuntado se pierde.
 - «Borrar este sitio» alcanza a lo ilegible de IndexedDB, Cache Storage y service workers reconociéndolo por el nombre,

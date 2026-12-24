@@ -19,7 +19,7 @@
 //! permiso, o a que tenga `n` preguntas entre la visible y la cola; se contesta con `orden permitir|bloquear`), `tecla <combinacion>` (p. ej. `ctrl+shift+n`, `alt+left`,
 //! `f5`, `enter`), `teclear <texto>`, `clic <x> <y> [derecho|central|doble]`, `mover <x> <y>`,
 //! `esperar_colgada [s]` y `esperar_respuesta [s]` (a que se avise de que la pestana activa no
-//! responde, o a que el aviso se quite), `clic_pregunta permitir|bloquear|silenciar` (pulsa ese
+//! responde, o a que el aviso se quite), `clic_pregunta permitir|bloquear|silenciar|reintentar` (pulsa ese
 //! boton de la pregunta o del dialogo a la vista, que como con el usuario no vale recien
 //! aparecido; `tecla <combinacion> repetida` es una tecla mantenida), `esperar_enlace [s]` (a que la
 //! pestana activa ensene el enlace bajo el raton), `esperar_dialogo [s] [pestana]` (a que
@@ -1160,6 +1160,8 @@ impl Runner {
                             // En el aviso de que la pagina no responde: esperar, o cerrarla.
                             Some("permitir") => matches!(h, Hit::PermAllow | Hit::DownloadsAllow | Hit::DialogOk | Hit::HangWait),
                             Some("silenciar") => matches!(h, Hit::DialogMute),
+                            // El boton de la barra de los ajustes sin leer.
+                            Some("reintentar") => matches!(h, Hit::RetrySettings),
                             _ => matches!(h, Hit::PermBlock | Hit::DownloadsBlock | Hit::DialogCancel | Hit::HangKill),
                         };
                         let Some((r, _)) = win.hits.iter().find(|(_, h)| wanted(h)) else {

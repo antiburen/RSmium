@@ -342,6 +342,8 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         el.listen(name);
     }
     let fonts = Arc::new(FontShare::system());
+    // Con varios archivos del perfil tomados, el arranque no espera la suma de todos.
+    let patience = rsm_sys::replace::share_wait(Duration::from_millis(250));
     let mut profile = match profile_dir.clone() {
         Some(d) => Profile::open_with(&d, Some(crate::host::scripts::ScriptPolicy::reset_site_settings)),
         None => Profile::memory(),
@@ -443,6 +445,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         waker,
         autofill: crate::autofill_ui::AutofillState::open(profile_dir.as_deref(), test),
     };
+    drop(patience);
     let mut app = App {
         leave_replay: false,
         waiting: DownloadQueue::default(),
@@ -854,6 +857,7 @@ impl App {
             None => win.scale_factor(),
         };
         let mut bw = BrowserWindow::new(win, incognito, scale, dark);
+        bw.settings_notice = self.s.profile.settings_unread();
         let (w, h) = bw.win.inner_size();
         bw.w = w;
         bw.h = h;
@@ -2080,6 +2084,7 @@ impl App {
                 self.windows[w].redraw();
             }
             Cmd::Home => self.navigate_internal(w, active, Internal::NewTab, Transition::Typed),
+            Cmd::RetrySettings => self.reread_profile(true),
             Cmd::Go(text, new_tab) => {
                 let t = if new_tab { self.new_tab(w, active + 1, true) } else { active };
                 self.go(w, t, &text);

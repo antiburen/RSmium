@@ -17,6 +17,18 @@ pub(crate) fn dl_too_many_waiting() -> &'static str {
     )
 }
 
+/// La barra de los ajustes que no se pueden leer (ver `notice`).
+pub(crate) fn settings_unread_notice() -> &'static str {
+    pick(
+        "No se pueden leer los ajustes: otro programa puede tener el archivo. Hasta entonces, sin JavaScript.",
+        "Your settings can't be read: another program may be using the file. JavaScript is off until then.",
+    )
+}
+
+pub(crate) fn settings_retry() -> &'static str {
+    pick("Reintentar", "Try again")
+}
+
 /// Una de las dos versiones segun el idioma actual.
 fn pick(es: &'static str, en: &'static str) -> &'static str {
     if lang() == Lang::En { en } else { es }

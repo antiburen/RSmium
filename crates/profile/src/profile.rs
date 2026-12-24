@@ -7,8 +7,10 @@
 //! disco: nada de esto se escribe.
 
 mod reread;
+mod settings_file;
 
 pub use reread::{Recovered, ResetSites};
+pub use settings_file::saved_settings;
 
 use crate::storage::LocalStorage;
 use rsm_protocol::wire::{DecodeError, Reader, Wire, Writer};
@@ -69,11 +71,6 @@ pub fn load_file(path: &Path, entropy: Option<&[u8]>) -> Option<Vec<u8>> {
 /// Lo que hay en un archivo del perfil. Danado: tambien el de otra version.
 pub fn read_file(path: &Path, entropy: Option<&[u8]>) -> Stored<Vec<u8>> {
     rsm_sys::replace::load(path, MAX_FILE, |data| open_file(data, entropy))
-}
-
-/// Los ajustes guardados en el perfil de `dir`, sin tocar nada de el.
-pub fn saved_settings(dir: &Path) -> Settings {
-    load_file(&dir.join(F_SETTINGS), None).and_then(|d| decode(&d).ok()).unwrap_or_default()
 }
 
 /// Como [`read_file`] sin esperar a quien lo tenga tomado: para los reintentos.
@@ -512,6 +509,7 @@ pub struct Profile {
     pub dirty_downloads: bool,
     /// Lo que estaba y no se ha podido leer ([`Profile::reread`]).
     unread: reread::Unread,
+    settings_file: settings_file::SettingsFile,
 }
 
 const F_SETTINGS: &str = "ajustes.bin";
@@ -568,6 +566,7 @@ impl Profile {
             dirty_bookmarks: false,
             dirty_downloads: false,
             unread: reread::Unread::default(),
+            settings_file: settings_file::SettingsFile::default(),
         }
     }
 
@@ -613,9 +612,7 @@ impl Profile {
     pub fn save(&mut self) -> bool {
         let Some(dir) = self.dir.clone() else { return true };
         // Lo que no se ha leido no se pisa: queda pendiente.
-        if self.dirty_settings && self.unread.settings.is_none() && save_file(&dir.join(F_SETTINGS), None, &encode(&self.settings)).is_ok() {
-            self.dirty_settings = false;
-        }
+        self.write_settings(&dir);
         if self.dirty_history
             && self.unread.history.is_none()
             && save_file(&dir.join(F_HISTORY), Some(E_HISTORY), &encode_chunks(self.history.entries())).is_ok()
@@ -637,7 +634,7 @@ impl Profile {
         if self.session_unsaved && self.unread.session.is_none() && save_file(&dir.join(F_SESSION), Some(E_SESSION), &encode(&self.session)).is_ok() {
             self.session_unsaved = false;
         }
-        !(self.dirty_settings || self.dirty_history || self.dirty_bookmarks || self.dirty_downloads || self.session_unsaved)
+        !(self.dirty_settings || self.settings_file.copy_due() || self.dirty_history || self.dirty_bookmarks || self.dirty_downloads || self.session_unsaved)
     }
 
     pub fn save_session(&mut self, windows: Vec<SessionWindow>) {
@@ -846,8 +843,12 @@ mod tests {
         assert_eq!(q.history.entries()[0].visits, 2);
         assert_eq!(q.bookmarks.len(), 1);
         assert!(q.session[0].tabs[0].pinned);
-        // Archivo danado: se ignora.
+        // Archivo danado: vale su copia; danadas las dos, se ignoran.
         std::fs::write(d.join(F_SETTINGS), b"RSMP\x01\x00\x00\xFF\xFF").unwrap();
+        assert_eq!(Profile::open(&d).settings.search_engine, 2);
+        for f in [F_SETTINGS, settings_file::F_SETTINGS_COPY] {
+            std::fs::write(d.join(f), b"RSMP\x01\x00\x00\xFF\xFF").unwrap();
+        }
         assert_eq!(Profile::open(&d).settings.search_engine, 0);
         let _ = std::fs::remove_dir_all(&d);
     }

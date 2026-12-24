@@ -8,21 +8,45 @@
 //! `<archivo>.apartado` ([`set_aside`]) en vez de perderse.
 //!
 //! [`load`] espera un momento a quien tenga el archivo tomado; [`load_now`] no, para los
-//! reintentos que se hacen en el hilo de la interfaz.
+//! reintentos que se hacen en el hilo de la interfaz. Con [`share_wait`], las esperas de varias
+//! lecturas seguidas (las del arranque) tienen un plazo comun.
 
 use crate::system::{rename_over, write_temp};
+use std::cell::Cell;
 use std::fs::File;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Lecturas de un archivo que otro tiene tomado, y la espera entre ellas: 100 ms como mucho.
 const TRIES: u32 = 10;
 const PAUSE: Duration = Duration::from_millis(10);
 
-/// Arranques, en al menos dos dias, sin poder descifrar los mismos bytes para darlos por perdidos.
+/// Arranques sin poder descifrar los mismos bytes, y tiempo desde el primero, para darlos por
+/// perdidos.
 const STARTS: u32 = 3;
+const LOST_AFTER: u64 = 24 * 60 * 60;
+
+thread_local! {
+    /// Hasta cuando esperan las lecturas de este hilo (ver [`share_wait`]).
+    static DEADLINE: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// Mientras vive, las lecturas de este hilo no esperan entre todas mas del plazo pedido.
+pub struct SharedWait(Option<Instant>);
+
+/// Reparte `total` entre las esperas de las lecturas que se hagan en este hilo mientras viva lo
+/// que devuelve: con muchos archivos tomados no se suman las de cada uno.
+pub fn share_wait(total: Duration) -> SharedWait {
+    SharedWait(DEADLINE.replace(Some(Instant::now() + total)))
+}
+
+impl Drop for SharedWait {
+    fn drop(&mut self) {
+        DEADLINE.set(self.0);
+    }
+}
 
 /// Por que no vale lo leido de un archivo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,13 +123,19 @@ enum Contents {
     Data(Vec<u8>),
 }
 
-/// El contenido, si no pasa de `max`; lo intenta `tries` veces si otro lo tiene tomado.
+/// Si quedando `left` intentos se vuelve a esperar: no, con el plazo comun gastado.
+fn again(left: u32) -> bool {
+    left > 0 && DEADLINE.get().is_none_or(|d| Instant::now() < d)
+}
+
+/// El contenido, si no pasa de `max`; lo intenta `tries` veces si otro lo tiene tomado, mientras
+/// quede plazo comun.
 fn contents(path: &Path, max: u64, tries: u32) -> Contents {
     for left in (0..tries).rev() {
         match std::fs::metadata(path).and_then(|m| if m.len() > max { Ok(None) } else { std::fs::read(path).map(Some) }) {
             Ok(data) => return data.map_or(Contents::TooBig, Contents::Data),
             Err(e) if e.kind() == ErrorKind::NotFound => return Contents::Missing,
-            Err(_) if left == 0 => break,
+            Err(_) if !again(left) => break,
             Err(_) => std::thread::sleep(PAUSE),
         }
     }
@@ -125,19 +155,21 @@ fn newer(path: &Path) -> Option<u64> {
 }
 
 /// Cuenta un arranque mas sin poder descifrar `data` (lo de `path`) en `<archivo>.fallos`; `true`
-/// si ya van [`STARTS`] en mas de un dia: no se va a poder nunca.
-fn failed_again(path: &Path, data: &[u8], day: u64, start: u64) -> bool {
+/// si ya van [`STARTS`] y han pasado [`LOST_AFTER`] segundos desde el primero: no se va a poder
+/// nunca. Un reloj atrasado respecto al primero vuelve a empezar la cuenta del tiempo.
+fn failed_again(path: &Path, data: &[u8], now: u64, start: u64) -> bool {
     let mark = data.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
     let file = with(path, ".fallos");
     let before = std::fs::read_to_string(&file).unwrap_or_default();
     let fields: Vec<u64> = before.split_whitespace().filter_map(|f| f.parse().ok()).collect();
     let (starts, first, last) = match fields[..] {
         [m, starts, first, last] if m == mark => (starts, first, last),
-        _ => (0, day, start.wrapping_add(1)),
+        _ => (0, now, start.wrapping_add(1)),
     };
     let starts = starts + u64::from(last != start);
+    let first = first.min(now);
     let _ = std::fs::write(&file, format!("{mark} {starts} {first} {start}"));
-    starts >= u64::from(STARTS) && day != first
+    starts >= u64::from(STARTS) && now - first >= LOST_AFTER
 }
 
 /// Lo que dice `parse` de lo de `path`, llevando la cuenta de lo que no se descifra.
@@ -148,7 +180,7 @@ fn understood<T>(path: &Path, data: &[u8], parse: &impl Fn(&[u8]) -> Result<T, B
         Err(Bad::Unread) => {
             let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
             let start = *START.get_or_init(|| now.as_nanos() as u64);
-            if failed_again(path, data, now.as_secs() / 86_400, start) { Err(Bad::Damaged) } else { value }
+            if failed_again(path, data, now.as_secs(), start) { Err(Bad::Damaged) } else { value }
         }
         _ => {
             let _ = gone(&with(path, ".fallos"));
@@ -375,20 +407,45 @@ mod tests {
     }
 
     #[test]
-    fn lo_que_no_se_descifra_en_tres_arranques_de_dos_dias_se_da_por_perdido() {
+    fn lo_que_no_se_descifra_en_tres_arranques_de_un_dia_entero_se_da_por_perdido() {
         let d = folder("fallos");
         let f = d.join("datos");
+        let (t, day) = (1_000_000, LOST_AFTER);
         // Muchos intentos en un arranque son uno.
         for _ in 0..5 {
-            assert!(!failed_again(&f, b"x", 10, 1));
+            assert!(!failed_again(&f, b"x", t, 1));
         }
-        assert!(!failed_again(&f, b"x", 10, 2));
-        assert!(!failed_again(&f, b"x", 10, 3), "tres arranques el mismo dia");
-        assert!(failed_again(&f, b"x", 11, 4));
-        // Con otros bytes se cuenta de nuevo.
-        assert!(!failed_again(&f, b"y", 12, 5) && !failed_again(&f, b"y", 13, 6));
-        assert!(failed_again(&f, b"y", 13, 7));
+        assert!(!failed_again(&f, b"x", t, 2));
+        assert!(!failed_again(&f, b"x", t + day - 1, 3), "tres arranques en menos de un dia");
+        assert!(failed_again(&f, b"x", t + day, 4));
+        // Con otros bytes se cuenta de nuevo, y hacen falta los tres arranques.
+        assert!(!failed_again(&f, b"y", t, 5) && !failed_again(&f, b"y", t + 2 * day, 6));
+        assert!(failed_again(&f, b"y", t + 2 * day, 7));
+        // Con el reloj atrasado no ha pasado nada: el dia empieza desde esa hora.
+        assert!(!failed_again(&f, b"z", t, 8) && !failed_again(&f, b"z", t - 3 * day, 9));
+        assert!(!failed_again(&f, b"z", t - 3 * day + day - 1, 10));
+        assert!(failed_again(&f, b"z", t - 2 * day, 11));
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn las_esperas_de_varias_lecturas_comparten_un_plazo() {
+        assert!(again(1) && !again(0));
+        let long = share_wait(Duration::from_secs(3600));
+        assert!(again(1) && !again(0));
+        {
+            // Gastado el plazo, no se vuelve a esperar por ningun archivo; la lectura se intenta.
+            let _spent = share_wait(Duration::ZERO);
+            assert!(!again(TRIES));
+            let d = folder("plazo");
+            let f = d.join("datos");
+            write(&f, b"v1").unwrap();
+            assert_eq!(stored(&f), Stored::Value("v1".into()));
+            std::fs::remove_dir_all(&d).unwrap();
+        }
+        assert!(again(1), "vuelve el plazo de fuera");
+        drop(long);
+        assert_eq!(DEADLINE.get(), None);
     }
 
     #[test]

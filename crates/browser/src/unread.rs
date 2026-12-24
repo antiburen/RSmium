@@ -1,6 +1,7 @@
 //! Lo del perfil que no se pudo leer al arrancar, cuando por fin se lee: el navegador lo pone en su
 //! sitio.
 
+use crate::app::tab::View;
 use crate::app::{App, ClosedTab, Download};
 use crate::host::NetContext;
 use crate::profile::{self, DownloadRecord, Profile};
@@ -18,9 +19,13 @@ pub(crate) fn open_stored(profile: &mut Profile, normal: &NetContext) {
 impl App {
     /// Vuelve a intentar lo que falte del perfil (`now`: aunque aun no toque).
     pub(crate) fn reread_profile(&mut self, now: bool) {
+        let unknown = self.s.profile.settings_unread();
         let got = self.s.profile.reread(now);
         if got.settings {
             self.apply_saved_settings();
+            if unknown {
+                self.settings_known();
+            }
         }
         let cookies = self.s.normal.client.cookies();
         let goes = |origin: &str| Url::parse(origin).ok().and_then(|u| u.host_str().map(|h| cookies.clears_on_exit(h))) == Some(true);
@@ -35,6 +40,20 @@ impl App {
         if got.settings {
             for w in &mut self.windows {
                 w.redraw();
+            }
+        }
+    }
+
+    /// Ya se saben los ajustes: fuera la barra, y las paginas que se cargaron sin JavaScript se
+    /// vuelven a pedir. Las que llegaron de enviar un formulario no.
+    fn settings_known(&mut self) {
+        for w in 0..self.windows.len() {
+            self.windows[w].settings_notice = false;
+            for t in 0..self.windows[w].tabs.len() {
+                let tab = &self.windows[w].tabs[t];
+                if tab.page.is_some() && matches!(tab.view, View::Web) && tab.entry().is_some_and(|e| !e.post) {
+                    self.reload(w, t, false);
+                }
             }
         }
     }
