@@ -178,25 +178,31 @@ impl Profile {
         }
     }
 
-    /// Cumple `edit`, un borrado, tambien en la copia y en el acto; si no se puede, la quita.
+    /// Cumple en disco y en el acto `edit`, un borrado. Con el principal ya leido se escriben los
+    /// dos, con un numero nuevo: si no, al mismo numero ganaria el principal, que aun lo tiene. Sin
+    /// leerlo solo se toca la copia (o se quita), sin subirle el numero: el principal puede ser mas
+    /// nuevo que ella, y para el quedan las notas.
     fn scrub_settings_copy(&mut self, edit: impl Fn(&mut Settings)) {
         // Lo que se esta usando de la copia: asi lo que se vuelva a conceder cuenta como nuevo.
         if let Some(base) = &mut self.unread.base {
             edit(base);
         }
-        let Some(dir) = &self.dir else { return };
+        let Some(dir) = self.dir.clone() else { return };
         let path = dir.join(F_SETTINGS_COPY);
-        let scrubbed = match read_file_now(&path, None) {
-            Stored::Value(data) => decode_settings(&data).is_some_and(|(mut saved, generation)| {
-                edit(&mut saved);
-                save_file(&path, None, &encode_settings(&saved, generation)).is_ok()
-            }),
-            Stored::Missing => true,
-            Stored::Unread | Stored::Damaged => false,
-        };
-        if !scrubbed {
-            let _ = rsm_sys::replace::remove(&path);
-            self.settings_file.copy_due = self.unread.settings.is_none();
+        if self.unread.settings.is_none() {
+            self.write_settings(&dir);
+        } else {
+            let scrubbed = match read_file_now(&path, None) {
+                Stored::Value(data) => decode_settings(&data).is_some_and(|(mut saved, generation)| {
+                    edit(&mut saved);
+                    save_file(&path, None, &encode_settings(&saved, generation)).is_ok()
+                }),
+                Stored::Missing => true,
+                Stored::Unread | Stored::Damaged => false,
+            };
+            if !scrubbed {
+                let _ = rsm_sys::replace::remove(&path);
+            }
         }
         rsm_sys::replace::purge(&path);
         rsm_sys::replace::purge(&dir.join(F_SETTINGS));

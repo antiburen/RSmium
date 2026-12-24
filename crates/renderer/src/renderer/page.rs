@@ -1539,12 +1539,13 @@ impl PageEngine for Engine {
         self.page.history_listed(&mut Bridge(host), crate::history::list(history));
     }
     /// Envia, a ritmo acotado, lo que los scripts dejaron pendiente y pide la copia de cookies
-    /// si puede estar atrasada; con scripts, ademas, un `tick` en la siguiente vuelta.
+    /// si puede estar atrasada; con scripts, ademas, un `tick` en la siguiente vuelta. Sin ellos
+    /// hace falta uno si queda por contar lo escrito en los formularios: nada mas lo pediria.
     fn settle(&mut self, host: &mut dyn EngineHost) {
-        if self.page.scripted() {
+        self.flush(host);
+        if self.page.scripted() || self.forms.due().is_some() {
             (self.waker)();
         }
-        self.flush(host);
     }
     fn tick(&mut self, host: &mut dyn EngineHost, now: Instant) -> Option<Instant> {
         let next = self.page.tick(&mut Bridge(host), now);

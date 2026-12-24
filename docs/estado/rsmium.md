@@ -148,7 +148,7 @@ No soportado o pendiente:
   escritura; la copia va antes, y lo que se borra de ellos se quita de las dos en el acto. Si al arrancar el principal
   está tomado o dañado, valen los de la copia. Solo si no se lee ninguno de los dos se arranca sin ellos: ninguna
   página ejecuta JavaScript y una barra lo dice, con un botón para reintentar; al leerlos se va y las páginas se
-  vuelven a cargar (no las que llegaron de enviar un formulario). En ese caso un sitio con las cookies y los datos
+  vuelven a cargar (no las que llegaron de enviar un formulario ni las que tienen algo escrito). En ese caso un sitio con las cookies y los datos
   bloqueados puede usarlos mientras tanto.
 - Lo que se lee entero y no se descifra en tres arranques, pasadas 24 horas desde el primero, se aparta y se empieza
   de nuevo. Al arrancar, las esperas a quien tenga tomados los archivos comparten un plazo de 250 ms.

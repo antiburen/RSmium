@@ -45,13 +45,15 @@ impl App {
     }
 
     /// Ya se saben los ajustes: fuera la barra, y las paginas que se cargaron sin JavaScript se
-    /// vuelven a pedir. Las que llegaron de enviar un formulario no.
+    /// vuelven a pedir. No las que llegaron de enviar un formulario ni las que tienen algo escrito,
+    /// en ellas o en un marco: perderlo es peor que seguir sin JavaScript.
     fn settings_known(&mut self) {
         for w in 0..self.windows.len() {
             self.windows[w].settings_notice = false;
             for t in 0..self.windows[w].tabs.len() {
                 let tab = &self.windows[w].tabs[t];
-                if tab.page.is_some() && matches!(tab.view, View::Web) && tab.entry().is_some_and(|e| !e.post) {
+                let untouched = |e: &crate::app::tab::Entry| !e.post && e.state.form.is_none() && e.state.frames.is_empty();
+                if tab.page.is_some() && matches!(tab.view, View::Web) && tab.entry().is_some_and(untouched) {
                     self.reload(w, t, false);
                 }
             }

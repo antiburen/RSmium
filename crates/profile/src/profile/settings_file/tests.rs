@@ -168,6 +168,29 @@ fn lo_que_se_borra_llega_a_la_copia_en_el_acto() {
 }
 
 #[test]
+fn lo_borrado_no_vuelve_si_se_corta_antes_de_guardar() {
+    fn reset(p: &mut Vec<(String, u32)>) {
+        p.retain(|(k, _)| k != SITE);
+    }
+    for everything in [false, true] {
+        let (d, main, copy) = saved_profile(&format!("corte-{everything}"));
+        let mut p = Profile::open(&d);
+        if everything {
+            p.reset_site_settings(reset)
+        } else {
+            p.remove_permissions(SITE)
+        }
+        // Sin guardar: el proceso muere aqui.
+        drop(p);
+        for file in [&main, &copy] {
+            assert_eq!(contents(file).map(|s| s.permissions), Some(Vec::new()), "{everything}");
+        }
+        assert!(Profile::open(&d).settings.permissions.is_empty(), "{everything}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+#[test]
 fn un_valor_cambiado_sin_leer_sustituye_al_guardado() {
     use crate::locale::{UI_LANGUAGE_EN, UI_LANGUAGE_ES, set_ui_language, ui_language};
     let (d, main, copy) = saved_profile("valor");

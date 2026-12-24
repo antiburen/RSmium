@@ -58,6 +58,15 @@ fn script(path: &str) -> String {
     }
 }
 
+/// Lo que lleva la pagina ademas del script: un campo, o un marco con un campo, que la ocupan entera.
+fn body(path: &str) -> &'static str {
+    match path {
+        "/escribe" | "/campo" => "<input style='position:fixed;left:0;top:0;width:100%;height:100%'>",
+        "/marco" => "<iframe src=/campo style='position:fixed;left:0;top:0;width:100%;height:100%;border:0'></iframe>",
+        _ => "",
+    }
+}
+
 /// Sirve en cualquier ruta una pagina cuyo titulo dice si sus scripts corren. Al pedirse una que
 /// empieza por `/soltar`, cierra antes de contestar los archivos que la prueba tiene tomados.
 fn server(held: Arc<Mutex<Vec<File>>>) -> u16 {
@@ -82,7 +91,7 @@ fn server(held: Arc<Mutex<Vec<File>>>) -> u16 {
                     if path.starts_with("/soltar") {
                         held.lock().unwrap().clear();
                     }
-                    let page = format!("<!doctype html><title>{path}-quieto</title><script>{}</script>", script(&path));
+                    let page = format!("<!doctype html><title>{path}-quieto</title><script>{}</script>{}", script(&path), body(&path));
                     let out = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{page}", page.len());
                     if s.write_all(out.as_bytes()).is_err() {
                         return;
@@ -236,6 +245,39 @@ fn without_settings_nor_copy_scripts_wait_until_they_can_be_read() {
     assert_eq!(titles, ["/tomado-quieto", "/sigue-quieto", "/soltar-corre", "/otra-quieto"], "{log}");
     assert!(!log.contains("no hay pregunta"), "{log}");
     assert_eq!(Profile::open(&perfil).settings.permissions, blocked_on_localhost(), "{log}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pages_with_typed_text_are_not_reloaded_when_the_settings_arrive() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let held = Arc::new(Mutex::new(Vec::new()));
+    let port = server(held.clone());
+    let (dir, perfil) = folder("escrito");
+    earlier(&perfil, port);
+
+    hold(&held, &perfil, &["ajustes.bin", "ajustes-copia.bin"]);
+    let typed = |path: &str, text: &str| {
+        format!(
+            "navegar http://127.0.0.1:{port}{path}\nesperar_carga\nesperar_titulo {path} 180\nclic 200 300\nteclear {text}\nesperar_formulario {text} 180\n"
+        )
+    };
+    // Una pestana con algo escrito, otra con algo escrito en un marco y una sin nada, que al
+    // pedirse suelta los archivos y es la que se vuelve a pedir.
+    let script = [
+        typed("/escribe", "hola"),
+        "tecla ctrl+t\n".to_string(),
+        typed("/marco", "adios"),
+        "tecla ctrl+t\n".to_string(),
+        go_until(port, "/soltar", "/soltar-corre"),
+        "tecla ctrl+1\nesperar_carga\ntitulo titulos.txt\nesperar_formulario hola 1\n".to_string(),
+        "tecla ctrl+2\nesperar_carga\ntitulo titulos.txt\nesperar_formulario adios 1\nsalir\n".to_string(),
+    ]
+    .concat();
+    let (titles, log) = run_in(&dir, &script);
+    assert_eq!(titles, ["/soltar-corre", "/escribe-quieto", "/marco-quieto"], "{log}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
