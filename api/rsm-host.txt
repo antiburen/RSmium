@@ -161,6 +161,7 @@ Processes:: fn document_data(&mut self, page: PageId, doc: DocumentId, data: &[u
 Processes:: fn document_end(&mut self, page: PageId, doc: DocumentId, error: Option<NetErrorCode>)
 Processes:: fn document_timing(&mut self, page: PageId, doc: DocumentId, body: &rsm_net::BodyTiming)
 Processes:: fn drawn(&self, page: PageId) -> bool
+Processes:: fn drop_frame_forms(&mut self, incognito: bool, goes: impl Fn(&Url) -> bool)
 Processes:: fn edit(&mut self, page: PageId, command: EditCommand, contents: Option<Contents>)
 Processes:: fn exit_fullscreen(&mut self, top: PageId) -> bool
 Processes:: fn fetch_as(&mut self, asker: Asker, client: &rsm_net::Client, request: Request) -> Fetch

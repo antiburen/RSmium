@@ -241,6 +241,7 @@ renderer::engine: PageEngine: fn permission_reply(&mut self, host: &mut dyn Engi
 renderer::engine: PageEngine: fn picture_in_picture(&mut self, host: &mut dyn EngineHost, player: PlayerId, event: rsm_protocol::PipEvent, width: u32, height: u32)
 renderer::engine: PageEngine: fn pointer_lock_reply(&mut self, host: &mut dyn EngineHost, id: u32, result: u8)
 renderer::engine: PageEngine: fn port_message(&mut self, host: &mut dyn EngineHost, port: u64, data: &[u8], ports: &[(u64, u64)])
+renderer::engine: PageEngine: fn report_forms(&mut self, host: &mut dyn EngineHost)
 renderer::engine: PageEngine: fn resize(&mut self, host: &mut dyn EngineHost, width: u32, height: u32, scale: f32)
 renderer::engine: PageEngine: fn resource_timing(&mut self, host: &mut dyn EngineHost, id: RequestId, timing: Option<&rsm_protocol::ResourceTiming>, body: Option<&rsm_protocol::BodyTiming>)
 renderer::engine: PageEngine: fn restore_same_document(&mut self, host: &mut dyn EngineHost, url: &str, index: u32, history: rsm_protocol::HistoryView, user: bool, cancelable: bool)

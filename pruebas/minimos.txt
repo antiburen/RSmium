@@ -19,26 +19,26 @@ wpt-webapi html/dom/reflection-original.html 173256
 # web-platform-tests a traves del motor (crates/engine/tests/wpt.rs): subpruebas superadas por carpeta en los
 # archivos que terminan (los que se cuelgan no cuentan: lo que suman antes depende de la maquina), con el servidor
 # de WPT del arnes (crates/engine/tests/wptserve). Medido dos veces con 24 hilos; se fija el menor.
-wpt-engine media-source 321
+wpt-engine media-source 459
 wpt-engine html/semantics/embedded-content/media-elements 620
 # `fetch` baja de 4127 a 4102 sin perder nada real: 98 subpruebas de `h1-parsing` pasaban por casualidad (este
 # arnes no carga marcos y `contentDocument` daba `null`, lo que esperan de un error de red; ahora da el documento
 # inicial, como los navegadores). En las demas carpetas suben 73.
-wpt-engine fetch 4102
+wpt-engine fetch 4650
 wpt-engine streams 2798
-wpt-engine xhr 1193
-wpt-engine url 10882
+wpt-engine xhr 1234
+wpt-engine url 10888
 wpt-engine encoding 240781
-wpt-engine css/cssom 2568
-wpt-engine css/cssom-view 1261
+wpt-engine css/cssom 2572
+wpt-engine css/cssom-view 1264
 wpt-engine pointerevents 548
 wpt-engine uievents 244
 wpt-engine custom-elements 3277
 wpt-engine shadow-dom 8589
-wpt-engine web-animations 2529
+wpt-engine web-animations 2588
 wpt-engine intersection-observer 234
 wpt-engine resize-observer 79
-wpt-engine html/webappapis 2375
+wpt-engine html/webappapis 2378
 wpt-engine websockets 1540
 wpt-engine workers 675
 wpt-engine webstorage 1180
