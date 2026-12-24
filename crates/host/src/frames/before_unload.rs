@@ -18,6 +18,9 @@
 //!
 //! Mientras se espera su respuesta, lo que el documento intenta (dialogos, permisos,
 //! navegaciones) no sale: tampoco lo deja salir el renderer.
+//!
+//! La misma ida y vuelta recoge lo escrito en los formularios cuando quien deja el documento es la
+//! interfaz ([`Processes::before_unload_by_user`]): el renderer lo cuenta antes de contestar.
 
 use crate::frames::Source;
 use crate::hang::{self, Silence};
@@ -49,9 +52,10 @@ enum Then {
 struct Pending {
     top: PageId,
     request: u32,
-    /// Documentos cuya respuesta cuenta (con activacion) y aun no llego, y cuanto se lleva
-    /// esperando a cada uno.
-    waiting: Vec<(PageId, DocumentId, Silence)>,
+    /// Documentos cuya respuesta se espera y aun no llego, cuanto se lleva esperando a cada uno
+    /// y si su respuesta puede pedir confirmacion (con oyentes y activacion). A los demas solo se
+    /// les espera por lo escrito en sus formularios.
+    waiting: Vec<(PageId, DocumentId, Silence, bool)>,
     then: Then,
 }
 
@@ -76,10 +80,21 @@ impl Processes {
     /// que dira si preguntar; `false`, seguir ya. Una pregunta anterior de la misma pestana
     /// (tambien la de la carga de un marco) queda sin efecto.
     pub fn before_unload(&mut self, top: PageId) -> bool {
+        self.leave_tab(top, false)
+    }
+
+    /// Como [`Processes::before_unload`], cuando quien deja el documento es la interfaz (barra de
+    /// direcciones, recargar, cerrar): ademas espera a que los documentos a la vista que el usuario
+    /// ha tocado cuenten lo escrito en sus formularios (los ocultos ya lo contaron al ocultarse).
+    pub fn before_unload_by_user(&mut self, top: PageId) -> bool {
+        self.leave_tab(top, true)
+    }
+
+    fn leave_tab(&mut self, top: PageId, forms: bool) -> bool {
         self.leave.pending.retain(|p| p.top != top);
         self.leave.asked.retain(|a| a.0 != top);
         let pages = self.tab_pages(top);
-        self.ask_pages(top, &pages, &pages, Then::App).is_none()
+        self.ask_pages(top, &pages, &pages, forms, Then::App).is_none()
     }
 
     /// La carga `l` de un marco que ya tiene documento: `beforeunload` en el y en sus marcos.
@@ -95,7 +110,7 @@ impl Processes {
         self.leave.pending.retain(|p| !matches!(&p.then, Then::Frame(x) if x.id == l.id));
         let tab = self.tab_pages(top);
         let sub: Vec<PageId> = tab.iter().copied().filter(|&p| self.in_frame(p, l.id)).collect();
-        self.ask_pages(top, &tab, &sub, Then::Frame(Box::new(l))).map(|t| match t {
+        self.ask_pages(top, &tab, &sub, false, Then::Frame(Box::new(l))).map(|t| match t {
             Then::Frame(l) => *l,
             Then::App => unreachable!("se paso una carga"),
         })
@@ -119,18 +134,25 @@ impl Processes {
         false
     }
 
-    /// Envia `beforeunload` a los documentos de `pages` con oyentes; la activacion se mira en
-    /// toda la pestana (`tab`). Devuelve `then` si no hay que esperar a nadie.
-    fn ask_pages(&mut self, top: PageId, tab: &[PageId], pages: &[PageId], then: Then) -> Option<Then> {
+    /// Envia `beforeunload` a los documentos de `pages` con oyentes y, con `forms`, a los que
+    /// puedan tener algo escrito sin contar; la activacion se mira en toda la pestana (`tab`).
+    /// Devuelve `then` si no hay que esperar a nadie.
+    fn ask_pages(&mut self, top: PageId, tab: &[PageId], pages: &[PageId], forms: bool, then: Then) -> Option<Then> {
         let active = self.activated_in(tab);
         self.leave.next = self.leave.next.wrapping_add(1).max(1);
         let request = self.leave.next;
         let mut waiting = Vec::new();
         for &page in pages {
-            let Some(doc) = self.pages.get(&page).filter(|p| p.before_unload == Some(p.doc)).map(|p| p.doc) else { continue };
+            let Some(p) = self.pages.get(&page) else { continue };
+            let (doc, listens) = (p.doc, p.before_unload == Some(p.doc));
+            let typed = forms && p.visible && p.activated == Some(p.doc);
+            if !listens && !typed {
+                continue;
+            }
             self.send_page(page, ToRenderer::BeforeUnload { page, request });
-            if active.contains(&page) && sandbox::allows(self.frame_sandbox(page), sandbox::MODALS) {
-                waiting.push((page, doc, Silence::new(Instant::now())));
+            let asks = listens && active.contains(&page) && sandbox::allows(self.frame_sandbox(page), sandbox::MODALS);
+            if asks || typed {
+                waiting.push((page, doc, Silence::new(Instant::now()), asks));
             }
         }
         if waiting.is_empty() {
@@ -164,6 +186,7 @@ impl Processes {
     pub(crate) fn before_unload_reply(&mut self, page: PageId, doc: DocumentId, request: u32, wants: bool, out: &mut Vec<PageEvent>) {
         let Some(i) = self.leave.pending.iter().position(|p| p.request == request && p.waiting.iter().any(|w| (w.0, w.1) == (page, doc))) else { return };
         let p = &mut self.leave.pending[i];
+        let wants = wants && p.waiting.iter().any(|w| w.0 == page && w.3);
         p.waiting.retain(|w| w.0 != page);
         if wants || p.waiting.is_empty() {
             let p = self.leave.pending.remove(i);
@@ -184,12 +207,14 @@ impl Processes {
         let mut i = 0;
         while i < self.leave.pending.len() {
             let p = &mut self.leave.pending[i];
-            p.waiting.retain_mut(|(page, doc, silence)| {
+            p.waiting.retain_mut(|(page, doc, silence, asks)| {
                 let Some(s) = pages.get(page).filter(|s| s.doc == *doc) else { return false };
                 silence.look(now, hosts.get(&s.host).and_then(|h| hang::cpu(&h.process)));
                 // Con un dialogo abierto no puede contestar hasta que lo cierre el usuario: basta
                 // el plazo.
-                !if asking.contains(&s.host) { silence.overdue(WAIT) } else { silence.hung(WAIT) }
+                // Por los formularios solos no se retiene mas que el plazo: quien cierra una pagina
+                // que no contesta no espera.
+                !if asking.contains(&s.host) || !*asks { silence.overdue(WAIT) } else { silence.hung(WAIT) }
             });
             if p.waiting.is_empty() {
                 done.push(self.leave.pending.remove(i));

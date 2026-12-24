@@ -79,8 +79,17 @@ impl App {
         if tab.dialog.as_ref().is_some_and(|d| d.kind == DialogKind::BeforeUnload) {
             return true;
         }
+        // La pregunta en curso por otra orden del usuario vale para esta: preguntar otra vez
+        // reiniciaria su plazo y, insistiendo, una pagina que no contesta no se cerraria nunca.
+        if matches!((&tab.leaving, &l), (Some(Leave::Cmd(_)), Leave::Cmd(_))) {
+            tab.leaving = Some(l);
+            return true;
+        }
         let Some(page) = tab.page.filter(|_| matches!(tab.view, View::Web)) else { return false };
-        if !self.s.procs.before_unload(page) {
+        // Si es el usuario quien lo deja, lo escrito en sus formularios aun puede no haber llegado
+        // (la pagina lo cuenta a ritmo): se espera a que lo cuente.
+        let waits = if l.by_page() { self.s.procs.before_unload(page) } else { self.s.procs.before_unload_by_user(page) };
+        if !waits {
             self.windows[w].tabs[t].leaving = None;
             return false;
         }

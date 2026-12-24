@@ -1298,8 +1298,12 @@ impl Process {
             }
             T::BeforeUnload { page, request } => {
                 let wants = !p.frozen && e.before_unload(h);
-                // Lo que pidieron sus oyentes sale antes que la respuesta.
+                // Lo que pidieron sus oyentes sale antes que la respuesta, y lo escrito en sus
+                // formularios: quien va a dejarlo aun esta a tiempo de guardarlo.
                 e.settle(h);
+                if !p.frozen {
+                    e.report_forms(h);
+                }
                 h.out.push(ToBrowser::BeforeUnloadReply { page, doc: h.doc, request, wants });
             }
             T::Freeze { page } => {

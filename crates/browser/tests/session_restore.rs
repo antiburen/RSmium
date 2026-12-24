@@ -914,6 +914,29 @@ fn typed_form_text_comes_back_without_secrets() {
     b.remove();
 }
 
+/// Lo escrito justo antes de cerrar la ventana o de ir a otra direccion tambien se guarda: la
+/// pagina lo cuenta a ritmo, pero antes de dejarla desde la interfaz se le pide.
+#[test]
+fn typed_form_text_just_before_leaving_is_kept() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let b = Browser::new("cerrando");
+    // El guion no acaba antes que la ventana: al cerrarse, el navegador sale.
+    let close = "cerrar_ventana\nesperar_titulo cerrada 180\n";
+    let first = [
+        "orden inicio_continuar\n".to_string(),
+        format!("navegar http://127.0.0.1:{}/formulario\nesperar_carga\nesperar_titulo f___0_a_1__ 180\n", b.port),
+        "clic 50 100\nteclear Ana\n".into(),
+        close.into(),
+    ];
+    b.run(&first.concat());
+    let second = ["esperar_titulo f_Ana__0_a_1__ 180\nclic 50 100\nteclear x\n", &b.go("otra"), close];
+    b.run(&second.concat());
+    b.run("esperar_titulo lista 180\ntecla alt+left\nesperar_titulo f_Anax__0_a_1__ 180\nsalir\n");
+    b.remove();
+}
+
 /// Lo escrito en una pagina con `Cache-Control: no-store` se recuerda para atras y adelante, pero
 /// no llega al disco.
 #[test]
