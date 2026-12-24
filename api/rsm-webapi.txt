@@ -157,6 +157,7 @@ Window:: fn unlend(&mut self, agent: &mut Agent)
 Window:: fn unload(&mut self, budget: Duration, pagehide: bool)
 Window:: fn update_css_animations(&mut self)
 Window:: fn update_text_tracks(&mut self, node: NodeId, time: Option<f64>, playing: bool) -> crate::CueState
+Window:: fn upload_sent(&mut self, id: crate::RequestId, sent: u64)
 Window:: fn user_edit(&mut self, edit: UserEdit)
 Window:: fn wants_animation_frame(&self) -> bool
 Window:: fn wants_idle(&self) -> bool

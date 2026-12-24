@@ -1,5 +1,6 @@
 # Interfaz publica de rsm-net (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
 Allowlist:: fn matches(&self, origin: &Origin) -> bool
+Body:: fn bytes(&self) -> &[u8]
 Body:: fn is_empty(&self) -> bool
 Body:: fn len(&self) -> usize
 BodyTiming:: fn response_end_tenths(&self) -> u32
@@ -147,6 +148,18 @@ Request:: fn with_range(mut self, start: u64, end: Option<u64>, validator: Optio
 ResponseHead:: fn content_range(&self) -> Option<ContentRange>
 ResponseHead:: fn supplied(url: Url, from: Option<Url>, status: u16, status_text: String, headers: Headers, response_type: ResponseType) -> ResponseHead
 Timing:: fn marks(&self) -> [u32; MARKS]
+Uploads:: fn admit(&mut self) -> Vec<Grant<K>>
+Uploads:: fn cancel(&mut self, key: K) -> bool
+Uploads:: fn chunk(&mut self, key: K, peer: u32, offset: u64, data: &[u8]) -> Chunk<T>
+Uploads:: fn contains(&self, key: K) -> bool
+Uploads:: fn count(&self, which: impl Fn(&K) -> bool) -> usize
+Uploads:: fn fits(&self, length: u64) -> bool
+Uploads:: fn forget_peers(&mut self, alive: impl Fn(u32) -> bool)
+Uploads:: fn is_empty(&self) -> bool
+Uploads:: fn new(budget: u64, window: u64, wake: Arc<dyn Fn() + Send + Sync>) -> Self
+Uploads:: fn push(&mut self, key: K, peer: u32, site: Site, length: u64, tag: T)
+Uploads:: fn remove(&mut self, which: impl Fn(&K, &T) -> bool) -> Vec<Dropped<K, T>>
+Uploads:: fn stalled(&mut self, stall: Duration) -> Vec<Dropped<K, T>>
 WebSocket:: fn abort(&self)
 WebSocket:: fn close(&self, code: Option<u16>, reason: &str)
 WebSocket:: fn controller(&self) -> WsController
@@ -369,6 +382,7 @@ impl Keep for HstsStore
 impl Method
 impl NetError
 impl Orb
+impl PartialEq for Body
 impl Policy
 impl Preconnect
 impl ReferrerPolicy
@@ -381,6 +395,8 @@ impl WsRequest
 impl fmt::Display for NetError
 impl std::error::Error for NetError
 impl std::fmt::Debug for RedirectCheck
+impl std::fmt::Debug for UploadProgress
+impl<K: Copy + Eq + Hash, T> Uploads<K, T>
 isolation: Coep::Credentialless
 isolation: Coep::RequireCorp
 isolation: Coep::UnsafeNone
@@ -406,6 +422,7 @@ mod orb
 mod permissions_policy
 mod time
 mod timing
+mod uploads
 mod ws
 orb: Start::Allow
 orb: Start::Block
@@ -438,6 +455,8 @@ request: AddressSpace::Private
 request: AddressSpace::Public
 request: Body::Bytes(Arc<[u8]>)
 request: Body::Empty
+request: Body::Stored(Arc<dyn BodyStore>)
+request: BodyStore: fn bytes(&self) -> &[u8]
 request: CacheMode::Default
 request: CacheMode::ForceCache
 request: CacheMode::NoCache
@@ -505,6 +524,7 @@ request: Request.storage_access: Option<Site>
 request: Request.timeout: Option<Duration>
 request: Request.top_level_origin: Option<Origin>
 request: Request.top_level_site: Option<Site>
+request: Request.upload_progress: Option<UploadProgress>
 request: Request.url: Url
 request: Request.user_activated: bool
 request: enum AddressSpace
@@ -519,6 +539,8 @@ request: enum RedirectMode
 request: enum ReferrerPolicy
 request: struct RedirectCheck(pub std::sync::Arc<dyn Fn(&Url) -> bool + Send + Sync>)
 request: struct Request
+request: struct UploadProgress(pub Arc<dyn Fn(u64) + Send + Sync>)
+request: trait BodyStore: std::fmt::Debug + Send + Sync
 response: ContentRange.end: u64
 response: ContentRange.start: u64
 response: ContentRange.total: Option<u64>
@@ -604,6 +626,20 @@ tls: TlsProbe.version: TlsVersion
 tls: fn test_tls_probe(host: &str, port: u16, own: bool, timeout: std::time::Duration) -> Result<TlsProbe, NetError>
 tls: fn test_tls_verifier(v: Option<Arc<dyn CertVerifier>>)
 tls: struct TlsProbe
+uploads: Chunk::Done(T, Body)
+uploads: Chunk::Late
+uploads: Chunk::More { grant: u64 }
+uploads: Chunk::Refused
+uploads: Dropped.key: K
+uploads: Dropped.peer: u32
+uploads: Dropped.tag: T
+uploads: Grant.bytes: u64
+uploads: Grant.key: K
+uploads: Grant.peer: u32
+uploads: enum Chunk<T>
+uploads: struct Dropped<K, T>
+uploads: struct Grant<K>
+uploads: struct Uploads<K, T>
 use clear::ClearFilter
 use client::{Client, Config, Preconnect, Proxy}
 use client_hints::ClientHints
@@ -614,7 +650,7 @@ use error::{BlockReason, CertErrorKind, NetError, TimeoutPhase}
 use fed::{Feed, Feeder}
 use headers::Headers
 use policy::{CHROME_MAJOR, compute_referrer, default_user_agent}
-use request::{AddressSpace, Body, CacheMode, CredentialsMode, Destination, Method, Mode, Priority, RedirectCheck, RedirectMode, ReferrerPolicy, Request}
+use request::{ AddressSpace, Body, BodyStore, CacheMode, CredentialsMode, Destination, Method, Mode, Priority, RedirectCheck, RedirectMode, ReferrerPolicy, Request, UploadProgress }
 use response::{Canceller, ContentRange, Event, Fetch, HttpVersion, ResponseHead, ResponseType, SecurityInfo}
 use rsm_sys::tls::{CertificateInfo, ConnectionInfo, TlsVersion}
 use schemes::{DataUrl, parse_data_url}
