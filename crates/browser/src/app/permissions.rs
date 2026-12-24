@@ -91,12 +91,15 @@ impl App {
         } else {
             self.s.profile.remove_permissions(origin);
         }
+        self.s.procs.location_revoked(origin, incognito);
     }
 
     /// La pregunta de una pagina que no esta en ninguna pestana a la vista se deniega.
     pub(super) fn reply_unseen_permission(&mut self, page: PageId, request: u32, kind: PermissionKind) {
         if kind == PermissionKind::ClipboardRead {
             self.s.procs.clipboard_read_reply(page, request, Err(ClipboardStatus::NotAllowed));
+        } else if kind == PermissionKind::Geolocation {
+            self.s.procs.location_decision(request, false);
         } else {
             self.s.procs.permission_reply(page, request, false);
         }
@@ -134,6 +137,8 @@ impl App {
                 self.s.page_clipboard.read(true).ok_or(ClipboardStatus::Failed)
             };
             self.s.procs.clipboard_read_reply(p.page, p.request, result);
+        } else if p.kind == PermissionKind::Geolocation {
+            self.s.procs.location_decision(p.request, granted);
         } else if p.kind == PermissionKind::StorageAccess {
             // Una denegacion asi no se recuerda para el par de sitios.
             let _ = self.s.procs.storage_access_reply(p.page, p.request, granted.then_some(true));
@@ -188,6 +193,8 @@ impl App {
                     let _ = self.s.procs.storage_access_reply(p.page, p.request, None);
                 } else if p.kind == PermissionKind::ClipboardRead {
                     self.s.procs.clipboard_read_reply(p.page, p.request, Err(ClipboardStatus::NotAllowed));
+                } else if p.kind == PermissionKind::Geolocation {
+                    self.s.procs.location_decision(p.request, false);
                 } else {
                     self.s.procs.permission_dismiss(p.page, p.request);
                 }

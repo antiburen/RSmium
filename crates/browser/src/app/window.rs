@@ -213,6 +213,7 @@ pub struct Layout {
     pub zoom: Option<Rect>,
     pub popup: Option<Rect>,
     pub third_party: Option<Rect>,
+    pub location: Option<Rect>,
     pub downloads: Option<Rect>,
     pub menu: Rect,
     pub find: Option<Rect>,
@@ -511,6 +512,10 @@ impl BrowserWindow {
         if self.third_party.is_some() {
             ix -= 30.0;
             l.third_party = Some(Rect::new(ix, oy + 4.0, 28.0, 28.0));
+        }
+        if t.is_some_and(|t| t.locating) {
+            ix -= 30.0;
+            l.location = Some(Rect::new(ix, oy + 4.0, 28.0, 28.0));
         }
         if self.find.open {
             let fw = 380.0f32.min(w - 16.0);

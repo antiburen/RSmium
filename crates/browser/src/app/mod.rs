@@ -379,6 +379,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         },
         launch_args: opts.child_launch.as_ref().map_or_else(|| HostConfig::default().launch_args, |l| l.renderer.clone()),
         passkeys: passkeys::provider(opts.test_script.is_some()),
+        location: crate::devices::location(opts.test_script.is_some()),
         // El formulario local de las pruebas va por http://127.0.0.1.
         autofill_loopback_http: opts.test_script.is_some(),
         gpu: gpu_config(&opts, &profile),
@@ -1641,6 +1642,7 @@ impl App {
         }
         tb.page = Some(page);
         tb.audible = false;
+        tb.locating = false;
         if tb.muted {
             self.s.procs.set_tab_muted(page, true);
         }
@@ -1736,6 +1738,8 @@ impl App {
             | PageEvent::AutofillFocus { page, .. }
             | PageEvent::FormSubmitted { page, .. }
             | PageEvent::PasskeyRequest { page, .. }
+            | PageEvent::LocationRequest { page, .. }
+            | PageEvent::LocationInUse { page, .. }
             | PageEvent::Gone { page, .. } => *page,
         };
         // El video de la ventana flotante puede ser de un marco o de una pestana oculta.
@@ -1765,6 +1769,9 @@ impl App {
             if let PageEvent::PasskeyRequest { token, .. } = e {
                 self.s.procs.passkey_reply(token, None);
             }
+            if let PageEvent::LocationRequest { token, .. } = e {
+                self.s.procs.location_decision(token, false);
+            }
             if let PageEvent::Window { window, .. } = e
                 && self.s.procs.window_tab(window).is_none()
             {
@@ -1789,6 +1796,13 @@ impl App {
         let incog = self.windows[w].incognito;
         match e {
             PageEvent::PasskeyRequest { token, .. } => self.passkey_request(w, t, page, token),
+            PageEvent::LocationRequest { token, origin, .. } => {
+                self.permission_request(w, t, tab::PermissionPrompt { page, request: token, kind: rsm_protocol::PermissionKind::Geolocation, origin })
+            }
+            PageEvent::LocationInUse { on, .. } => {
+                self.windows[w].tabs[t].locating = on;
+                self.windows[w].redraw();
+            }
             PageEvent::Frame { damage, .. } => {
                 if self.windows[w].tabs[t].held.take().is_some() {
                     self.windows[w].redraw();

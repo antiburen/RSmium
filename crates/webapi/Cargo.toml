@@ -28,6 +28,7 @@ rsm-webapi-navigation.workspace = true
 rsm-webapi-streams.workspace = true
 rsm-webapi-coord.workspace = true
 rsm-webapi-credentials.workspace = true
+rsm-webapi-devices.workspace = true
 rsm-webapi-fonts.workspace = true
 rsm-webapi-audio.workspace = true
 rsm-sys.workspace = true

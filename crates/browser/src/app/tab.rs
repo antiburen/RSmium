@@ -214,6 +214,8 @@ pub struct Tab {
     /// La pagina esta emitiendo sonido, y el usuario la silencio.
     pub audible: bool,
     pub muted: bool,
+    /// Algun documento suyo esta usando la ubicacion.
+    pub locating: bool,
     pub find_id: u32,
     pub find_result: (u32, u32),
     pub hover_url: Option<Url>,
@@ -283,6 +285,7 @@ impl Tab {
             opener_storage: None,
             audible: false,
             muted: false,
+            locating: false,
             find_id: 0,
             find_result: (0, 0),
             hover_url: None,

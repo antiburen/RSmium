@@ -42,6 +42,8 @@ pub enum Icon {
     Fullscreen,
     Trash,
     Pin,
+    /// La pagina esta usando la ubicacion.
+    Location,
     Sound,
     SoundOff,
     /// Cookies de terceros permitidas en el sitio.
@@ -271,6 +273,17 @@ pub fn draw(b: &mut Builder, icon: Icon, r: Rect, col: Color) {
             st(b, poly(&[(3.5, 5.5), (16.5, 5.5)], false));
             st(b, poly(&[(8.0, 5.5), (8.0, 3.5), (12.0, 3.5), (12.0, 5.5)], false));
             st(b, poly(&[(5.0, 5.5), (6.0, 17.0), (14.0, 17.0), (15.0, 5.5)], false));
+        }
+        Icon::Location => {
+            let mut drop = Path::new();
+            drop.move_to(10.0, 17.5);
+            drop.quad_to(4.0, 11.0, 4.0, 8.0);
+            drop.quad_to(4.0, 2.5, 10.0, 2.5);
+            drop.quad_to(16.0, 2.5, 16.0, 8.0);
+            drop.quad_to(16.0, 11.0, 10.0, 17.5);
+            drop.close();
+            st(b, drop);
+            b.fill_path(circle(10.0, 8.0, 2.2), FillRule::NonZero, col);
         }
         Icon::Sound | Icon::SoundOff => {
             b.fill_path(poly(&[(2.5, 7.5), (5.5, 7.5), (10.0, 3.5), (10.0, 16.5), (5.5, 12.5), (2.5, 12.5)], true), FillRule::NonZero, col);

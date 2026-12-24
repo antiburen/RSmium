@@ -894,6 +894,9 @@ impl Doc {
         for op in q.credentials {
             host.credentials_send(op);
         }
+        for op in q.devices {
+            host.device_send(op);
+        }
         for (target, url, replace, user_gesture) in q.window_navs {
             let req = NavigationRequest {
                 url,
@@ -1198,6 +1201,7 @@ impl Queue {
             && self.sw.is_empty()
             && self.coord.is_empty()
             && self.credentials.is_empty()
+            && self.devices.is_empty()
             && self.window_navs.is_empty()
             && self.title.is_none()
             && !self.frame

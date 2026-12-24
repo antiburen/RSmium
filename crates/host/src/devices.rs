@@ -1,0 +1,138 @@
+//! Los dispositivos del equipo (`navigator.geolocation`) entre los renderers y la interfaz. El
+//! renderer solo dice que quiere una posicion: aqui se comprueba que su documento puede
+//! ([`location::allowed`]), se pregunta a la interfaz por el permiso
+//! ([`PageEvent::LocationRequest`], que contesta con [`Processes::location_decision`]) y es lo
+//! unico que habla con el proveedor. La cuenta de peticiones es de `rsm-devices`; [`Processes`] le
+//! dice que paginas se ven y manda lo que ella deja para enviar.
+
+use crate::host::{Frozen, HostMsg, PageEvent, Processes};
+use rsm_devices::location::{self, Location};
+use rsm_net::permissions_policy::Feature;
+use rsm_protocol::devices::{DeviceEvent, DeviceOp, LocationError};
+use rsm_protocol::{DocumentId, PageId, RequestId, ToRenderer};
+use rsm_sys::location::{Failure, Fix};
+use rsm_url::Origin;
+use std::time::Duration;
+
+impl Processes {
+    /// La pestana de `page` se ve (y su documento no esta congelado).
+    fn location_visible(&self, page: PageId) -> bool {
+        self.pages.get(&page).is_some_and(|p| p.frozen == Frozen::No) && self.pages.get(&self.top_of(page)).is_some_and(|t| t.visible)
+    }
+
+    /// Lo que se comprueba antes de preguntar. Da el origen de la pestana, que es el del permiso.
+    fn location_check(&self, page: PageId) -> Result<Origin, LocationError> {
+        if self.cfg.location.is_none() {
+            return Err(LocationError::Unavailable);
+        }
+        let ctx = self.pages.get(&page).and_then(|p| p.ctx.as_ref()).ok_or(LocationError::Denied)?;
+        location::allowed(&ctx.origin, &self.ancestor_origins(page), ctx.policy.enabled(Feature::Geolocation))?;
+        self.pages.get(&self.top_of(page)).and_then(|t| t.ctx.as_ref()).map(|c| c.origin.clone()).ok_or(LocationError::Denied)
+    }
+
+    /// Cambia la cuenta de peticiones, pone el proveedor en marcha o lo para y manda lo que haya.
+    fn location_apply<R>(&mut self, f: impl FnOnce(&mut Location, &Processes) -> R) -> R {
+        let mut location = std::mem::take(&mut self.location);
+        let result = f(&mut location, self);
+        let inbox = self.inbox.clone();
+        let report = move |generation, result| inbox.push(HostMsg::Location { generation, result });
+        location.update(&|page| self.location_visible(page), self.cfg.location.as_deref(), report);
+        for (host, page, doc, event) in location.take_out() {
+            self.location_send(host, page, doc, event);
+        }
+        self.location = location;
+        result
+    }
+
+    fn location_send(&self, host: u32, page: PageId, doc: DocumentId, event: DeviceEvent) {
+        let Some(h) = self.hosts.get(&host) else { return };
+        let bytes = ToRenderer::Device { page, doc, event }.encode();
+        // Perderla dejaria a la pagina esperando: son pequenas y van por la reserva de control.
+        if h.chan.send_control(bytes.clone()).is_err() {
+            let _ = h.chan.send(bytes);
+        }
+    }
+
+    pub(crate) fn on_device(&mut self, host: u32, page: PageId, doc: DocumentId, op: DeviceOp, out: &mut Vec<PageEvent>) {
+        match op {
+            DeviceOp::StopLocating { id } => self.location_apply(|l, _| l.stop(page, doc, id)),
+            DeviceOp::Locate { id, high_accuracy, watch, maximum_age_ms } => {
+                let checked = self.location_check(page);
+                let ask = self.location_apply(|l, p| {
+                    let request = location::New {
+                        host,
+                        page,
+                        top: p.top_of(page),
+                        doc,
+                        id,
+                        watch,
+                        high_accuracy,
+                        max_age: Duration::from_millis(u64::from(maximum_age_ms)),
+                    };
+                    match checked {
+                        Ok(origin) => l.add(request).map(|token| (request.top, token, origin)),
+                        Err(error) => {
+                            l.refuse(&request, error);
+                            None
+                        }
+                    }
+                });
+                if let Some((page, token, origin)) = ask {
+                    out.push(PageEvent::LocationRequest { page, token, origin });
+                }
+            }
+        }
+    }
+
+    /// La interfaz contesta a [`PageEvent::LocationRequest`].
+    pub fn location_decision(&mut self, token: RequestId, granted: bool) {
+        self.location_apply(|l, _| l.decide(token, granted));
+        self.inbox.wake();
+    }
+
+    /// El usuario retiro el permiso de `origin`.
+    pub fn location_revoked(&mut self, origin: &str, incognito: bool) {
+        self.location_apply(|l, p| {
+            l.revoke(&|page| {
+                p.pages.get(&p.top_of(page)).is_some_and(|t| t.net.incognito == incognito && t.ctx.as_ref().is_some_and(|c| c.origin.serialize() == origin))
+            });
+        });
+        self.inbox.wake();
+    }
+
+    /// Algo cambio en lo que se ve: ver [`Location::update`].
+    pub(crate) fn location_update(&mut self) {
+        if !self.location.is_empty() {
+            self.location_apply(|_, _| {});
+        }
+    }
+
+    pub(crate) fn on_location(&mut self, generation: u64, result: Result<Fix, Failure>) {
+        self.location_apply(|l, p| l.report(generation, result, &|page| p.location_visible(page)));
+    }
+
+    /// El documento de `page` cambia o desaparece (tambien si es la pestana de quien pidio).
+    pub(crate) fn location_page_gone(&mut self, page: PageId) {
+        if !self.location.is_empty() {
+            self.location_apply(|l, p| l.retain(|_, asking| asking != page && p.top_of(asking) != page));
+        }
+    }
+
+    pub(crate) fn location_host_gone(&mut self, host: u32) {
+        if !self.location.is_empty() {
+            self.location_apply(|l, _| l.retain(|asking, _| asking != host));
+        }
+    }
+
+    /// Dice a la interfaz que pestanas estan usando la ubicacion, cuando cambia.
+    pub(crate) fn location_report(&mut self, out: &mut Vec<PageEvent>) {
+        for (page, on) in self.location.changed_users() {
+            out.push(PageEvent::LocationInUse { page, on });
+        }
+    }
+
+    /// Si el proveedor esta en marcha (pruebas y diagnostico).
+    pub fn location_watching(&self) -> bool {
+        self.location.watching()
+    }
+}

@@ -355,6 +355,9 @@ impl e::ScriptServices for Services {
     fn passkeys(&mut self) -> bool {
         self.features & p::frame_features::CREDENTIALS != 0
     }
+    fn devices(&mut self) -> bool {
+        self.features & p::frame_features::DEVICES != 0
+    }
     fn service_workers(&mut self) -> bool {
         self.features & p::frame_features::SERVICE_WORKERS != 0
     }
@@ -936,6 +939,9 @@ impl e::Host for Bridge<'_> {
     fn credentials_send(&mut self, op: rsm_webapi::credentials::CredentialsOp) {
         self.0.credentials(op);
     }
+    fn device_send(&mut self, op: rsm_webapi::devices::DeviceOp) {
+        self.0.device(op);
+    }
     fn coord_send(&mut self, ctx: u32, op: rsm_webapi::CoordOp) {
         if let Some(m) = coord_msg(op) {
             self.after_writes().coord(ctx, m);
@@ -1180,6 +1186,9 @@ impl PageEngine for Engine {
     }
     fn coord_event(&mut self, host: &mut dyn EngineHost, ctx: u32, ev: rsm_webapi::CoordEvent) {
         self.page.coord_event(&mut Bridge(host, &self.services), ctx, ev);
+    }
+    fn device_event(&mut self, host: &mut dyn EngineHost, ev: rsm_webapi::devices::DeviceEvent) {
+        self.page.device_event(&mut Bridge(host, &self.services), ev);
     }
     fn credentials_event(&mut self, host: &mut dyn EngineHost, ev: rsm_webapi::credentials::CredentialsEvent) {
         self.page.credentials_event(&mut Bridge(host, &self.services), ev);

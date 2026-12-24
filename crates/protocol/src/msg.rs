@@ -2,6 +2,7 @@
 
 use crate::autofill::{AutofillField, FieldRole, SubmittedForm};
 use crate::credentials::{CredentialsEvent, CredentialsOp};
+use crate::devices::{DeviceEvent, DeviceOp};
 use crate::types::*;
 use crate::wire::{Bytes, DecodeError, Reader, Wire, Writer};
 use crate::wire_enum;
@@ -27,6 +28,7 @@ wire_enum! {
     // rango 600..=609: service workers
     // rango 700..=799: SharedWorker
     // rango 800..=899: subidas y archivos
+    // rango 1100..=1199: dispositivos (ubicacion)
     /// Del navegador al renderer.
     pub enum ToRenderer {
         /// Primer mensaje tras `Hello`. `font_index` es el indice de caras de `rsm_text::db::encode_index`.
@@ -247,6 +249,8 @@ wire_enum! {
         Locks = 411 { page: PageId, doc: DocumentId, ctx: u32, event: LockEvent },
         /// Respuesta a una peticion de `navigator.credentials` del documento.
         Credentials = 500 { page: PageId, doc: DocumentId, event: CredentialsEvent },
+        /// Novedad de un dispositivo que pidio el documento.
+        Device = 1100 { page: PageId, doc: DocumentId, event: DeviceEvent },
         /// Fin y tamanos del cuerpo del documento (Navigation Timing), antes de `DocumentEnd`.
         DocumentTiming = 412 { page: PageId, doc: DocumentId, body: BodyTiming },
         /// WebSocket `socket` de este documento: el apreton de manos termino. Estos mensajes
@@ -290,6 +294,7 @@ wire_enum! {
     // rango 600..=609: service workers
     // rango 700..=799: SharedWorker
     // rango 800..=899: subidas y archivos
+    // rango 1100..=1199: dispositivos (ubicacion)
     /// Del renderer al navegador. Todo se valida como hostil.
     pub enum ToBrowser {
         Hello = 1 { version: u16 },
@@ -492,6 +497,8 @@ wire_enum! {
         Locks = 411 { page: PageId, doc: DocumentId, ctx: u32, op: LockOp },
         /// `navigator.credentials` de un documento (claves de acceso).
         Credentials = 500 { page: PageId, doc: DocumentId, op: CredentialsOp },
+        /// Lo que el documento pide a un dispositivo del equipo (`navigator.geolocation`).
+        Device = 1100 { page: PageId, doc: DocumentId, op: DeviceOp },
         /// Termino el worker `ctx` (nunca 0) del documento: se van sus canales, locks y peticiones.
         CoordGone = 412 { page: PageId, doc: DocumentId, ctx: u32 },
         /// Trozo de la corriente de mensajes de los service workers (`rsm_sw::op`) del documento

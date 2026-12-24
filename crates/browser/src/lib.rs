@@ -14,6 +14,7 @@ mod clipboard;
 pub mod cmdline;
 pub mod commands;
 pub(crate) mod dates;
+mod devices;
 pub(crate) mod dialogs;
 pub use rsm_gpuproc::gpu;
 pub use rsm_host::host;

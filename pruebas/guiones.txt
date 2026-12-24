@@ -24,6 +24,7 @@ rsm:data | crates/engine/tests/internal.rs | la_red_los_datos_y_wasm_no_usan_nad
 rsm:datatransfer | crates/engine/tests/internal.rs | la_red_los_datos_y_wasm_no_usan_nada_de_la_pagina
 rsm:editing | crates/engine/tests/editable.rs | los_scripts_internos_no_llaman_a_nada_de_la_pagina
 rsm:eventsource | crates/engine/tests/internal.rs | event_source_no_usa_nada_de_la_pagina
+rsm:geolocation | crates/webapi/tests/devices.rs | the_script_uses_nothing_of_the_page
 rsm:fonts | crates/engine/tests/internal.rs | las_fuentes_no_usan_nada_de_la_pagina
 rsm:helpers | crates/engine/tests/internal.rs | el_clonado_estructurado_no_usa_nada_de_la_pagina
 rsm:idb | crates/browser/tests/internal.rs | nothing_loaded_late_goes_through_the_page

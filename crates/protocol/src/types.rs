@@ -589,7 +589,11 @@ pub mod frame_features {
     pub const PUBLICKEY_GET: u32 = 1 << 6;
     /// El integrador ofrece service workers (opcion apagada): `navigator.serviceWorker` existe.
     pub const SERVICE_WORKERS: u32 = 1 << 7;
-    pub const ALL: u32 = 255;
+    /// El navegador tiene acceso a los dispositivos del equipo: `navigator.geolocation` existe.
+    pub const DEVICES: u32 = 1 << 8;
+    /// La politica de permisos del documento incluye `geolocation`.
+    pub const GEOLOCATION: u32 = 1 << 9;
+    pub const ALL: u32 = 1023;
 }
 
 /// Bits del atributo `sandbox` de un marco y de la directiva `sandbox` de CSP. Sin

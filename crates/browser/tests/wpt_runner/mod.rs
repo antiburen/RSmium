@@ -587,6 +587,8 @@ fn run_ours(server: &Server, job: &Job, options: &Options, fonts: &Arc<FontShare
         popups_without_gesture: true,
         hang_timeout: Duration::from_secs(30),
         input_hang_timeout: Duration::from_secs(30),
+        // Nunca el proveedor de Windows.
+        location: Some(Arc::new(rsm_devices::location::fake::Fake::default())),
         media: rsmium::host::media::MediaConfig { null_audio: true, launch_args: Some(options.media_args.clone()), ..Default::default() },
         ..HostConfig::default()
     };
@@ -661,6 +663,7 @@ fn run_ours(server: &Server, job: &Job, options: &Options, fonts: &Arc<FontShare
                 }
                 PageEvent::Dialog { page, dialog, .. } => tab.procs.dialog_reply(page, dialog, true, None),
                 PageEvent::Permission { page, request, .. } => tab.procs.permission_dismiss(page, request),
+                PageEvent::LocationRequest { token, .. } => tab.procs.location_decision(token, false),
                 PageEvent::StorageAccess { frame, request, .. } => {
                     tab.procs.storage_access_reply(frame, request, None);
                 }

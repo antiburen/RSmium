@@ -590,7 +590,7 @@ impl BrowserWindow {
             (Security::Internal, _) => (Icon::Info, None, t.icon),
             (Security::None, _) => (Icon::Search, None, t.icon),
         };
-        let right = l.popup.or(l.zoom).map_or(l.star.x, |r| r.x) - 6.0;
+        let right = l.location.or(l.popup).or(l.zoom).map_or(l.star.x, |r| r.x) - 6.0;
         let url = tab.display_url().filter(|u| Internal::from_url(u) != Some(Internal::NewTab)).map(url_view::Shown::of);
         // Con la ventana estrecha, el texto del aviso cede su sitio al dominio.
         let needed = url.as_ref().map_or(0.0, |u| sh.ui.measure(&u.essential(), 14.0, false));
@@ -668,6 +668,9 @@ impl BrowserWindow {
             }
             p.icon(if self.third_party == Some(true) { Icon::Eye } else { Icon::EyeOff }, r.inflate(-5.0, -5.0), t.icon);
             p.hit(r, Hit::ThirdParty);
+        }
+        if let Some(r) = l.location {
+            p.icon(Icon::Location, r.inflate(-5.0, -5.0), t.accent);
         }
         let starred = tab.url().is_some_and(|u| sh.profile.is_bookmarked(u.as_str()));
         if tab.url().is_some() && tab.is_internal() != Some(Internal::NewTab) {

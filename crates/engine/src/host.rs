@@ -647,6 +647,11 @@ pub trait Host {
     fn credentials_send(&mut self, op: rsm_webapi::credentials::CredentialsOp) {
         let _ = op;
     }
+    /// Lo que el documento pide a un dispositivo; la respuesta llega con
+    /// [`crate::Page::device_event`].
+    fn device_send(&mut self, op: rsm_webapi::devices::DeviceOp) {
+        let _ = op;
+    }
     /// El elemento del marco `key` tiene caja en la pagina, o dejo de tenerla.
     fn frame_rendered(&mut self, key: u32, rendered: bool) {
         let _ = (key, rendered);
@@ -861,6 +866,10 @@ pub trait ScriptServices {
     }
     /// El integrador ofrece claves de acceso (WebAuthn) a este documento.
     fn passkeys(&mut self) -> bool {
+        false
+    }
+    /// El integrador da acceso a los dispositivos del equipo a este documento.
+    fn devices(&mut self) -> bool {
         false
     }
     /// Lo que el usuario ya decidio sobre `what` para el origen del documento; `None`, nada.

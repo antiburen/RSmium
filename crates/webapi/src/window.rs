@@ -1111,7 +1111,8 @@ impl Window {
         let areas = rsm_webapi_cache::busy(&self.cx)
             || rsm_webapi_coord::busy(&self.cx)
             || rsm_webapi_audio::running(&self.cx)
-            || rsm_webapi_credentials::busy(&self.cx);
+            || rsm_webapi_credentials::busy(&self.cx)
+            || rsm_webapi_devices::busy(&self.cx);
         // Con el runtime compartido, el documento no se puede congelar aparte.
         let shared_worker = crate::worker::shared_connected(&self.cx);
         unload || self.is_shared() || self.worker_threads() > 0 || self.cx.idb.busy.get() || shared_worker || areas
@@ -1340,6 +1341,10 @@ impl Window {
         } else {
             crate::worker::coord_to_worker(&self.cx, ctx, ev);
         }
+    }
+    /// Respuesta o novedad de un dispositivo del equipo (ver [`Host::device_send`]).
+    pub fn device_event(&mut self, ev: crate::devices::DeviceEvent) {
+        rsm_webapi_devices::receive(&self.cx, ev);
     }
     /// Respuesta a una peticion de claves de acceso (ver [`Host::credentials_send`]).
     pub fn credentials_event(&mut self, ev: crate::credentials::CredentialsEvent) {
@@ -1775,7 +1780,8 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     lazy_install: |cx, rt| {
         rsm_webapi_streams::install_late(cx, rt)?;
         crate::idb::install(cx, rt)?;
-        rsm_webapi_coord::install(cx, rt)
+        rsm_webapi_coord::install(cx, rt)?;
+        rsm_webapi_devices::install(cx, rt)
     },
     cache_install: rsm_webapi_cache::install,
     cache_relay: rsm_webapi_cache::relay_up,

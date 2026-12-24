@@ -17,6 +17,7 @@ use crate::{fonts, pdf_view};
 pub mod webgl;
 
 use crate::compositor::{self, Msg, Positions};
+use crate::devices;
 use crate::outbox::Outbox;
 use crate::passkeys;
 use engine::{EngineFactory, EngineHost, EngineInit, Environment, FetchRequest, NavigationRequest, PageEngine, ScriptContext};
@@ -731,6 +732,9 @@ impl EngineHost for PageCtx {
             self.out.push(ToBrowser::ServiceWorker { page: self.id, doc: self.doc, ctx, data: Bytes(c.to_vec()) });
         }
     }
+    fn device(&mut self, op: rsm_webapi::devices::DeviceOp) {
+        self.out.push(ToBrowser::Device { page: self.id, doc: self.doc, op: devices::to_browser(op) });
+    }
     fn credentials(&mut self, op: rsm_webapi::credentials::CredentialsOp) {
         if let Some(op) = passkeys::to_browser(op) {
             self.out.push(ToBrowser::Credentials { page: self.id, doc: self.doc, op });
@@ -1128,6 +1132,7 @@ impl Process {
             | T::Broadcast { page, .. }
             | T::Locks { page, .. }
             | T::Credentials { page, .. }
+            | T::Device { page, .. }
             | T::FrameRendered { page, .. }
             | T::Fullscreen { page, .. }
             | T::PointerLock { page, .. }
@@ -1376,6 +1381,7 @@ impl Process {
             }
             T::Locks { doc, ctx, event, .. } if doc == h.doc => e.coord_event(h, ctx, page::lock_event(event)),
             T::Credentials { doc, event, .. } if doc == h.doc => e.credentials_event(h, passkeys::to_page(event)),
+            T::Device { doc, event, .. } if doc == h.doc => e.device_event(h, devices::to_page(event)),
             T::FrameRendered { rendered, .. } => e.set_rendered(h, rendered),
             T::AutofillFill { doc, field, values, .. } if doc == h.doc => e.autofill(h, field, &values),
             T::ScriptContext {

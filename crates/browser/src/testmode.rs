@@ -1240,6 +1240,7 @@ impl Runner {
                         "recargar" => Some(Cmd::Reload),
                         "permitir" => Some(Cmd::PermissionReply(true)),
                         "bloquear" => Some(Cmd::PermissionReply(false)),
+                        "restablecer_permisos" => Some(Cmd::ResetPermissions),
                         "cookies_terceros" => Some(Cmd::ToggleThirdPartyCookies),
                         "scripts_sitio" => Some(Cmd::ToggleSiteScripts),
                         "permitir_cookies_sitio" => Some(Cmd::SiteCookieRule(SiteRule::Allow)),
@@ -1419,7 +1420,7 @@ impl Runner {
                     let mut out = format!("primer fotograma: {t:.1} ms desde el inicio del proceso\n");
                     for (i, tb) in app.windows[w].tabs.iter().enumerate() {
                         out += &format!(
-                            "pestana {i}: vista={:?} cargando={} colgada={} pagina={:?} navegando={} dialogo={} frase={:?} enlace={:?} permiso={} progreso={:.2} zoom={:.2} desde_carga={:?} titulo={:?}\n",
+                            "pestana {i}: vista={:?} cargando={} colgada={} pagina={:?} navegando={} dialogo={} frase={:?} enlace={:?} permiso={} ubicacion={} progreso={:.2} zoom={:.2} desde_carga={:?} titulo={:?}\n",
                             tb.view,
                             tb.loading,
                             tb.hung,
@@ -1429,6 +1430,7 @@ impl Runner {
                             tb.dialog.as_ref().map(|d| d.title(|_| true).join(" ")).unwrap_or_default(),
                             tb.hover_url.as_ref().map(|u| u.as_str()),
                             tb.permission.is_some(),
+                            tb.locating,
                             tb.progress,
                             tb.zoom,
                             tb.load_start.elapsed(),

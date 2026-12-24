@@ -103,6 +103,8 @@ pub(crate) struct Queue {
     pub coord: Vec<(u32, w::CoordOp)>,
     /// Peticiones de claves de acceso.
     pub credentials: Vec<w::credentials::CredentialsOp>,
+    /// Lo pedido a los dispositivos del equipo.
+    pub devices: Vec<w::devices::DeviceOp>,
     /// Navegaciones de otras ventanas: (destino, URL, reemplaza, con gesto).
     pub window_navs: Vec<(w::WindowRef, String, bool, bool)>,
     pub title: Option<String>,
@@ -1401,6 +1403,16 @@ impl w::Host for Bridge {
     }
     fn passkeys(&mut self) -> bool {
         self.services(false, |s| s.passkeys())
+    }
+    fn devices(&mut self) -> bool {
+        self.services(false, |s| s.devices())
+    }
+    fn device_send(&mut self, op: w::devices::DeviceOp) {
+        let mut q = self.q.borrow_mut();
+        // La API no deja mas peticiones que estas.
+        if q.devices.len() < MAX_QUEUED {
+            q.devices.push(op);
+        }
     }
     fn credentials_send(&mut self, op: w::credentials::CredentialsOp) {
         let mut q = self.q.borrow_mut();

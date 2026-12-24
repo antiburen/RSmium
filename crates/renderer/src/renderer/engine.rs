@@ -288,6 +288,10 @@ pub trait EngineHost {
     fn coord(&mut self, ctx: u32, m: CoordMsg) {
         let _ = (ctx, m);
     }
+    /// Lo que el documento pide a un dispositivo del equipo.
+    fn device(&mut self, op: rsm_webapi::devices::DeviceOp) {
+        let _ = op;
+    }
     /// Peticion de claves de acceso del documento.
     fn credentials(&mut self, op: rsm_webapi::credentials::CredentialsOp) {
         let _ = op;
@@ -491,6 +495,8 @@ pub trait PageEngine {
     fn start_service_worker(&mut self, host: &mut dyn EngineHost, url: &str, module: bool, start: &[u8]) {}
     /// Novedad de `BroadcastChannel` o Web Locks para el documento (`ctx` 0) o uno de sus workers.
     fn coord_event(&mut self, host: &mut dyn EngineHost, ctx: u32, ev: rsm_webapi::CoordEvent) {}
+    /// Respuesta o novedad de un dispositivo que pidio el documento.
+    fn device_event(&mut self, host: &mut dyn EngineHost, ev: rsm_webapi::devices::DeviceEvent) {}
     /// Respuesta a una peticion de claves de acceso del documento.
     fn credentials_event(&mut self, host: &mut dyn EngineHost, ev: rsm_webapi::credentials::CredentialsEvent) {}
     /// Quien contiene a este marco dejo de mostrarlo, o volvio a hacerlo.

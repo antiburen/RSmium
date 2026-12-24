@@ -11,6 +11,7 @@
 
 pub mod autofill;
 pub mod credentials;
+pub mod devices;
 pub mod gpu;
 pub mod media;
 pub mod msg;
@@ -22,7 +23,7 @@ pub use types::*;
 pub use wire::{Bytes, DecodeError};
 
 /// Version del protocolo; ambos extremos deben coincidir.
-pub const PROTOCOL_VERSION: u16 = 64;
+pub const PROTOCOL_VERSION: u16 = 65;
 
 /// Codigo de salida de un renderer al que llego del navegador un mensaje que no puede leer: esta
 /// base mas la etiqueta del mensaje (0 si no se llega a leer). Ver

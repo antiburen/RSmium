@@ -9,7 +9,7 @@ use crate::isolation::{Bare, Sf};
 use rsm_url::{Origin, Url};
 
 /// Cuantos rasgos hay.
-const COUNT: usize = 7;
+const COUNT: usize = 8;
 
 /// Los rasgos que se aplican.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,6 +21,7 @@ pub enum Feature {
     ClipboardWrite,
     PublicKeyCredentialsCreate,
     PublicKeyCredentialsGet,
+    Geolocation,
 }
 
 impl Feature {
@@ -32,6 +33,7 @@ impl Feature {
         Feature::ClipboardWrite,
         Feature::PublicKeyCredentialsCreate,
         Feature::PublicKeyCredentialsGet,
+        Feature::Geolocation,
     ];
 
     pub fn name(self) -> &'static str {
@@ -43,6 +45,7 @@ impl Feature {
             Feature::ClipboardWrite => "clipboard-write",
             Feature::PublicKeyCredentialsCreate => "publickey-credentials-create",
             Feature::PublicKeyCredentialsGet => "publickey-credentials-get",
+            Feature::Geolocation => "geolocation",
         }
     }
 
