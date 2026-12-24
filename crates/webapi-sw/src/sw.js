@@ -720,7 +720,7 @@
         d.credit = 0;
         apply(mSet, answers, [id, d]);
       }
-      const kept = N.deliver(ev);
+      const kept = N.dispatch(ev);
       d.dispatching = false;
       if (type === 'fetch' && !d.entered) {
         // Sin `respondWith`: a la red, o error si algun oyente lo cancelo.

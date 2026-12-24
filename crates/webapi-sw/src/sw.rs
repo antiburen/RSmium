@@ -346,7 +346,7 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime, start: Value) -> Res<()> {
         ),
         // El de `event`, en el global del service worker. Falso si algun oyente lo cancelo.
         (
-            "deliver",
+            "dispatch",
             1,
             Box::new(|cx, rt, call| {
                 let g = rt.global_object();
