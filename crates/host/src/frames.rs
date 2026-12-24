@@ -963,7 +963,7 @@ impl Processes {
         let p = self.pages.get_mut(&page)?;
         self.keepalive.release(p.host, p.net.incognito, &mut p.fetches);
         let old_csp = p.tree.csp.clone();
-        p.retired = storage_access::retire(p, cross_before, old_csp);
+        p.retired = storage_access::retire(p, cross_before, old_csp, self.cfg.hang_cap);
         p.doc = doc;
         p.pending_edits.clear();
         p.tree.csp = csp;
