@@ -779,6 +779,11 @@ impl Doc {
         }
         self.resources(host, &q.resources);
         self.texts(host, &q.texts);
+        // Despues de las cargas de `src` y `srcdoc` (cada una lleva el que habia al pedirla) y
+        // antes de las navegaciones de `location`, que usan el que el navegador tenga.
+        for n in q.sandboxes_set {
+            self.frame_sandbox_set(host, n);
+        }
         if q.removed {
             self.sweep_pictures(self.now(), true);
             self.prune_sheets();
@@ -1198,6 +1203,7 @@ impl Queue {
             && !self.frame
             && self.resources.is_empty()
             && self.sources_set.is_empty()
+            && self.sandboxes_set.is_empty()
             && self.images.is_empty()
             && !self.removed
             && self.texts.is_empty()

@@ -252,6 +252,8 @@ pub trait EngineHost {
     fn save_document(&mut self) {}
     /// Carga algo en el marco `frame` del documento.
     fn frame_navigate(&mut self, frame: u32, req: FrameNavigation);
+    /// El `sandbox` del elemento del marco `frame` cambio sin pedir otro documento.
+    fn frame_sandbox(&mut self, frame: u32, sandbox: u32);
     fn frame_detach(&mut self, frame: u32);
     /// La CSP de un `<meta>` del documento.
     fn meta_policy(&mut self, policy: &str);

@@ -811,6 +811,15 @@ impl Processes {
         }
     }
 
+    /// El elemento del marco cambio su `sandbox`: rige desde la siguiente carga, la pida quien la
+    /// pida; el documento que hay (y la carga que vaya en camino) sigue con el suyo.
+    pub(crate) fn on_frame_sandbox(&mut self, page: PageId, key: u32, flags: u32) {
+        let inherited = self.frame_sandbox(page);
+        if let Some(f) = self.child_frame(page, key).and_then(|id| self.frames.get_mut(&id)) {
+            f.sandbox = sandbox::inherit(inherited, flags);
+        }
+    }
+
     /// Empieza a cargar `source` en el marco, por encargo del documento de `initiator`.
     /// Carga `source` en el marco `id`; si ya tiene documento, tras su `beforeunload` (ver
     /// `before_unload`).

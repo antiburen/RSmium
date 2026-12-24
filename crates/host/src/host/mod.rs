@@ -2721,6 +2721,7 @@ impl Processes {
             | B::BeforeUnloadListeners { page, doc, .. }
             | B::MetaPolicy { page, doc, .. }
             | B::FrameNavigate { page, doc, .. }
+            | B::FrameSandbox { page, doc, .. }
             | B::FrameDetach { page, doc, .. }
             | B::PostMessage { page, doc, .. }
             | B::Window { page, doc, .. }
@@ -2848,7 +2849,7 @@ impl Processes {
             m,
             B::AudioOpen { .. } | B::MediaOpen { .. } | B::MediaOpenMse { .. } | B::MediaCommand { command: rsm_protocol::MediaCommand::Play {}, .. }
         );
-        let frames = matches!(m, B::FrameNavigate { .. } | B::NavigateFrame { .. } | B::Window { .. });
+        let frames = matches!(m, B::FrameNavigate { .. } | B::FrameSandbox { .. } | B::NavigateFrame { .. } | B::Window { .. });
         match frozen {
             Frozen::Yes if media => return self.violation(host_id, format!("medios en la pagina congelada {page}"), out),
             Frozen::Yes if frames => return self.violation(host_id, format!("marcos en la pagina congelada {page}"), out),
@@ -2879,6 +2880,7 @@ impl Processes {
             B::FrameNavigate { frame, url, srcdoc, name, sandbox, referrer_policy, look, allow, allowfullscreen, .. } => {
                 return self.on_frame_navigate(page, frame, &url, srcdoc, (name, look), (allow, allowfullscreen), sandbox, referrer_policy);
             }
+            B::FrameSandbox { frame, sandbox, .. } => return self.on_frame_sandbox(page, frame, sandbox),
             B::MetaPolicy { policy, .. } => {
                 if let Some(p) = self.pages.get_mut(&page) {
                     crate::csp::add_meta_policy(&mut p.tree.meta_csp, &policy);
@@ -3446,7 +3448,12 @@ impl Processes {
             B::BeforeUnloadListeners { doc, any, .. } => p.before_unload = any.then_some(doc),
             B::BeforeUnloadReply { .. } => {}
             B::Hello { .. } | B::Pong { .. } | B::Waited { .. } | B::FontRequest { .. } | B::Dialog { .. } | B::UploadChunk { .. } => {}
-            B::FrameNavigate { .. } | B::FrameDetach { .. } | B::FramePlacements { .. } | B::PostMessage { .. } | B::NavigateFrame { .. } => {}
+            B::FrameNavigate { .. }
+            | B::FrameSandbox { .. }
+            | B::FrameDetach { .. }
+            | B::FramePlacements { .. }
+            | B::PostMessage { .. }
+            | B::NavigateFrame { .. } => {}
             B::MetaPolicy { .. } => {}
             B::Window { .. } => {}
             B::PortMessage { .. }

@@ -59,11 +59,12 @@ marcos ni ventanas que ya existan. Como en Chrome, al documento en blanco lo rig
 (o al pedir ese documento con `src` o `srcdoc`): cambiar el atributo no lo cambia hasta que llegue otro, y uno `javascript:`
 corre en el que hay.
 
-**El `sandbox` de un marco con URL**, como en Chrome, es el que había al pedir cada documento (al insertarlo o al ponerle `src`
-o `srcdoc`; con `loading=lazy`, cuando por fin carga), aunque la página lo cambie en la misma tarea. El navegador lo une al de
-quien lo incrusta y lo fija para esa carga al recibirla: ni el renderer del marco ni una petición posterior la cambian. A
-diferencia de Chrome, lo que el propio marco navega después usa el de la última petición de la página, así que añadir
-`sandbox` sin pedir otro documento no le afecta.
+**El `sandbox` de un marco con URL**, como en la especificación y en Chrome, es el que había al pedir cada documento (al
+insertarlo o al ponerle `src` o `srcdoc`; con `loading=lazy`, cuando por fin carga), aunque la página lo cambie en la misma
+tarea. El navegador lo une al de quien lo incrusta y lo fija para esa carga al recibirla: ni el renderer del marco ni un cambio
+posterior la tocan. Ponerlo, cambiarlo o quitarlo en un marco vivo no altera el documento que tiene ni su proceso: vale para la
+siguiente carga, la pida la página, el propio marco (`location`, un enlace, un formulario, recargar) u otra ventana, y esa
+carga va ya al proceso que le toque.
 
 **Todavía no**: el foco, el teclado, los controles de formulario, la selección y la edición; `_self` en un marco en blanco
 dentro de otro; y el ajuste de `scroll-snap` tras un gesto de panel táctil. En estos documentos no actúa el autorrelleno ni
