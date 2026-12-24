@@ -1,5 +1,7 @@
 use super::*;
-use rsm_cache_wire::{BatchOp, Call, Failure, MARK_EMBEDDABLE, MARK_NO_CREDENTIALS, Mode, Options, Outcome, Reply, Request, Response, ResponseType, Target};
+use rsm_cache_wire::{
+    BatchOp, Call, Failure, MARK_EMBEDDABLE, MARK_NO_CREDENTIALS, MARK_PARKED, Mode, Options, Outcome, Reply, Request, Response, ResponseType, Target,
+};
 use rsm_idb::engine::{Client, OriginKey};
 use rsm_idb::tlv::Item;
 
@@ -249,9 +251,10 @@ fn opacas_sin_cuerpo_y_con_relleno() {
     let m = t.find(c, &p, Target::Handle(h), Some("https://otro.example/img"), Options::default(), Mode::First);
     let got = m[0].1.as_ref().unwrap();
     assert_eq!((got.kind, got.body.len(), got.status, got.headers.len()), (ResponseType::Opaque, 0, 0, 0));
-    // El relleno cuenta y es el mismo al volver a guardarla (no se puede promediar).
+    // Sin contenido cuenta lo maximo y su relleno, que es el mismo al volver a guardarla (no se
+    // puede promediar).
     let u1 = t.e.usage(&p);
-    assert!(u1 < PADDING_RANGE + 1000);
+    assert!(u1 >= MAX_OPAQUE as u64 && u1 < MAX_OPAQUE as u64 + PADDING_RANGE + 1000);
     let mut again = rs(b"otro tamano completamente distinto");
     again.kind = ResponseType::Opaque;
     t.call(c, &p, Call::Batch { handle: h, ops: vec![BatchOp::Put(rq("https://otro.example/img"), again)] });
@@ -1344,4 +1347,202 @@ fn borrar_todo_alcanza_a_lo_que_no_se_puede_leer() {
     drop(t);
     drop(exclusive);
     let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Lo que haria el navegador: guarda opacas por pagina y numero.
+#[derive(Default)]
+struct Browser {
+    held: std::sync::Mutex<Vec<(u32, u64, Option<Opaque>)>>,
+}
+
+impl Browser {
+    fn add(&self, page: u32, o: Option<Opaque>) -> u64 {
+        let mut held = self.held.lock().unwrap();
+        let token = held.len() as u64 + 1;
+        held.push((page, token, o));
+        token
+    }
+    fn get(&self, token: u64) -> Opaque {
+        self.held.lock().unwrap()[token as usize - 1].2.clone().expect("guardada")
+    }
+}
+
+impl Bodies for Browser {
+    fn held(&self, client: Client, token: u64) -> Held {
+        match self.held.lock().unwrap().iter().find(|h| h.0 == client.page && h.1 == token) {
+            Some((.., Some(o))) => Held::Yes(Box::new(o.clone())),
+            Some(_) => Held::TooLarge { url: "https://otro.example/img".into(), identity: 9, embeddable: true, credentials: true },
+            None => Held::Gone,
+        }
+    }
+    fn hold(&self, client: Client, opaque: Opaque) -> Option<u64> {
+        Some(self.add(client.page, Some(opaque)))
+    }
+}
+
+fn opaque(status: u16, headers: &[(&str, &str)], body: &[u8]) -> Opaque {
+    Opaque {
+        status,
+        status_text: "secreto".into(),
+        headers: headers.iter().map(|h| (h.0.into(), h.1.into())).collect(),
+        url_list: vec!["https://otro.example/img".into()],
+        embeddable: false,
+        credentials: true,
+        identity: 1,
+        body: body.to_vec(),
+    }
+}
+
+/// Lo que un renderer manda para guardar una opaca: el tipo que diga y el numero.
+fn sent(kind: ResponseType, token: u64) -> Response {
+    let headers = vec![(format!("{MARK_PARKED}{token}"), "1".into())];
+    Response { kind, status: 0, status_text: String::new(), headers, url_list: vec![], body: vec![] }
+}
+
+fn put_sent(t: &mut T, c: Client, p: &OriginKey, h: u32, path: &str, resp: Response) -> Outcome {
+    t.call(c, p, Call::Batch { handle: h, ops: vec![BatchOp::Put(rq(&format!("https://otro.example/{path}")), resp)] })
+}
+
+fn one(t: &mut T, c: Client, p: &OriginKey, h: u32, path: &str) -> Response {
+    let url = format!("https://otro.example/{path}");
+    let m = t.find(c, p, Target::Handle(h), Some(&url), Options::default(), Mode::First);
+    m[0].1.clone().expect("respuesta")
+}
+
+/// El cuerpo de una opaca lo guarda el motor con lo que tiene el navegador; al renderer solo le
+/// vuelven las marcas y un numero, tambien despues de guardarla en disco.
+#[test]
+fn una_opaca_se_guarda_entera_y_no_vuelve_al_renderer() {
+    let d = dir("opacas");
+    let browser = std::sync::Arc::new(Browser::default());
+    let (c, p) = (cl(1), part("https://a.example"));
+    let body = vec![7u8; 100_000];
+    let real = opaque(200, &[("Content-Type", "image/png"), ("Set-Cookie", "s=1"), ("rsm-no-credentials", "1")], &body);
+    let used = {
+        let mut t = disk(&d);
+        t.e.set_bodies(browser.clone());
+        let h = t.open(c, &p, "v");
+        let token = browser.add(c.page, Some(real.clone()));
+        assert_eq!(put_sent(&mut t, c, &p, h, "img", sent(ResponseType::Opaque, token)), Outcome::Batch(vec![true]));
+        let used = t.e.usage(&p);
+        t.e.flush();
+        used
+    };
+    // Cuenta el cuerpo y, encima, su relleno.
+    assert!(used > body.len() as u64 && used < body.len() as u64 + PADDING_RANGE + 1000, "{used}");
+    let mut t = disk(&d);
+    t.e.set_bodies(browser.clone());
+    let h = t.open(c, &p, "v");
+    assert_eq!(t.e.usage(&p), used);
+    let got = one(&mut t, c, &p, h, "img");
+    assert_eq!((got.kind, got.status, got.status_text.as_str(), got.body.len(), got.url_list.len()), (ResponseType::Opaque, 0, "", 0, 0));
+    let token: u64 = got.headers[0].0.strip_prefix(MARK_PARKED).expect("numero").parse().unwrap();
+    assert_eq!(got.headers.len(), 1, "{got:?}");
+    // Lo que se deja al navegador: lo de la red, sin cookies ni marcas que no puso el.
+    let held = browser.get(token);
+    assert_eq!((held.status, held.status_text.as_str(), held.body.len()), (200, "secreto", body.len()));
+    assert_eq!(held.headers, vec![("content-type".to_string(), "image/png".to_string())]);
+    assert_eq!((held.embeddable, held.credentials, &held.url_list), (false, true, &real.url_list));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Un renderer que miente: no elige el tipo de lo guardado, no saca el cuerpo poniendo la opaca de
+/// `basic`, ni usa el numero de otra pagina.
+#[test]
+fn un_renderer_que_miente_no_lee_una_opaca() {
+    let browser = std::sync::Arc::new(Browser::default());
+    let mut t = t();
+    t.e.set_bodies(browser.clone());
+    let (c, p) = (cl(1), part("https://a.example"));
+    let h = t.open(c, &p, "v");
+    let token = browser.add(c.page, Some(opaque(200, &[], b"secreto de otro origen")));
+    let empty = |r: &Response| r.body.is_empty() && r.status_text.is_empty() && r.url_list.is_empty();
+    // Como `basic` se guarda lo que el renderer manda (nada), no lo del navegador.
+    put_sent(&mut t, c, &p, h, "basica", sent(ResponseType::Basic, token));
+    assert!(empty(&one(&mut t, c, &p, h, "basica")));
+    let used = t.e.usage(&p);
+    // El numero de otra pagina no vale.
+    let theirs = browser.add(c.page + 1, Some(opaque(200, &[], &[1; 50_000])));
+    let mut lie = sent(ResponseType::Opaque, theirs);
+    (lie.status, lie.body) = (200, b"inventado".to_vec());
+    put_sent(&mut t, c, &p, h, "ajena", lie);
+    let got = one(&mut t, c, &p, h, "ajena");
+    assert!(empty(&got) && got.headers.is_empty(), "{got:?}");
+    let charged = t.e.usage(&p) - used;
+    assert!((MAX_OPAQUE as u64..MAX_OPAQUE as u64 + PADDING_RANGE + 1000).contains(&charged), "{charged}");
+    // La suya, guardada, tampoco se lee de ninguna forma.
+    put_sent(&mut t, c, &p, h, "opaca", sent(ResponseType::Opaque, token));
+    for target in [Target::Handle(h), Target::Storage { cache_name: None }] {
+        let all = t.find(c, &p, target, None, Options { ignore_vary: true, ..Options::default() }, Mode::All);
+        assert_eq!(all.len(), 3);
+        assert!(all.iter().all(|e| e.1.as_ref().is_some_and(empty)));
+    }
+}
+
+/// Ni el 206 ni `Vary` de una opaca se miran (la pagina no los ve): se guarda y se encuentra
+/// igual (WPT `cache-put`, "opaque-filtered HTTP 206" y "VARY:* opaque response").
+#[test]
+fn una_opaca_no_se_juzga_por_lo_que_la_pagina_no_ve() {
+    let browser = std::sync::Arc::new(Browser::default());
+    let mut t = t();
+    t.e.set_bodies(browser.clone());
+    let (c, p) = (cl(1), part("https://a.example"));
+    let h = t.open(c, &p, "v");
+    let real = [opaque(206, &[], b"x"), opaque(200, &[("vary", "*")], b"x"), opaque(200, &[("vary", "accept")], b"x")];
+    for (n, o) in real.into_iter().enumerate() {
+        let token = browser.add(c.page, Some(o));
+        assert_eq!(put_sent(&mut t, c, &p, h, &n.to_string(), sent(ResponseType::Opaque, token)), Outcome::Batch(vec![true]), "{n}");
+        let mut other = rq(&format!("https://otro.example/{n}"));
+        other.headers.push(("accept".into(), "text/plain".into()));
+        let call = Call::Match { target: Target::Handle(h), query: Some(other), options: Options::default(), mode: Mode::First, skip: 0 };
+        let found = t.call(c, &p, call);
+        assert!(matches!(&found, Outcome::Entries { entries, .. } if entries.len() == 1), "{n}: {found:?}");
+    }
+}
+
+/// Lo que se guarda sin contenido (no cabe, o el navegador ya no lo tiene) se guarda igual y
+/// cuenta lo maximo: el uso no dice si cabia.
+#[test]
+fn una_opaca_sin_contenido_cuenta_lo_maximo() {
+    let browser = std::sync::Arc::new(Browser::default());
+    let mut t = t();
+    t.e.set_bodies(browser.clone());
+    let (c, p) = (cl(1), part("https://a.example"));
+    let h = t.open(c, &p, "v");
+    let max = MAX_OPAQUE as u64;
+    for (n, token) in [browser.add(c.page, None), 1000].into_iter().enumerate() {
+        let before = t.e.usage(&p);
+        assert_eq!(put_sent(&mut t, c, &p, h, &n.to_string(), sent(ResponseType::Opaque, token)), Outcome::Batch(vec![true]));
+        let used = t.e.usage(&p) - before;
+        assert!(used >= max && used < max + PADDING_RANGE + 1000, "{n}: {used}");
+        let got = one(&mut t, c, &p, h, &n.to_string());
+        assert!(got.body.is_empty() && got.url_list.is_empty() && got.headers.iter().all(|h| !h.0.starts_with(MARK_PARKED)), "{got:?}");
+    }
+}
+
+/// El relleno sale de la respuesta de red (su URL y su numero), no de su contenido: el mismo
+/// contenido en dos respuestas da usos distintos, y la misma respuesta el mismo uso, se guarde con
+/// la URL que se guarde y tambien tras `match`.
+#[test]
+fn el_relleno_de_una_opaca_depende_de_su_respuesta() {
+    let browser = std::sync::Arc::new(Browser::default());
+    let mut t = t();
+    t.e.set_bodies(browser.clone());
+    let (c, p) = (cl(1), part("https://a.example"));
+    let h = t.open(c, &p, "v");
+    let used = |t: &mut T, path: &str, identity: u64, len: usize| {
+        let token = browser.add(c.page, Some(Opaque { identity, ..opaque(200, &[], &vec![0; len]) }));
+        assert_eq!(put_sent(t, c, &p, h, path, sent(ResponseType::Opaque, token)), Outcome::Batch(vec![true]));
+        t.e.usage(&p)
+    };
+    let a = used(&mut t, "x", 1, 1000);
+    assert_eq!(used(&mut t, "x", 1, 1000), a);
+    assert_ne!(used(&mut t, "x", 2, 1000), a, "mismo contenido, otra respuesta");
+    assert_eq!(used(&mut t, "x", 1, 1001), a + 1, "el relleno no mira el contenido");
+    let both = used(&mut t, "y", 1, 1001);
+    assert_eq!(both, 2 * (a + 1), "otra clave de peticion, mismo relleno");
+    // Sacada con `match` y vuelta a guardar.
+    let back = one(&mut t, c, &p, h, "x");
+    put_sent(&mut t, c, &p, h, "x", back);
+    assert_eq!(t.e.usage(&p), both);
 }

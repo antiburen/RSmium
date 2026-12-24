@@ -1953,6 +1953,8 @@ pub(crate) fn response_head(h: &host::ResponseHead) -> w::ResponseHead {
             "opaque"
         } else if h.cors {
             "cors"
+        } else if h.constructed {
+            "default"
         } else {
             "basic"
         }

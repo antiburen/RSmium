@@ -223,6 +223,18 @@ pub struct NetState {
     pub beacons: std::collections::VecDeque<(RequestId, usize)>,
     /// Peticiones abandonadas con `window.stop()`: un `EventSource` que cae por eso no reintenta.
     pub stops: u32,
+    /// Opacas cuyo cuerpo aun esta llegando al navegador.
+    pub parking: Vec<Parking>,
+}
+
+/// Una opaca que el navegador aun no tiene entera (ver [`NetState::parking`]).
+#[doc(hidden)] // interno de rsm-webapi
+pub struct Parking {
+    pub id: RequestId,
+    /// La marca de la respuesta que la numera.
+    pub mark: String,
+    /// Promesas de quien la quiere guardar: se cumplen con si esta entera.
+    pub waiters: Vec<Rooted>,
 }
 
 /// Balizas que se recuerdan para avisar de sus redirecciones negadas.

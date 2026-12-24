@@ -25,7 +25,7 @@
 //! El renderer elige los numeros de sus peticiones, pero no su particion: la pone el navegador a
 //! partir de lo que sabe del documento.
 
-use crate::{DiskStore, Embedder, Engine, Progress, Quota, Store, site_of};
+use crate::{Bodies, DiskStore, Embedder, Engine, Progress, Quota, Store, site_of};
 use rsm_cache_wire::{Call, Failure, Outcome, Reply, peek_call_id};
 use rsm_idb::disk::Cipher;
 use rsm_idb::tlv::{Item, frame};
@@ -206,6 +206,7 @@ enum Job {
     Wake,
     /// Guardar los indices; con canal, se avisa al terminar.
     Flush(Option<Sender<()>>),
+    Bodies(Arc<dyn Bodies>),
 }
 
 /// Lo que un renderer tiene sin atender.
@@ -533,6 +534,7 @@ fn run(mut engine: Engine, jobs: Receiver<Job>, out: Sender<Out>, memory: Arc<At
         for job in first.into_iter().chain(std::iter::from_fn(|| jobs.try_recv().ok())) {
             match job {
                 Job::Wake => {}
+                Job::Bodies(b) => engine.set_bodies(b),
                 // Guardar no espera a la cola ni a que el broker recoja respuestas.
                 Job::Flush(done) => {
                     engine.flush();
@@ -804,6 +806,7 @@ pub struct CacheHub {
     incognito_quota: Quota,
     /// Hilos de incognito retirados que aun no han terminado (no se les espera en la interfaz).
     retired: Vec<JoinHandle<()>>,
+    bodies: Option<Arc<dyn Bodies>>,
 }
 
 impl Default for CacheHub {
@@ -836,6 +839,7 @@ impl CacheHub {
             usage,
             incognito_quota: q,
             retired: Vec::new(),
+            bodies: None,
         }
     }
 
@@ -849,6 +853,14 @@ impl CacheHub {
         *lock(&self.wake) = Some(w);
     }
 
+    /// Donde el navegador tiene el contenido de las opacas, para los dos perfiles.
+    pub fn set_bodies(&mut self, bodies: Arc<dyn Bodies>) {
+        for w in [&self.normal, &self.incognito] {
+            w.send(Job::Bodies(bodies.clone()));
+        }
+        self.bodies = Some(bodies);
+    }
+
     /// El perfil normal pasa a guardar en `dir` (sellado si `encrypt`).
     pub fn open_profile(&mut self, dir: &Path, encrypt: bool) {
         let cipher: Option<Arc<dyn Cipher>> = if encrypt { Some(Arc::new(Dpapi)) } else { None };
@@ -857,7 +869,15 @@ impl CacheHub {
 
     /// Como [`CacheHub::open_profile`] con otro almacen (pruebas).
     pub fn open_store(&mut self, store: Box<dyn Store>) {
-        self.normal = Worker::start(Engine::with_store(store), &self.usage[0], self.wake.clone());
+        self.normal = self.start(Engine::with_store(store), false);
+    }
+
+    /// Otro hilo para un perfil, con lo que ya se sabe.
+    fn start(&self, mut engine: Engine, incognito: bool) -> Worker {
+        if let Some(b) = &self.bodies {
+            engine.set_bodies(b.clone());
+        }
+        Worker::start(engine, &self.usage[incognito as usize], self.wake.clone())
     }
 
     fn worker(&self, incognito: bool) -> &Worker {
@@ -1006,7 +1026,7 @@ impl CacheHub {
     /// Se cerro la ultima ventana de incognito: todo lo suyo se olvida.
     pub fn forget_incognito(&mut self) {
         self.streams.retain(|(inc, _), _| !inc);
-        let fresh = Worker::start(memory_engine(self.incognito_quota), &self.usage[1], self.wake.clone());
+        let fresh = self.start(memory_engine(self.incognito_quota), true);
         let old = std::mem::replace(&mut self.incognito, fresh);
         self.retired.retain(|t| !t.is_finished());
         self.retired.extend(old.retire(&self.usage[1]));

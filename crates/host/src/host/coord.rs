@@ -64,6 +64,8 @@ impl Processes {
     /// su peticion de claves de acceso (su
     /// documento cambia o la pagina se cierra o se pierde).
     pub(crate) fn page_clients_gone(&mut self, page: PageId) {
+        // Y las opacas que se guardaban para su documento.
+        self.sw.parked.drop_page(page);
         self.sw_page_gone(page);
         self.document_clients_gone(page);
     }

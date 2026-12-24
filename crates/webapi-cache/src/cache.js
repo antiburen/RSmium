@@ -177,9 +177,15 @@
     const bodies = nil();
     let left = resps.length, done = null, failed = null;
     const all = new PromiseC((res, rej) => { done = res; failed = rej; });
-    // Sin cuerpo no se lee nada (la respuesta no queda usada).
+    // Sin cuerpo no se lee nada (la respuesta no queda usada). El de una opaca lo guarda el
+    // navegador: se espera a que lo tenga entero.
     for (let i = 0; i < resps.length; i++) {
-      if (N.respInfo(resps[i])[4]) { bodies[i] = null; if (--left === 0) done(); continue; }
+      if (N.respInfo(resps[i])[4]) {
+        const arriving = N.parked(resps[i]);
+        const ready = ok => { if (ok === false) return failed(new TE(`Failed to execute 'put' on 'Cache': Request failed`)); bodies[i] = null; if (--left === 0) done(); };
+        if (arriving === undefined) ready(true); else then(arriving, ready, failed);
+        continue;
+      }
       inner(N.readBody(resps[i]), b => { bodies[i] = b; if (--left === 0) done(); }, e => failed(e));
     }
     const sent = then(all, () => call(id => {

@@ -6,9 +6,10 @@
 //! formas y limites, y aqui se comprueba que cada manejador es del cliente y de la particion que
 //! lo usan; lo que no cuadra es una [`Violation`] y el navegador expulsa al renderer.
 //!
-//! El cuerpo de una respuesta opaca nunca se guarda ni vuelve al renderer: solo cuenta su relleno
-//! (determinista por URL y particion, en `[0, PADDING_RANGE)`), para que la cuota no revele el
-//! tamano real de un recurso de otro origen.
+//! De una respuesta opaca, el estado, las cabeceras y el cuerpo los pone el navegador (ver
+//! [`Bodies`]) y no vuelven al renderer. A su tamano en la cuota se le suma un relleno en
+//! `[0, PADDING_RANGE)`, fijado al guardarla a partir de una clave de la particion, para que no
+//! revele el tamano real de un recurso de otro origen.
 //!
 //! En el perfil normal todo va a disco ([`DiskStore`]): una carpeta por particion con su indice y un
 //! archivo por cuerpo, sellados con el `Cipher` del perfil (DPAPI). Las particiones se cargan al
@@ -19,12 +20,14 @@
 #![doc(test(attr(forbid(unsafe_code))))]
 #![forbid(unsafe_code)]
 
+mod bodies;
 mod engine;
 pub mod hub;
 mod persist;
 mod query;
 mod store;
 
+pub use bodies::{Bodies, Held, MAX_OPAQUE, Opaque};
 pub use engine::{
     Embedder, Engine, Entry, INDEX_DECODE_BUDGET, MAX_CACHES, MAX_ENTRIES, MAX_HANDLES, MAX_INDEX_BYTES, MAX_PART_ENTRIES, MAX_RAM_BODIES, MAX_RAM_BODIES_SITE,
     MAX_REPLY_BYTES, MEMORY_BUDGET, MIN_TOTAL, OtherUsage, PADDING_RANGE, Progress, Quota, TURN_STEPS, UsageSink, Violation, quota_for_disk, site_of,

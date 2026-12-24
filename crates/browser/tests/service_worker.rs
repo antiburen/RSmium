@@ -43,7 +43,7 @@ const INTERCEPTA: &str = "<script>run(async () => {
   if (!sw().controller) await new Promise(r => sw().addEventListener('controllerchange', r));
   const out = [];
   let r = await fetch('api/synth');
-  out.push([r.status, r.statusText, r.headers.get('x-sw'), await r.text(), r.url.endsWith('/sw/api/synth'), r.redirected].join(' '));
+  out.push([r.status, r.statusText, r.headers.get('x-sw'), await r.text(), r.url.endsWith('/sw/api/synth'), r.redirected, r.type].join(' '));
   out.push(await (await fetch('api/pasa')).text());
   out.push(await (await fetch('api/por-el-sw')).text());
   r = await fetch('api/otra-url');
@@ -115,6 +115,47 @@ addEventListener('fetch', e => {
   const u = e.request.url;
   e.respondWith(u.endsWith('ajena') ? fetch(u, { mode: 'no-cors' }) : fetch(e.request));
 });";
+
+/// Guarda una opaca en la Cache API (con la opcion de los service workers apagada) y la vuelve a
+/// sacar: la pagina sigue sin ver nada de ella.
+const GUARDA: &str = "<script>run(async () => {
+  const other = 'http://localhost:' + location.port + '/sw/api/';
+  const usage = async () => (await navigator.storage.estimate()).usage;
+  const c = await caches.open('g');
+  const r = await fetch(other + 'gorda', { mode: 'no-cors' });
+  const before = await usage();
+  await c.put(other + 'gorda', r.clone());
+  await c.put('copia', r);
+  const m = await c.match('copia');
+  await c.put('otra', m.clone());
+  const out = [[m.type, m.status, m.statusText, m.url, m.body, [...m.headers].length, (await m.blob()).size].join(',')];
+  out.push(await usage() - before >= 600000);
+  out.push(await c.add(new Request(other + 'gorda', { mode: 'no-cors' })).then(() => 'ok', e => e.name));
+  return out.join('|');
+});</script>";
+
+/// Precarga una imagen de otro origen, la copia de una cache a otra y despues la da de ella.
+const SW_SIN_RED: &str = "
+const other = 'http://localhost:' + location.port + '/sw/api/foto.svg';
+addEventListener('install', e => e.waitUntil((async () => {
+  const a = await caches.open('a'), b = await caches.open('b');
+  await a.put(other, await fetch(other, { mode: 'no-cors' }));
+  await b.put(other, await a.match(other));
+  await caches.delete('a');
+})()));
+addEventListener('activate', e => e.waitUntil(clients.claim()));
+addEventListener('fetch', e => e.respondWith(caches.match(e.request).then(r => r || fetch(e.request))));";
+
+const SIN_RED: &str = "<script>run(async () => {
+  await sw().register('/sw/sin-red.js');
+  if (!sw().controller) await new Promise(r => sw().addEventListener('controllerchange', r));
+  const img = u => new Promise(res => { const i = new Image(); i.onload = () => res(i.width + 'x' + i.height); i.onerror = () => res('error'); i.src = u; });
+  const other = 'http://localhost:' + location.port + '/sw/api/foto.svg';
+  const out = [await img(other)];
+  out.push(await fetch(other, { mode: 'no-cors' }).then(r => r.type + ' ' + r.status, e => e.name));
+  out.push(await fetch(other).then(() => 'leida', e => e.name));
+  return out.join('|');
+});</script>";
 
 const ABANDONA: &str = "<script>run(async () => {
   await sw().register('/sw/abandona.js');
@@ -644,6 +685,10 @@ fn route(path: &str, state: &Mutex<Served>) -> (&'static str, &'static str, &'st
         "/sw/opacas" => page(OPACAS),
         "/sw/opacas-coep" => ("200 OK", "text/html; charset=utf-8", "Cross-Origin-Embedder-Policy: require-corp\r\n", format!("{HELPERS}{OPACAS}")),
         "/sw/opacas.js" => js(SW_OPACAS),
+        "/sw/guarda" => page(GUARDA),
+        "/sw/sin-red" => page(SIN_RED),
+        "/sw/sin-red.js" => js(SW_SIN_RED),
+        "/sw/api/gorda" => ("200 OK", "text/plain", "", "a".repeat(200_000)),
         "/sw/api/foto.svg" => ("200 OK", "image/svg+xml", "", FOTO.to_string()),
         "/sw/api/ajena" => ("200 OK", "text/plain", "", "secreto".into()),
         "/sw/dato" => ("200 OK", "text/plain", "", "red".into()),
@@ -1609,7 +1654,7 @@ fn a_controlled_page_gets_what_its_worker_answers() {
     let got = t.result(&net(false), &format!("http://127.0.0.1:{port}/sw/intercepta"));
     let parts: Vec<&str> = got.split('|').collect();
     let expected = [
-        "201 Hecho si hecho aqui true false",
+        "201 Hecho si hecho aqui true false default",
         "red pasa",
         "red por-el-sw",
         "red pasa pasa",
@@ -1646,6 +1691,25 @@ fn an_opaque_answer_does_not_pass_the_embedder_policy_of_the_client() {
     let mut t = Tabs::on();
     let got = t.result(&net(false), &format!("http://127.0.0.1:{port}/sw/opacas-coep"));
     assert_eq!(got, "error|TypeError|TypeError", "consola: {:?}", t.p.console(t.mine[0]));
+    t.clean();
+}
+
+#[test]
+fn an_opaque_answer_is_kept_whole_in_cache_storage_and_stays_hidden() {
+    let (port, _) = server();
+    let mut t = Tabs::new(None);
+    let got = t.result(&net(false), &format!("http://127.0.0.1:{port}/sw/guarda"));
+    assert_eq!(got, "opaque,0,,,,0,0|true|TypeError", "consola: {:?}", t.p.console(t.mine[0]));
+    t.clean();
+}
+
+#[test]
+fn an_opaque_answer_from_cache_storage_works_without_the_network() {
+    let (port, served) = server();
+    let mut t = Tabs::on();
+    let got = t.result(&net(false), &format!("http://127.0.0.1:{port}/sw/sin-red"));
+    assert_eq!(got, "7x5|opaque 0|TypeError", "consola: {:?}", t.p.console(t.mine[0]));
+    assert_eq!(asked(&served, "/sw/api/foto.svg"), 1, "solo al instalar");
     t.clean();
 }
 

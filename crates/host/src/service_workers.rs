@@ -14,7 +14,6 @@ mod fetch;
 mod store;
 
 pub use fetch::Asker;
-pub(crate) use fetch::Park;
 
 use crate::cache::{INCOGNITO_QUOTA, SharedUsage};
 use crate::frames::storage_access::storage_partition;
@@ -108,7 +107,7 @@ pub(crate) struct ServiceWorkers {
     intercepts: HashMap<u64, fetch::Intercept>,
     credits: Credits,
     /// Las opacas que pidieron los hilos, por si las dan de respuesta.
-    parked: Arc<Mutex<fetch::Parked>>,
+    pub(crate) parked: crate::parked::Parked,
 }
 
 impl ServiceWorkers {
@@ -677,10 +676,8 @@ impl Processes {
 
     /// La pagina oculta `page` deja de serlo, con lo que tenia guardado.
     fn sw_forget_hidden(&mut self, page: PageId) {
-        if self.sw.hidden.remove(&page).is_some()
-            && let Ok(mut parked) = self.sw.parked.lock()
-        {
-            parked.drop_page(page);
+        if self.sw.hidden.remove(&page).is_some() {
+            self.sw.parked.drop_page(page);
         }
     }
 

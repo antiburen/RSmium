@@ -782,8 +782,23 @@ fn start_fetch(cx: &Cx, rt: &mut Runtime, call: &CallInfo, in_box: bool) -> Host
     Ok(p)
 }
 
+/// La opaca `id` ya esta entera en el navegador, o no va a estarlo: se avisa a quien la espera.
+fn settle_parked(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) -> Res<()> {
+    let done = {
+        let mut p = cx.page.borrow_mut();
+        let at = p.net.parking.iter().position(|x| x.id == id);
+        at.map(|at| p.net.parking.swap_remove(at))
+    };
+    for w in done.iter().flat_map(|x| &x.waiters) {
+        let w = w.get(rt);
+        rt.fulfill_promise(w, Value::boolean(ok)).map_err(|e| cx.jerr(e))?;
+    }
+    Ok(())
+}
+
 /// Abortada por su senal: se rechaza la promesa o se corta el cuerpo.
 fn abort_inflight(cx: &Cx, rt: &mut Runtime, id: RequestId) -> Res<()> {
+    settle_parked(cx, rt, id, false)?;
     let Some(inf) = cx.page.borrow_mut().net.inflight.remove(&id) else { return Ok(()) };
     let reason = match &inf.signal {
         Some(s) => {
@@ -895,7 +910,12 @@ pub fn on_response(cx: &Cx, rt: &mut Runtime, id: RequestId, head: &ResponseHead
         drop(keep);
     }
     if opaque {
-        cx.page.borrow_mut().net.inflight.remove(&id);
+        let mut p = cx.page.borrow_mut();
+        p.net.inflight.remove(&id);
+        // Su cuerpo se queda en el navegador (`rsm-parked-N`); el fin dice cuando esta entero.
+        if let Some((mark, _)) = head.headers.iter().find(|(k, _)| k.starts_with("rsm-parked-")) {
+            p.net.parking.push(Parking { id, mark: mark.clone(), waiters: Vec::new() });
+        }
     } else {
         // Su cuerpo se cuenta como consumido segun se lee (ver `note_read`).
         cx.slot_set(rt, resp, SLOT_REQUEST, Value::number(id as f64))?;
@@ -1036,6 +1056,7 @@ fn data_for(cx: &Cx, rt: &mut Runtime, id: RequestId, resp: Value, bytes: &[u8])
 
 #[doc(hidden)] // interno de rsm-webapi
 pub fn on_finished(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) -> Res<()> {
+    settle_parked(cx, rt, id, ok)?;
     // Una baliza que termina libera sus bytes.
     cx.page.borrow_mut().net.beacons.retain(|b| b.0 != id);
     let Some(inf) = cx.page.borrow_mut().net.inflight.remove(&id) else { return Ok(()) };

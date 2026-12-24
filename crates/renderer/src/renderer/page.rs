@@ -1029,6 +1029,7 @@ fn head(h: &p::ResponseHead) -> e::ResponseHead {
         status_text: h.status_text.clone(),
         redirected: h.redirected,
         cors: h.kind == p::ResponseKind::Cors,
+        constructed: h.kind == p::ResponseKind::Default,
     }
 }
 

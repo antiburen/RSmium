@@ -101,6 +101,30 @@ const TRY: &str = r#"async () => {
   return got.join(' ');
 }"#;
 
+/// Lo que sube el uso al guardar cada opaca: dos respuestas de la red con el mismo contenido y la
+/// misma respuesta servida otra vez por la cache HTTP.
+const PADDING: &str = r#"<!DOCTYPE html><title>empezando</title><script>
+(async () => {
+  try {
+    const c = await caches.open('relleno');
+    const other = location.origin.replace('127.0.0.1', 'localhost');
+    const used = async () => (await navigator.storage.estimate()).usageDetails.caches || 0;
+    let last = await used();
+    const grow = async (key, path, cache) => {
+      await c.put(key, await fetch(other + path, { mode: 'no-cors', cache }));
+      const now = await used(), added = now - last;
+      last = now;
+      return added;
+    };
+    const a = await grow('/1', '/dato', 'no-store'), b = await grow('/2', '/dato', 'no-store');
+    const d = await grow('/3', '/r/fija', 'default'), e = await grow('/4', '/r/fija', 'default');
+    await c.put('/5', await c.match('/4'));
+    const f = await used() - last;
+    document.title = 'relleno ' + (a > 0 && b > 0) + ' ' + (a !== b) + ' ' + (d === e) + ' ' + (f === e);
+  } catch (e) { document.title = 'error ' + e.name + ' ' + e.message; }
+})();
+</script>"#;
+
 /// Cuota que se anuncia con el almacenamiento vacio.
 const QUOTA: &str = r#"<!DOCTYPE html><title>empezando</title><script>
 navigator.storage.estimate().then(e => { document.title = 'cuota ' + e.usage + ' ' + e.quota + ' ' + JSON.stringify(e.usageDetails); }, e => { document.title = 'error ' + e.name; });
@@ -192,6 +216,7 @@ fn server() -> u16 {
                     "/muchas" => ("text/html; charset=utf-8", MANY),
                     "/medir" => ("text/html; charset=utf-8", MEASURE),
                     "/cuota" => ("text/html; charset=utf-8", QUOTA),
+                    "/relleno" => ("text/html; charset=utf-8", PADDING),
                     "/dato" => ("text/plain", "dato-del-servidor"),
                     _ => ("text/html; charset=utf-8", "<!DOCTYPE html><title>vacia</title>"),
                 };
@@ -199,6 +224,7 @@ fn server() -> u16 {
                     "/require-corp" | "/worker.js" | "/worker-blob" => "Cross-Origin-Embedder-Policy: require-corp\r\n",
                     "/credentialless" => "Cross-Origin-Embedder-Policy: credentialless\r\n",
                     "/r/corp" => "Cross-Origin-Resource-Policy: cross-origin\r\n",
+                    "/r/fija" => "Cache-Control: max-age=600\r\n",
                     _ => "",
                 };
                 let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n", body.len());
@@ -345,6 +371,16 @@ fn large_replies(path: &str, expected: &str) {
     // Incognito: en memoria, sin escribir cientos de MiB en disco.
     let page = load(&mut p, &net(true), &format!("http://127.0.0.1:{port}{path}"));
     assert_eq!(title_within(&mut p, page, Duration::from_secs(120)), expected, "{:?}", p.violations);
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// El relleno de una opaca es de su respuesta, no de su contenido.
+#[test]
+fn el_uso_de_una_opaca_no_dice_si_dos_respuestas_son_iguales() {
+    let port = server();
+    let mut p = processes();
+    let page = load(&mut p, &net(false), &format!("http://127.0.0.1:{port}/relleno"));
+    assert_eq!(title_of(&mut p, page), "relleno true true true true");
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
 

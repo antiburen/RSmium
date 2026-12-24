@@ -24,8 +24,8 @@ use crate::bind::*;
 use crate::cx::{Cx, Res};
 use crate::exc::dom_err;
 use rsm_cache_wire::{
-    BatchOp, Call, Failure, Headers, MARK_EMBEDDABLE, MARK_NO_CREDENTIALS, MAX_BATCH, MAX_BODY, MAX_CALL, MAX_HANDLES, MAX_HEADER_BYTES, MAX_HEADERS,
-    MAX_IN_FLIGHT, MAX_METHOD, MAX_NAME, MAX_STATUS_TEXT, MAX_URL, Mode, Options, Outcome, Reply, Request, Response, ResponseType, Target,
+    BatchOp, Call, Failure, Headers, MARK_EMBEDDABLE, MARK_NO_CREDENTIALS, MARK_PARKED, MAX_BATCH, MAX_BODY, MAX_CALL, MAX_HANDLES, MAX_HEADER_BYTES,
+    MAX_HEADERS, MAX_IN_FLIGHT, MAX_METHOD, MAX_NAME, MAX_STATUS_TEXT, MAX_URL, Mode, Options, Outcome, Reply, Request, Response, ResponseType, Target,
 };
 use rsm_idb::tlv::{Item, Stream, frame};
 use rsm_js::{Runtime, Value};
@@ -190,6 +190,9 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
             }),
         ),
         ("respInfo", 1, Box::new(resp_info)),
+        // `parked(respuesta)`: una promesa si es una opaca cuyo cuerpo aun llega al navegador (se
+        // cumple con si ha llegado entero); si no, `undefined`.
+        ("parked", 1, Box::new(parked)),
         // El cuerpo y la peticion de `put`/`addAll`, sin pasar por promesas que la pagina pueda tocar.
         ("readBody", 1, Box::new(|cx, rt, call| (crate::areas::areas().net_read_boxed)(cx, rt, call.arg(0)))),
         ("fetch", 1, Box::new(|cx, rt, call| (crate::areas::areas().net_fetch_boxed)(cx, rt, call))),
@@ -346,6 +349,18 @@ fn resp_info(cx: &Rc<Cx>, rt: &mut Runtime, call: &rsm_js::CallInfo) -> Res<Valu
     Ok(rt.array(&[Value::number(f64::from(p.status)), Value::boolean(p.unusable), Value::boolean(vary_star), ty, Value::boolean(p.null_body)])?)
 }
 
+fn parked(cx: &Rc<Cx>, rt: &mut Runtime, call: &rsm_js::CallInfo) -> Res<Value> {
+    let marks = crate::fetchobj::response_parts(cx, rt, call.arg(0))?.map_or(Vec::new(), |p| p.marks);
+    let promise = rt.create_promise();
+    let root = rt.root(promise);
+    let mut page = cx.page.borrow_mut();
+    let found = page.net.parking.iter_mut().find(|x| marks.contains(&x.mark));
+    Ok(found.map_or(Value::UNDEFINED, |x| {
+        x.waiters.push(root);
+        promise
+    }))
+}
+
 /// `query(id, manejador o -1, nombre de cache, peticion o null, ignoreSearch, ignoreMethod,
 /// ignoreVary, modo, saltar)`: `false` si la consulta no puede encontrar nada (no se envia).
 fn query(cx: &Rc<Cx>, rt: &mut Runtime, call: &rsm_js::CallInfo) -> Res<Value> {
@@ -410,15 +425,15 @@ fn wire_response(cx: &Cx, rt: &mut Runtime, v: Value, body: Value) -> Res<Respon
     Ok(Response { kind, status: p.status.min(999), status_text: p.status_text, headers, url_list, body })
 }
 
-/// Lo que se guarda de una respuesta opaca o de error: ni cuerpo, ni cabeceras, ni estado (la
+/// Lo que se manda de una respuesta opaca o de error: ni cuerpo, ni cabeceras, ni estado (la
 /// pagina no puede verlos, y asi no los envia aunque los tuviera por dentro). `None` para las demas.
-/// Una opaca lleva como unicas cabeceras las marcas que le puso el navegador.
+/// Una opaca lleva como unicas cabeceras las marcas que le puso el navegador: con su numero, el
+/// navegador guarda lo demas.
 fn hidden(kind: ResponseType, marks: &[String]) -> Option<Response> {
-    let headers = [MARK_EMBEDDABLE, MARK_NO_CREDENTIALS]
-        .iter()
-        .filter(|(name, _)| kind == ResponseType::Opaque && marks.iter().any(|m| m == name))
-        .map(|(n, v)| (n.to_string(), v.to_string()))
-        .collect();
+    let known = [MARK_EMBEDDABLE, MARK_NO_CREDENTIALS].into_iter().filter(|(name, _)| marks.iter().any(|m| m == name));
+    // Y el numero con el que el navegador tiene su contenido.
+    let parked = marks.iter().filter(|m| m.starts_with(MARK_PARKED)).map(|m| (m.as_str(), "1")).take(1);
+    let headers = known.chain(parked).filter(|_| kind == ResponseType::Opaque).map(|(n, v)| (n.to_string(), v.to_string())).collect();
     (kind.is_opaque() || kind == ResponseType::Error).then(|| Response {
         kind,
         status: 0,

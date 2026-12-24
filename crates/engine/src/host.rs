@@ -156,6 +156,8 @@ pub struct ResponseHead {
     pub redirected: bool,
     /// Respuesta de otro origen admitida por CORS.
     pub cors: bool,
+    /// La construyo el script de un service worker (`type` `default`).
+    pub constructed: bool,
 }
 
 impl ResponseHead {

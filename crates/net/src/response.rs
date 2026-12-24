@@ -25,6 +25,8 @@ pub enum HttpVersion {
 pub enum ResponseType {
     Basic,
     Cors,
+    /// La construyo un script (la respuesta de un service worker): no viene de la red.
+    Default,
     Opaque,
     OpaqueRedirect,
 }
@@ -63,6 +65,9 @@ pub struct ResponseHead {
     /// La peticion que la trajo (la ultima, si hubo redirecciones) iba con credenciales.
     pub credentials: bool,
     pub from_cache: bool,
+    /// Numero al azar de la respuesta de la red, el mismo al servirla despues de la cache HTTP (tambien
+    /// tras un 304); 0 si no vino de la red.
+    pub identity: u64,
     pub remote_addr: Option<SocketAddr>,
     /// Espacio de direcciones del servidor; los documentos lo pasan a sus subrecursos.
     pub address_space: AddressSpace,

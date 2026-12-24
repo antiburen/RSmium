@@ -54,13 +54,17 @@ mod op {
     pub const ESTIMATE: u32 = 9;
 }
 
-/// Lo unico que lleva una respuesta opaca en sus cabeceras: dos marcas que el navegador pone al
-/// entregarla y el renderer guarda con la entrada (la pagina no las ve), para decidir si un
+/// Lo unico que lleva en sus cabeceras una respuesta opaca de un renderer: marcas que el navegador
+/// pone al entregarla y el renderer devuelve con ella (la pagina no las ve). Dos se guardan con la
+/// entrada, para decidir si un
 /// documento con `Cross-Origin-Embedder-Policy` puede recuperarla. Aqui, la de que su
 /// `Cross-Origin-Resource-Policy` deja incrustarla a quien la pidio: nombre y valor.
 pub const MARK_EMBEDDABLE: (&str, &str) = ("cross-origin-resource-policy", "cross-origin");
 /// La de que se pidio sin credenciales.
 pub const MARK_NO_CREDENTIALS: (&str, &str) = ("rsm-no-credentials", "1");
+/// Principio del nombre de la marca (con valor `1`) que lleva detras el numero con el que el
+/// navegador tiene el contenido de una opaca.
+pub const MARK_PARKED: &str = "rsm-parked-";
 
 /// Tipo de una respuesta guardada.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

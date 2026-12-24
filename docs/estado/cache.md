@@ -92,8 +92,29 @@ los subdominios la comparten), sumando IndexedDB del mismo sitio (que a su vez c
 la cuota total se desalojan enteras las particiones usadas hace mas tiempo (fecha guardada en disco) sin caches
 abiertas, en vez de fallar a todos; un mismo sitio o un mismo renderer no puede desalojar mas de la mitad del total por
 hora (se decide con lo que hace falta liberar, no con lo que ocupa la victima, para que no sirva de oraculo). Con disco, el total es el 60 % del espacio libre mas lo ya usado (al menos 1 GiB) y cada sitio, una quinta parte
-(al menos 512 MiB). Las respuestas opacas no guardan cuerpo, cabeceras ni estado: cuentan con un relleno de
-hasta 14.431 KiB fijo por URL y particion.
+(al menos 512 MiB).
+
+Respuestas opacas: se guardan enteras (estado, cabeceras sin cookies y cuerpo) con lo que tiene el navegador, nunca con
+lo que diga el renderer. De un `fetch()` sin CORS el renderer solo recibe la cabecera opaca y un numero; el cuerpo se
+queda en el navegador (`rsm-host`, `parked.rs`), `put` espera al fin de la descarga y manda el numero, y `match`
+devuelve otro numero: la pagina ve una opaca vacia y un service worker puede darla de respuesta, con la CSP y la COEP
+de quien la recibe. `add` y `addAll` las rechazan (su estado no es correcto), como Chrome. De una opaca `put` no mira
+el estado ni `Vary`, y `match` la encuentra diga lo que diga su `Vary`: la pagina no ve ni uno ni otro (como Chrome y
+WPT `cache-put`, "opaque-filtered HTTP 206" y "VARY:* opaque response"). Un numero solo vale para el documento que lo
+recibio.
+
+Cuota de una opaca: lo que ocupa mas un relleno de hasta 14.431 KiB, fijado al guardar con una clave de la particion a
+partir de la URL de la respuesta y del numero al azar que la red le puso. No depende del contenido: dos respuestas
+iguales (con y sin credenciales, antes y despues de un cambio) dan usos distintos. La misma respuesta da el mismo,
+tambien si sale de la cache HTTP (que conserva el numero, incluso tras un 304; Chrome ahi usa la hora de la respuesta)
+o de `match`. Una que se guarda sin contenido (mas de 16 MiB, desalojada o sin numero) no falla: cuenta 16 MiB mas su
+relleno, y dada de respuesta se pide a la red.
+
+Memoria del navegador: 16 MiB por cuerpo, 64 MiB entre todas y 256 por documento; el presupuesto se cuenta a bloques de
+256 KiB. Una guardada es un solo cuerpo lo lean cuantos lo lean: cada lector recibe otro trozo segun consume el
+anterior. Se desalojan antes las que nadie lee. Si se desaloja una que alguien lee, quien va al dia la termina (de una
+que aun llegaba, uno solo sigue de la red) y quien va atrasado recibe un error de red; sin lectores, su descarga se
+corta.
 
 `Cross-Origin-Embedder-Policy`: como Chrome, un documento (o worker) con `require-corp` o `credentialless` no puede
 recuperar con `match` ni `matchAll` una respuesta opaca que guardo otro documento del origen sin esa politica, salvo
@@ -101,10 +122,10 @@ que su `Cross-Origin-Resource-Policy` la deje incrustar o, con `credentialless`,
 llamada entera falla con `TypeError` (`keys` no comprueba, ni hace falta: no entrega respuestas). Lo decide el hilo
 del motor con la politica que el navegador asigno al documento por sus cabeceras o, si el documento no la exige, a su
 worker de red; los workers `blob:` y `data:` heredan la del documento. Para ello la red dice de cada respuesta si se
-puede incrustar y si se pidio con credenciales, y de una opaca solo eso se guarda (dos cabeceras de marca que la
-pagina no ve). Las opacas guardadas por versiones anteriores no llevan marcas y no llegan a ninguna de las dos.
-Que worker hace una llamada lo dice el renderer: uno hostil puede saltarse la politica que solo tenga el worker, o
-poner marcas falsas al guardar, y en ambos casos solo consigue una opaca vacia.
+puede incrustar y si se pidio con credenciales, y con una opaca se guardan dos cabeceras de marca que la pagina no
+ve. Las opacas guardadas por versiones anteriores no llevan marcas y no llegan a ninguna de las dos. Que worker hace
+una llamada lo dice el renderer: uno hostil puede saltarse la politica que solo tenga el worker, o poner marcas falsas
+al guardar una sin numero, y en ambos casos solo consigue una opaca vacia.
 
 ## No soportado (por ahora)
 - `navigator.storage.getDirectory()` (OPFS) y `storageBuckets` no existen todavia.
@@ -125,6 +146,9 @@ poner marcas falsas al guardar, y en ambos casos solo consigue una opaca vacia.
   cuerpos, o 100 lecturas), una operacion suelta de un lote y guardar un indice grande no se interrumpen.
 - `put` de una respuesta cuyo flujo la pagina ya tomo (`response.body`, o un flujo suyo) la lee como `reader.read()`:
   un `then` que la pagina ponga en `Object.prototype` puede cambiar lo que se lee.
-- El cuerpo de las respuestas opacas no se guarda (el renderer tampoco lo recibe nunca): sin service workers, la pagina no
-  puede usarlo. `match` devuelve una respuesta opaca vacia.
+- Una opaca guardada por una version anterior no tiene contenido: dada de respuesta, se pide a la red.
+- Las opacas que guarda el navegador comparten un presupuesto: quien lo llena con recursos suyos puede saber cual se
+  desalojo y estimar asi, a bloques de 256 KiB, lo que ocupa otra que pidio a la vez (Chrome no las guarda aparte).
+  Cerrarlo pide no tirar nunca ninguna (pasarlas a disco).
+- Un `put` de la misma respuesta opaca ya guardada no la marca como usada (Chrome rechaza el segundo sin `clone()`).
 - `navigator.storage.persist()` da siempre `false` (no hay permiso de almacenamiento persistente).

@@ -5,7 +5,8 @@
 //! Lo usa un solo hilo (el de E/S de la cache en el navegador): nada de esto corre en el hilo de la
 //! interfaz.
 
-use crate::query::{Query, base_url, parse_vary};
+use crate::bodies::{self, Bodies};
+use crate::query::{Query, base_url, stored_vary};
 use crate::store::Store;
 use rsm_cache_wire::{BatchOp, Call, Failure, MARK_EMBEDDABLE, MARK_NO_CREDENTIALS, Mode, Options, Outcome, Reply, Request, Response, ResponseType, Target};
 use rsm_idb::engine::{Client, OriginKey};
@@ -13,6 +14,7 @@ use rsm_idb::tlv::Item;
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::BuildHasher;
+use std::sync::Arc;
 
 /// Caches por particion como mucho.
 pub const MAX_CACHES: usize = 1000;
@@ -446,6 +448,8 @@ pub struct Engine {
     ram_site_limit: u64,
     /// Los clientes cuyo documento exige `Cross-Origin-Embedder-Policy`.
     embedders: HashMap<Client, Embedder>,
+    /// Donde el navegador tiene el contenido de las opacas.
+    bodies: Option<Arc<dyn Bodies>>,
 }
 
 /// La `Cross-Origin-Embedder-Policy` de quien consulta, la que le asigno el navegador. Una
@@ -471,25 +475,19 @@ impl Embedder {
     }
 }
 
-/// Las cabeceras que se guardan con una respuesta opaca: de las marcas, las que traiga (cada una,
-/// una vez).
-fn opaque_marks(kind: ResponseType, headers: &[(String, String)]) -> Vec<(String, String)> {
-    let marks = [MARK_EMBEDDABLE, MARK_NO_CREDENTIALS].into_iter();
-    let there = marks.filter(|m| kind == ResponseType::Opaque && headers.iter().any(|(n, v)| n == m.0 && v == m.1));
-    there.map(|(n, v)| (n.to_string(), v.to_string())).collect()
-}
-
 impl Default for Engine {
     fn default() -> Engine {
         Engine::new()
     }
 }
 
-/// Relleno de una respuesta opaca: HMAC-SHA-256 de la URL con la clave de la particion, reducido
-/// al rango. Es fijo para cada URL de la particion: volver a guardar la misma respuesta no da otro
-/// valor que permita promediar.
-fn padding(key: &[u8; 32], url: &str) -> u64 {
-    match rsm_sys::crypto::keys::hmac(rsm_sys::crypto::HashAlg::Sha256, key, url.as_bytes()) {
+/// Relleno de una respuesta opaca: HMAC-SHA-256, con la clave de la particion, de la URL de la
+/// respuesta y su numero de red, reducido al rango. Guardar otra vez la misma respuesta (tambien
+/// desde la cache HTTP o tras `match`) no da otro valor que permita promediar. No depende del
+/// contenido: si no, dos usos iguales dirian que dos respuestas son iguales.
+fn padding(key: &[u8; 32], (url, identity): &(String, u64)) -> u64 {
+    let data = [url.as_bytes(), &[0], &identity.to_le_bytes()].concat();
+    match rsm_sys::crypto::keys::hmac(rsm_sys::crypto::HashAlg::Sha256, key, &data) {
         Ok(h) => {
             let mut b = [0u8; 8];
             b.copy_from_slice(&h[..8]);
@@ -550,11 +548,12 @@ struct QueryRun {
     /// Con todo encontrado: se leen los cuerpos.
     reading: Option<std::vec::IntoIter<Found>>,
     entries: Vec<(Request, Option<Response>)>,
+    client: Client,
     embedder: Embedder,
 }
 
 struct BatchRun {
-    renderer: u32,
+    client: Client,
     cache: u64,
     /// Los cuerpos van a disco (perfil con disco y cache con nombre).
     persist: bool,
@@ -598,6 +597,7 @@ impl Engine {
             ram_limit: MAX_RAM_BODIES,
             ram_site_limit: MAX_RAM_BODIES_SITE,
             embedders: HashMap::new(),
+            bodies: None,
         }
     }
 
@@ -625,6 +625,11 @@ impl Engine {
     pub fn set_ram_bodies_limit(&mut self, total: u64, per_site: u64) {
         self.ram_limit = total;
         self.ram_site_limit = per_site;
+    }
+
+    /// Donde el navegador tiene el contenido de las opacas.
+    pub fn set_bodies(&mut self, bodies: Arc<dyn Bodies>) {
+        self.bodies = Some(bodies);
     }
 
     /// La COEP de `client`, hasta que se vaya. Antes de atender sus llamadas.
@@ -898,7 +903,7 @@ impl Engine {
             }
             Call::Batch { handle, ops } => {
                 let cache = self.resolve(client, part, handle)?;
-                match self.batch(client.host, part, cache, ops) {
+                match self.batch(client, part, cache, ops) {
                     Some(run) => return Ok(self.turn(part, Running { id, work: Work::Batch(Box::new(run)) })),
                     None => Outcome::Failed(Failure::Unknown),
                 }
@@ -1069,6 +1074,7 @@ impl Engine {
             found: Vec::new(),
             reading: None,
             entries: Vec::new(),
+            client,
             embedder: self.embedders.get(&client).copied().unwrap_or_default(),
         })
     }
@@ -1139,7 +1145,7 @@ impl Engine {
                             None => continue,
                         }
                     }
-                    Some(r)
+                    Some(bodies::hand(self.bodies.as_deref(), q.client, r))
                 }
                 None => None,
             };
@@ -1218,7 +1224,7 @@ impl Engine {
     /// Lote atomico (Service Workers, "Batch Cache Operations"): o se aplica entero o nada. Sin
     /// copiar la cache: lo que cambia se apunta y se deshace si algo falla. Mientras dura, la cache
     /// se mantiene abierta aunque se vaya quien lo pidio.
-    fn batch(&mut self, renderer: u32, part: &OriginKey, id: u64, ops: Vec<BatchOp>) -> Option<BatchRun> {
+    fn batch(&mut self, client: Client, part: &OriginKey, id: u64, ops: Vec<BatchOp>) -> Option<BatchRun> {
         if self.broken.contains(part) {
             return None;
         }
@@ -1229,7 +1235,7 @@ impl Engine {
             c.named
         })?;
         Some(BatchRun {
-            renderer,
+            client,
             cache: id,
             // Una cache sin nombre (borrada) vive solo en memoria: sus cuerpos no van a disco
             // (cuentan en `memory()`, con tope, y se sueltan con el ultimo manejador).
@@ -1264,6 +1270,26 @@ impl Engine {
             BatchOp::Delete(req, o) => (req, o, None),
             BatchOp::Put(req, resp) => (req, Options::default(), Some(resp)),
         };
+        // De una opaca vale lo que tiene el navegador, no lo que manda el renderer. `seed`: de que
+        // sale su relleno.
+        let (mut seed, mut bare) = ((String::new(), 0), false);
+        let resp = match resp {
+            Some(r) if r.kind == ResponseType::Opaque => match bodies::resolve(self.bodies.as_deref(), b.client, &req.url, &r) {
+                Ok(k) => {
+                    (seed, bare) = (k.seed, k.bare);
+                    Some(k.resp)
+                }
+                Err(f) => {
+                    b.fail = Some(f);
+                    return 1;
+                }
+            },
+            Some(r) if r.kind == ResponseType::OpaqueRedirect => {
+                seed.0.clone_from(&req.url);
+                Some(bodies::hidden(&r))
+            }
+            other => other,
+        };
         let Some(p) = self.parts.get_mut(part) else {
             b.fail = Some(Failure::Unknown);
             return 1;
@@ -1280,8 +1306,10 @@ impl Engine {
         }
         let deleting = resp.is_none();
         // Un `put` que no vale no quita nada.
+        // De una opaca no se miran el estado ni `Vary`: la pagina no los ve y rechazarla se los
+        // diria.
         if let Some(r) = &resp
-            && (req.method != "GET" || r.status == 206 || parse_vary(&r.headers).is_none())
+            && (req.method != "GET" || (!r.kind.is_opaque() && r.status == 206) || stored_vary(r).is_none())
         {
             b.fail = Some(Failure::Type);
             return steps;
@@ -1301,17 +1329,8 @@ impl Engine {
             return steps;
         }
         let Some(mut resp) = resp else { return steps };
-        let pad = if resp.kind.is_opaque() {
-            // El cuerpo de una opaca no se guarda ni se devuelve: solo cuenta su relleno.
-            resp.body = Vec::new();
-            resp.headers = opaque_marks(resp.kind, &resp.headers);
-            resp.status = 0;
-            resp.status_text.clear();
-            resp.url_list.clear();
-            padding(&pad_key, &req.url)
-        } else {
-            0
-        };
+        let charge = if bare { bodies::MAX_OPAQUE as u64 } else { 0 };
+        let pad = if resp.kind.is_opaque() { charge + padding(&pad_key, &seed) } else { 0 };
         let body_len = resp.body.len() as u64;
         steps += body_len / STEP_BYTES;
         let mut body_id = 0;
@@ -1329,7 +1348,7 @@ impl Engine {
             b.written.push(body_id);
             resp.body = Vec::new();
         }
-        let vary = parse_vary(&resp.headers);
+        let vary = stored_vary(&resp);
         let e = Entry { req, resp, padding: pad, body_id, body_len, vary };
         b.grow += e.size() as i64;
         if let Some(seq) = p.edit(b.cache, |c| c.insert(e)) {
@@ -1371,7 +1390,7 @@ impl Engine {
             } else {
                 // Cuota total: se hace sitio desalojando a otros antes que fallar.
                 let others = self.total_usage() - mine.min(self.total_usage());
-                if others + usage > self.quota.total && !self.free_total(self.quota.total.saturating_sub(usage), part, b.renderer) {
+                if others + usage > self.quota.total && !self.free_total(self.quota.total.saturating_sub(usage), part, b.client.host) {
                     b.fail = Some(Failure::Quota);
                 }
             }

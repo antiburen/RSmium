@@ -73,6 +73,12 @@ pub(crate) fn parse_vary(h: &Headers) -> Option<Box<str>> {
     Some(names.join(",").into_boxed_str())
 }
 
+/// El `Vary` con el que se guarda una respuesta. El de una opaca no cuenta: la pagina no ve sus
+/// cabeceras, y ni guardarla ni encontrarla puede depender de ellas.
+pub(crate) fn stored_vary(r: &Response) -> Option<Box<str>> {
+    if r.kind.is_opaque() { Some("".into()) } else { parse_vary(&r.headers) }
+}
+
 /// La respuesta lleva `Vary: *` (no se puede guardar).
 pub fn vary_star(r: &Response) -> bool {
     vary_fields(&r.headers).any(|f| f == "*")

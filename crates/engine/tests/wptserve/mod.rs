@@ -1478,6 +1478,7 @@ impl Server {
                 status_text: r.text,
                 redirected,
                 cors,
+                constructed: false,
             };
             return Outcome::Response(head, r.body);
         }

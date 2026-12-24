@@ -138,7 +138,7 @@ wire_unit_enum! {
 }
 
 wire_unit_enum! {
-    pub enum ResponseKind { Basic = 0, Cors = 1, Opaque = 2, OpaqueRedirect = 3 }
+    pub enum ResponseKind { Basic = 0, Cors = 1, Opaque = 2, OpaqueRedirect = 3, Default = 4 }
 }
 
 wire_struct! {

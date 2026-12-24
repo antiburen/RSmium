@@ -6,10 +6,10 @@
 //! de la pagina llega en el paso siguiente.
 #![forbid(unsafe_code)]
 
-use rsm_cache_wire::{BatchOp, Call, Mode, Options, Outcome, Reply, Request, Response, ResponseType, Target};
+use rsm_cache_wire::{BatchOp, Call, MARK_PARKED, Mode, Options, Outcome, Reply, Request, Response, ResponseType, Target};
 use rsm_idb::tlv::{Item, Stream, frame};
 use rsm_net::{Client, Config, Request as NetRequest};
-use rsm_protocol::{Bytes, ConsoleLevel, ToBrowser, ToRenderer};
+use rsm_protocol::{Bytes, CacheMode, ConsoleLevel, Credentials, Destination, RedirectMode, ReferrerPolicy, RequestMode, ToBrowser, ToRenderer};
 use rsm_sys::sandbox;
 use rsm_url::Url;
 use rsmium::host::fonts::FontShare;
@@ -95,6 +95,56 @@ fn renderer_main() -> ! {
             let q = Call::Match { target: Target::Handle(42), query: None, options: Options::default(), mode: Mode::All, skip: 0 };
             cache(stream(&[q.encode(1)]));
         }
+        "opaca" => {
+            // Pide de otro origen sin CORS y, con el numero que recibe, intenta leer el cuerpo.
+            let port = std::env::var("RSM_HOSTIL_CACHE_PORT").unwrap_or_default();
+            send(&ToBrowser::Fetch {
+                page,
+                doc,
+                request: 1,
+                url: format!("http://localhost:{port}/secreto"),
+                method: "GET".into(),
+                headers: Vec::new(),
+                body: None,
+                destination: Destination::Empty,
+                mode: RequestMode::NoCors,
+                credentials: Credentials::Include,
+                cache: CacheMode::Default,
+                redirect: RedirectMode::Follow,
+                referrer_policy: ReferrerPolicy::Default,
+                keepalive: false,
+                csp_src: Vec::new(),
+                worker: 0,
+                paced: false,
+                priority: rsm_protocol::FetchPriority::Auto,
+            });
+            let (mut mark, mut bytes) = (String::new(), 0);
+            while let Ok(b) = chan.recv() {
+                match ToRenderer::decode(&b) {
+                    Ok(ToRenderer::NetResponse { head, .. }) => {
+                        mark = head.headers.iter().map(|h| h.0.clone()).find(|n| n.starts_with(MARK_PARKED)).unwrap_or_default()
+                    }
+                    Ok(ToRenderer::NetData { data, .. }) => bytes += data.0.len(),
+                    Ok(ToRenderer::NetEnd { .. }) => break,
+                    _ => {}
+                }
+            }
+            cache(stream(&[Call::Open { name: name.clone() }.encode(1)]));
+            let Some(Some(Outcome::Handle(h))) = replies(1).pop() else { std::process::exit(8) };
+            // Como `basic` no se le pone el cuerpo del navegador; como opaca, no lo ve.
+            let ops = [("basica", ResponseType::Basic), ("opaca", ResponseType::Opaque)].map(|(path, kind)| {
+                let headers = vec![(mark.clone(), "1".into())];
+                let resp = Response { kind, status: 0, status_text: String::new(), headers, url_list: vec![], body: vec![] };
+                BatchOp::Put(rq(&format!("http://localhost:{port}/{path}")), resp)
+            });
+            cache(stream(&[Call::Batch { handle: h, ops: ops.into() }.encode(2)]));
+            let put = replies(1).pop();
+            let q = Call::Match { target: Target::Handle(h), query: None, options: Options::default(), mode: Mode::All, skip: 0 };
+            cache(stream(&[q.encode(3)]));
+            let Some(Some(Outcome::Entries { entries, .. })) = replies(1).pop() else { std::process::exit(9) };
+            let seen: Vec<_> = entries.iter().filter_map(|e| e.1.as_ref()).map(|r| (r.kind, r.status, r.body.len(), r.url_list.len())).collect();
+            report(format!("opaca {} {bytes} {put:?} {seen:?}", !mark.is_empty()));
+        }
         "otro_documento" => {
             send(&ToBrowser::Cache { page, doc: doc + 3, ctx: 0, data: Bytes(stream(&[Call::Names.encode(1)])) });
         }
@@ -176,13 +226,18 @@ fn server() -> u16 {
 fn net() -> NetContext {
     let client = Client::new(Config { incognito: true, ..Config::default() }).unwrap();
     client.allow_http("127.0.0.1");
+    client.allow_http("localhost");
     NetContext { client, storage: Arc::new(LocalStorage::new()), incognito: false }
 }
 
 fn processes(scenario: &str) -> Processes {
+    launch(vec![(OsString::from("RSM_HOSTIL_CACHE"), OsString::from(scenario))])
+}
+
+fn launch(launch_env: Vec<(OsString, OsString)>) -> Processes {
     let cfg = HostConfig {
         launch_args: ["hostile_cache_entry", "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect(),
-        launch_env: vec![(OsString::from("RSM_HOSTIL_CACHE"), OsString::from(scenario))],
+        launch_env,
         ping_interval: Duration::from_millis(300),
         hang_timeout: Duration::from_secs(5),
         ..HostConfig::default()
@@ -237,6 +292,22 @@ fn hostile_renderer_is_killed() {
         });
         assert!(matches!(&gone, Some(GoneReason::Killed(w)) if w.contains(why)), "{scenario}: {gone:?}");
     }
+}
+
+#[test]
+fn a_hostile_renderer_does_not_read_an_opaque_answer_it_asked_for() {
+    let port = server();
+    let env = [("RSM_HOSTIL_CACHE", "opaca".to_string()), ("RSM_HOSTIL_CACHE_PORT", port.to_string())];
+    let mut p = launch(env.map(|(k, v)| (OsString::from(k), OsString::from(v))).into());
+    let page = load(&mut p, port);
+    let end = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < end && !p.console(page).iter().any(|l| l.contains("terminado")) {
+        pump_until(&mut p, Duration::from_millis(200), |_| false);
+    }
+    let log = p.console(page);
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+    let want = "opaca true 0 Some(Some(Batch([true, true]))) [(Basic, 0, 0, 0), (Opaque, 0, 0, 0)]";
+    assert!(log.iter().any(|l| l.contains(want)), "{log:?}");
 }
 
 #[test]

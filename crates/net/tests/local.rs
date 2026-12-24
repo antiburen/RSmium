@@ -927,6 +927,34 @@ fn http_cache_fresh_and_revalidation() {
     assert!(matches!(c.fetch(oc).collect(), Err(NetError::NotInCache)));
 }
 
+/// Cada respuesta de la red tiene su numero; al servirla de la cache, tambien tras un 304, es el
+/// mismo.
+#[test]
+fn each_network_response_has_its_own_number_and_the_cache_keeps_it() {
+    let srv = serve(|s, req, _| {
+        if req.line().contains("/fresh") {
+            respond(s, "200 OK", &[("Cache-Control", "max-age=600")], b"igual")
+        } else if req.header("if-none-match").as_deref() == Some("\"v1\"") {
+            let _ = s.write_all(b"HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\n\r\n");
+            true
+        } else {
+            respond(s, "200 OK", &[("ETag", "\"v1\""), ("Cache-Control", "no-cache")], b"igual")
+        }
+    });
+    let c = http_client();
+    let number = |path: &str, mode: CacheMode| {
+        let mut r = Request::get(srv.url(path));
+        r.cache = mode;
+        c.fetch(r).collect().unwrap().0.identity
+    };
+    let first = number("/fresh", CacheMode::Default);
+    assert_eq!(number("/fresh", CacheMode::Default), first);
+    assert_ne!(number("/fresh", CacheMode::NoStore), first, "otra respuesta, aunque sea igual");
+    let validated = number("/e", CacheMode::Default);
+    assert_eq!(number("/e", CacheMode::Default), validated, "304");
+    assert_ne!(validated, first);
+}
+
 #[test]
 fn local_network_protection() {
     let srv = serve(|s, _, _| respond(s, "200 OK", &[("Access-Control-Allow-Origin", "*")], b"ok"));

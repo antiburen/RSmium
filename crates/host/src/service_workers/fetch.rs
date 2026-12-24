@@ -6,25 +6,15 @@
 //! alimentado desde aqui. Del hilo no se fia nada: cada mensaje se juzga contra la peticion del
 //! cliente ([`rsm_sw::answer`]), no manda mas cuerpo del credito que se le da
 //! ([`rsm_sw::credits`]) y de una respuesta opaca no sale de el ni un byte: se entrega la que
-//! descargo la red, que se guarda aqui ([`Parked`]).
+//! descargo la red, que guarda el navegador ([`crate::parked`]).
 
 use super::*;
-use rsm_net::isolation::Coep;
+use crate::parked::{allowed, done};
 use rsm_net::{
-    BlockReason, Body, BodyTiming, CacheMode as Cache, CredentialsMode, Destination as Dest, Event, Feed, Feeder, Fetch, Headers, Mode, NetError,
-    RedirectMode as Redirect, ReferrerPolicy as Referrer, Request, ResponseHead, ResponseType,
+    BlockReason, Body, CacheMode as Cache, CredentialsMode, Destination as Dest, Event, Feed, Feeder, Fetch, Headers, Mode, NetError, RedirectMode as Redirect,
+    ReferrerPolicy as Referrer, Request, ResponseHead, ResponseType,
 };
 use rsm_sw::answer::{self, Answer, Kind, Verdict};
-
-/// Respuestas opacas guardadas para una misma pagina oculta.
-const PARKED_PER_PAGE: usize = 16;
-/// Bytes de cuerpo de una antes de dejar el resto en la conexion.
-const PARKED_BODY: usize = 4 << 20;
-/// Lo mas que se espera a tenerla entera antes de dar su cabecera al hilo: una que no acaba
-/// sigue en su conexion.
-const PARKED_WAIT: Duration = Duration::from_secs(2);
-/// Bytes de todas las guardadas.
-const PARKED_BYTES: usize = 32 << 20;
 
 /// Quien pide: de ello depende que service worker puede responder y el cupo de hilos de red.
 #[derive(Debug, Clone, Copy)]
@@ -196,11 +186,13 @@ impl Processes {
                 }
             }
             (Verdict::Parked(token), _) => {
-                let found = token.and_then(|t| self.sw.parked.lock().ok()?.take(hidden, t));
-                match found {
-                    Some(stored) => stored.deliver(i.feeder, &request),
-                    // La guardada ya no esta (o salio de la Cache API, sin cuerpo): a la red.
-                    None => i.fall_back(request),
+                // La guardada es de la pagina del hilo. Si ya no esta: a la red.
+                let back = match token {
+                    Some(t) => self.sw.parked.deliver((hidden, thread.doc), t, i.feeder, &request),
+                    None => Err(i.feeder),
+                };
+                if let Err(feeder) = back {
+                    Intercept { feeder, ..i }.fall_back(request);
                 }
             }
             _ => taken = false,
@@ -244,14 +236,6 @@ impl Processes {
                 self.sw_deliver(to, &message(op::CREDIT, event, Some(bytes)));
             }
         }
-    }
-
-    /// Donde guardar las opacas que pida el hilo de `page`, si puede responder peticiones.
-    pub(crate) fn sw_park(&mut self, page: PageId) -> Option<Park> {
-        let h = self.sw.hidden.get(&page)?;
-        let (incognito, version) = (h.incognito, h.version);
-        let handles = self.sw.registry(incognito)?.handles_fetch(version);
-        handles.then(|| Park { store: self.sw.parked.clone(), page })
     }
 }
 
@@ -333,11 +317,6 @@ fn request_item(r: &Request) -> Item {
     ])
 }
 
-/// La CSP del cliente vale tambien para la URL de la que dice ser la respuesta.
-fn allowed(request: &Request, url: &Url) -> bool {
-    *url == request.url || request.redirect_check.as_ref().is_none_or(|c| (c.0)(url))
-}
-
 /// La cabecera de una respuesta que da el hilo, ya admitida como de `url`.
 fn head_of(a: Answer, url: Url, request: &Request, origin: &str) -> ResponseHead {
     let mut headers = Headers::new();
@@ -347,6 +326,7 @@ fn head_of(a: Answer, url: Url, request: &Request, origin: &str) -> ResponseHead
     let kind = match a.kind {
         Kind::Cors => ResponseType::Cors,
         Kind::OpaqueRedirect => ResponseType::OpaqueRedirect,
+        Kind::Default => ResponseType::Default,
         _ => ResponseType::Basic,
     };
     let own = url.origin().serialize() == origin;
@@ -354,170 +334,4 @@ fn head_of(a: Answer, url: Url, request: &Request, origin: &str) -> ResponseHead
     let mut head = ResponseHead::supplied(url, from, a.status, a.status_text, headers, kind);
     head.timing.timing_allow_passed = own;
     head
-}
-
-/// El fin de un cuerpo de `bytes` que se empezo a pedir en `started`.
-fn done(bytes: u64, started: Instant) -> Event {
-    let response_end = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
-    let timing = BodyTiming { response_end, transfer_size: 0, encoded_body_size: bytes, decoded_body_size: bytes };
-    Event::Done { trailers: Headers::new(), timing }
-}
-
-// ---- opacas guardadas ----
-
-/// Como sigue una guardada tras lo leido.
-enum Tail {
-    Live(Box<Fetch>),
-    End(Box<Event>),
-}
-
-/// Una respuesta opaca que pidio un service worker, entera o hasta donde cabe.
-pub(crate) struct Stored {
-    head: Box<ResponseHead>,
-    body: Vec<Vec<u8>>,
-    bytes: usize,
-    tail: Tail,
-}
-
-impl Stored {
-    /// La recibe el cliente de `request`, con sus propias reglas.
-    fn deliver(self, feeder: Feeder, request: &Request) {
-        let head = self.head;
-        let blocked = match request.embedder_policy {
-            Coep::UnsafeNone => false,
-            Coep::RequireCorp => !head.embeddable,
-            Coep::Credentialless => !head.embeddable && head.credentials,
-        };
-        let refuse = if blocked {
-            Some(BlockReason::Coep)
-        } else if !allowed(request, &head.url) {
-            Some(BlockReason::Csp)
-        } else {
-            None
-        };
-        if let Some(why) = refuse {
-            feeder.send(Event::Error(NetError::Blocked(why)));
-        } else if head.url_list.len() <= 1 || request.redirect == Redirect::Follow {
-            feeder.send(Event::Head(head));
-            for chunk in self.body {
-                feeder.send(Event::Data(chunk));
-            }
-            match self.tail {
-                Tail::Live(rest) => feeder.hand_over(*rest),
-                Tail::End(end) => {
-                    feeder.send(*end);
-                }
-            }
-        }
-    }
-}
-
-/// Las opacas guardadas: la mas vieja se va primero.
-#[derive(Default)]
-pub(crate) struct Parked {
-    next: u64,
-    bytes: usize,
-    items: VecDeque<(PageId, u64, Stored)>,
-}
-
-impl Parked {
-    fn put(&mut self, page: PageId, stored: Stored) -> u64 {
-        if self.items.iter().filter(|x| x.0 == page).count() >= PARKED_PER_PAGE
-            && let Some(at) = self.items.iter().position(|x| x.0 == page)
-        {
-            self.remove(at);
-        }
-        while self.bytes + stored.bytes > PARKED_BYTES && !self.items.is_empty() {
-            self.remove(0);
-        }
-        self.next += 1;
-        self.bytes += stored.bytes;
-        self.items.push_back((page, self.next, stored));
-        self.next
-    }
-
-    fn remove(&mut self, at: usize) -> Option<Stored> {
-        let (_, _, stored) = self.items.remove(at)?;
-        self.bytes -= stored.bytes;
-        Some(stored)
-    }
-
-    /// Solo la saca la pagina que la pidio.
-    fn take(&mut self, page: PageId, token: u64) -> Option<Stored> {
-        let at = self.items.iter().position(|x| x.0 == page && x.1 == token)?;
-        self.remove(at)
-    }
-
-    pub(super) fn drop_page(&mut self, page: PageId) {
-        while let Some(at) = self.items.iter().position(|x| x.0 == page) {
-            self.remove(at);
-        }
-    }
-}
-
-/// El sitio de las opacas de una pagina oculta.
-pub(crate) struct Park {
-    store: Arc<Mutex<Parked>>,
-    page: PageId,
-}
-
-impl Park {
-    /// Lee la respuesta de cabecera `head` (en el hilo de su descarga) y la guarda; su numero, o
-    /// `None` si `stopped`: ya no la quiere nadie.
-    pub(crate) fn keep(self, head: Box<ResponseHead>, mut fetch: Fetch, stopped: impl Fn() -> bool) -> Option<u64> {
-        let (mut body, mut bytes) = (Vec::new(), 0);
-        let until = Instant::now() + PARKED_WAIT;
-        let end = loop {
-            if stopped() {
-                return None;
-            }
-            if bytes >= PARKED_BODY {
-                break None;
-            }
-            match fetch.recv_timeout(until.saturating_duration_since(Instant::now())) {
-                Ok(Some(Event::Data(d))) => {
-                    bytes += d.len();
-                    body.push(d);
-                }
-                Ok(Some(Event::Progress { .. } | Event::Head(_))) => {}
-                Ok(Some(end)) => break Some(end),
-                Ok(None) => break Some(Event::Error(NetError::ConnectionClosed)),
-                Err(()) => break None,
-            }
-        };
-        let tail = match end {
-            Some(end) => Tail::End(Box::new(end)),
-            None => Tail::Live(Box::new(fetch)),
-        };
-        Some(self.store.lock().ok()?.put(self.page, Stored { head, body, bytes, tail }))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn stored(bytes: usize) -> Stored {
-        let url = Url::parse("https://b.example/x").unwrap();
-        let head = ResponseHead::supplied(url, None, 200, String::new(), Headers::new(), ResponseType::Opaque);
-        Stored { head: Box::new(head), body: Vec::new(), bytes, tail: Tail::End(Box::new(done(0, Instant::now()))) }
-    }
-
-    #[test]
-    fn parked_answers_are_bounded_and_only_for_their_page() {
-        let mut p = Parked::default();
-        let first = p.put(1, stored(1));
-        let other = p.put(2, stored(1));
-        assert!(p.take(2, first).is_none(), "la de otra pagina no se saca");
-        let more: Vec<u64> = (0..PARKED_PER_PAGE).map(|_| p.put(1, stored(1))).collect();
-        assert!(p.take(1, first).is_none(), "la mas vieja de la pagina se fue");
-        assert!(p.take(1, more[0]).is_some());
-        assert!(p.take(1, more[0]).is_none(), "solo una vez");
-        let big = p.put(3, stored(PARKED_BYTES));
-        assert!(p.take(2, other).is_none() && p.take(1, more[1]).is_none(), "no caben con esta");
-        assert_eq!(p.bytes, PARKED_BYTES);
-        p.drop_page(3);
-        assert!(p.take(3, big).is_none());
-        assert_eq!(p.bytes, 0);
-    }
 }

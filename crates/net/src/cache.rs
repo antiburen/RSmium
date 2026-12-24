@@ -92,6 +92,8 @@ pub struct CachedResponse {
     /// Espacio de direcciones del servidor que la dio: la pagina que se carga de la cache sigue
     /// siendo de esa red (proteccion de red local).
     pub address_space: crate::request::AddressSpace,
+    /// El numero de la respuesta de la red ([`crate::response::ResponseHead::identity`]).
+    pub identity: u64,
 }
 
 impl CachedResponse {
@@ -557,9 +559,9 @@ impl HttpCache {
     }
 }
 
-/// Version 2: el espacio de direcciones va en una linea fija, antes de `Vary` y las cabeceras.
-/// Las entradas de la version 1 no se leen (se descartan).
-const DISK_MAGIC: &[u8] = b"RSMC2\n";
+/// Version 3: el espacio de direcciones y el numero de la respuesta van en lineas fijas, antes de
+/// `Vary` y las cabeceras. Las entradas de versiones anteriores no se leen (se descartan).
+const DISK_MAGIC: &[u8] = b"RSMC3\n";
 /// Cabeceras y valores de `Vary` que puede tener una entrada; si dice mas, se descarta.
 const MAX_ENTRY_HEADERS: usize = 1024;
 const MAX_ENTRY_VARY: usize = 64;
@@ -570,7 +572,7 @@ fn encode_entry(key: &str, r: &CachedResponse) -> Vec<u8> {
     head.push_str(&escape(key));
     head.push('\n');
     head.push_str(&format!("{}\n{}\n{}\n{}\n", r.status, escape(&r.reason), r.request_time, r.response_time));
-    head.push_str(&format!("{}\n", space_code(r.address_space)));
+    head.push_str(&format!("{}\n{}\n", space_code(r.address_space), r.identity));
     head.push_str(&format!("{}\n", r.vary.len()));
     for (n, v) in &r.vary {
         match v {
@@ -630,6 +632,7 @@ fn decode_entry(data: &[u8]) -> Option<CachedResponse> {
     let response_time: i64 = lines.next()?.parse().ok()?;
     // Posicion fija, antes de lo que manda el servidor: ninguna cabecera la puede suplantar.
     let address_space = space_from_code(lines.next()?)?;
+    let identity: u64 = lines.next()?.parse().ok()?;
     let nv: usize = lines.next()?.parse().ok()?;
     if nv > MAX_ENTRY_VARY {
         return None;
@@ -659,7 +662,7 @@ fn decode_entry(data: &[u8]) -> Option<CachedResponse> {
     }
     // La URL no se guarda aparte: la clave lleva particion + URL.
     let url = key;
-    Some(CachedResponse { url, status, reason, headers, body: Arc::new(body), request_time, response_time, vary, address_space })
+    Some(CachedResponse { url, status, reason, headers, body: Arc::new(body), request_time, response_time, vary, address_space, identity })
 }
 
 use crate::request::AddressSpace;
@@ -722,6 +725,7 @@ mod tests {
             response_time: now,
             vary: vec![],
             address_space: AddressSpace::Public,
+            identity: 7,
         }
     }
 

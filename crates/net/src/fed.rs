@@ -153,6 +153,7 @@ impl ResponseHead {
             embeddable: false,
             credentials: false,
             from_cache: false,
+            identity: 0,
             remote_addr: None,
             address_space: AddressSpace::Public,
             security: Default::default(),

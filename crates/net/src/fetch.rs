@@ -159,6 +159,8 @@ struct Resp {
     space: Option<AddressSpace>,
     tls: Option<ConnectionInfo>,
     from_cache: bool,
+    /// Ver [`ResponseHead::identity`].
+    identity: u64,
     body: BodySrc,
     /// Plan para guardar en cache al terminar el cuerpo.
     store: Option<StorePlan>,
@@ -176,7 +178,19 @@ impl Resp {
         let mut headers = Headers::new();
         headers.append("content-type", mime);
         // Sin red, sin espacio propio: lo pone quien la crea (si no, cuenta como publica).
-        Resp { status, reason: "OK".into(), headers, version: HttpVersion::None, remote: None, space: None, tls: None, from_cache: false, body, store: None }
+        Resp {
+            status,
+            reason: "OK".into(),
+            headers,
+            version: HttpVersion::None,
+            remote: None,
+            space: None,
+            tls: None,
+            from_cache: false,
+            identity: 0,
+            body,
+            store: None,
+        }
     }
 
     /// Espacio de direcciones de donde viene: el del servidor, el guardado con la respuesta
@@ -196,6 +210,7 @@ impl Resp {
             space: Some(c.address_space),
             tls: None,
             from_cache: true,
+            identity: c.identity,
             body: BodySrc::Mem(c.body.clone(), 0),
             store: None,
         }
@@ -671,6 +686,7 @@ impl Fetcher {
         let method = self.method.clone();
         let mut resp = self.network(url, &method, &send, &body, self.include_credentials(url))?;
         let response_time = time::now();
+        resp.identity = new_identity()?;
         if let Some(entry) = revalidate
             && resp.status == 304
         {
@@ -950,6 +966,7 @@ impl Fetcher {
             space: None,
             tls,
             from_cache: false,
+            identity: 0,
             body: BodySrc::H1 { reader: Box::new(reader), lease: Some(lease) },
             store: None,
         })
@@ -972,6 +989,7 @@ impl Fetcher {
             space: None,
             tls: conn.tls.clone(),
             from_cache: false,
+            identity: 0,
             body: BodySrc::H2(stream),
             store: None,
         })
@@ -1110,6 +1128,7 @@ impl Fetcher {
         security.tls = resp.tls.clone();
         let content_length = resp.headers.get("content-length").and_then(|v| v.trim().parse::<u64>().ok());
         ResponseHead {
+            identity: resp.identity,
             url: self.url.clone(),
             url_list: self.url_list.clone(),
             posted: self.method == Method::Post,
@@ -1213,12 +1232,20 @@ impl Fetcher {
                     response_time: plan.response_time,
                     vary: plan.vary,
                     address_space: resp.space(),
+                    identity: resp.identity,
                 },
             );
         }
         let timing = self.rec.body(received, decoded, resp.from_cache, tainting == ResponseType::Opaque);
         sink.send(Event::Done { trailers, timing })
     }
+}
+
+/// Un numero nuevo para una respuesta de la red.
+fn new_identity() -> Result<u64, NetError> {
+    let mut b = [0u8; 8];
+    rsm_sys::crypto::random_bytes(&mut b).map_err(|_| NetError::Config("aleatoriedad no disponible".into()))?;
+    Ok(u64::from_le_bytes(b))
 }
 
 fn set_https(url: &mut Url) -> Result<(), NetError> {

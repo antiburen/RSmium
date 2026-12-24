@@ -317,6 +317,7 @@ pub fn filter_head(h: &rsm_net::ResponseHead) -> (p::ResponseHead, bool) {
     let kind = match h.response_type {
         rsm_net::ResponseType::Basic => p::ResponseKind::Basic,
         rsm_net::ResponseType::Cors => p::ResponseKind::Cors,
+        rsm_net::ResponseType::Default => p::ResponseKind::Default,
         rsm_net::ResponseType::Opaque => p::ResponseKind::Opaque,
         rsm_net::ResponseType::OpaqueRedirect => p::ResponseKind::OpaqueRedirect,
     };
@@ -328,7 +329,7 @@ pub fn filter_head(h: &rsm_net::ResponseHead) -> (p::ResponseHead, bool) {
         let head = p::ResponseHead { url: String::new(), status: 0, status_text: String::new(), content_type, headers, kind, redirected: false };
         return (head, blocked);
     }
-    (to_document_head(h), false)
+    (p::ResponseHead { kind, ..to_document_head(h) }, false)
 }
 
 /// De las cabeceras de una respuesta opaca no pasa ninguna: solo las marcas que Cache Storage
@@ -619,8 +620,8 @@ pub fn pump(
     pump_parking(fetch, chan, (page, request), csp, worker, log, gone, pace, None)
 }
 
-/// Como [`pump`], para lo que pide el hilo de un service worker que puede responder peticiones:
-/// las opacas, que el no lee, se guardan en `park` por si las da de respuesta.
+/// Como [`pump`], para un `fetch()` sin CORS: el cuerpo de una opaca, que la pagina no lee, se
+/// queda en `park` por si la da de respuesta desde un service worker o la guarda en la Cache API.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn pump_parking(
     fetch: Fetch,
@@ -631,7 +632,7 @@ pub(crate) fn pump_parking(
     mut log: Option<crate::netlog::Entry>,
     gone: &Mutex<bool>,
     pace: Option<Arc<Pace>>,
-    park: Option<crate::service_workers::Park>,
+    park: Option<(crate::parked::Parked, crate::parked::Owner)>,
 ) {
     // Nada sale hacia el renderer una vez que el documento que la pidio se fue (`gone`).
     let send = |chan: &AsyncChannel, m: &p::ToRenderer, patience: &mut Option<Patience>| send_unless(chan, m, patience, Some(gone));
@@ -817,15 +818,25 @@ pub(crate) fn pump_parking(
             break;
         }
     }
-    // La opaca de un service worker: se guarda aqui, numerada, y el solo recibe la cabecera.
-    if let Some((h, park)) = opaque.zip(park) {
+    // La opaca: el renderer recibe la cabecera y su numero ya, y el fin cuando esta entera aqui
+    // (o no va a estarlo), que es cuando la puede guardar.
+    if let Some((h, (store, owner))) = opaque.zip(park) {
         let (mut head, _) = filter_head(&h);
         paced.set(false);
         let timing = crate::timing::resource_timing(&h.timing, false);
-        if let Some(token) = park.keep(h, fetch, || *gone.lock().unwrap_or_else(PoisonError::into_inner)) {
-            head.headers.push((format!("{}{token}", rsm_sw::answer::PARKED_MARK), "1".into()));
-            send(&chan, &p::ToRenderer::NetResponse { page, request, head, timing }, &mut patience);
-            send(&chan, &p::ToRenderer::NetEnd { page, request, error: None, body: None }, &mut patience);
+        let hide = !h.timing.timing_allow_passed;
+        let (token, filling) = store.open(owner, h);
+        head.headers.push((format!("{}{token}", rsm_cache_wire::MARK_PARKED), "1".into()));
+        if send(&chan, &p::ToRenderer::NetResponse { page, request, head, timing }, &mut patience) {
+            let (error, body) = match filling.fill(fetch, || *gone.lock().unwrap_or_else(PoisonError::into_inner)) {
+                Some(crate::parked::Filled::Whole(t)) => (None, Some(crate::timing::body_timing(&t, hide))),
+                Some(crate::parked::Filled::Over) => (None, None),
+                Some(crate::parked::Filled::Failed(e)) => (Some(error_code(&e)), None),
+                None => (Some(p::NetErrorCode::Aborted), None),
+            };
+            send(&chan, &p::ToRenderer::NetEnd { page, request, error, body }, &mut patience);
+        } else {
+            cancel.cancel();
         }
     }
     if let Some(pace) = pace {
@@ -839,6 +850,18 @@ pub(crate) fn pump_parking(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// El renderer recibe el tipo de cada respuesta: la pagina lo ve en `response.type`.
+    #[test]
+    fn the_renderer_is_told_the_type_of_the_response() {
+        use rsm_net::ResponseType as T;
+        let cases = [(T::Basic, p::ResponseKind::Basic), (T::Cors, p::ResponseKind::Cors), (T::Default, p::ResponseKind::Default)];
+        for (ty, kind) in cases {
+            let url = Url::parse("https://a.example/x").unwrap();
+            let head = rsm_net::ResponseHead::supplied(url, None, 200, String::new(), rsm_net::Headers::new(), ty);
+            assert_eq!(filter_head(&head).0.kind, kind);
+        }
+    }
 
     fn doc() -> DocContext {
         let url = Url::parse("https://a.example/pagina").unwrap();

@@ -129,10 +129,12 @@ aparte y pide pasar antes `service-workers/` de WPT. Hasta entonces sigue apagad
   `manual`: cada salto vuelve a buscar service worker por ambito.
 - Una respuesta opaca entregada a un cliente con `require-corp` pasa la comprobacion de CORP con su origen real. Su
   tamano no se revela: `integrity` y Resource Timing salen de lo que llega.
-- De una opaca no sale del hilo ni un byte: el navegador guarda la que descargo para el (16 por hilo, 32 MiB entre
-  todas) y le numera la cabecera; si el hilo la da de respuesta, se entrega esa. Una sin numero vivo (ya entregada,
-  desalojada o salida de la Cache API, que guarda opacas sin cuerpo) se pide a la red como si no se hubiera
-  contestado.
+- De una opaca no sale del hilo ni un byte: el navegador guarda la que descargo para el (`parked.rs`, tambien para
+  los documentos) y le numera la cabecera; si el hilo la da de respuesta, se entrega esa, las veces que haga falta. La
+  Cache API la guarda entera y la devuelve con otro numero ([cache.md](cache.md)), asi que funciona sin red. Una de
+  mas de 16 MiB no se guarda entera: se puede dar de respuesta una vez.
+  Lo que ocupan esta acotado aunque muchas peticiones reciban la misma ([cache.md](cache.md)). Una sin numero vivo (desalojada o guardada
+  sin contenido) se pide a la red como si no se hubiera contestado.
 - Nunca se controlan: marcos con `sandbox` sin `allow-same-origin`, `data:` y origenes opacos. Los de terceros, en su
   particion, con la regla de IndexedDB. La recarga forzada no pasa por el service worker. Incognito, aparte.
 - Medios: hasta la entrega 4 van a la red; no se mezclan rangos de respuestas opacas distintas.
@@ -143,6 +145,5 @@ aparte y pide pasar antes `service-workers/` de WPT. Hasta entonces sigue apagad
   que se va leyendo, `Feed::Read`): un cliente que no lee lo frena, no acumula. Un renderer que manda cuerpo sin
   credito o fuera de orden se expulsa.
 - Coste: al evaluar el script se anota si escucha `fetch`; si no, no se arranca el hilo.
-- Falta en lo interceptado: workers, `keepalive` y medios van a la red; una `Response` construida por el script llega
-  al cliente con `type` `basic` (no `default`); `navigationPreload` no existe (`preloadResponse` se cumple con
-  `undefined`).
+- Falta en lo interceptado: workers, `keepalive` y medios van a la red; `navigationPreload` no existe
+  (`preloadResponse` se cumple con `undefined`).

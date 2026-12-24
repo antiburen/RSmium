@@ -920,6 +920,8 @@ impl Processes {
         script_policy.service_workers = cfg.service_workers.is_some();
         let inbox = Inbox::new(waker.clone());
         let mut cache = crate::cache::CacheHub::new();
+        let sw = crate::service_workers::ServiceWorkers::default();
+        cache.set_bodies(std::sync::Arc::new(sw.parked.clone()));
         let woken = inbox.clone();
         cache.set_waker(Arc::new(move || woken.wake()));
         let events = inbox.clone();
@@ -942,7 +944,7 @@ impl Processes {
             next_host: 1,
             next_page: 1,
             next_doc: 1,
-            sw: Default::default(),
+            sw,
             shared: Default::default(),
             windows: Default::default(),
             next_surface: 1,
@@ -3198,8 +3200,10 @@ impl Processes {
                 // Los de una pestana (y sus marcos) no dejan sin hilos de red a las demas.
                 let client = p.net.client.clone();
                 let doc = (worker == 0 && !keepalive).then_some(page);
+                // Solo `fetch()` sin CORS deja una opaca que la pagina puede guardar.
+                let script = destination == rsm_protocol::Destination::Empty && mode == rsm_protocol::RequestMode::NoCors && !keepalive;
+                let park = script.then(|| (self.sw.parked.clone(), (page, p.doc)));
                 let fetch = self.fetch_as(Asker::Subresource { top, client: doc }, &client, req);
-                let park = self.sw_park(page);
                 let Some(p) = self.pages.get_mut(&page) else { return };
                 let (id, gone) = (self.keepalive.number(), Arc::new(Mutex::new(false)));
                 p.fetches.insert(request, keepalive::PageFetch { id, cancel: fetch.canceller(), beacon, gone: gone.clone(), pace: pace.clone() });
