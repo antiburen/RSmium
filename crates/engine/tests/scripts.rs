@@ -652,7 +652,7 @@ fn csp_applies_without_scripts_and_report_only_never_blocks() {
     t.headers = vec![("Content-Security-Policy".into(), "img-src 'self'".into()), ("Content-Security-Policy-Report-Only".into(), "img-src 'none'".into())];
     t.load("<!DOCTYPE html><script>addEventListener('securitypolicyviolation', e => console.log(e.disposition + ' ' + e.violatedDirective + ' ' + e.blockedURI))</script>");
     assert!(!t.page.csp_allows(&mut t.host, "img-src", IMG, "https://otro.test/b.png"));
-    t.tick(10);
+    t.wait_until(|t| t.logs().len() >= 2);
     let mut logs = t.logs();
     logs.sort_unstable();
     assert_eq!(logs, ["enforce img-src https://otro.test/b.png", "report img-src https://otro.test/b.png"]);
@@ -2560,7 +2560,7 @@ fn sin_unsafe_eval_no_se_compilan_cadenas() {
         "Evaluating a string as JavaScript violates the following Content Security Policy directive because 'unsafe-eval' is not an allowed source of script: default-src 'unsafe-inline'\".\n"
     );
     assert_eq!(t.js("document.getElementById('b').click(); clicked"), "function");
-    t.settle();
+    t.wait_until(|t| t.js("seen.length >= 10") == "true");
     assert_eq!(t.js("seen.length + ' ' + seen[0] + '|'"), "10 script-src eval enforce |");
 }
 

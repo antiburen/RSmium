@@ -123,7 +123,8 @@ fn tabla_tipo_por_camino() {
         &mut w,
         "self.result = null; cloneTable('w.js').then(o => { result = o.join('\\n'); }, e => { result = 'EXC ' + e.name + ': ' + e.message + e.stack; }); 'ok'",
     );
-    let end = Instant::now() + Duration::from_secs(120);
+    // El tope solo corta un cuelgue: con el recolector en estres la tabla tarda minutos.
+    let end = Instant::now() + Duration::from_secs(1200);
     let result = loop {
         w.run_tasks(1000);
         browser.serve(&mut w, &sh);

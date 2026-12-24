@@ -750,6 +750,18 @@ impl Test {
         self
     }
 
+    /// Atiende la pagina, con su reloj avanzando, hasta que `listo`: para lo que llega en tareas
+    /// que una sola vuelta puede no alcanzar. El tope solo corta un cuelgue; quien llama comprueba
+    /// despues lo que esperaba.
+    pub fn wait_until(&mut self, mut listo: impl FnMut(&mut Test) -> bool) -> &mut Self {
+        let end = Instant::now() + Duration::from_secs(120);
+        while !listo(self) && Instant::now() < end {
+            self.settle().tick(10);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        self
+    }
+
     /// Avanza el reloj de la pagina `ms` (reloj manual: nada mas pasa entre dos `tick`).
     pub fn tick(&mut self, ms: u64) -> &mut Self {
         self.now += Duration::from_millis(ms);
