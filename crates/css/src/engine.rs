@@ -324,6 +324,7 @@ struct Pass<'a> {
     quirks: bool,
     cache: &'a mut StyleCache,
     inline: &'a mut InlineCache,
+    urls: Option<&'a UrlResolver>,
     containers: &'a FastMap<NodeId, (f32, f32)>,
     /// Resultado de las condiciones relativas en esta pasada, por contenedor y condicion: evaluarlas
     /// vuelve a leer su texto.
@@ -711,7 +712,7 @@ impl<'a> Pass<'a> {
         let cell = e.name == names.td || e.name == names.th;
         // Un `<img>` puede tomar sus medidas de un `<source>`.
         let bare = !cell && !e.is_html("img") && e.attributes.iter().all(plain);
-        let mut hints = if bare { String::new() } else { presentational_hints(self.doc, node, e, self.env.device) };
+        let mut hints = if bare { String::new() } else { presentational_hints(self.doc, node, e, self.env.device, self.urls) };
         for (prop, value) in self.extra_hints.get(&node).into_iter().flatten() {
             let _ = write!(hints, "{prop}:{value};");
         }
@@ -2004,6 +2005,7 @@ impl StyleEngine {
             quirks,
             cache: &mut self.cache,
             inline: &mut self.inline,
+            urls: self.url_resolver.as_ref(),
             containers: &self.containers,
             relative_results: RefCell::default(),
             starting: false,
@@ -2490,6 +2492,7 @@ impl StyleEngine {
             quirks,
             cache: &mut self.cache,
             inline: &mut self.inline,
+            urls: self.url_resolver.as_ref(),
             containers: &self.containers,
             relative_results: RefCell::default(),
             starting: false,
@@ -2597,6 +2600,7 @@ impl StyleEngine {
             quirks: doc.quirks_mode == QuirksMode::Quirks,
             cache: &mut cache,
             inline: &mut inline,
+            urls: self.url_resolver.as_ref(),
             containers: &self.containers,
             relative_results: RefCell::default(),
             starting: false,
@@ -2637,8 +2641,15 @@ impl StyleEngine {
             }
         }
         Applied::sort(&mut list);
-        let input =
-            ElementInput { parent: Some(parent), root_font: root_font.as_ref(), container: (None, None), animated: None, animated_custom: None, pseudo: true, no_contents: false };
+        let input = ElementInput {
+            parent: Some(parent),
+            root_font: root_font.as_ref(),
+            container: (None, None),
+            animated: None,
+            animated_custom: None,
+            pseudo: true,
+            no_contents: false,
+        };
         let style = pass.style_from(&list, &input, false);
         if !timed {
             return style;

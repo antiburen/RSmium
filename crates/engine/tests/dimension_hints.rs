@@ -95,3 +95,19 @@ fn an_iframe_keeps_its_border_only_with_a_frameborder_other_than_zero() {
     assert_eq!(t.js("['', '0', '-0', 'no', 'yes', ' 0', '0x', 'none'].map(border).join()"), ["0px inset"; 8].join(","));
     assert_eq!(t.js("['1', '+1', '2'].map(border).join()"), ["2px inset"; 3].join(","));
 }
+
+#[test]
+fn the_background_attribute_reaches_the_parts_of_a_table_as_an_absolute_url() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><table background=a.png><caption background=c.png></caption><col background=col.png><thead background=th.png>
+         <tr background=tr.png><td background=td.png></td></tr></thead><tbody background=' '></tbody></table>
+         <script>var image = s => getComputedStyle(document.querySelector(s)).backgroundImage;</script>",
+    );
+    assert!(t.errors().is_empty(), "{:?}", t.errors());
+    let url = |name: &str| format!("url(\"https://example.test/dir/{name}\")");
+    for (part, name) in [("table", "a.png"), ("col", "col.png"), ("thead", "th.png"), ("tr", "tr.png"), ("td", "td.png")] {
+        assert_eq!(t.js(&format!("image('{part}')")), url(name), "{part}");
+    }
+    assert_eq!(t.js("image('caption') + image('tbody')"), "nonenone");
+}

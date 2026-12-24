@@ -6,6 +6,7 @@
 use crate::color::named_color;
 use crate::device::Device;
 use crate::media::MediaList;
+use crate::registered::UrlResolver;
 use rsm_dom::{Document, Element, Namespace, NodeId};
 use std::fmt::Write;
 
@@ -236,7 +237,7 @@ fn sizing_source<'a>(doc: &'a Document, img: NodeId, device: &Device) -> Option<
 }
 
 /// Declaraciones equivalentes a los atributos de presentacion del elemento, o cadena vacia.
-pub(crate) fn presentational_hints(doc: &Document, node: NodeId, e: &Element, device: &Device) -> String {
+pub(crate) fn presentational_hints(doc: &Document, node: NodeId, e: &Element, device: &Device, urls: Option<&UrlResolver>) -> String {
     let mut css = String::new();
     // `lang` es el idioma de las fuentes del elemento y de lo que lo hereda; vacio, ninguno.
     if let Some(l) = e.attr("lang").map(str::trim) {
@@ -277,13 +278,18 @@ pub(crate) fn presentational_hints(doc: &Document, node: NodeId, e: &Element, de
     let color = |n: &str| attr(n).and_then(legacy_color);
     let px = |n: &str| attr(n).and_then(integer).filter(|v| *v >= 0).map(|v| format!("{v}px"));
     let lower = |n: &str| attr(n).map(|v| v.trim().to_ascii_lowercase());
+    // `background`, ya contra la URL del documento: asi lo dan tambien los valores computados.
+    let background = || {
+        let v = attr("background").map(str::trim).filter(|v| !v.is_empty())?;
+        Some(url(&urls.and_then(|r| (r.0)(v, None)).unwrap_or_else(|| v.to_string())))
+    };
     let cell = matches!(name, "td" | "th");
     let row_group = matches!(name, "tr" | "thead" | "tbody" | "tfoot");
     match name {
         "body" => {
             put("background-color", color("bgcolor"));
             put("color", color("text"));
-            put("background-image", attr("background").filter(|v| !v.trim().is_empty()).map(url));
+            put("background-image", background());
             for (side, names) in [
                 ("top", ["marginheight", "topmargin"]),
                 ("bottom", ["marginheight", "bottommargin"]),
@@ -298,7 +304,7 @@ pub(crate) fn presentational_hints(doc: &Document, node: NodeId, e: &Element, de
             put("height", dim("height"));
             put("background-color", color("bgcolor"));
             put("border-color", color("bordercolor"));
-            put("background-image", attr("background").filter(|v| !v.trim().is_empty()).map(url));
+            put("background-image", background());
             put("border-spacing", px("cellspacing"));
             if let Some(b) = attr("border") {
                 // Un valor no numerico equivale a 1.
@@ -319,7 +325,10 @@ pub(crate) fn presentational_hints(doc: &Document, node: NodeId, e: &Element, de
             if cell || name == "tr" {
                 // La fila admite cero; la celda, no.
                 put("height", if name == "tr" { dim("height") } else { nonzero("height") });
-                put("background-image", attr("background").filter(|v| !v.trim().is_empty()).map(url));
+            }
+            // La celda, la fila, sus grupos y las columnas, como en Chrome; el titulo, no.
+            if name != "caption" {
+                put("background-image", background());
             }
             put("background-color", color("bgcolor"));
             if cell && attr("nowrap").is_some() {
