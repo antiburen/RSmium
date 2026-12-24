@@ -1,0 +1,21 @@
+[package]
+name = "rsm-mediahost"
+description = "Lado del navegador de la reproduccion: reproductores, descarga y mezcla de audio"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+rsm-sys.workspace = true
+rsm-url.workspace = true
+rsm-net.workspace = true
+rsm-protocol.workspace = true
+rsm-media.workspace = true
+rsm-profile.workspace = true
+rsm-mediaproc.workspace = true
+rsm-gpuhost.workspace = true
+rsm-host-base.workspace = true
+
+[lints]
+workspace = true

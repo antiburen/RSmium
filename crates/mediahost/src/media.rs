@@ -12,11 +12,13 @@
 
 use super::mediastream;
 use super::mixer::{Listener, Meter, Mixer, Notice};
-use crate::graphics::gpu::GpuHost;
-use crate::media;
+use rsm_gpuhost::gpu::GpuHost;
+use rsm_host_base::send::post;
+use rsm_host_base::startup;
 use rsm_media::mime::Formats;
 use rsm_media::scale::{Cover, Placement, compose};
 use rsm_media::shared::{FrameLayout, FrameReader, SharedBytes};
+use rsm_mediaproc::media;
 use rsm_net::Request;
 use rsm_protocol::VideoRect;
 use rsm_protocol::gpu::{FromGpu, ToGpu};
@@ -40,7 +42,7 @@ pub const MAX_AUDIO_OUTPUTS_PER_PAGE: usize = 16;
 const MEMORY_LIMIT: usize = 2 << 30;
 /// Un proceso de medios sin reproductores se conserva este tiempo por si llega otro.
 const LINGER: Duration = Duration::from_secs(10);
-/// Arranque (ver [`crate::startup`]): sin avanzar en [`START_STALL`], o gastados
+/// Arranque (ver [`rsm_host_base::startup`]): sin avanzar en [`START_STALL`], o gastados
 /// [`START_CPU_LIMIT`] de CPU propia sin saludar, es un fallo. Con el equipo saturado un
 /// arranque sano puede tardar mucho mas de reloj; un tope de reloj (20 s) lo daba por fallido.
 const START_STALL: Duration = Duration::from_secs(15);
@@ -320,7 +322,7 @@ impl Player {
         // Lleva el documento que abrio el reproductor: el renderer descarta lo que llegue tarde
         // de uno anterior. (`closed` no sirve aqui: un reproductor parado aun avisa de su error.)
         if event.is_valid() {
-            let _ = crate::delivery::post(&self.chan, &ToRenderer::MediaEvent { page: self.page, doc: self.doc, player: self.id, event });
+            let _ = post(&self.chan, &ToRenderer::MediaEvent { page: self.page, doc: self.doc, player: self.id, event });
         }
     }
 
@@ -464,7 +466,7 @@ pub(crate) struct Inner {
     gpu_counters: Arc<GpuCounters>,
     processes: Mutex<HashMap<(u32, MediaProfile), Arc<Process>>>,
     /// Lanzamientos en curso, por la misma clave. El arranque puede tardar minutos (ver
-    /// [`crate::startup`]) y se espera sin el candado de `processes`: cerrar un renderer o apagar
+    /// [`rsm_host_base::startup`]) y se espera sin el candado de `processes`: cerrar un renderer o apagar
     /// el perfil de extensiones (desde el hilo de la interfaz) no espera a ningun arranque.
     launching: Mutex<HashMap<(u32, MediaProfile), Arc<Launching>>>,
     players: Mutex<HashMap<u32, Arc<Player>>>,
@@ -631,9 +633,8 @@ impl Inner {
             })
             .map_err(|e| e.to_string())?;
         let p = Arc::new(Process { id, process, chan, idle: Mutex::new(None), dead: AtomicBool::new(false) });
-        let limits =
-            crate::startup::Limits { stall: self.cfg.start_stall.unwrap_or(START_STALL), cpu_limit: self.cfg.start_cpu_limit.unwrap_or(START_CPU_LIMIT) };
-        let (got, waited) = crate::startup::wait(&rx, &p.process, 1, limits, &|| true);
+        let limits = startup::Limits { stall: self.cfg.start_stall.unwrap_or(START_STALL), cpu_limit: self.cfg.start_cpu_limit.unwrap_or(START_CPU_LIMIT) };
+        let (got, waited) = startup::wait(&rx, &p.process, 1, limits, &|| true);
         match got.first() {
             Some(FromMedia::Hello { version }) if *version == rsm_protocol::media::MEDIA_PROTOCOL_VERSION => Ok((p, rx)),
             _ => {
@@ -942,7 +943,7 @@ impl Inner {
         let inner = Arc::downgrade(self);
         let pid = gpu.pid();
         let counters = Arc::clone(&self.gpu_counters);
-        let sink: crate::graphics::gpu::VideoSink = Arc::new(move |m: FromGpu| {
+        let sink: rsm_gpuhost::gpu::VideoSink = Arc::new(move |m: FromGpu| {
             let Some(p) = weak.upgrade() else { return };
             let player = p.key;
             let to = match m {
@@ -1394,7 +1395,7 @@ impl MediaHub {
 
     /// Abre un reproductor. `request` es la peticion ya construida por el intermediario.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn open(
+    pub fn open(
         &self,
         host: u32,
         (page, doc): (PageId, DocumentId),
@@ -1409,7 +1410,7 @@ impl MediaHub {
         let inner = &self.inner;
         if inner.players_full(page) {
             let event = MediaEvent::Error { code: 4, message: "demasiados reproductores en la pagina".into() };
-            let _ = crate::delivery::post(&chan, &ToRenderer::MediaEvent { page, doc, player: id, event });
+            let _ = post(&chan, &ToRenderer::MediaEvent { page, doc, player: id, event });
             return;
         }
         let key = inner.new_key();
@@ -1470,7 +1471,7 @@ impl MediaHub {
         let inner = &self.inner;
         if inner.players_full(page) {
             let event = MediaEvent::Error { code: 4, message: "demasiados reproductores en la pagina".into() };
-            let _ = crate::delivery::post(&chan, &ToRenderer::MediaEvent { page, doc, player: id, event });
+            let _ = post(&chan, &ToRenderer::MediaEvent { page, doc, player: id, event });
             return;
         }
         let key = inner.new_key();
@@ -1566,7 +1567,7 @@ impl MediaHub {
             mixer.set_tab_muted(key, true);
         }
         let tell = |event: MediaEvent| {
-            let _ = crate::delivery::post(chan, &ToRenderer::MediaEvent { page, doc, player: id, event });
+            let _ = post(chan, &ToRenderer::MediaEvent { page, doc, player: id, event });
         };
         tell(MediaEvent::Control { handle: c.0 });
         tell(MediaEvent::AudioRing { handle: r.0, len });

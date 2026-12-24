@@ -25,6 +25,8 @@ crate rsm-xtask      0
 crate rsm-css-syntax 0
 
 # Capa 1: red, analizadores y decodificadores.
+# Lo que comparten el broker y los lados del navegador de la GPU y de los medios.
+crate rsm-host-base  1  rsm-sys rsm-protocol
 crate rsm-html       1  rsm-dom rsm-encoding dev:rsm-html
 crate rsm-selectors  1  rsm-css-syntax rsm-dom
 crate rsm-css-values 1  rsm-css-syntax
@@ -52,6 +54,8 @@ crate rsm-gfx        2  rsm-text
 crate rsm-js-compiler 2 rsm-js-base rsm-js-syntax
 
 # Capa 3: layout, maquina virtual de JS y contratos de la API web con el integrador.
+# El lado del navegador del proceso de GPU.
+crate rsm-gpuhost    3  rsm-sys rsm-protocol rsm-gpuproc rsm-webgl rsm-host-base
 crate rsm-net        3  rsm-sys rsm-codec rsm-url rsm-tls rsm-idb dev:rsm-net
 crate rsm-layout     3  rsm-dom rsm-css rsm-text dev:rsm-sys
 crate rsm-js         3  rsm-js-base rsm-js-syntax rsm-js-compiler rsm-shmem dev:rsm-sys
@@ -61,6 +65,8 @@ crate rsm-webapi-host 3 rsm-url rsm-dom rsm-css rsm-webgl
 crate rsm-pdf        3  rsm-sys rsm-codec rsm-image rsm-text rsm-gfx
 
 # Capa 4: nucleo de la API web y piezas del motor sin JavaScript.
+# El lado del navegador de la reproduccion (sobre el de la GPU).
+crate rsm-mediahost  4  rsm-sys rsm-url rsm-net rsm-protocol rsm-media rsm-profile rsm-mediaproc rsm-gpuhost rsm-host-base
 # Las opacas que guarda el navegador, sobre net y Cache Storage.
 crate rsm-parked     4  rsm-sys rsm-url rsm-net rsm-idb rsm-cache rsm-protocol dev:rsm-sw dev:rsm-cache-wire
 crate rsm-canvas     4  rsm-gfx rsm-image rsm-text rsm-webapi-host
@@ -105,7 +111,7 @@ crate rsm-webapi     6  rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-webapi-host 
 crate rsm-engine     7  rsm-url rsm-dom rsm-html rsm-css rsm-image rsm-text rsm-gfx rsm-layout rsm-js rsm-webapi rsm-media rsm-canvas rsm-anim rsm-editing rsm-strings rsm-svg rsm-compose dev:rsm-webgl-gpu dev:rsm-cache dev:rsm-idb dev:rsm-sys dev:rsm-shmem dev:rsm-codec
 
 # Capa 7 (con el motor): broker (ver `prohibido`).
-crate rsm-host       7  rsm-sys rsm-url rsm-codec rsm-encoding rsm-net rsm-protocol rsm-media rsm-idb rsm-sw rsm-coord rsm-cache rsm-cache-wire rsm-parked rsm-gfx rsm-text rsm-webgl rsm-webapi rsm-strings rsm-profile rsm-mediaproc rsm-gpuproc rsm-capture
+crate rsm-host       7  rsm-sys rsm-url rsm-codec rsm-encoding rsm-net rsm-protocol rsm-media rsm-idb rsm-sw rsm-coord rsm-cache rsm-cache-wire rsm-parked rsm-gfx rsm-text rsm-webgl rsm-webapi rsm-strings rsm-profile rsm-capture rsm-host-base rsm-gpuhost rsm-mediahost
 
 # Capa 8: proceso renderer (en sandbox; ver `prohibido`).
 crate rsm-renderer   8  rsm-sys rsm-url rsm-image rsm-text rsm-gfx rsm-protocol rsm-engine rsm-media rsm-webapi rsm-webgl rsm-strings rsm-pdf
@@ -121,10 +127,13 @@ prohibido rsm-canvas     rsm-js rsm-webapi rsm-net
 prohibido rsm-anim       rsm-js rsm-webapi rsm-net
 prohibido rsm-svg        rsm-js rsm-webapi rsm-net
 prohibido rsm-editing    rsm-js rsm-webapi rsm-net
-prohibido rsm-renderer   rsm-net rsm-host rsm-profile rsm-mediaproc rsm-gpuproc
-prohibido rsm-mediaproc  rsm-net rsm-host rsm-profile rsm-renderer rsm-engine rsm-webapi rsm-js
-prohibido rsm-captureproc rsm-net rsm-host rsm-profile rsm-renderer rsm-engine rsm-webapi rsm-js
-prohibido rsm-gpuproc    rsm-net rsm-host rsm-profile rsm-renderer rsm-engine rsm-webapi rsm-js
+prohibido rsm-renderer   rsm-net rsm-host rsm-profile rsm-mediaproc rsm-gpuproc rsm-host-base rsm-gpuhost rsm-mediahost
+prohibido rsm-mediaproc  rsm-net rsm-host rsm-profile rsm-renderer rsm-engine rsm-webapi rsm-js rsm-host-base rsm-gpuhost rsm-mediahost
+prohibido rsm-captureproc rsm-net rsm-host rsm-profile rsm-renderer rsm-engine rsm-webapi rsm-js rsm-host-base rsm-gpuhost rsm-mediahost
+prohibido rsm-gpuproc    rsm-net rsm-host rsm-profile rsm-renderer rsm-engine rsm-webapi rsm-js rsm-host-base rsm-gpuhost rsm-mediahost
+prohibido rsm-host-base  rsm-net rsm-host rsm-profile rsm-renderer rsm-engine rsm-webapi rsm-js
+prohibido rsm-gpuhost    rsm-net rsm-host rsm-profile rsm-renderer rsm-engine rsm-webapi rsm-js
+prohibido rsm-mediahost  rsm-host rsm-renderer rsm-engine rsm-layout rsm-webapi rsm-js
 prohibido rsm-host       rsm-renderer rsm-engine rsm-layout
 prohibido rsm-profile    rsm-renderer rsm-engine rsm-webapi
 prohibido rsm-pdf        rsm-net rsm-js rsm-dom rsm-webapi rsm-engine rsm-protocol rsm-host rsm-renderer rsm-profile

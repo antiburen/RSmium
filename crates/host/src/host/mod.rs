@@ -19,10 +19,11 @@ pub use crate::embed;
 pub use crate::frames::pip::PipVideo;
 pub use crate::frames::storage_access;
 use crate::frames::{self, ports};
-pub use crate::graphics::gpu;
-use crate::graphics::{vsync, webgl};
+use crate::graphics::webgl;
 use crate::hang::{self, Silence, Unacked, Verdict};
 pub use crate::page_events::{GoneReason, PageEvent, PageNavigation, ProcessInfo, Traversal};
+pub use rsm_gpuhost::gpu;
+use rsm_gpuhost::vsync;
 pub mod fonts;
 mod hints;
 mod idb;
@@ -36,10 +37,10 @@ pub(crate) mod storage_out;
 use crate::keepalive;
 use crate::network::sockets;
 pub use crate::network::{broker, scripts};
-pub use crate::playback::{gpu_memory, media, mixer};
 pub use crate::service_workers::Asker;
 use crate::service_workers::{ServiceWorkers, SwResponse};
 use crate::shared_workers::{self, SharedWorkers};
+pub use rsm_mediahost::{gpu_memory, media, mixer};
 
 use crate::inbox::{Inbox, Waker};
 use crate::storage::LocalStorage;
@@ -3028,7 +3029,7 @@ impl Processes {
                         let Some(h) = self.hosts.get(&host_id) else { return };
                         let source = match self.cfg.service_workers.is_some() {
                             true => crate::service_workers::media_source(self.inbox.clone(), (page, doc)),
-                            false => crate::playback::mediastream::Source::Net(p.net.client.clone()),
+                            false => rsm_mediahost::mediastream::Source::Net(p.net.client.clone()),
                         };
                         self.media.open(host_id, (page, doc), player, h.process.clone(), h.chan.clone(), source, r, mime, h.key.incognito);
                     }

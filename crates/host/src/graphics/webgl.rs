@@ -8,8 +8,8 @@
 //! si no esta, muere, o la pagina ya no existe, la respuesta es de contexto perdido. Si el
 //! proceso de GPU dice que las ordenes no eran validas, el renderer miente y se le expulsa.
 
-use crate::graphics::gpu::GpuStatus;
 use crate::host::{HostMsg, PageEvent, Processes};
+use rsm_gpuhost::gpu::GpuStatus;
 use rsm_protocol::{PageId, ToRenderer};
 use rsm_sys::ipc::{AsyncChannel, IpcError};
 use rsm_webgl::gl::remote::{Reply, Request, VIDEO_PIXELS_CTX};

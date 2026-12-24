@@ -27,12 +27,13 @@ rsm-webapi.workspace = true
 rsm-strings.workspace = true
 rsm-codec.workspace = true
 rsm-profile.workspace = true
-rsm-mediaproc.workspace = true
-rsm-gpuproc.workspace = true
+rsm-host-base.workspace = true
+rsm-gpuhost.workspace = true
+rsm-mediahost.workspace = true
 
 [features]
 # Ganchos de prueba (los activa `rsmium/pruebas` para sus pruebas de integracion); nunca en el binario.
-pruebas = ["rsm-net/pruebas", "rsm-gpuproc/pruebas"]
+pruebas = ["rsm-net/pruebas", "rsm-gpuhost/pruebas"]
 
 [lints]
 workspace = true

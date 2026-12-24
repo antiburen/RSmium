@@ -1,0 +1,21 @@
+[package]
+name = "rsm-gpuhost"
+description = "Lado del navegador del proceso de GPU: arranque, vigilancia, ventanas y ritmo"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+rsm-sys.workspace = true
+rsm-protocol.workspace = true
+rsm-gpuproc.workspace = true
+rsm-webgl.workspace = true
+rsm-host-base.workspace = true
+
+[features]
+# Ganchos de prueba (los activa `rsm-host/pruebas`); nunca en el binario.
+pruebas = ["rsm-gpuproc/pruebas"]
+
+[lints]
+workspace = true

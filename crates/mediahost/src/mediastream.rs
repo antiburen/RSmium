@@ -8,10 +8,9 @@
 //! pagina anade a sus `SourceBuffer`, ya demultiplexado por el renderer.
 
 use super::media::{Inner, Player, Process, Want, lock};
-use crate::media::Shm;
-use crate::network::broker;
 use rsm_media::mime::Container;
 use rsm_media::shared::{CONTROL_LEN, ring_len};
+use rsm_mediaproc::media::Shm;
 use rsm_net::{Client, Event, Fetch, Request};
 use rsm_protocol::media::{MAX_MEDIA_CHUNK, ToMedia};
 use rsm_protocol::{MediaEvent, MseOp};
@@ -42,7 +41,7 @@ enum Step {
 }
 
 /// Por donde salen las peticiones de un reproductor.
-pub(crate) enum Source {
+pub enum Source {
     Net(Client),
     /// Con service workers, se piden al hilo principal, que sabe quien las responde.
     Asked(Box<dyn Fn(Request) -> Receiver<Fetch> + Send>),
@@ -133,7 +132,7 @@ impl Download<'_> {
             }
         }
         // Los documentos opacos que nunca se entregan a una pagina tampoco se decodifican.
-        if broker::filter_head(&head).1 {
+        if rsm_net::orb::withheld(&head) {
             return Err((4, "respuesta bloqueada".into()));
         }
         let later = self.final_url.is_some();

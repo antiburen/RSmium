@@ -9,8 +9,9 @@ storage and the browser-side IndexedDB (`idb`). Split out of `rsmium` (`src/host
 ## Allowed dependencies
 `rsm-sys`, `rsm-url`, `rsm-net`, `rsm-protocol`, `rsm-media`, `rsm-idb`, `rsm-gfx`, `rsm-text`,
 `rsm-webgl`, `rsm-webapi` (only `validate_message` and the IndexedDB extractor and injector), `rsm-strings`,
-`rsm-profile`, and the startup contracts of `rsm-mediaproc` and `rsm-gpuproc`. It must not reach, not even
-indirectly, the renderer or the page engine (`prohibido rsm-host` in `pruebas/capas.txt`).
+`rsm-profile`, `rsm-host-base`, and the browser's side of the GPU and of playback (`rsm-gpuhost`,
+`rsm-mediahost`). It must not reach, not even indirectly, the renderer or the page engine (`prohibido rsm-host` in
+`pruebas/capas.txt`).
 
 ## Public interface
 `host` (the browser's `Host` and its types), `idb` (`IdbHub`) and `inbox`, for `rsmium`.
@@ -28,6 +29,7 @@ indirectly, the renderer or the page engine (`prohibido rsm-host` in `pruebas/ca
 
 ## Key files
 `src/host/mod.rs` (processes and pages), `src/frames.rs` (frames, ports, storage access),
-`src/network/` (network broker, sockets, scripts), `src/playback/` (media and mixing),
-`src/graphics/` (GPU, WebGL, vsync), `src/embed.rs`, `src/idb.rs`, `src/inbox.rs`. The public
-modules keep their usual paths (`host::gpu`, `host::media`, `host::broker`...).
+`src/network/` (network broker, sockets, scripts), `src/graphics/webgl.rs` (WebGL of the pages),
+`src/embed.rs`, `src/idb.rs`. The public modules keep their usual paths (`host::gpu`, `host::media`,
+`host::broker`...): the GPU and playback ones come from `rsm-gpuhost` and `rsm-mediahost`, and `inbox` from
+`rsm-host-base`.
