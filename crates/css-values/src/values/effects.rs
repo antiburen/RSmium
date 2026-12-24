@@ -701,6 +701,72 @@ pub enum BasicShape {
     },
 }
 
+/// Como se combinan dos longitudes: mezclandolas o sumandolas.
+type Lengths<'a> = &'a dyn Fn(&LengthPercentage, &LengthPercentage) -> Option<LengthPercentage>;
+
+impl ShapeRadius {
+    /// Solo las longitudes se combinan: `closest-side` y `farthest-side` no tienen intermedio.
+    fn combine(&self, o: &Self, f: Lengths) -> Option<Self> {
+        match (self, o) {
+            (Self::Length(a), Self::Length(b)) => Some(Self::Length(non_negative(f(a, b)?))),
+            _ => None,
+        }
+    }
+}
+
+/// Un radio no baja de cero aunque la curva se pase.
+fn non_negative(l: LengthPercentage) -> LengthPercentage {
+    match l {
+        LengthPercentage::Px(v) => LengthPercentage::Px(v.max(0.0)),
+        LengthPercentage::Percent(v) => LengthPercentage::Percent(v.max(0.0)),
+        calc => calc,
+    }
+}
+
+impl BasicShape {
+    /// Las dos formas pieza a pieza: solo si son de la misma funcion y, en `polygon()`, con la
+    /// misma regla y los mismos puntos.
+    fn combine(&self, o: &Self, f: Lengths) -> Option<Self> {
+        let point = |a: &Point, b: &Point| Some(Point { x: f(&a.x, &b.x)?, y: f(&a.y, &b.y)? });
+        Some(match (self, o) {
+            (Self::Inset { sides: a, radii: p }, Self::Inset { sides: b, radii: q }) => {
+                let sides = [f(&a[0], &b[0])?, f(&a[1], &b[1])?, f(&a[2], &b[2])?, f(&a[3], &b[3])?];
+                let radii = if p.is_none() && q.is_none() {
+                    None
+                } else {
+                    let zero = [Pair::ZERO, Pair::ZERO, Pair::ZERO, Pair::ZERO];
+                    let (p, q) = (p.as_deref().unwrap_or(&zero), q.as_deref().unwrap_or(&zero));
+                    let mut out = zero.clone();
+                    for i in 0..4 {
+                        out[i] = Pair { x: non_negative(f(&p[i].x, &q[i].x)?), y: non_negative(f(&p[i].y, &q[i].y)?) };
+                    }
+                    Some(Box::new(out))
+                };
+                Self::Inset { sides, radii }
+            }
+            (Self::Circle { radius: a, at: p }, Self::Circle { radius: b, at: q }) => Self::Circle { radius: a.combine(b, f)?, at: point(p, q)? },
+            (Self::Ellipse { x: a, y: b, at: p }, Self::Ellipse { x: c, y: d, at: q }) => {
+                Self::Ellipse { x: a.combine(c, f)?, y: b.combine(d, f)?, at: point(p, q)? }
+            }
+            (Self::Polygon { evenodd: a, points: p }, Self::Polygon { evenodd: b, points: q }) if a == b && p.len() == q.len() => {
+                let points = p.iter().zip(q).map(|(p, q)| Some((f(&p.0, &q.0)?, f(&p.1, &q.1)?))).collect::<Option<Vec<_>>>()?;
+                Self::Polygon { evenodd: *a, points }
+            }
+            _ => return None,
+        })
+    }
+}
+
+impl ClipPath {
+    /// Dos formas sobre la misma caja de referencia; `none` y `url()` cambian de golpe.
+    fn combine(&self, o: &Self, f: Lengths) -> Option<Self> {
+        match (self, o) {
+            (Self::Shape(a, p), Self::Shape(b, q)) if p == q => Some(Self::Shape(a.combine(b, f)?.into(), *p)),
+            _ => None,
+        }
+    }
+}
+
 /// `clip`: `auto` o el trozo que se ve de una caja posicionada, como distancias desde arriba a la
 /// izquierda de su borde: arriba, derecha, abajo e izquierda.
 #[derive(Clone, PartialEq, Debug)]
@@ -748,6 +814,12 @@ pub enum ClipPath {
 }
 
 impl CssValue for ClipPath {
+    fn lerp(&self, o: &Self, t: f32) -> Option<Self> {
+        self.combine(o, &|a, b| a.lerp(b, t))
+    }
+    fn add(&self, over: &Self) -> Option<Self> {
+        self.combine(over, &|a, b| a.add(b))
+    }
     fn parse(p: &mut Parser, cx: &Ctx) -> Option<Self> {
         if p.keyword("none") {
             return Some(Self::None);

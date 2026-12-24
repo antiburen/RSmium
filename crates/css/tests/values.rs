@@ -990,6 +990,28 @@ fn filter_and_shadow_lists_of_different_length_interpolate() {
 }
 
 #[test]
+fn basic_shapes_interpolate_piece_by_piece() {
+    let lerp = |from: &str, to: &str, t: f32| {
+        let (a, b) = (style_of(&format!("clip-path: {from}")), style_of(&format!("clip-path: {to}")));
+        let id = LonghandId::from_name("clip-path").unwrap();
+        interpolate(&a.get(id), &b.get(id), t).to_css()
+    };
+    assert_eq!(lerp("circle(10px at 0px 0px)", "circle(30px at 100% 50%)", 0.5), "circle(20px at 50% 25%)");
+    assert_eq!(lerp("inset(0px)", "inset(10px 20px round 8px)", 0.5), "inset(5px 10px 5px 10px round 4px)");
+    assert_eq!(lerp("polygon(0px 0px, 10px 0px, 0px 10px)", "polygon(10px 0px, 30px 0px, 0px 50px)", 0.5), "polygon(5px 0px, 20px 0px, 0px 30px)");
+    assert_eq!(lerp("ellipse(10px 20px at 0px 0px)", "ellipse(20px 40px at 0px 0px)", -2.0), "ellipse(0px 0px at 0px 0px)");
+    // Formas, cajas o numeros de puntos distintos y radios con palabra cambian de golpe.
+    for (from, to) in [
+        ("circle(10px)", "ellipse(10px 10px)"),
+        ("circle(10px) content-box", "circle(20px) padding-box"),
+        ("polygon(0px 0px, 10px 0px)", "polygon(0px 0px)"),
+        ("circle(closest-side)", "circle(20px)"),
+    ] {
+        assert_eq!(lerp(from, to, 0.25), style_of(&format!("clip-path: {from}")).get(LonghandId::clip_path).to_css(), "{from} -> {to}");
+    }
+}
+
+#[test]
 fn computed_shorthand_serialization() {
     let s = style_of(
         "margin: 1px 2px; padding: 3px; border: 1px solid red; outline: 2px dotted; flex: 2 1 10px; gap: 4px 8px; overflow: hidden; inset: 0; transition: opacity 1s; list-style: square inside; columns: 2; font: bold 20px/2 serif; place-items: center",
