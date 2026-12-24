@@ -54,8 +54,10 @@ No soportado o pendiente:
 - `document.open()` con el análisis de la red en marcha no hace nada (Chrome lo aborta).
 - La petición de una hoja pendiente que se quita no se cancela: `load` la espera.
 - Con scripts: los módulos que llegan juntos se compilan antes de pintar; las hojas que añade un script van al final de la
-  cascada; `scroll` solo se avisa para el documento; `IntersectionObserver` descuenta los recortes de los bloques contenedores, pero no `clip-path` ni `scrollMargin`; los valores usados de
-  `getComputedStyle` solo cubren `width` y `height`; el aviso de validación nativo no sale si el envío lo inicia un clic.
+  cascada; `scroll` y `scrollend` se avisan para el documento, las cajas y los campos (pendiente:
+  `scrollsnapchange` y `scrollsnapchanging`, con su interfaz `SnapEvent`); `IntersectionObserver` descuenta los recortes
+  de los bloques contenedores, pero no `clip-path` ni `scrollMargin`; los valores usados de `getComputedStyle`
+  solo cubren `width` y `height`; el aviso de validación nativo no sale si el envío lo inicia un clic.
 - `Content-Security-Policy` (cabecera y `<meta>`, también el que pone un script) restringe scripts, imágenes, estilos,
   fuentes y medios.
 - Al abrir un menú desplegable hecho con scripts puede quedar una franja sin repintar junto a él.
