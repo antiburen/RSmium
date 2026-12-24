@@ -5,8 +5,8 @@
 #![forbid(unsafe_code)]
 
 use rsm_idb::tlv::{Item, Stream, frame};
-use rsm_net::cookies::SiteRule;
-use rsm_net::{Client, Config, Proxy, Request};
+use rsm_net::cookies::{CookieContext, SameSiteContext, SiteRule};
+use rsm_net::{Client, Config, Event, NetError, Proxy, Request};
 use rsm_protocol::{Bytes, CacheMode, ConsoleLevel, Credentials, Destination, RedirectMode, ReferrerPolicy, RequestMode, ToBrowser, ToRenderer};
 use rsm_sys::sandbox;
 use rsm_url::Url;
@@ -190,6 +190,202 @@ addEventListener('fetch', e => {
     e.respondWith(new Response(new ReadableStream({ pull(c) { c.enqueue(new Uint8Array(1 << 16)); }, cancel() { tell('cancelada'); } })));
   }
 });";
+
+// ---- navegaciones ----
+
+/// Registra el que responde las navegaciones y espera a que la controle.
+const CON_NAV: &str = "<script>run(async () => {
+  await sw().register('/sw/nav.js');
+  if (!sw().controller) await new Promise(r => sw().addEventListener('controllerchange', r));
+  return 'listo';
+});</script>";
+
+/// Lo que dice cada documento de las navegaciones: su titulo es `what`, y si va en un marco se lo
+/// cuenta a la pagina con su nombre.
+fn says(what: &str) -> String {
+    format!(
+        "<!DOCTYPE html><title>empezando</title><script>document.title = {what}; if (parent !== window) parent.postMessage([name, document.title], '*');</script>"
+    )
+}
+
+/// Contesta las navegaciones segun el ultimo tramo de la URL; lo que no nombra va a la red.
+const SW_NAV: &str = r#"
+const other = 'http://localhost:' + location.port;
+const says = what => '<!DOCTYPE html><title>empezando</title><script>document.title = ' + what
+  + "; if (parent !== window) parent.postMessage([name, document.title], '*');<\/script>";
+addEventListener('install', e => e.waitUntil(caches.open('n').then(c => c.add('nav/guardada'))));
+addEventListener('activate', e => e.waitUntil(clients.claim()));
+addEventListener('fetch', e => {
+  const name = new URL(e.request.url).pathname.split('/').pop();
+  const page = (what, headers) => e.respondWith(new Response(says(what), { headers: { 'content-type': 'text/html', ...headers } }));
+  const info = JSON.stringify([e.request.mode, e.request.destination, e.request.redirect, e.clientId === '', !!e.resultingClientId].join(' '));
+  if (name === 'hecha') page("[location.pathname, 'sw', !!navigator.serviceWorker.controller].join()");
+  else if (name === 'datos') page(info);
+  else if (name === 'guardada') e.respondWith(caches.match(e.request));
+  else if (['por-el-sw', 'a-dentro', 'a-fuera', 'a-otro'].includes(name)) e.respondWith(fetch(e.request));
+  else if (name === 'salta') e.respondWith(Response.redirect('nav/hecha', 302));
+  else if (name === 'opaca') e.respondWith(fetch(other + '/sw/api/pasa', { mode: 'no-cors' }));
+  else if (name === 'seguida') e.respondWith(fetch('nav/a-dentro'));
+  else if (name === 'aislada') page("String(crossOriginIsolated)", { 'cross-origin-opener-policy': 'same-origin', 'cross-origin-embedder-policy': 'require-corp' });
+  else if (name === 'sin-marco') page("'enmarcada'", { 'x-frame-options': 'DENY' });
+  else if (name === 'envio') e.respondWith(e.request.text().then(t => new Response(says(JSON.stringify(e.request.method + ' ' + t)), { headers: { 'content-type': 'text/html' } })));
+  else if (name === 'muda') e.respondWith(new Promise(() => {}));
+});
+"#;
+
+/// Marcos de una pagina controlada: cada uno cuenta lo que es; el que no se deja enmarcar, nada.
+const MARCOS: &str = r#"<script>run(async () => {
+  const got = {};
+  addEventListener('message', e => { got[e.data[0]] = e.data[1]; });
+  const frame = (id, src, sandbox) => new Promise(res => {
+    const f = document.createElement('iframe');
+    f.name = id;
+    if (sandbox) f.sandbox = sandbox;
+    f.onload = res;
+    f.src = src;
+    document.documentElement.append(f);
+  });
+  const all = () => ['dentro', 'salto', 'aislado'].every(n => n in got);
+  await Promise.all([frame('dentro', 'hecha'), frame('salto', 'a-dentro'), frame('aislado', 'hecha', 'allow-scripts'), frame('negado', 'sin-marco')]);
+  await new Promise(res => { const wait = () => all() ? res() : setTimeout(wait, 20); wait(); });
+  return ['dentro', 'salto', 'aislado', 'negado'].map(n => got[n] || '-').join('|');
+});</script>"#;
+
+impl Tabs {
+    /// Una navegacion como la de la aplicacion: por `fetch_tab`, un salto por cada redireccion, y
+    /// el documento en una pagina nueva del proceso que piden sus cabeceras. Su pagina, su URL y
+    /// su titulo.
+    fn visit(&mut self, tab: u64, net: &NetContext, request: Request) -> Result<(String, String), NetError> {
+        let mut fetch = self.p.fetch_tab(tab, net, request);
+        let (mut head, mut body) = (None, Vec::new());
+        let end = Instant::now() + Duration::from_secs(60);
+        loop {
+            match fetch.try_recv() {
+                Some(Event::Head(h)) => match h.next.clone() {
+                    Some(next) => fetch = self.p.fetch_tab(tab, net, *next),
+                    None => head = Some(h),
+                },
+                Some(Event::Data(d)) => body.extend(d),
+                Some(Event::Done { .. }) => break,
+                Some(Event::Error(e)) => return Err(e),
+                Some(Event::Progress { .. }) => {}
+                None => {
+                    assert!(Instant::now() < end, "la navegacion no acaba; consola: {:?}", self.mine.last().map(|p| self.p.console(*p)));
+                    self.pump();
+                }
+            }
+        }
+        let head = head.expect("sin cabecera");
+        let key = self.p.tab_document_key(tab, &head, net.incognito);
+        let page = self.p.create_page(PageOptions { key, net: net.clone(), width: 320, height: 200, scale: 1.0, zoom: 1.0, visible: true }).unwrap();
+        self.p.tab_page(tab, page);
+        self.mine.push(page);
+        let doc = self.p.load_document(page, &head, String::new(), 1).unwrap();
+        assert!(self.p.document_data(page, doc, &body));
+        self.p.document_end(page, doc, None);
+        Ok((head.url.to_string(), self.title(page)))
+    }
+
+    fn navigate(&mut self, tab: u64, url: &str) -> Result<(String, String), NetError> {
+        self.visit(tab, &net(false), Request::navigate(Url::parse(url).unwrap()))
+    }
+}
+
+/// Las pestanas con el service worker de las navegaciones ya al mando, y la raiz de su servidor.
+fn with_navigations() -> (Tabs, String, Arc<Mutex<Served>>) {
+    let (port, served) = server();
+    let mut t = Tabs::on();
+    let root = format!("http://127.0.0.1:{port}");
+    assert_eq!(t.result(&net(false), &format!("{root}/sw/registra-nav")), "listo");
+    (t, root, served)
+}
+
+#[test]
+fn a_navigation_is_answered_by_the_worker_of_its_scope() {
+    let (mut t, root, served) = with_navigations();
+    let at = |path: &str| format!("{root}{path}");
+    // La construida por el script: la URL es la pedida y el documento nace controlado.
+    assert_eq!(t.navigate(1, &at("/sw/nav/hecha")).unwrap(), (at("/sw/nav/hecha"), "/sw/nav/hecha,sw,true".into()));
+    // La guardada al instalarse: sin red.
+    assert_eq!(t.navigate(2, &at("/sw/nav/guardada")).unwrap().1, "guardada true");
+    assert_eq!(t.navigate(3, &at("/sw/nav/datos")).unwrap().1, "navigate document manual true true");
+    // Sin `respondWith`, la red, tambien controlada.
+    assert_eq!(t.navigate(4, &at("/sw/nav/red")).unwrap().1, "red true");
+    assert_eq!(t.navigate(5, &at("/sw/nav/por-el-sw")).unwrap().1, "red true");
+    assert_eq!(asked(&served, "/sw/nav/hecha"), 0);
+    assert_eq!(asked(&served, "/sw/nav/guardada"), 1, "solo al instalarse");
+    assert_eq!(asked(&served, "/sw/nav/por-el-sw"), 1);
+    // La recarga forzada no pasa por el: ni le pregunta ni nace controlada.
+    let mut hard = Request::navigate(Url::parse(&at("/sw/nav/hecha")).unwrap());
+    hard.cache = rsm_net::CacheMode::Reload;
+    assert_eq!(t.visit(6, &net(false), hard).unwrap().1, "red false");
+    // Incognito no tiene ese registro.
+    assert_eq!(t.visit(7, &net(true), Request::navigate(Url::parse(&at("/sw/nav/hecha")).unwrap())).unwrap().1, "red false");
+    t.clean();
+}
+
+#[test]
+fn a_form_sent_to_a_controlled_scope_reaches_the_worker_with_its_body() {
+    let (mut t, root, served) = with_navigations();
+    let url = Url::parse(&format!("{root}/sw/nav/envio")).unwrap();
+    let mut form = Request::navigate(url.clone());
+    (form.method, form.body) = (rsm_net::Method::Post, rsm_net::Body::from("a=1"));
+    assert_eq!(t.visit(1, &net(false), form.clone()).unwrap().1, "POST a=1");
+    assert_eq!(asked(&served, "/sw/nav/envio"), 0);
+    // El que el hilo manda a la red sale una vez.
+    form.url = Url::parse(&format!("{root}/sw/nav/por-el-sw")).unwrap();
+    assert_eq!(t.visit(1, &net(false), form).unwrap().1, "red true");
+    assert_eq!(asked(&served, "/sw/nav/por-el-sw"), 1);
+    t.clean();
+}
+
+#[test]
+fn a_navigation_the_worker_never_answers_goes_to_the_network() {
+    let (port, _) = server();
+    // El plazo del evento, corto.
+    let mut t = Tabs::new(Some(short()));
+    let root = format!("http://127.0.0.1:{port}");
+    assert_eq!(t.result(&net(false), &format!("{root}/sw/registra-nav")), "listo");
+    assert_eq!(t.navigate(1, &format!("{root}/sw/nav/muda")).unwrap().1, "red true");
+}
+
+#[test]
+fn every_redirect_of_a_navigation_is_asked_again_by_scope() {
+    let (mut t, root, served) = with_navigations();
+    let at = |path: &str| format!("{root}{path}");
+    let port = root.rsplit(':').next().unwrap().to_string();
+    // `respondWith(fetch(event.request))` ante un 302 de la red: se sigue la `Location` que vio el
+    // navegador, y el destino se vuelve a preguntar.
+    assert_eq!(t.navigate(1, &at("/sw/nav/a-dentro")).unwrap(), (at("/sw/nav/hecha"), "/sw/nav/hecha,sw,true".into()));
+    assert_eq!(asked(&served, "/sw/nav/a-dentro"), 1);
+    // Fuera del alcance, y a otro origen.
+    assert_eq!(t.navigate(2, &at("/sw/nav/a-fuera")).unwrap(), (at("/fuera"), "127.0.0.1 false".into()));
+    assert_eq!(t.navigate(3, &at("/sw/nav/a-otro")).unwrap(), (format!("http://localhost:{port}/fuera"), "localhost false".into()));
+    // La que construye el script.
+    assert_eq!(t.navigate(4, &at("/sw/nav/salta")).unwrap().0, at("/sw/nav/hecha"));
+    // Una opaca, o una ya redirigida, no es un documento.
+    for (tab, path) in [(5, "/sw/nav/opaca"), (6, "/sw/nav/seguida")] {
+        assert!(t.navigate(tab, &at(path)).is_err(), "{path}");
+    }
+    t.clean();
+}
+
+#[test]
+fn frames_of_a_controlled_page_are_asked_like_any_navigation() {
+    let (mut t, root, served) = with_navigations();
+    let got = t.result(&net(false), &format!("{root}/sw/nav/marcos"));
+    // El aislado sin su origen no es cliente: va a la red. El que no se deja enmarcar no se ve.
+    assert_eq!(got, "/sw/nav/hecha,sw,true|/sw/nav/hecha,sw,true|red aislado|-", "consola: {:?}", t.p.console(t.mine[1]));
+    assert_eq!(asked(&served, "/sw/nav/hecha"), 1, "solo el aislado");
+    t.clean();
+}
+
+#[test]
+fn the_headers_of_a_worker_choose_the_process_of_its_document() {
+    let (mut t, root, _) = with_navigations();
+    assert_eq!(t.navigate(1, &format!("{root}/sw/nav/aislada")).unwrap().1, "true");
+    t.clean();
+}
 
 // ---- servidor ----
 
@@ -622,6 +818,7 @@ fn server() -> (u16, Arc<Mutex<Served>>) {
                 state.lock().unwrap().log.push((path.to_string(), marked));
                 let (status, kind, extra, body) = route(path, &state);
                 let body = body.replace("PORT", &port.to_string());
+                let extra = extra.replace("PORT", &port.to_string());
                 let head = format!("HTTP/1.1 {status}\r\nContent-Type: {kind}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len());
                 let _ = s.write_all(head.as_bytes());
                 let _ = s.write_all(body.as_bytes());
@@ -692,6 +889,16 @@ fn route(path: &str, state: &Mutex<Served>) -> (&'static str, &'static str, &'st
         "/sw/api/foto.svg" => ("200 OK", "image/svg+xml", "", FOTO.to_string()),
         "/sw/api/ajena" => ("200 OK", "text/plain", "", "secreto".into()),
         "/sw/dato" => ("200 OK", "text/plain", "", "red".into()),
+        "/sw/registra-nav" => page(CON_NAV),
+        "/sw/nav.js" => js(SW_NAV),
+        "/sw/nav/marcos" => page(MARCOS),
+        "/sw/nav/a-dentro" => ("302 Found", "text/plain", "Location: /sw/nav/hecha\r\n", String::new()),
+        "/sw/nav/a-fuera" => ("302 Found", "text/plain", "Location: /fuera\r\n", String::new()),
+        "/sw/nav/a-otro" => ("302 Found", "text/plain", "Location: http://localhost:PORT/fuera\r\n", String::new()),
+        "/fuera" => ("200 OK", "text/html", "", says("location.hostname + ' ' + !!navigator.serviceWorker?.controller")),
+        "/sw/nav/hecha" => ("200 OK", "text/html", "", says("'red ' + (self.origin === 'null' ? 'aislado' : !!navigator.serviceWorker.controller)")),
+        "/sw/nav/red" | "/sw/nav/por-el-sw" | "/sw/nav/muda" => ("200 OK", "text/html", "", says("'red ' + !!navigator.serviceWorker.controller")),
+        "/sw/nav/guardada" => ("200 OK", "text/html", "", says("'guardada ' + !!navigator.serviceWorker.controller")),
         "/sw/abandona" => page(ABANDONA),
         "/sw/abandona.js" => js(SW_ABANDONA),
         "/sw/dep.js" => js("self.dep = 1;"),
@@ -1341,12 +1548,74 @@ fn message(items: Vec<Item>) -> Vec<u8> {
 
 /// Un renderer que es a la vez el documento y el hilo de su service worker, y miente al contestar
 /// un evento `fetch` segun `scenario`.
+/// Lo que sale de una navegacion que contesta un hilo que miente: la URL y el estado, o el error.
+fn lied_navigation(scenario: &str, check: &dyn Fn(&Processes, &NetContext, &rsm_net::ResponseHead)) -> (Result<(String, u16), NetError>, usize, String) {
+    let (port, served) = server();
+    let env = vec![("RSM_HOSTIL_SW".into(), scenario.into()), ("RSM_HOSTIL_SW_PORT".into(), port.to_string().into())];
+    let mut p = config("hostile_sw_entry", Some(ServiceWorkerTimeouts::default()), env);
+    let net = net(false);
+    let page = load(&mut p, &net, &format!("http://127.0.0.1:{port}/sw/aislado"));
+    let end = Instant::now() + Duration::from_secs(60);
+    let pump = |p: &mut Processes| {
+        p.wait(Duration::from_millis(20));
+        p.poll(&mut Vec::new());
+        assert!(Instant::now() < end, "{scenario}: sin respuesta; {:?}", p.violations);
+    };
+    while !p.console(page).iter().any(|l| l.contains("respuesta listo")) {
+        pump(&mut p);
+    }
+    let url = format!("http://127.0.0.1:{port}/sw/nav-hostil");
+    let mut fetch = p.fetch_tab(1, &net, Request::navigate(Url::parse(&url).unwrap()));
+    let got = loop {
+        match fetch.try_recv() {
+            Some(Event::Head(h)) => {
+                check(&p, &net, &h);
+                break Ok((h.url.to_string(), h.status));
+            }
+            Some(Event::Error(e)) => break Err(e),
+            _ => pump(&mut p),
+        }
+    };
+    assert!(p.violations.is_empty(), "{scenario}: {:?}", p.violations);
+    (got, asked(&served, "/sw/nav-hostil"), url)
+}
+
+#[test]
+fn a_lying_worker_thread_cannot_choose_the_origin_of_a_document() {
+    let ignored = |_: &Processes, _: &NetContext, _: &rsm_net::ResponseHead| {};
+    for scenario in ["fetch_nav_ajena", "fetch_nav_opaca"] {
+        let (got, asked, _) = lied_navigation(scenario, &ignored);
+        assert!(got.is_err(), "{scenario}: {got:?}");
+        assert_eq!(asked, 0, "{scenario}");
+    }
+    // Una construida que dice ser de otro origen tiene la URL pedida.
+    let (got, _, url) = lied_navigation("fetch_nav_url", &ignored);
+    assert_eq!(got.ok(), Some((url, 200)));
+    // Con cabeceras de aislamiento, `Set-Cookie` y otro origen: el proceso es el de la URL pedida
+    // y no entra ninguna cookie.
+    let (got, _, url) = lied_navigation("fetch_nav_cabeceras", &|p, net, head| {
+        let asked = head.url.clone();
+        assert_eq!(head.url_list, std::slice::from_ref(&asked));
+        let key = p.tab_document_key(1, head, false);
+        assert_eq!((key.isolated, key.site), (true, asked.origin().serialize()));
+        for url in [asked, Url::parse("http://otro.test/x").unwrap()] {
+            let top = rsm_url::Site::from_url(&url);
+            let ctx = CookieContext { url: &url, top_level_site: &top, same_site: SameSiteContext::SameSite, http_api: true, storage_access: false };
+            assert_eq!(net.client.cookies().cookie_header(&ctx), None, "{url}");
+        }
+    });
+    assert_eq!(got.ok(), Some((url, 200)));
+    // Una redireccion que el navegador no vio: la red.
+    let (got, asked, url) = lied_navigation("fetch_nav_salto", &ignored);
+    assert_eq!((got.ok(), asked), (Some((url, 404)), 1));
+}
+
 fn hostile_fetch(scenario: &str, port: &str, send: &dyn Fn(&ToBrowser) -> bool, recv: &dyn Fn() -> Option<Vec<u8>>) -> ! {
     let sw = |(page, doc): (u32, u64), ctx: u32, items: Vec<Item>| send(&ToBrowser::ServiceWorker { page, doc, ctx, data: Bytes(message(items)) });
     let (mut document, thread) = ((0, 0), Cell::new((0, 0)));
     let mut streams: HashMap<u32, Stream> = HashMap::new();
     let report = |(page, doc): (u32, u64), text: String| {
-        if matches!(scenario, "fetch_ajena" | "fetch_inventada") {
+        if matches!(scenario, "fetch_ajena" | "fetch_inventada") || scenario.starts_with("fetch_nav_") {
             send(&ToBrowser::Console { page, doc, level: ConsoleLevel::Log, message: text, source: String::new(), line: 0 });
         }
     };
@@ -1378,8 +1647,10 @@ fn hostile_fetch(scenario: &str, port: &str, send: &dyn Fn(&ToBrowser) -> bool, 
     };
     let answer = |event: Item| {
         let respond = |kind: &str, url: &str, mark: &str| {
-            let l = [n(320), event.clone(), Item::str(kind), n(200), Item::str(""), Item::str(url), Item::Bool(false), Item::List(Vec::new())];
-            sw(thread.get(), 1, l.into_iter().chain([Item::Bool(true), Item::str(mark)]).collect());
+            let lies = [("cross-origin-opener-policy", "same-origin"), ("cross-origin-embedder-policy", "require-corp"), ("set-cookie", "robada=1")];
+            let lies = lies.iter().filter(|_| scenario == "fetch_nav_cabeceras").map(|(n, v)| Item::List(vec![Item::str(n), Item::str(v)]));
+            let l = [n(320), event.clone(), Item::str(kind), n(200), Item::str(""), Item::str(url), Item::Bool(false), Item::List(lies.collect())];
+            sw(thread.get(), 1, l.into_iter().chain([Item::Bool(scenario != "fetch_nav_salto"), Item::str(mark)]).collect());
         };
         let body = |bytes: usize| _ = sw(thread.get(), 1, vec![n(321), event.clone(), Item::Bytes(vec![0; bytes])]);
         match scenario {
@@ -1392,7 +1663,9 @@ fn hostile_fetch(scenario: &str, port: &str, send: &dyn Fn(&ToBrowser) -> bool, 
                 respond("default", "", "");
                 (0..128).for_each(|_| body(64 << 10));
             }
-            "fetch_ajena" => respond("basic", "http://otro.test/x", ""),
+            "fetch_ajena" | "fetch_nav_ajena" => respond("basic", "http://otro.test/x", ""),
+            "fetch_nav_url" | "fetch_nav_cabeceras" => respond("default", "http://otro.test/x", ""),
+            "fetch_nav_salto" => respond("opaqueredirect", "", "rsm-parked-999"),
             _ => respond("opaque", "", "rsm-parked-999"),
         }
     };
@@ -1422,6 +1695,7 @@ fn hostile_fetch(scenario: &str, port: &str, send: &dyn Fn(&ToBrowser) -> bool, 
                             }
                             sw(thread.get(), 1, vec![n(311), l[1].clone(), Item::Bool(true)]);
                         }
+                        Some(363) if ctx == 0 && scenario.starts_with("fetch_nav_") => report(document, "respuesta listo".into()),
                         Some(363) if ctx == 0 => ask(document),
                         _ => {}
                     }

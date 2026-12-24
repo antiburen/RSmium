@@ -557,6 +557,7 @@ fn fetch_request(r: e::FetchRequest) -> FetchRequest {
         e::RequestMode::NoCors => p::RequestMode::NoCors,
         e::RequestMode::Cors => p::RequestMode::Cors,
         e::RequestMode::SameOrigin => p::RequestMode::SameOrigin,
+        e::RequestMode::Navigate => p::RequestMode::Navigate,
     };
     req.credentials = match r.credentials {
         e::Credentials::Omit => p::Credentials::Omit,
@@ -1027,6 +1028,7 @@ fn head(h: &p::ResponseHead) -> e::ResponseHead {
         redirected: h.redirected,
         cors: h.kind == p::ResponseKind::Cors,
         constructed: h.kind == p::ResponseKind::Default,
+        opaque_redirect: h.kind == p::ResponseKind::OpaqueRedirect,
     }
 }
 

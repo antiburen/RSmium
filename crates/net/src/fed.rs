@@ -161,6 +161,7 @@ impl ResponseHead {
             content_length: None,
             referrer: None,
             timing: Default::default(),
+            next: None,
         }
     }
 }

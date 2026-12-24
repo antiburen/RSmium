@@ -58,6 +58,8 @@ pub struct ClientInfo {
     pub frame: FrameKind,
     /// Contexto seguro.
     pub secure: bool,
+    /// Cargado saltandose el service worker (recarga forzada): nace sin controlador.
+    pub bypass: bool,
 }
 
 pub(super) struct Cl {
@@ -84,7 +86,7 @@ impl Registry {
         if info.id.is_empty() || info.url.origin().serialize() != key.1 || self.clients.values().any(|x| x.info.id == info.id) {
             return false;
         }
-        let controller = match info.secure {
+        let controller = match info.secure && !info.bypass {
             true => self.match_reg(key, &info.url).and_then(|r| Some((r, self.regs.get(&r)?.active?))),
             false => None,
         };

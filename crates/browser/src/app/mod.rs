@@ -1244,11 +1244,11 @@ impl App {
         let gesture = self.s.next_nav_gesture.take().unwrap_or(ui || r.user_activated);
         let click = self.s.next_nav_click.take();
         if tr == Transition::Reload {
-            r.cache = rsm_net::CacheMode::NoCache;
+            r.cache = crate::commands::reload_cache(r.cache);
         }
         let fetch = match &saved {
             Some(crate::repost::Keep::Replay(s, _)) => s.fetch(&url),
-            _ => self.s.procs.fetch_as(crate::host::Asker::Tab, &self.s.ctx(incog).client.clone(), r),
+            _ => self.s.procs.fetch_tab(self.windows[w].tabs[t].id, &self.s.ctx(incog).clone(), r),
         };
         let nav_id = self.s.id();
         let cancel = fetch.canceller();
@@ -1527,6 +1527,12 @@ impl App {
         let tb = &mut self.windows[w].tabs[t];
         let Some(n) = tb.nav.as_mut().filter(|n| n.id == nav) else { return };
         let Some(decide) = n.decide.clone() else { return };
+        // Con service workers la red no sigue las redirecciones: otro salto, que vuelve a buscar
+        // quien responde.
+        if let Some(next) = head.next {
+            let _ = decide.send(Decision::Cancel);
+            return self.follow_redirect(w, t, *next);
+        }
         if matches!(head.status, 204 | 205) {
             let _ = decide.send(Decision::Cancel);
             tb.nav = None;
@@ -1688,6 +1694,17 @@ impl App {
         }
         win.redraw();
         self.prune_bfcache();
+    }
+
+    /// El salto siguiente de una navegacion en curso.
+    fn follow_redirect(&mut self, w: usize, t: usize, next: Request) {
+        let (incog, tab) = (self.windows[w].incognito, self.windows[w].tabs[t].id);
+        let fetch = self.s.procs.fetch_tab(tab, &self.s.ctx(incog).clone(), next);
+        let (id, cancel) = (self.s.id(), fetch.canceller());
+        let decide = nav::spawn(fetch, self.s.inbox.clone(), self.s.in_flight.clone(), tab, id);
+        if let Some(n) = self.windows[w].tabs[t].nav.as_mut() {
+            (n.id, n.cancel, n.decide) = (id, Some(cancel), Some(decide));
+        }
     }
 
     fn on_page_event(&mut self, el: &EventLoop, e: PageEvent) {

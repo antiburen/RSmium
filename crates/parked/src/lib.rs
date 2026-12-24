@@ -257,7 +257,9 @@ impl Parked {
 
     /// Guarda la de cabecera `head`, que aun no ha llegado; su numero y donde meterla.
     pub fn open(&self, owner: Owner, place: &Place, head: Box<ResponseHead>) -> (u64, Filling) {
-        let padding = self.padding(&place.key, &head);
+        // Una redireccion no tiene cuerpo que ocultar.
+        let redirect = head.response_type == ResponseType::OpaqueRedirect;
+        let padding = if redirect { 0 } else { self.padding(&place.key, &head) };
         let (token, body) = self.insert(owner, place, head, padding);
         (token, Filling { store: self.clone(), token, body })
     }
@@ -278,6 +280,15 @@ impl Parked {
             Some((b, _)) => body::deliver(&b, feeder, request),
             None => Err(feeder),
         }
+    }
+
+    /// La redireccion `token` que la red dio por `url`: su estado y sus cabeceras.
+    pub fn redirect(&self, owner: Owner, token: u64, url: &Url) -> Option<(u16, Headers)> {
+        let (body, _) = self.find(owner, token)?;
+        let b = lock(&body);
+        let h = &b.head;
+        let same = h.response_type == ResponseType::OpaqueRedirect && h.url.without_fragment() == url.without_fragment();
+        same.then(|| (h.status, h.headers.clone()))
     }
 
     /// Se van las de una pagina (cambia de documento o se cierra). Lo que ya se esta leyendo sigue

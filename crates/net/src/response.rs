@@ -82,6 +82,8 @@ pub struct ResponseHead {
     pub referrer: Option<String>,
     /// Tiempos para Resource Timing (opacos si no pasa `Timing-Allow-Origin`).
     pub timing: crate::timing::Timing,
+    /// En una redireccion de una peticion `stepwise`, la que la sigue.
+    pub next: Option<Box<crate::request::Request>>,
 }
 
 /// `Content-Range` de una respuesta 206: bytes `start..=end` de un total de `total`.

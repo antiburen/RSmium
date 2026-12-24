@@ -93,8 +93,9 @@ El tope de 32 registros por origen y particion es una decision nuestra, no de Ch
 
 - Los workers dedicados y compartidos no son clientes: `matchAll` con `type: 'worker'` da una lista vacia.
 - Los documentos `about:blank`, `about:srcdoc`, `data:` y `blob:` no son clientes ni heredan el controlador.
-- El controlador se decide al crearse el documento, no al pedirlo: una version que se active entre la peticion y la
-  respuesta ya lo controla. Se reservara al pedirlo cuando las navegaciones pasen por el service worker.
+- El identificador del cliente de una navegacion se reserva al pedirla (es el `resultingClientId`), pero el
+  controlador se decide al crearse el documento: un registro que se active entre la peticion y la respuesta ya lo
+  controla. `clients.get(resultingClientId)` no lo da hasta que el documento existe.
 - `clients.openWindow()` y `WindowClient.focus()` se rechazan (no hay notificaciones en las que pulsar) y
   `WindowClient.navigate()` no existe.
 - `postMessage` con un `MessagePort` en la lista de transferencia da `DataCloneError` (etapa 5).
@@ -109,9 +110,9 @@ Despues: `FetchEvent` e intercepcion (abajo). Fuera: push, sincronizacion, notif
 ## Intercepcion de `fetch`
 
 Entregas: (1, hecha) el punto unico y la respuesta alimentada, sin cambio de conducta; (2, hecha) subrecursos de los
-documentos: el evento, `respondWith`, vuelta a la red y cuerpo a trozos; (3) navegaciones, con el cliente reservado al pedir y el controlador
-decidido entonces; (4) workers como clientes, `keepalive` y rangos de medios; (5) encender la opcion, que es decision
-aparte y pide pasar antes `service-workers/` de WPT. Hasta entonces sigue apagada y `navigator.serviceWorker`, oculto.
+documentos: el evento, `respondWith`, vuelta a la red y cuerpo a trozos; (3, hecha) navegaciones de pestanas y marcos;
+(4) workers como clientes, `keepalive` y rangos de medios; (5) encender la opcion, que es decision aparte y pide pasar
+antes `service-workers/` de WPT. Hasta entonces sigue apagada y `navigator.serviceWorker`, oculto.
 
 - Decide el navegador. Toda peticion de un documento controlado y toda navegacion de marco o de pestana pasa por
   `Processes::fetch_as` (`rsm-host`, `service_workers/fetch.rs`), que devuelve un `rsm_net::Fetch` como el de la red.
@@ -125,9 +126,7 @@ aparte y pide pasar antes `service-workers/` de WPT. Hasta entonces sigue apagad
   contra la peticion guardada y si no cuadra es error de red (opaca solo en `no-cors`, `cors` nunca en `same-origin`,
   `opaqueredirect` solo en `manual`, redirigida solo en `follow`). CSP, COEP y CORP salen de sus cabeceras por el
   mismo camino que las de la red; la CSP de la peticion y el contenido mixto se juzgan antes de interceptar.
-- En una navegacion, una respuesta opaca es error de red; la URL del documento es la de la peticion salvo que la
-  respuesta traiga otra, y su origen sale de esa URL ya validada, nunca de lo que diga el hilo. `redirect` es
-  `manual`: cada salto vuelve a buscar service worker por ambito.
+- Navegaciones (abajo): `redirect` es `manual` y cada salto vuelve a buscar service worker por ambito.
 - Una respuesta opaca entregada a un cliente con `require-corp` pasa la comprobacion de CORP con su origen real. Su
   tamano no se revela: `integrity` y Resource Timing salen de lo que llega.
 - De una opaca no sale del hilo ni un byte: el navegador guarda la que descargo para el (`parked.rs`, tambien para
@@ -139,8 +138,8 @@ aparte y pide pasar antes `service-workers/` de WPT. Hasta entonces sigue apagad
 - Nunca se controlan: marcos con `sandbox` sin `allow-same-origin`, `data:` y origenes opacos. Los de terceros, en su
   particion, con la regla de IndexedDB. La recarga forzada no pasa por el service worker. Incognito, aparte.
 - Medios: hasta la entrega 4 van a la red; no se mezclan rangos de respuestas opacas distintas.
-- Fallos: si el hilo no arranca, a la red; si `respondWith` se rechaza o el hilo muere a medias, error de red. Vale el
-  plazo de 5 minutos.
+- Fallos: si el hilo no arranca, a la red; si `respondWith` se rechaza o el hilo muere con la respuesta a medias,
+  error de red. Vale el plazo de 5 minutos, y una navegacion que llega a el sin contestar va a la red.
 - Topes: 64 eventos en vuelo por version, 4 MiB sin consumir por respuesta y 32 MiB por renderer entre todas (a
   una sin nada pendiente nunca le faltan 64 KiB, para que ninguna se quede parada). El hilo manda con credito (lo
   que se va leyendo, `Feed::Read`): un cliente que no lee lo frena, no acumula. Un renderer que manda cuerpo sin
@@ -148,3 +147,34 @@ aparte y pide pasar antes `service-workers/` de WPT. Hasta entonces sigue apagad
 - Coste: al evaluar el script se anota si escucha `fetch`; si no, no se arranca el hilo.
 - Falta en lo interceptado: workers, `keepalive` y medios van a la red; `navigationPreload` no existe
   (`preloadResponse` se cumple con `undefined`).
+
+## Navegaciones
+
+`rsm-host`, `service_workers/navigate.rs`. La aplicacion pide los documentos de pestana con `Processes::fetch_tab`;
+los de marco pasan por el mismo sitio.
+
+- La URL del documento es la actual de la peticion, nunca la que diga la respuesta: el origen sale de ella.
+- Redirecciones: con un service worker de por medio la red las sigue de una en una (`Request::stepwise`, `follow.rs`),
+  con las mismas reglas que de una vez. De lo que contesta el hilo: una opaca o una ya redirigida es error de red;
+  una `opaqueredirect` vale (es lo que devuelve `respondWith(fetch(event.request))` ante un 302) y se sigue la
+  `Location` que vio el navegador, nunca una que diga el renderer. Sin la suya guardada, a la red.
+- El `fetch(event.request)` del hilo sale con la peticion que hizo el navegador (iniciador, cookies y cabeceras). Se
+  recuerdan las 8 ultimas, hasta 64 MiB de cuerpos entre todas.
+- El proceso se elige despues, con las cabeceras ya validadas (COOP, COEP, `sandbox` de la CSP). Un renderer que
+  mienta sobre ellas solo se perjudica a si mismo: el origen, las cookies y que proceso puede estar aislado no salen de
+  lo que diga.
+- Candado: el certificado con el que llego el script de la version, que es del mismo origen y es por donde entro el
+  codigo que construye la respuesta. Si llego sin TLS (`localhost`), sin candado, como esa pagina sin service worker.
+  Nunca se ensena un certificado de otro origen.
+- Espacio de direcciones: el de la conexion que trajo el script, guardado con la version.
+- Recarga forzada: no pasa por el service worker y el documento nace sin controlador.
+- Lo que no es `http(s)` (paginas internas) no se intercepta. Una descarga que salga de una respuesta del script pasa
+  por el mismo camino que una de la red.
+- Un envio de formulario llega al service worker si su cuerpo no pasa de 63 MiB (el mensaje son 64); mayor, a la red.
+
+Limites conocidos:
+
+- Los marcos de una pagina cargada con recarga forzada si pasan por el service worker.
+- No hay un plazo corto propio de las navegaciones: con un hilo que no contesta, la carga espera los plazos del
+  arranque y del evento (60 s y 5 min) o a que el usuario la detenga.
+- Una `opaqueredirect` sacada de Cache Storage no tiene la `Location` guardada: va a la red.

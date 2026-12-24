@@ -97,7 +97,7 @@ wire_unit_enum! {
 }
 
 wire_unit_enum! {
-    pub enum RequestMode { SameOrigin = 0, NoCors = 1, Cors = 2 }
+    pub enum RequestMode { SameOrigin = 0, NoCors = 1, Cors = 2, Navigate = 3 }
 }
 
 wire_unit_enum! {

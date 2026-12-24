@@ -10,7 +10,7 @@
 use crate::host::{DocContext, NetContext, PageEvent, PageState, Processes};
 use rsm_net::cookies::{CookieContext, CookieJar, SameSiteContext, SiteRule};
 use rsm_protocol::{DocumentId, PageId, RequestId, StorageOp, ToRenderer, limits, sandbox};
-use rsm_url::{Site, Url};
+use rsm_url::{Origin, Site, Url};
 
 /// Peticiones con `keepalive` de un documento retirado, y sus cuerpos en total (los topes del
 /// estandar).
@@ -188,11 +188,16 @@ pub(crate) fn script_cookies<'a>(p: &PageState, c: &'a DocContext, url: &'a Url,
 /// Particion de `localStorage` de un documento: su sitio de nivel superior, salvo en un marco de
 /// otro sitio de una pagina con excepcion de cookies de terceros, que usa la suya propia.
 pub(crate) fn storage_partition(ctx: &DocContext, net: &NetContext) -> String {
-    let own = Site::from_origin(&ctx.origin);
-    if !own.is_opaque() && own != ctx.top_site && net.client.cookies().third_party_allowed(&ctx.top_site) {
+    partition_of(&ctx.origin, &ctx.top_site, net)
+}
+
+/// La de un documento de `origin` bajo el sitio `top_site`.
+pub(crate) fn partition_of(origin: &Origin, top_site: &Site, net: &NetContext) -> String {
+    let own = Site::from_origin(origin);
+    if !own.is_opaque() && own != *top_site && net.client.cookies().third_party_allowed(top_site) {
         return own.serialize();
     }
-    ctx.top_site.serialize()
+    top_site.serialize()
 }
 
 /// Como se guardan entre los permisos del perfil (solo el normal: lo de incognito acaba con la

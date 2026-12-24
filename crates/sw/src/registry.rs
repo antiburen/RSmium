@@ -133,6 +133,8 @@ pub struct Script {
     pub body: Arc<Vec<u8>>,
     /// Cabeceras `Content-Security-Policy` con las que llego (cuentan las del principal).
     pub csp: Vec<String>,
+    /// Lo que el navegador apunto de la conexion que lo trajo (aqui no se lee).
+    pub info: Option<Item>,
 }
 
 /// Lo que el navegador descargo para un trabajo ([`Action::Fetch`]). `None` en
@@ -148,6 +150,8 @@ pub struct Fetched {
     pub body: Vec<u8>,
     /// Vino de la cache HTTP: no cuenta como comprobacion.
     pub from_cache: bool,
+    /// Ver [`Script::info`].
+    pub info: Option<Item>,
 }
 
 /// Quien envia un mensaje. Todo lo pone el navegador, nada el renderer.
@@ -790,7 +794,7 @@ impl Registry {
             }
             self.dirty.insert(qk.0.clone());
         }
-        let main = Script { url: script.as_str().to_string(), content_type: f.content_type, body: Arc::new(f.body), csp: f.csp };
+        let main = Script { url: script.as_str().to_string(), content_type: f.content_type, body: Arc::new(f.body), csp: f.csp, info: f.info };
         let old = self.newest(r).and_then(|v| self.vers.get(&v));
         match old {
             Some(o) if o.scripts.first().is_some_and(|s| s.body == main.body) => {
@@ -834,7 +838,7 @@ impl Registry {
             if old.is_none_or(|o| *o.body != f.body) {
                 changed = true;
             }
-            updated.push(Script { url, content_type: f.content_type, body: Arc::new(f.body), csp: f.csp });
+            updated.push(Script { url, content_type: f.content_type, body: Arc::new(f.body), csp: f.csp, info: f.info });
         }
         self.next_import(qk, r, left, updated, changed);
     }
@@ -1111,6 +1115,25 @@ impl Registry {
     pub fn fetch_version(&self, c: &Client) -> Option<VerId> {
         let v = self.controller_of(c)?;
         self.vers.get(&v).filter(|x| x.fetch && matches!(x.state, State::Activating | State::Activated)).map(|_| v)
+    }
+
+    /// La version que responde a la navegacion a `url`: la activa del registro que le corresponde,
+    /// si escucha `fetch`.
+    pub fn navigation_version(&self, key: &Key, url: &Url) -> Option<VerId> {
+        let v = self.regs.get(&self.match_reg(key, url)?)?.active?;
+        self.vers.get(&v).filter(|x| x.fetch && matches!(x.state, State::Activating | State::Activated)).map(|_| v)
+    }
+
+    /// Como [`Self::dispatch_fetch`] para una navegacion: aun no hay documento, solo el
+    /// identificador que tendra (`resulting`).
+    pub fn dispatch_navigation(&mut self, v: VerId, resulting: &str, request: Item) -> u64 {
+        let item = [request, Item::str(""), Item::str(resulting)];
+        self.dispatch(v, EvKind::Fetch(Arc::new(item)), None)
+    }
+
+    /// [`Script::info`] del script principal de `v`.
+    pub fn script_info(&self, v: VerId) -> Option<&Item> {
+        self.vers.get(&v)?.scripts.first()?.info.as_ref()
     }
 
     /// La version `v` escucha `fetch`.
@@ -1417,10 +1440,11 @@ impl Registry {
             let script = Url::parse(&op::text(&l[0])?).ok().filter(|u| u.origin().serialize() == key.1)?;
             let mut scripts = Vec::new();
             for s in l[3].list()?.iter().take(MAX_SCRIPTS) {
-                let s = s.list().filter(|s| s.len() == 4)?;
+                let s = s.list().filter(|s| matches!(s.len(), 4 | 5))?;
                 let Item::Bytes(b) = &s[2] else { return None };
                 let csp = s[3].list()?.iter().map(op::text).collect::<Option<Vec<_>>>()?;
-                scripts.push(Script { url: op::text(&s[0])?, content_type: op::text(&s[1])?, body: Arc::new(b.clone()), csp });
+                let info = s.get(4).filter(|i| !matches!(i, Item::Null)).cloned();
+                scripts.push(Script { url: op::text(&s[0])?, content_type: op::text(&s[1])?, body: Arc::new(b.clone()), csp, info });
             }
             (scripts.first()?.url == script.as_str()).then_some(())?;
             Some(Ver {
@@ -1492,7 +1516,8 @@ impl Registry {
 
 fn save_script(s: &Script) -> Item {
     let csp = Item::List(s.csp.iter().map(|c| Item::str(c)).collect());
-    Item::List(vec![Item::str(&s.url), Item::str(&s.content_type), Item::Bytes(s.body.to_vec()), csp])
+    let info = s.info.clone().unwrap_or(Item::Null);
+    Item::List(vec![Item::str(&s.url), Item::str(&s.content_type), Item::Bytes(s.body.to_vec()), csp, info])
 }
 
 fn dispatch_item(id: u64, kind: &EvKind) -> Item {

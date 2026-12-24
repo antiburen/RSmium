@@ -325,6 +325,14 @@ pub struct Request {
     /// el navegador.
     pub embedder_policy: crate::isolation::Coep,
     pub priority: Priority,
+    /// Con `redirect: follow`, cada redireccion se entrega como respuesta (`opaque-redirect`) con
+    /// la peticion que la seguiria en [`crate::ResponseHead::next`].
+    pub stepwise: bool,
+    /// La respuesta a este salto, que no sale a la red: estado y cabeceras. La da quien integra
+    /// (un service worker que redirige).
+    pub answered: Option<(u16, Headers)>,
+    /// Los saltos anteriores de una peticion que se sigue de uno en uno.
+    pub chain: Option<Box<crate::follow::Chain>>,
 }
 
 /// Aviso de lo enviado del cuerpo.
@@ -375,7 +383,15 @@ impl Request {
             redirect_check: None,
             upload_progress: None,
             priority: Priority::Auto,
+            stepwise: false,
+            answered: None,
+            chain: None,
         }
+    }
+
+    /// Las URL recorridas hasta esta, incluida.
+    pub fn url_list(&self) -> Vec<Url> {
+        self.chain.as_ref().map_or_else(|| vec![self.url.clone()], |c| c.url_list.clone())
     }
 
     /// Turno en las colas de red (menor, antes): el de su destino, corregido por lo que pidio la

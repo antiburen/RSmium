@@ -254,7 +254,7 @@ fn blit(dst: &mut [u8], dw: u32, dh: u32, src: &rsm_gfx::Image, at: (i32, i32), 
     }
 }
 
-fn pump(mut fetch: Fetch, inbox: Arc<crate::inbox::Inbox<HostMsg>>, frame: FrameId, nav: u64, mut log: Option<crate::netlog::Entry>) {
+pub(crate) fn pump(mut fetch: Fetch, inbox: Arc<crate::inbox::Inbox<HostMsg>>, frame: FrameId, nav: u64, mut log: Option<crate::netlog::Entry>) {
     pump_events(&mut fetch, &inbox, frame, nav, &mut log);
     if let Some(e) = log {
         e.finish();
@@ -335,7 +335,13 @@ impl Processes {
         self.frame_of(page).map(|(_, f)| (f.parent, f.ordinal))
     }
 
-    fn frame_of(&self, page: PageId) -> Option<(FrameId, &Frame)> {
+    /// De la carga en curso de `frame`: la pagina que lo contiene, la de su pestana y si va
+    /// aislado sin su origen.
+    pub(crate) fn frame_loading(&self, frame: FrameId) -> Option<(PageId, PageId, bool)> {
+        self.frames.get(&frame).map(|f| (f.parent, f.top, !sandbox::allows(f.loading, sandbox::SAME_ORIGIN)))
+    }
+
+    pub(crate) fn frame_of(&self, page: PageId) -> Option<(FrameId, &Frame)> {
         let id = self.pages.get(&page)?.tree.link?;
         Some((id, self.frames.get(&id)?))
     }
@@ -904,19 +910,37 @@ impl Processes {
                     e.request(&r.headers, r.body.len());
                     e
                 });
-                let fetch = self.fetch_as(Asker::Frame { top }, &net.client, r);
-                let nav = self.next_doc;
-                self.next_doc += 1;
-                if let Some(f) = self.frames.get_mut(&id) {
-                    f.nav = Some((nav, fetch.canceller()));
-                }
-                let inbox = self.inbox.clone();
-                let spawned = std::thread::Builder::new().name("rsm-marco".into()).stack_size(256 << 10).spawn(move || pump(fetch, inbox, id, nav, log));
-                if spawned.is_err() {
-                    self.block_frame(id, url.as_str(), "sin hilos");
-                }
+                self.fetch_frame(id, top, &net.client, r, log);
             }
         }
+    }
+
+    /// Pide lo que carga el marco y lo bombea desde su hilo.
+    fn fetch_frame(&mut self, id: FrameId, top: PageId, client: &rsm_net::Client, request: Request, log: Option<crate::netlog::Entry>) {
+        let url = request.url.clone();
+        let fetch = self.fetch_as(Asker::Frame { top, frame: id }, client, request);
+        let nav = self.next_doc;
+        self.next_doc += 1;
+        if let Some(f) = self.frames.get_mut(&id) {
+            f.nav = Some((nav, fetch.canceller()));
+        }
+        let inbox = self.inbox.clone();
+        let spawned = std::thread::Builder::new().name("rsm-marco".into()).stack_size(256 << 10).spawn(move || pump(fetch, inbox, id, nav, log));
+        if spawned.is_err() {
+            self.block_frame(id, url.as_str(), "sin hilos");
+        }
+    }
+
+    /// El salto siguiente de la navegacion de un marco.
+    fn follow_frame_redirect(&mut self, id: FrameId, next: Request) {
+        let Some((parent, top)) = self.frames.get(&id).map(|f| (f.parent, f.top)) else { return };
+        let Some(client) = self.pages.get(&parent).map(|p| p.net.client.clone()) else { return };
+        let log = self.cfg.net_log.as_ref().map(|l| {
+            let mut e = l.begin(next.method.as_str(), next.url.as_str(), format!("marco {id:?} redirigido"), "Iframe".into());
+            e.request(&next.headers, next.body.len());
+            e
+        });
+        self.fetch_frame(id, top, &client, next, log);
     }
 
     /// Pone un documento nuevo en el marco: elige proceso, fija lo que el navegador sabe de
@@ -1197,6 +1221,10 @@ impl Processes {
         let (parent, page) = (f.parent, f.page);
         match ev {
             FrameEv::Head(head) => {
+                // Una redireccion que la red no sigue sola (service workers): otra vuelta.
+                if let Some(next) = head.next {
+                    return self.follow_frame_redirect(id, *next);
+                }
                 // Sin nada que mostrar (204, 205 o una descarga), el marco se queda como estaba.
                 let attachment = head.headers.get("content-disposition").is_some_and(|d| d.trim_start().to_ascii_lowercase().starts_with("attachment"));
                 if matches!(head.status, 204 | 205) || attachment {

@@ -129,6 +129,18 @@ impl Recorder {
         }
     }
 
+    /// Para el salto que sigue a otra peticion, que empezo en `started`.
+    pub(crate) fn resumed(started: Instant) -> Recorder {
+        let now = Instant::now();
+        let r = Recorder { start: started, ..Recorder::new() };
+        r.redirect.set(Some((started, now)));
+        r
+    }
+
+    pub(crate) fn started(&self) -> Instant {
+        self.start
+    }
+
     /// Cuenta la primera resolucion del salto: la de una conexion que se repite (un reintento de
     /// TLS en otra conexion) cae dentro de la conexion.
     pub(crate) fn dns(&self, start: Instant) {

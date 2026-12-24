@@ -12,6 +12,7 @@
 
 mod disk;
 mod fetch;
+pub(crate) mod navigate;
 mod store;
 
 pub use fetch::Asker;
@@ -25,7 +26,7 @@ use rsm_idb::disk::Cipher;
 use rsm_idb::tlv::{Item, Stream, frame};
 use rsm_net::cookies::SiteRule;
 use rsm_protocol::{
-    Bytes, CacheMode, Credentials, Destination, DocumentId, NetErrorCode, PageId, RedirectMode, ReferrerPolicy, RequestId, RequestMode, ResponseKind,
+    Bytes, CacheMode, Credentials, Destination, DocumentId, FrameId, NetErrorCode, PageId, RedirectMode, ReferrerPolicy, RequestId, RequestMode, ResponseKind,
     ToBrowser, ToRenderer, limits,
 };
 use rsm_sw::credits::Credits;
@@ -94,6 +95,10 @@ pub(crate) enum SwResponse {
 
 #[derive(Default)]
 pub(crate) struct ServiceWorkers {
+    /// El cliente que tendra el documento de cada navegacion en curso.
+    reserved: HashMap<navigate::Slot, navigate::Reserved>,
+    /// Las ultimas navegaciones que se dieron a un hilo, con su version y si es de incognito.
+    navigations: VecDeque<(bool, VerId, rsm_net::Request)>,
     /// `[normal, incognito]`.
     profiles: [Option<Box<Profile>>; 2],
     hidden: HashMap<PageId, Hidden>,
@@ -299,16 +304,22 @@ impl Processes {
         if !secure || !matches!(c.url.scheme(), "http" | "https") || blocked(p, c) {
             return;
         }
-        // Sin generador del sistema no hay identificador que valga: no es cliente.
-        let Some(id) = crate::coord::client_id() else { return };
+        let (url, client_host, client_doc) = (c.url.clone(), p.host, p.doc);
+        // El que se reservo para su navegacion; sin generador del sistema no hay identificador que
+        // valga: no es cliente.
+        let reserved = self.sw_reserved(page, &url);
+        let bypass = reserved.as_ref().is_some_and(|r| r.1);
+        let Some(id) = reserved.map(|r| r.0).or_else(crate::coord::client_id) else { return };
+        let Some(p) = self.pages.get(&page) else { return };
+        let Some(c) = p.ctx.as_ref() else { return };
         let key: Key = (storage_partition(c, &p.net), c.origin.serialize());
         let frame = match (nested, opener) {
             (true, _) => FrameKind::Nested,
             (false, true) => FrameKind::Auxiliary,
             (false, false) => FrameKind::TopLevel,
         };
-        let info = ClientInfo { id, url: c.url.clone(), kind: ClientKind::Window, frame, secure };
-        let client = Client { host: p.host, page, doc: p.doc, ctx: 0 };
+        let info = ClientInfo { id, url, kind: ClientKind::Window, frame, secure, bypass };
+        let client = Client { host: client_host, page, doc: client_doc, ctx: 0 };
         let (site, net) = (site_of(c), p.net.clone());
         let usage = self.cache.usage(net.incognito);
         let profile = self.sw.profile(&net, timeouts, &key, usage);
@@ -522,11 +533,13 @@ impl Processes {
                     csp: h.headers.get_all("content-security-policy").map(str::to_string).collect(),
                     body,
                     from_cache: h.from_cache,
+                    info: Some(navigate::connection_item(h.address_space, h.security.tls.as_ref())),
                 })
             }
             // El registro lo distingue por el estado.
             SwResponse::Redirected => {
-                Some(Fetched { status: 302, content_type: String::new(), allowed: None, csp: Vec::new(), body: Vec::new(), from_cache: false })
+                let (content_type, csp, body) = (String::new(), Vec::new(), Vec::new());
+                Some(Fetched { status: 302, content_type, allowed: None, csp, body, from_cache: false, info: None })
             }
             SwResponse::Failed => None,
         };
@@ -539,6 +552,7 @@ impl Processes {
             }
             Some(Pending::Import { incognito, version, url, page, request }) => {
                 let script = fetched.filter(|f| (200..300).contains(&f.status) && rules::is_js_mime(&f.content_type)).map(|f| Script {
+                    info: None,
                     url,
                     content_type: f.content_type,
                     body: Arc::new(f.body),
@@ -760,6 +774,7 @@ impl Processes {
         self.sw.profiles[1] = None;
         // Sin su registro nadie las contestaria: al soltarlas, error de red.
         self.sw.intercepts.retain(|key, _| key & 1 == 0);
+        self.sw.navigations.retain(|n| !n.0);
         let pages: Vec<PageId> = self.sw.hidden.iter().filter(|(_, h)| h.incognito).map(|(&p, _)| p).collect();
         for page in pages {
             self.close_page(page);

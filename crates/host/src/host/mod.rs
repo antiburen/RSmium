@@ -2902,6 +2902,13 @@ impl Processes {
                     rsm_protocol::FetchPriority::Low => rsm_net::Priority::Low,
                     rsm_protocol::FetchPriority::High => rsm_net::Priority::High,
                 };
+                // El `fetch(event.request)` de una navegacion desde un hilo: sale la peticion del
+                // navegador.
+                if mode == rsm_protocol::RequestMode::Navigate
+                    && let Some(saved) = self.sw.saved_navigation(page, &req.url)
+                {
+                    req = saved;
+                }
                 if let Some(e) = log.as_mut() {
                     e.request(&req.headers, req.body.len());
                 }
@@ -2930,6 +2937,8 @@ impl Processes {
                 let doc = (worker == 0 && !keepalive).then_some(page);
                 // Solo `fetch()` sin CORS deja una opaca que la pagina puede guardar.
                 let script = destination == rsm_protocol::Destination::Empty && mode == rsm_protocol::RequestMode::NoCors && !keepalive;
+                // O la redireccion de una navegacion que el hilo pide por el navegador.
+                let script = script || req.mode == rsm_net::Mode::Navigate;
                 let place = rsm_parked::Place { incognito: p.net.incognito, key: idb::origin_key(ctx, &p.net) };
                 let park = script.then(|| (self.sw.parked.clone(), (page, p.doc), place));
                 let fetch = self.fetch_as(Asker::Subresource { top, client: doc }, &client, req);

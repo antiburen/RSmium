@@ -54,6 +54,8 @@ pub enum RequestMode {
     NoCors,
     Cors,
     SameOrigin,
+    /// La peticion de navegacion que un service worker vuelve a hacer (`fetch(event.request)`).
+    Navigate,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -153,6 +155,8 @@ pub struct ResponseHead {
     pub content_type: String,
     pub headers: Vec<(String, String)>,
     pub opaque: bool,
+    /// Opaca por ser una redireccion sin seguir (`type` `opaqueredirect`).
+    pub opaque_redirect: bool,
     pub status_text: String,
     /// Hubo al menos una redireccion.
     pub redirected: bool,

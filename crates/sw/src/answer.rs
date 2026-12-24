@@ -82,6 +82,8 @@ pub fn judge(a: &Answer, url: &Url, origin: &str, mode: &str, redirect: &str) ->
         // Del hilo no sale ni un byte de una opaca: o la que el navegador guarda o la de la red.
         Kind::Opaque if mode == "no-cors" => return Verdict::Parked(a.parked),
         Kind::Opaque => return Verdict::Refuse,
+        // La redireccion de una navegacion: la `Location` es la que el navegador vio.
+        Kind::OpaqueRedirect if mode == "navigate" && !a.has_body => return Verdict::Parked(a.parked),
         Kind::OpaqueRedirect if redirect == "manual" && !a.has_body => return Verdict::Supplied { url: url.clone() },
         Kind::OpaqueRedirect => return Verdict::Refuse,
         _ => {}

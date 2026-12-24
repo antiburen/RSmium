@@ -1,6 +1,6 @@
 //! El punto por el que pasa lo que piden los documentos y las navegaciones antes de salir a la red:
-//! aqui se decide quien responde, la red o el service worker que controla al documento (de momento,
-//! solo para sus subrecursos).
+//! aqui se decide quien responde, la red o el service worker que controla al documento. Las
+//! navegaciones, que aun no tienen documento, van por [`super::navigate`].
 //!
 //! La respuesta de un service worker llega al renderer como la de la red, por un [`Fetch`]
 //! alimentado desde aqui. Del hilo no se fia nada: cada mensaje se juzga contra la peticion del
@@ -22,19 +22,17 @@ pub enum Asker {
     /// Un documento de la pestana `top`, o un worker suyo: un subrecurso. `client`: el documento
     /// que lo pide, si su service worker puede responderlo (no un worker ni con `keepalive`).
     Subresource { top: PageId, client: Option<PageId> },
-    /// Un marco de la pestana `top` que navega.
-    Frame { top: PageId },
-    /// Una pestana que navega.
-    Tab,
+    /// El marco `frame` de la pestana `top`, que navega. Las pestanas, con [`Processes::fetch_tab`].
+    Frame { top: PageId, frame: FrameId },
 }
 
 /// Una peticion en manos de un service worker.
 pub(super) struct Intercept {
     version: VerId,
-    /// El renderer de quien pidio: su cupo de cuerpo sin leer.
+    /// El renderer de quien pidio (0: el navegador): su cupo de cuerpo sin leer.
     reader: u32,
-    /// Con lo que pide a la red si al final le toca a ella.
-    group: u64,
+    /// Con lo que pide a la red si al final le toca a ella (`None`: sin cupo de pestana).
+    group: Option<u64>,
     net: rsm_net::Client,
     /// La peticion, mientras no se ha contestado.
     request: Option<Box<Request>>,
@@ -45,8 +43,12 @@ pub(super) struct Intercept {
 
 impl Intercept {
     /// La respuesta la da la red.
-    fn fall_back(self, request: Request) {
-        self.feeder.hand_over(self.net.fetch_for(self.group, request));
+    pub(super) fn fall_back(self, request: Request) {
+        let next = match self.group {
+            Some(group) => self.net.fetch_for(group, request),
+            None => self.net.fetch(request),
+        };
+        self.feeder.hand_over(next);
     }
 }
 
@@ -74,8 +76,7 @@ impl Processes {
                     None => client.fetch_for(group, request),
                 }
             }
-            Asker::Frame { top } => client.fetch_for(u64::from(top), request),
-            Asker::Tab => client.fetch(request),
+            Asker::Frame { top, frame } => self.sw_fetch_frame(top, frame, client, request),
         }
     }
 
@@ -91,22 +92,35 @@ impl Processes {
         let Some(item) = request_item(&request) else { return net.fetch_for(group, request) };
         let Some(reg) = self.sw.registry(incognito) else { return net.fetch_for(group, request) };
         let event = reg.dispatch_fetch(version, &who, item);
+        self.sw_await((incognito, event, version), (who.host, Some(group), net.clone()), request)
+    }
+
+    /// La respuesta del evento `event`, que ya espera en `version`.
+    pub(super) fn sw_await(
+        &mut self,
+        (incognito, event, version): (bool, u64, VerId),
+        (reader, group, net): (u32, Option<u64>, rsm_net::Client),
+        request: Request,
+    ) -> Fetch {
         let key = key_of(incognito, event);
         let inbox = self.inbox.clone();
         let (feeder, fetch) = Fetch::fed(move |feed| inbox.push(HostMsg::SwFeed { key, feed }));
-        let (net, request, started) = (net.clone(), Some(Box::new(request)), Instant::now());
-        self.sw.intercepts.insert(key, Intercept { version, reader: who.host, group, net, request, feeder, started, received: 0 });
+        let (request, started) = (Some(Box::new(request)), Instant::now());
+        self.sw.intercepts.insert(key, Intercept { version, reader, group, net, request, feeder, started, received: 0 });
         self.sw_run(incognito);
         fetch
     }
 
-    /// El registro dio por acabado el evento `event`. Lo que no llego a salir va a la red; lo que
-    /// salio y quedo a medias es un error de red.
+    /// El registro dio por acabado el evento `event`. Lo que no llego a salir va a la red, y tambien
+    /// una navegacion sin contestar; lo demas que salio y quedo a medias es un error de red.
     pub(super) fn sw_unanswered(&mut self, incognito: bool, event: u64, sent: bool) {
         let key = key_of(incognito, event);
         let Some(mut i) = self.sw.intercepts.remove(&key) else { return };
         let reader = i.reader;
-        if let Some(r) = i.request.take().filter(|_| !sent) {
+        if let Some(r) = i.request.as_deref() {
+            self.sw.settled(incognito, r);
+        }
+        if let Some(r) = i.request.take().filter(|r| !sent || r.mode == Mode::Navigate) {
             i.fall_back(*r);
         }
         self.sw.credits.end(key);
@@ -128,6 +142,9 @@ impl Processes {
         }
         let Some(mut i) = self.sw.intercepts.remove(&key) else { return Ok(()) };
         let reader = i.reader;
+        if let Some(r) = i.request.as_deref() {
+            self.sw.settled(incognito, r);
+        }
         match (op::code(it), i.request.take()) {
             (Some(op::RESPOND), Some(request)) => self.sw_respond(key, i, *request, (hidden, thread), l),
             (Some(op::FALLBACK), Some(request)) => i.fall_back(*request),
@@ -162,19 +179,34 @@ impl Processes {
     fn sw_respond(&mut self, key: u64, i: Intercept, request: Request, (hidden, thread): (PageId, Client), l: &[Item]) {
         let event = key >> 1;
         let has_body = l.get(8).and_then(Item::bool).unwrap_or(false);
-        let origin = request.initiator.as_ref().map(Origin::serialize).unwrap_or_default();
+        let navigation = request.mode == Mode::Navigate;
+        // Una navegacion no tiene documento que pida: su origen es el de su URL.
+        let origin = match navigation {
+            true => request.url.origin().serialize(),
+            false => request.initiator.as_ref().map(Origin::serialize).unwrap_or_default(),
+        };
         let answer = answer::parse(l);
-        let verdict = answer.as_ref().map_or(Verdict::Refuse, |a| answer::judge(a, &request.url, &origin, mode(request.mode), redirect(request.redirect)));
+        let verdict = answer.as_ref().map_or(Verdict::Refuse, |a| answer::judge(a, &request.url, &origin, mode(request.mode), redirect_of(&request)));
         let mut wanted = false;
         // La peticion queda atendida (no rechazada).
         let mut taken = true;
         match (verdict, answer) {
+            // Redireccion que construyo el script: se sigue como las de la red.
+            (Verdict::Supplied { .. }, Some(a)) if navigation && redirects(&a) => {
+                let headers = a.headers.iter().map(|(n, v)| (n.as_str(), v.as_str()));
+                super::navigate::redirect(i, request, a.status, headers);
+            }
             (Verdict::Supplied { url }, Some(a)) => {
+                // El documento tiene la URL pedida, diga lo que diga el hilo.
+                let url = if navigation { request.url.clone() } else { url };
                 if !allowed(&request, &url) {
                     taken = false;
                     i.feeder.send(Event::Error(NetError::Blocked(BlockReason::Csp)));
                 } else {
-                    let head = head_of(a, url, &request, &origin);
+                    let mut head = head_of(a, url, &request, &origin);
+                    if navigation {
+                        self.sw_document_head(&mut head, key & 1 == 1, i.version, &request);
+                    }
                     i.feeder.send(Event::Head(Box::new(head)));
                     wanted = has_body && request.method.as_str() != "HEAD";
                     if wanted {
@@ -185,6 +217,11 @@ impl Processes {
                     }
                 }
             }
+            // La redireccion que la red dio al hilo: se sigue la `Location` que vio el navegador.
+            (Verdict::Parked(token), _) if navigation => match token.and_then(|t| self.sw.parked.redirect((hidden, thread.doc), t, &request.url)) {
+                Some((status, headers)) => super::navigate::redirect(i, request, status, headers.iter()),
+                None => i.fall_back(request),
+            },
             (Verdict::Parked(token), _) => {
                 // La guardada es de la pagina del hilo. Si ya no esta: a la red.
                 let back = match token {
@@ -211,7 +248,11 @@ impl Processes {
             Feed::Closed => {
                 self.sw.credits.close(key);
                 let (incognito, event) = (key & 1 == 1, key >> 1);
-                if let Some(i) = self.sw.intercepts.remove(&key)
+                let removed = self.sw.intercepts.remove(&key);
+                if let Some(r) = removed.as_ref().and_then(|i| i.request.as_deref()) {
+                    self.sw.settled(incognito, r);
+                }
+                if let Some(i) = removed
                     && let Some(reg) = self.sw.registry(incognito)
                 {
                     let thread = reg.fetch_worker(i.version, event);
@@ -240,14 +281,15 @@ impl Processes {
 }
 
 /// Un service worker puede responderla: HTTP(S) de un origen seguro y lo que cabe en un mensaje.
-fn interceptable(r: &Request) -> bool {
+pub(super) fn interceptable(r: &Request) -> bool {
     matches!(r.url.scheme(), "http" | "https")
         && r.url.origin().is_potentially_trustworthy()
         && !r.url.has_credentials()
         && r.url.as_str().len() <= op::MAX_URL
         // Los medios piden rangos: de momento van directos.
         && !matches!(r.destination, Dest::Media | Dest::Worker | Dest::SharedWorker)
-        && r.body.len() <= op::MAX_MESSAGE
+        // Con lo demas de la peticion, que quepa en un mensaje.
+        && r.body.len() <= op::MAX_MESSAGE - (1 << 20)
 }
 
 fn mode(m: Mode) -> &'static str {
@@ -256,6 +298,20 @@ fn mode(m: Mode) -> &'static str {
         Mode::SameOrigin => "same-origin",
         Mode::NoCors => "no-cors",
         Mode::Cors => "cors",
+    }
+}
+
+/// Una respuesta que manda la navegacion a otra parte.
+fn redirects(a: &Answer) -> bool {
+    matches!(a.status, 301 | 302 | 303 | 307 | 308) && a.headers.iter().any(|(n, _)| n.eq_ignore_ascii_case("location"))
+}
+
+/// El `redirect` que ve el hilo: el de una navegacion es `manual`, cada salto vuelve a buscar quien
+/// responde.
+fn redirect_of(r: &Request) -> &'static str {
+    match r.mode {
+        Mode::Navigate => "manual",
+        _ => redirect(r.redirect),
     }
 }
 
@@ -270,7 +326,7 @@ fn redirect(r: Redirect) -> &'static str {
 /// La peticion como la recibe el hilo (ver [`op`]); `None` si no hay memoria para su cuerpo. Las
 /// copias que vienen despues (al despachar, codificar y repartir en mensajes) no pueden fallar sin
 /// acabar con el proceso: solo se intentan si al pedirlo habia sitio para todas.
-fn request_item(r: &Request) -> Option<Item> {
+pub(super) fn request_item(r: &Request) -> Option<Item> {
     let headers = r.headers.iter().map(|(n, v)| Item::List(vec![Item::str(n), Item::str(v)])).collect();
     let body = match &r.body {
         Body::Empty => Item::Null,
@@ -319,7 +375,7 @@ fn request_item(r: &Request) -> Option<Item> {
         Item::str(mode(r.mode)),
         Item::str(credentials),
         Item::str(cache),
-        Item::str(redirect(r.redirect)),
+        Item::str(redirect_of(r)),
         Item::str(&referrer),
         Item::str(policy),
     ]))

@@ -361,3 +361,24 @@ pub fn accelerator(k: &KeyEvent, content: bool) -> Option<Cmd> {
         _ => return None,
     })
 }
+
+/// Con que cache recarga: la forzada (`Reload`) sigue sin preguntar a la cache ni al service
+/// worker; las demas revalidan.
+pub(crate) fn reload_cache(asked: rsm_net::CacheMode) -> rsm_net::CacheMode {
+    match asked {
+        rsm_net::CacheMode::Reload => asked,
+        _ => rsm_net::CacheMode::NoCache,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hard_reload_stays_hard() {
+        use rsm_net::CacheMode;
+        assert_eq!(reload_cache(CacheMode::Reload), CacheMode::Reload);
+        assert_eq!(reload_cache(CacheMode::Default), CacheMode::NoCache);
+    }
+}

@@ -27,7 +27,15 @@ fn s(x: &str) -> Item {
 }
 
 fn js(body: &str) -> Fetched {
-    Fetched { status: 200, content_type: "text/javascript".into(), allowed: None, csp: Vec::new(), body: body.as_bytes().to_vec(), from_cache: false }
+    Fetched {
+        status: 200,
+        content_type: "text/javascript".into(),
+        allowed: None,
+        csp: Vec::new(),
+        body: body.as_bytes().to_vec(),
+        from_cache: false,
+        info: None,
+    }
 }
 
 /// Lo que un service worker hace con cada evento.
@@ -443,7 +451,13 @@ fn scripts_importados_solo_durante_la_instalacion() {
     let v = *w.running.keys().next().unwrap();
     assert!(matches!(w.r.script(v, "https://a.example/app/sw.js"), ScriptAnswer::Stored(s) if *s.body == b"v1"));
     assert_eq!(w.r.script(v, "https://a.example/app/lib.js"), ScriptAnswer::Fetch { no_cache: false });
-    let lib = Script { url: "https://a.example/app/lib.js".into(), content_type: "text/javascript".into(), body: b"lib".to_vec().into(), csp: Vec::new() };
+    let lib = Script {
+        url: "https://a.example/app/lib.js".into(),
+        content_type: "text/javascript".into(),
+        body: b"lib".to_vec().into(),
+        csp: Vec::new(),
+        info: None,
+    };
     assert!(w.r.store_script(v, lib.clone()));
     assert!(!w.r.store_script(v, lib), "dos veces no");
     // Ya instalada: lo guardado se sirve y lo nuevo no.
@@ -573,7 +587,7 @@ fn skip_waiting_y_topes() {
 // ---- clientes ----
 
 fn info(id: &str, url: &str, kind: ClientKind) -> ClientInfo {
-    ClientInfo { id: id.into(), url: Url::parse(url).unwrap(), kind, frame: FrameKind::TopLevel, secure: true }
+    ClientInfo { id: id.into(), url: Url::parse(url).unwrap(), kind, frame: FrameKind::TopLevel, secure: true, bypass: false }
 }
 
 impl World {
@@ -1178,4 +1192,12 @@ fn an_answer_is_judged_against_the_request() {
     bad = answer(Kind::Default, "", false);
     bad.status = 101;
     assert_eq!(judged(&bad, "cors", "follow"), Verdict::Refuse);
+    // Las navegaciones van en `manual`: vale la redireccion sin seguir y nada opaco mas.
+    assert_eq!(judged(&answer(Kind::OpaqueRedirect, "", false), "navigate", "manual"), Verdict::Refuse, "con cuerpo");
+    let mut hop = answer(Kind::OpaqueRedirect, "", false);
+    hop.has_body = false;
+    assert_eq!(judged(&hop, "navigate", "manual"), Verdict::Parked(None));
+    assert_eq!(judged(&hop, "cors", "follow"), Verdict::Refuse);
+    assert_eq!(judged(&answer(Kind::Opaque, "", false), "navigate", "manual"), Verdict::Refuse);
+    assert_eq!(judged(&answer(Kind::Cors, url.as_str(), true), "navigate", "manual"), Verdict::Refuse, "ya redirigida");
 }

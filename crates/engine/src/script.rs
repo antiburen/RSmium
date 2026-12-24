@@ -1936,6 +1936,7 @@ pub(crate) fn fetch_request(r: &w::FetchRequest) -> host::FetchRequest {
         mode: match r.mode.as_str() {
             "no-cors" => M::NoCors,
             "same-origin" => M::SameOrigin,
+            "navigate" => M::Navigate,
             _ => M::Cors,
         },
         credentials: match r.credentials.as_str() {
@@ -1979,7 +1980,9 @@ pub(crate) fn response_head(h: &host::ResponseHead) -> w::ResponseHead {
         status: h.status,
         status_text: h.status_text.clone(),
         headers,
-        response_type: if h.opaque {
+        response_type: if h.opaque_redirect {
+            "opaqueredirect"
+        } else if h.opaque {
             "opaque"
         } else if h.cors {
             "cors"

@@ -1369,6 +1369,7 @@ impl Server {
                     RequestMode::Cors => "cors",
                     RequestMode::NoCors => "no-cors",
                     RequestMode::SameOrigin => "same-origin",
+                    RequestMode::Navigate => "navigate",
                 };
                 let site = ["same-origin", "same-site", "cross-site"][site_rank];
                 sent.extend([("Sec-Fetch-Dest".into(), dest.into()), ("Sec-Fetch-Mode".into(), mode.into()), ("Sec-Fetch-Site".into(), site.into())]);
@@ -1479,6 +1480,7 @@ impl Server {
                 redirected,
                 cors,
                 constructed: false,
+                opaque_redirect: false,
             };
             return Outcome::Response(head, r.body);
         }

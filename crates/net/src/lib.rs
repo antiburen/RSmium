@@ -19,6 +19,7 @@ mod decode;
 mod error;
 mod fed;
 mod fetch;
+mod follow;
 mod h1;
 mod h2;
 pub mod headers;
@@ -52,6 +53,7 @@ pub use connect::test_h2c_port;
 pub use connect::test_public_port;
 pub use error::{BlockReason, CertErrorKind, NetError, TimeoutPhase};
 pub use fed::{Feed, Feeder};
+pub use follow::Chain;
 pub use headers::Headers;
 pub use policy::{CHROME_MAJOR, compute_referrer, default_user_agent};
 pub use request::{

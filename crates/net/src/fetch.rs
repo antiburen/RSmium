@@ -247,6 +247,8 @@ struct Fetcher {
     rank: Rank,
     /// Tiempos para Resource Timing.
     rec: crate::timing::Recorder,
+    /// La peticion que sigue a la redireccion entregada (`Request::stepwise`).
+    next: Option<Box<Request>>,
 }
 
 /// Hosts que HTTPS primero deja ir por HTTP: `localhost`, `*.localhost` y direcciones de
@@ -286,7 +288,7 @@ impl Fetcher {
             }
         }
         let fetch_site = policy::fetch_site(req.initiator.as_ref(), &req.url);
-        Fetcher {
+        let mut f = Fetcher {
             url: req.url.clone(),
             method: req.method.clone(),
             body: req.body.clone(),
@@ -306,7 +308,34 @@ impl Fetcher {
             writing: None,
             rank: (0, 0),
             rec: crate::timing::Recorder::new(),
+            next: None,
+        };
+        if let Some(c) = &f.req.chain {
+            (f.url_list, f.tainted, f.fetch_site) = (c.url_list.clone(), c.tainted, c.fetch_site);
+            (f.upgraded, f.security) = (c.upgraded.clone(), c.security.clone());
+            f.rec = crate::timing::Recorder::resumed(c.started);
         }
+        f
+    }
+
+    /// La peticion que sigue a una redireccion a `next`, con lo andado.
+    fn continuation(&self, next: Url) -> Box<Request> {
+        let mut r = self.req.clone();
+        (r.method, r.body, r.headers) = (self.method.clone(), self.body.clone(), self.author_headers.clone());
+        (r.referrer_policy, r.answered) = (self.referrer_policy, None);
+        let mut url_list = self.url_list.clone();
+        url_list.push(next.clone());
+        r.url = next;
+        let (upgraded, security) = (self.upgraded.clone(), self.security.clone());
+        r.chain = Some(Box::new(crate::follow::Chain {
+            url_list,
+            tainted: self.tainted,
+            fetch_site: self.fetch_site,
+            upgraded,
+            security,
+            started: self.rec.started(),
+        }));
+        Box::new(r)
     }
 
     fn main(&mut self, sink: &Sink) -> Result<(), NetError> {
@@ -330,25 +359,33 @@ impl Fetcher {
             {
                 return Err(NetError::Blocked(BlockReason::Cors("modo same-origin".into())));
             }
-            let resp = match url.scheme() {
-                "about" => {
-                    if url.path() != "blank" {
-                        return Err(NetError::UnsupportedScheme(url.as_str().into()));
+            let resp = match (self.req.answered.take(), url.scheme()) {
+                // Contestada por quien integra: sin red, ni cookies ni nada de lo que diga.
+                (Some((status, headers)), _) => {
+                    let mut r = Resp::local(status, "", BodySrc::None);
+                    (r.headers, r.from_cache) = (headers, true);
+                    r
+                }
+                (None, scheme) => match scheme {
+                    "about" => {
+                        if url.path() != "blank" {
+                            return Err(NetError::UnsupportedScheme(url.as_str().into()));
+                        }
+                        let mut r = Resp::local(200, "text/html;charset=utf-8", BodySrc::None);
+                        // Hereda el espacio de quien lo crea (publico si nadie).
+                        r.space = Some(self.req.initiator_address_space);
+                        r
                     }
-                    let mut r = Resp::local(200, "text/html;charset=utf-8", BodySrc::None);
-                    // Hereda el espacio de quien lo crea (publico si nadie).
-                    r.space = Some(self.req.initiator_address_space);
-                    r
-                }
-                "data" => {
-                    let d = crate::schemes::parse_data_url(&url).ok_or(NetError::InvalidUrl)?;
-                    let mut r = Resp::local(200, &d.mime, BodySrc::Mem(Arc::new(d.body), 0));
-                    r.space = Some(self.req.initiator_address_space);
-                    r
-                }
-                "file" => self.file_response(&url)?,
-                "http" | "https" => self.http_step(&url)?,
-                other => return Err(NetError::UnsupportedScheme(other.into())),
+                    "data" => {
+                        let d = crate::schemes::parse_data_url(&url).ok_or(NetError::InvalidUrl)?;
+                        let mut r = Resp::local(200, &d.mime, BodySrc::Mem(Arc::new(d.body), 0));
+                        r.space = Some(self.req.initiator_address_space);
+                        r
+                    }
+                    "file" => self.file_response(&url)?,
+                    "http" | "https" => self.http_step(&url)?,
+                    other => return Err(NetError::UnsupportedScheme(other.into())),
+                },
             };
             if let Some(resp) = self.process(resp)? {
                 return self.deliver(resp, sink);
@@ -1154,9 +1191,14 @@ impl Fetcher {
             self.author_headers.remove("authorization");
         }
         self.fetch_site = policy::worse_site(self.fetch_site, policy::fetch_site(self.req.initiator.as_ref(), &next));
-        drop(resp);
         // El siguiente salto parte de lo ya enviado (Fetch, "main fetch"): lo recortado no vuelve.
         self.req.referrer = sent.and_then(|r| Url::parse(&r).ok());
+        if self.req.stepwise {
+            self.next = Some(self.continuation(next));
+            self.manual_redirect = true;
+            return Ok(Some(resp));
+        }
+        drop(resp);
         self.rec.redirected();
         self.url = next.clone();
         self.url_list.push(next);
@@ -1192,6 +1234,7 @@ impl Fetcher {
             referrer_policy: resp.headers.get_combined("referrer-policy").and_then(|v| ReferrerPolicy::from_header(&v)),
             referrer: policy::compute_referrer(self.req.referrer.as_ref(), &self.url, self.referrer_policy),
             timing: self.rec.timing(resp.version, resp.from_cache, matches!(response_type, ResponseType::Opaque | ResponseType::OpaqueRedirect)),
+            next: self.next.clone(),
         }
     }
 

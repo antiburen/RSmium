@@ -107,6 +107,11 @@ struct Asked {
 }
 
 impl Processes {
+    /// La pestana que muestra (o va a mostrar) la pagina `page`.
+    pub(crate) fn tab_of(&self, page: PageId) -> Option<u64> {
+        self.windows.pages.get(&page).copied()
+    }
+
     /// La pestana `tab` muestra (o va a mostrar) la pagina `page`. La aplicacion lo dice antes de
     /// cada documento de nivel superior y al volver a una pagina de la cache.
     pub fn tab_page(&mut self, tab: u64, page: PageId) {

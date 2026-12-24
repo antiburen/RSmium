@@ -175,7 +175,9 @@ pub fn build_request(
     // Fetch: en modo same-origin, una URL de otro origen es un error de red (y `data:` cuenta como
     // del mismo origen). Sin esto, un renderer pondria `same-origin` para saltarse las reglas de
     // `no-cors` y mandar a otro origen, con cookies, cualquier metodo y cabecera sin preflight.
-    if mode == p::RequestMode::SameOrigin && url.scheme() != "data" && !doc.origin.same_origin(&url.origin()) {
+    // La navegacion de un hilo (`fetch(event.request)`) tambien: si no hay peticion guardada del
+    // navegador, sale como una `same-origin`.
+    if matches!(mode, p::RequestMode::SameOrigin | p::RequestMode::Navigate) && url.scheme() != "data" && !doc.origin.same_origin(&url.origin()) {
         return Err(Reject::Policy("same-origin a otro origen"));
     }
     let mut req = Request::subresource(url, &doc.url, destination(dest), doc.top_site.clone());
@@ -185,7 +187,7 @@ pub fn build_request(
     req.initiator_address_space = doc.address_space;
     req.embedder_policy = doc.isolation.coep;
     req.mode = match mode {
-        p::RequestMode::SameOrigin => Mode::SameOrigin,
+        p::RequestMode::SameOrigin | p::RequestMode::Navigate => Mode::SameOrigin,
         p::RequestMode::NoCors => Mode::NoCors,
         p::RequestMode::Cors => Mode::Cors,
     };
@@ -740,7 +742,7 @@ pub(crate) fn pump_parking(
             break;
         }
         let ok = match ev {
-            Event::Head(h) if park.is_some() && h.response_type == rsm_net::ResponseType::Opaque => {
+            Event::Head(h) if park.is_some() && matches!(h.response_type, rsm_net::ResponseType::Opaque | rsm_net::ResponseType::OpaqueRedirect) => {
                 opaque = Some(h);
                 break;
             }
