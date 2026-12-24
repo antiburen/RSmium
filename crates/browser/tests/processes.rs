@@ -1846,7 +1846,8 @@ fn closed_page_sends_only_what_a_retired_document_may() {
     while Instant::now() < end && !(asked("/ka-cerrada") && cookie("cerrada")) {
         pump_until(&mut p, Duration::from_millis(100), |_| false);
     }
-    assert!(asked("/ka-cerrada") && cookie("cerrada"));
+    assert!(cookie("cerrada"), "no llego la cookie (el keepalive: {})", asked("/ka-cerrada"));
+    assert!(asked("/ka-cerrada"), "llego la cookie pero no el keepalive");
     let origin = format!("http://127.0.0.1:{port}");
     let r = net.storage.apply("http://127.0.0.1", &origin, &rsm_protocol::StorageOp::Get { key: "cerrada".into() });
     assert!(matches!(r, rsm_protocol::StorageResult::Value { value: Some(_) }), "{r:?}");
@@ -1863,6 +1864,28 @@ fn closed_page_sends_only_what_a_retired_document_may() {
     assert!(evs.iter().any(|e| matches!(e, PageEvent::Gone { page: x, reason: GoneReason::Killed(_) } if *x == intruder)), "{evs:?}");
     assert!(p.violations.iter().any(|v| v.contains("ajena")), "{:?}", p.violations);
     assert!(!cookie("intruso"));
+}
+
+/// Lo que manda una pagina cerrada llega aunque tarde en atenderse: un equipo cargado, con el
+/// renderer o el navegador sin turno, no se lo lleva mientras el renderer no se de por perdido.
+#[test]
+fn a_closed_page_still_writes_after_a_long_stall() {
+    let (port, log) = server();
+    let net = net();
+    let mut p = processes("hostile_child_entry", vec![("RSM_HOSTIL".into(), "cerrada".into())]);
+    let (page, _) = load(&mut p, &net, &format!("http://127.0.0.1:{port}/"));
+    wait_started(&mut p, page);
+    p.close_page(page);
+    // El paron es la prueba: nadie atiende los mensajes durante mas de 10 s.
+    std::thread::sleep(Duration::from_secs(12));
+    let asked = |path: &str| log.lock().unwrap().iter().any(|l| l.split_whitespace().nth(1) == Some(path));
+    let cookie = |name: &str| net.client.cookies().all().iter().any(|c| c.name == name);
+    let end = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < end && !(asked("/ka-cerrada") && cookie("cerrada")) {
+        pump_until(&mut p, Duration::from_millis(100), |_| false);
+    }
+    assert!(cookie("cerrada"), "no llego la cookie (el keepalive: {})", asked("/ka-cerrada"));
+    assert!(asked("/ka-cerrada"), "llego la cookie pero no el keepalive");
 }
 
 /// Al cerrar la ultima ventana de incognito (cierra sus paginas y en seguida el perfil, en ese

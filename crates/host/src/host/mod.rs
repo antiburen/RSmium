@@ -1220,7 +1220,7 @@ impl Processes {
         let Some(mut p) = self.pages.remove(&page) else { return };
         self.forget_before_unload(page);
         self.window_page_closing(page);
-        self.closed.add(page, &mut p, cross);
+        self.closed.add(page, &mut p, cross, self.cfg.hang_cap);
         self.keepalive.release(p.host, p.net.incognito, &mut p.fetches);
         self.sockets.close_page(page);
         self.media.forget_page(page);
@@ -1535,7 +1535,7 @@ impl Processes {
         self.keepalive.release(p.host, p.net.incognito, &mut p.fetches);
         self.media.close_page(page);
         self.sockets.close_page(page);
-        p.retired = storage_access::retire(p, false, old_csp);
+        p.retired = storage_access::retire(p, false, old_csp, self.cfg.hang_cap);
         p.doc = doc;
         // Lo que se ve sigue siendo del anterior hasta que este pinte (o venza el plazo).
         p.holding = (p.shown != 0 && p.tree.link.is_none()).then(Instant::now);

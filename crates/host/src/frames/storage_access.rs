@@ -17,9 +17,6 @@ use rsm_url::{Site, Url};
 pub(crate) const KEEPALIVE_REQUESTS: usize = 16;
 pub(crate) const KEEPALIVE_BYTES: usize = 64 << 10;
 
-/// Plazo para las ultimas escrituras de un documento retirado (ver [`Retired`]).
-const RETIRED_FOR: std::time::Duration = std::time::Duration::from_secs(10);
-
 /// Documento recien retirado de una pagina que sigue en el mismo renderer. Sus ultimas
 /// escrituras de cookies y almacenamiento (las de sus oyentes de `pagehide` y `unload` y las que
 /// el renderer tenia en cola) llegan despues de que la pagina pase al documento nuevo: se
@@ -27,8 +24,9 @@ const RETIRED_FOR: std::time::Duration = std::time::Duration::from_secs(10);
 ///
 /// Solo escrituras (ni lecturas, ni mensajes, ni IndexedDB) y las peticiones que su script pidio
 /// con `keepalive` (`sendBeacon`), solo de ese documento y de ese renderer, hasta
-/// [`limits::MAX_RETIRED_WRITES`], [`KEEPALIVE_REQUESTS`] y [`KEEPALIVE_BYTES`] y [`RETIRED_FOR`],
-/// y hasta que llegue el primer mensaje del documento nuevo: el renderer envia todo lo del viejo
+/// [`limits::MAX_RETIRED_WRITES`], [`KEEPALIVE_REQUESTS`] y [`KEEPALIVE_BYTES`] y durante el plazo
+/// que se le da a un proceso sin CPU antes de darlo por perdido (`HostConfig::hang_cap`): un equipo
+/// cargado no se lleva lo que la pagina guardaba al irse. Y hasta que llegue el primer mensaje del documento nuevo: el renderer envia todo lo del viejo
 /// antes. Es lo que ese mismo renderer podia hacer mientras el documento vivia.
 pub(crate) struct Retired {
     data_blocked: bool,
@@ -64,8 +62,8 @@ impl Retired {
 
 /// Retira el documento actual de `p` (se queda sin contexto) y devuelve lo que hace falta para
 /// sus ultimas escrituras. `cross`: la pagina es un marco con otro sitio por medio.
-/// `csp`: las cabeceras `Content-Security-Policy` del documento que se retira.
-pub(crate) fn retire(p: &mut PageState, cross: bool, csp: Vec<String>) -> Option<Retired> {
+/// `csp`: las cabeceras `Content-Security-Policy` del documento que se retira. `window`: el plazo.
+pub(crate) fn retire(p: &mut PageState, cross: bool, csp: Vec<String>, window: std::time::Duration) -> Option<Retired> {
     let access = has_access(p);
     let ctx = p.ctx.take()?;
     let partition = storage_partition(&ctx, &p.net);
@@ -82,7 +80,7 @@ pub(crate) fn retire(p: &mut PageState, cross: bool, csp: Vec<String>) -> Option
         left: limits::MAX_RETIRED_WRITES,
         beacons: KEEPALIVE_REQUESTS,
         beacon_bytes: KEEPALIVE_BYTES,
-        until: std::time::Instant::now() + RETIRED_FOR,
+        until: std::time::Instant::now() + window,
     })
 }
 
@@ -105,11 +103,11 @@ pub(crate) const MAX_CLOSED: usize = 32;
 
 impl ClosedPages {
     /// Recuerda el documento de `p`, que se cierra. `cross`: un marco con otro sitio por medio.
-    pub(crate) fn add(&mut self, page: PageId, p: &mut PageState, cross: bool) {
+    pub(crate) fn add(&mut self, page: PageId, p: &mut PageState, cross: bool, window: std::time::Duration) {
         let now = std::time::Instant::now();
         self.0.retain(|c| c.2.until > now && c.0 != page);
         let csp = p.tree.csp.clone();
-        if let Some(r) = retire(p, cross, csp) {
+        if let Some(r) = retire(p, cross, csp, window) {
             if self.0.len() == MAX_CLOSED {
                 self.0.pop_front();
             }
