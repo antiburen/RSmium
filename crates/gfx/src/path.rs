@@ -354,6 +354,7 @@ pub fn dash(polys: &[(Vec<(f32, f32)>, bool)], pattern: &[f32], offset: f32) -> 
         }
         let mut left = pat[idx] - rem;
         let mut on = idx.is_multiple_of(2);
+        let (first, starts_on) = (out.len(), on);
         let mut cur: Vec<(f32, f32)> = Vec::new();
         if on && !seq.is_empty() {
             cur.push(seq[0]);
@@ -399,7 +400,16 @@ pub fn dash(polys: &[(Vec<(f32, f32)>, bool)], pattern: &[f32], offset: f32) -> 
             }
         }
         if on && cur.len() > 1 {
-            out.push((cur, false));
+            // En un contorno cerrado que empieza y acaba dentro de un guion, los dos son el mismo
+            // y en el punto de cierre hay union, no dos extremos.
+            if !(*closed && starts_on) {
+                out.push((cur, false));
+            } else if let Some(head) = out.get_mut(first) {
+                cur.extend_from_slice(&head.0[1..]);
+                head.0 = cur;
+            } else {
+                out.push((pts.clone(), true));
+            }
         }
     }
     out
@@ -570,5 +580,16 @@ mod tests {
         }
         let flat = p.flatten(&Transform::IDENTITY, 0.05);
         assert_eq!(flat.iter().map(|f| f.0.len()).sum::<usize>(), 5001);
+    }
+
+    #[test]
+    fn a_dash_over_the_closing_point_of_a_contour_is_one() {
+        let square = vec![(vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)], true)];
+        let dashes = dash(&square, &[10.0, 5.0], 7.0);
+        // El guion que cruza (0, 0) va entero: sube por el lado izquierdo y sigue por el de arriba.
+        assert_eq!(dashes[0], (vec![(0.0, 2.0), (0.0, 0.0), (3.0, 0.0)], false));
+        assert_eq!(dashes.len(), 3);
+        // Un guion mas largo que el contorno lo deja cerrado.
+        assert_eq!(dash(&square, &[100.0, 5.0], 0.0), square);
     }
 }
