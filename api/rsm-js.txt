@@ -200,6 +200,7 @@ Runtime:: fn value_to_utf16(&mut self, v: Value) -> Result<Vec<u16>, JsError>
 Runtime:: fn view_tracking(&self, v: Value) -> Option<bool>
 Runtime:: fn wasm_buffer_detach(&mut self, v: Value) -> Option<Vec<u8>>
 Runtime:: fn wasm_memory_buffer(&mut self, data: Vec<u8>) -> Result<Value, JsError>
+Runtime:: fn weak_host_data(&self, v: Value) -> Option<(ClassId, u64)>
 Runtime:: fn when_built(&mut self, class: ClassId, f: impl FnOnce(&mut Runtime, Value, Value) + 'static)
 Runtime:: fn with_pinned<T>(&mut self, values: impl IntoIterator<Item = Value>, f: impl FnOnce(&mut Runtime) -> T) -> T
 Runtime:: fn with_wasm_buffer_lent<R>(&mut self, v: Value, f: impl FnOnce(&mut Runtime, &mut WasmLoan) -> R) -> Option<(R, Result<(), Vec<u8>>)>
