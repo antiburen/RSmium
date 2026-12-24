@@ -1,0 +1,103 @@
+# Interfaz publica de rsm-devices (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Devices.gamepads: gamepad::Gamepads
+Devices.location: location::Location
+Devices.sensing: sensors::Sensing
+Fake:: fn manual() -> Fake
+Fake:: fn open(&self) -> Vec<Kind>
+Fake:: fn rumbles(&self) -> Vec<(usize, u16, u16)>
+Fake:: fn set(&self, kind: Kind, reading: Reading)
+Fake:: fn set(&self, slot: usize, pad: Option<Pad>)
+Fake:: fn watches(&self) -> Vec<Watch>
+Gamepads:: fn is_empty(&self) -> bool
+Gamepads:: fn polling(&self) -> bool
+Gamepads:: fn retain(&mut self, keep: impl Fn(u32, PageId) -> bool)
+Gamepads:: fn rumble(&mut self, page: PageId, doc: DocumentId, order: Order, visible: &dyn Fn(PageId) -> bool)
+Gamepads:: fn sample(&mut self, generation: u64, snapshot: Snapshot)
+Gamepads:: fn take_out(&mut self) -> Vec<Out>
+Gamepads:: fn update(&mut self, visible: &dyn Fn(PageId) -> bool, pads: Option<&Arc<dyn Pads>>, report: impl Fn(u64, Snapshot) + Send + 'static)
+Gamepads:: fn watch(&mut self, host: u32, page: PageId, doc: DocumentId)
+Location:: fn add(&mut self, new: New) -> Option<RequestId>
+Location:: fn changed_users(&mut self) -> Vec<(PageId, bool)>
+Location:: fn decide(&mut self, token: RequestId, granted: bool)
+Location:: fn is_empty(&self) -> bool
+Location:: fn refuse(&mut self, request: &New, error: LocationError)
+Location:: fn report(&mut self, generation: u64, result: Result<rsm_sys::location::Fix, Failure>, visible: &dyn Fn(PageId) -> bool)
+Location:: fn retain(&mut self, keep: impl Fn(u32, PageId) -> bool)
+Location:: fn revoke(&mut self, revoked: &dyn Fn(PageId) -> bool)
+Location:: fn stop(&mut self, page: PageId, doc: DocumentId, id: u32)
+Location:: fn take_out(&mut self) -> Vec<Out>
+Location:: fn update(&mut self, visible: &dyn Fn(PageId) -> bool, provider: Option<&dyn Provider>, report: impl Fn(u64, Result<rsm_sys::location::Fix, Failure>) + Send + Sync + 'static)
+Location:: fn watching(&self) -> bool
+Providers.gamepads: Option<Arc<dyn rsm_sys::gamepad::Pads>>
+Providers.location: Option<Arc<dyn rsm_sys::location::Provider>>
+Providers.sensors: Option<Arc<dyn rsm_sys::sensors::Sensors>>
+Providers:: fn any(&self) -> bool
+Report::Location { generation: u64, result: Result<rsm_sys::location::Fix, rsm_sys::location::Failure> }
+Report::Pads { generation: u64, snapshot: gamepad::Snapshot }
+Report::Sensed { kind: u8, generation: u64, said: sensors::Said }
+Sensing:: fn is_empty(&self) -> bool
+Sensing:: fn retain(&mut self, keep: impl Fn(u32, PageId) -> bool)
+Sensing:: fn sample(&mut self, kind: u8, generation: u64, said: Said)
+Sensing:: fn take_out(&mut self) -> Vec<Out>
+Sensing:: fn update(&mut self, visible: &dyn Fn(PageId) -> bool, sensors: Option<&Arc<dyn Sensors>>, report: impl Fn(u8, u64, Said) + Send + Sync + 'static)
+Sensing:: fn want(&mut self, host: u32, page: PageId, doc: DocumentId, kind: u8, interval_ms: u32)
+Watch:: fn alive(&self) -> bool
+Watch:: fn report(&self, result: Result<Fix, Failure>)
+enum Report
+gamepad: Order.delay_ms: u32
+gamepad: Order.duration_ms: u32
+gamepad: Order.slot: usize
+gamepad: Order.strong: u16
+gamepad: Order.weak: u16
+gamepad: const MAX_RUMBLE_MS: u32
+gamepad: struct Gamepads
+gamepad: struct Order
+gamepad: type Out = (u32, PageId, DocumentId, DeviceEvent)
+gamepad: type Snapshot = [Option<Pad>; SLOTS]
+gamepad: use rsm_sys::gamepad::{Pad, Pads, SLOTS}
+gamepad::fake: struct Fake
+impl Fake
+impl Gamepads
+impl Location
+impl Pads for Fake
+impl Provider for Fake
+impl Providers
+impl Sensing
+impl Sensors for Fake
+impl Watch
+impl std::fmt::Debug for Fake
+location: New.doc: DocumentId
+location: New.high_accuracy: bool
+location: New.host: u32
+location: New.id: u32
+location: New.max_age: Duration
+location: New.page: PageId
+location: New.top: PageId
+location: New.watch: bool
+location: const MAX_PER_PAGE: usize
+location: const MAX_TOTAL: usize
+location: fn allowed(origin: &Origin, ancestors: &[Origin], in_policy: bool) -> Result<(), LocationError>
+location: struct Location
+location: struct New
+location: type Out = (u32, PageId, DocumentId, DeviceEvent)
+location::fake: Watch.high_accuracy: bool
+location::fake: const FIX: Fix
+location::fake: struct Fake
+location::fake: struct Watch
+mod gamepad
+mod gamepad::fake
+mod location
+mod location::fake
+mod sensors
+mod sensors::fake
+sensors: Said::Missing
+sensors: Said::Read(Reading)
+sensors: const KINDS: [Kind; 4]
+sensors: const MIN_INTERVAL_MS: u32
+sensors: enum Said
+sensors: struct Sensing
+sensors: type Out = (u32, PageId, DocumentId, DeviceEvent)
+sensors: use rsm_sys::sensors::{Kind, Reading, Sensors}
+sensors::fake: struct Fake(Arc<Mutex<Inner>>)
+struct Devices
+struct Providers

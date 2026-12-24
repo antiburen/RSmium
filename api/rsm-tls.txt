@@ -53,6 +53,7 @@ NamedGroup:: const SECP256R1: NamedGroup = NamedGroup(0x0017)
 NamedGroup:: const SECP384R1: NamedGroup = NamedGroup(0x0018)
 NamedGroup:: const X25519: NamedGroup = NamedGroup(0x001d)
 NamedGroup:: fn name(self) -> &'static str
+Stream:: fn socket(&self) -> &TcpStream
 TlsStream:: fn closed_without_notify(&self) -> bool
 TlsStream:: fn connect(io: S, config: Arc<ClientConfig>, server_name: &str) -> Result<TlsStream<S>, Error>
 TlsStream:: fn get_mut(&mut self) -> &mut S
@@ -113,6 +114,9 @@ impl Default for Ca
 impl Error
 impl From<Error> for std::io::Error
 impl NamedGroup
+impl Read for Stream
+impl Stream
+impl Write for Stream
 impl fmt::Display for Error
 impl std::error::Error for Error
 impl<S: Read + Write> Read for TlsStream<S>
@@ -166,6 +170,7 @@ server: Setup.suite: CipherSuite
 server: const LEAF_SERIAL: u8
 server: const SAFETY_TIMEOUT: Duration
 server: enum OcspStatus
+server: fn accept(s: TcpStream, setup: &Setup) -> Result<Stream, String>
 server: fn connect(addr: SocketAddr) -> TcpStream
 server: fn serve(s: TcpStream, setup: &Setup) -> Outcome
 server: fn spawn(setup: Setup) -> (SocketAddr, JoinHandle<Outcome>)
@@ -173,7 +178,9 @@ server: struct Ca
 server: struct CaVerifier(pub PublicKey)
 server: struct Faults
 server: struct Setup
+server: struct Stream
 server: type Outcome = Result<Vec<u8>, String>
+server: use crate::schedule::CipherSuite
 stream: struct TlsStream<S>
 use client::{Client, ClientConfig, ConnectionInfo, KEY_UPDATE_AFTER, MAX_CHAIN, MAX_COOKIE, MAX_EMPTY_RECORDS, MAX_HANDSHAKE, MAX_MESSAGE, MAX_NOISE}
 use error::{Alert, CertError, Error}

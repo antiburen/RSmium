@@ -9,6 +9,7 @@ Credits:: fn reader(&self, id: u64) -> Option<u32>
 Credits:: fn received(&mut self, id: u64, n: u64) -> bool
 Credits:: fn refill(&mut self, reader: u32) -> Vec<(u64, u64)>
 FrameKind:: fn name(self) -> &'static str
+Registry:: fn answers_fetch(&self, v: VerId) -> bool
 Registry:: fn attached(&mut self, v: VerId, client: Client) -> Option<Item>
 Registry:: fn clear(&mut self, pred: impl Fn(&Key) -> bool)
 Registry:: fn client_added(&mut self, c: Client, key: &Key, info: ClientInfo) -> bool
@@ -16,8 +17,13 @@ Registry:: fn client_cached(&mut self, c: Client, cached: bool)
 Registry:: fn client_focus(&mut self, c: Client, focused: bool, visible: bool)
 Registry:: fn client_gone(&mut self, pred: impl Fn(&Client) -> bool)
 Registry:: fn controller_of(&self, c: &Client) -> Option<VerId>
+Registry:: fn covers(&self, key: &Key, url: &Url) -> bool
 Registry:: fn csp(&self, v: VerId) -> &[String]
+Registry:: fn departed(&self, page: u32, doc: u64) -> Option<(VerId, String)>
+Registry:: fn dispatch_departed(&mut self, v: VerId, client: &str, request: Item) -> u64
 Registry:: fn dispatch_fetch(&mut self, v: VerId, c: &Client, request: Item) -> u64
+Registry:: fn dispatch_navigation(&mut self, v: VerId, resulting: &str, request: Item, preload: bool) -> u64
+Registry:: fn dispatch_worker(&mut self, v: VerId, creator: &Client, worker: &Client, request: Item) -> u64
 Registry:: fn fetch_in_flight(&self, worker: &Client, event: u64) -> bool
 Registry:: fn fetch_version(&self, c: &Client) -> Option<VerId>
 Registry:: fn fetch_worker(&self, v: VerId, event: u64) -> Option<Client>
@@ -26,22 +32,28 @@ Registry:: fn forget_fetch(&mut self, v: VerId, event: u64)
 Registry:: fn handle(&mut self, caller: Caller<'_>, it: &Item) -> Result<(), String>
 Registry:: fn handles_fetch(&self, v: VerId) -> bool
 Registry:: fn has_actions(&self) -> bool
+Registry:: fn has_client(&self, c: &Client) -> bool
 Registry:: fn is_dirty(&self) -> bool
 Registry:: fn is_empty(&self) -> bool
 Registry:: fn len(&self) -> usize
 Registry:: fn load(&mut self, key: &Key, items: &[Item])
+Registry:: fn navigation_preload(&self, v: VerId) -> Option<&str>
+Registry:: fn navigation_version(&self, key: &Key, url: &Url) -> Option<VerId>
 Registry:: fn new() -> Registry
 Registry:: fn script(&self, v: VerId, url: &str) -> ScriptAnswer
 Registry:: fn script_bytes(&self, key: &Key) -> usize
+Registry:: fn script_info(&self, v: VerId) -> Option<&Item>
 Registry:: fn set_room(&mut self, f: Room)
 Registry:: fn set_timeouts(&mut self, t: Timeouts)
 Registry:: fn set_wall_clock(&mut self, f: fn() -> f64)
+Registry:: fn soft_update(&mut self, key: &Key, url: &Url)
 Registry:: fn start_refused(&mut self, v: VerId)
 Registry:: fn store_script(&mut self, v: VerId, s: Script) -> bool
 Registry:: fn take_actions(&mut self) -> Vec<Action>
 Registry:: fn take_dirty(&mut self) -> Vec<(Key, Vec<Item>)>
 Registry:: fn tick(&mut self, now: Instant)
 Registry:: fn version_of(&self, client: &Client) -> Option<VerId>
+Registry:: fn waiting_ports(&self) -> impl Iterator<Item = &Item>
 State:: fn code(self) -> u32
 State:: fn name(self) -> &'static str
 ViaCache:: fn code(self) -> u32
@@ -109,9 +121,12 @@ op: const MAX_CLIENT_ID: usize
 op: const MAX_HEADER: usize
 op: const MAX_HEADERS: usize
 op: const MAX_MESSAGE: usize
+op: const MAX_PORTS: usize
 op: const MAX_URL: usize
 op: const MESSAGE: u32
 op: const POST: u32
+op: const PRELOAD: u32
+op: const PRELOAD_HEADER: &str
 op: const READY: u32
 op: const REG: u32
 op: const REGISTER: u32
@@ -130,6 +145,8 @@ op: fn error(req: u32, name: &str, message: &str) -> Item
 op: fn is_answer(code: u32) -> bool
 op: fn is_sw(code: u32) -> bool
 op: fn ok(req: u32, value: Item) -> Item
+op: fn ports_bytes(ports: &[(u64, u64)]) -> Vec<u8>
+op: fn ports_of(b: &[u8]) -> Option<Vec<(u64, u64)>>
 op: fn text(it: &Item) -> Option<String>
 registry: Action::Evict(Client)
 registry: Action::Fetch { id: u64, key: Key, url: Url, referrer: Url, main: bool, no_cache: bool }
@@ -147,10 +164,12 @@ registry: Fetched.body: Vec<u8>
 registry: Fetched.content_type: String
 registry: Fetched.csp: Vec<String>
 registry: Fetched.from_cache: bool
+registry: Fetched.info: Option<Item>
 registry: Fetched.status: u16
 registry: Script.body: Arc<Vec<u8>>
 registry: Script.content_type: String
 registry: Script.csp: Vec<String>
+registry: Script.info: Option<Item>
 registry: Script.url: String
 registry: ScriptAnswer::Fetch { no_cache: bool }
 registry: ScriptAnswer::Refuse
@@ -191,6 +210,7 @@ registry: type RegId = u64
 registry: type Room = Box<dyn Fn(&Key, usize) -> bool + Send>
 registry: type VerId = u64
 registry: use clients::{ClientInfo, ClientKind, FrameKind, MAX_QUEUED_BYTES, MAX_QUEUED_MESSAGES, MAX_UNREAD_BYTES, MESSAGE_COST}
+registry::clients: ClientInfo.bypass: bool
 registry::clients: ClientInfo.frame: FrameKind
 registry::clients: ClientInfo.id: String
 registry::clients: ClientInfo.kind: ClientKind

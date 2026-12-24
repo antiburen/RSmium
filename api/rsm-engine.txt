@@ -5,14 +5,17 @@ Page:: fn before_unload(&mut self, host: &mut dyn Host) -> bool
 Page:: fn body_timing(&mut self, id: RequestId, b: rsm_webapi::BodyTiming)
 Page:: fn boxes_laid_out(&self) -> u64
 Page:: fn cache_message(&mut self, host: &mut dyn Host, ctx: u32, data: &[u8])
+Page:: fn capture_event(&mut self, host: &mut dyn Host, ev: rsm_webapi::capture::CaptureEvent)
 Page:: fn clipboard_reply(&mut self, host: &mut dyn Host, request: u32, outcome: &ClipboardOutcome)
 Page:: fn collect_garbage(&mut self)
 Page:: fn commit(&mut self, host: &mut dyn Host) -> Option<Commit>
 Page:: fn computed(&mut self, node: NodeId, property: &str) -> Option<String>
 Page:: fn control_value(&self, node: NodeId) -> Option<String>
+Page:: fn cookies_changed(&mut self, host: &mut dyn Host) -> bool
 Page:: fn coord_event(&mut self, host: &mut dyn Host, ctx: u32, ev: rsm_webapi::CoordEvent)
 Page:: fn credentials_event(&mut self, host: &mut dyn Host, ev: rsm_webapi::credentials::CredentialsEvent)
 Page:: fn csp_allows(&mut self, host: &mut dyn Host, directive: &'static str, names: &[&str], url: &str) -> bool
+Page:: fn device_event(&mut self, host: &mut dyn Host, ev: rsm_webapi::devices::DeviceEvent)
 Page:: fn document(&self) -> Option<&Document>
 Page:: fn document_data(&mut self, host: &mut dyn Host, data: &[u8])
 Page:: fn document_end(&mut self, host: &mut dyn Host, failed: bool)
@@ -23,6 +26,8 @@ Page:: fn fetch_blocked(&mut self, host: &mut dyn Host, id: RequestId, blocked: 
 Page:: fn fetch_data(&mut self, host: &mut dyn Host, id: RequestId, data: &[u8])
 Page:: fn fetch_end(&mut self, host: &mut dyn Host, id: RequestId, ok: bool)
 Page:: fn fetch_response(&mut self, host: &mut dyn Host, id: RequestId, head: &ResponseHead)
+Page:: fn file_data(&mut self, host: &mut dyn Host, request: u32, data: Option<Vec<u8>>)
+Page:: fn files_chosen(&mut self, host: &mut dyn Host, request: u32, files: Option<Vec<crate::host::ChosenFile>>, more: bool)
 Page:: fn find(&mut self, host: &mut dyn Host, find_id: u32, text: &str, forward: bool, match_case: bool, next: bool)
 Page:: fn forms_revision(&self) -> u64
 Page:: fn frame_boxes(&self) -> Vec<(u32, IRect)>
@@ -54,6 +59,7 @@ Page:: fn node_rect(&mut self, node: NodeId) -> Option<[f32; 4]>
 Page:: fn observer_passes(&self) -> u64
 Page:: fn paint(&mut self, host: &mut dyn Host) -> Painted
 Page:: fn permission_reply(&mut self, host: &mut dyn Host, id: u32, granted: Option<bool>)
+Page:: fn permissions_changed(&mut self, host: &mut dyn Host)
 Page:: fn picture_in_picture(&mut self, host: &mut dyn Host, player: u32, event: crate::host::PictureInPictureEvent, width: u32, height: u32)
 Page:: fn pointer_lock_reply(&mut self, host: &mut dyn Host, id: u32, result: u8)
 Page:: fn port_message(&mut self, host: &mut dyn Host, port: u64, data: &[u8], ports: &[(u64, u64)])
@@ -68,12 +74,14 @@ Page:: fn return_agent(&mut self) -> Option<rsm_webapi::Agent>
 Page:: fn return_peer(&mut self, now: Instant) -> Option<Instant>
 Page:: fn save_forms(&self) -> Option<(String, Vec<SavedControl>)>
 Page:: fn saved_scroll(&mut self) -> Option<(f32, f32)>
+Page:: fn script_heap_bytes(&mut self) -> usize
 Page:: fn scripted(&self) -> bool
 Page:: fn scroll_position(&self) -> (f32, f32)
 Page:: fn scrolled(&mut self, host: &mut dyn Host, to: (f32, f32), serial: u32)
 Page:: fn selected_text(&self) -> String
 Page:: fn set_dark(&mut self, host: &mut dyn Host, dark: bool)
 Page:: fn set_frame(&mut self, frame: FrameOptions)
+Page:: fn set_frame_focus(&mut self, host: &mut dyn Host, at: FrameFocus)
 Page:: fn set_gl_overlay(&mut self, host: &mut dyn Host, on: bool)
 Page:: fn set_manual_clock(&mut self, now: Instant)
 Page:: fn set_manual_clock_step(&mut self, step: std::time::Duration)
@@ -98,9 +106,11 @@ Page:: fn starts_at_entry(&mut self, index: u32)
 Page:: fn stop(&mut self, host: &mut dyn Host)
 Page:: fn stop_find(&mut self, host: &mut dyn Host, action: StopFind)
 Page:: fn storage_access_reply(&mut self, host: &mut dyn Host, id: u32, granted: bool)
+Page:: fn storage_changed(&mut self, host: &mut dyn Host, session: bool, key: Option<String>, old: Option<String>, new: Option<String>, url: String)
 Page:: fn style_installs(&self) -> u64
 Page:: fn style_scans(&self) -> (usize, usize)
 Page:: fn sw_message(&mut self, host: &mut dyn Host, ctx: u32, data: &[u8])
+Page:: fn sw_ports_arrive(&mut self, host: &mut dyn Host, ctx: u32, ports: &[(u64, u64)])
 Page:: fn thaw(&mut self, host: &mut dyn Host)
 Page:: fn tick(&mut self, host: &mut dyn Host, now: Instant) -> Option<Instant>
 Page:: fn timer_due(&self) -> Option<Instant>
@@ -246,6 +256,7 @@ host: FetchRequest.body: Option<std::sync::Arc<[u8]>>
 host: FetchRequest.cache: CacheMode
 host: FetchRequest.credentials: Credentials
 host: FetchRequest.destination: Destination
+host: FetchRequest.files: Vec<FileSpan>
 host: FetchRequest.headers: Vec<(String, String)>
 host: FetchRequest.keepalive: bool
 host: FetchRequest.method: String
@@ -257,6 +268,9 @@ host: FetchRequest.redirect: RedirectMode
 host: FetchRequest.referrer_policy: Option<ReferrerPolicy>
 host: FetchRequest.url: String
 host: FetchRequest.worker: u32
+host: FrameFocus::Child(u32)
+host: FrameFocus::Elsewhere
+host: FrameFocus::Here
 host: FrameOptions.ancestor_origins: Vec<String>
 host: FrameOptions.base: String
 host: FrameOptions.depth: u8
@@ -281,12 +295,14 @@ host: Host: fn audio_open(&mut self, player: u32, sample_rate: u32)
 host: Host: fn autofill_focus(&mut self, field: Option<crate::autofill::FocusedField>)
 host: Host: fn cache_send(&mut self, ctx: u32, data: Vec<u8>)
 host: Host: fn cancel_fetch(&mut self, id: RequestId)
+host: Host: fn capture_send(&mut self, op: rsm_webapi::capture::CaptureOp)
 host: Host: fn clipboard_read(&mut self, request: u32, image: bool)
 host: Host: fn clipboard_write(&mut self, command_id: u32, request: u32, data: Clipboard)
 host: Host: fn console(&mut self, level: ConsoleLevel, message: &str, source: &str, line: u32)
 host: Host: fn context_menu(&mut self, menu: ContextMenu)
 host: Host: fn coord_send(&mut self, ctx: u32, op: rsm_webapi::CoordOp)
 host: Host: fn credentials_send(&mut self, op: rsm_webapi::credentials::CredentialsOp)
+host: Host: fn device_send(&mut self, op: rsm_webapi::devices::DeviceOp)
 host: Host: fn digest(&mut self, alg: HashAlg, data: &[u8]) -> Option<Vec<u8>>
 host: Host: fn fetch(&mut self, req: FetchRequest) -> RequestId
 host: Host: fn fetch_csp(&mut self, req: FetchRequest, csp_src: Vec<Vec<String>>) -> RequestId
@@ -407,6 +423,7 @@ host: MouseButton::Right
 host: NavigationRequest.body: Option<Vec<u8>>
 host: NavigationRequest.content_type: Option<String>
 host: NavigationRequest.disposition: Disposition
+host: NavigationRequest.files: Vec<FileSpan>
 host: NavigationRequest.form: bool
 host: NavigationRequest.method: &'static str
 host: NavigationRequest.opener: bool
@@ -447,6 +464,7 @@ host: ReferrerPolicy::StrictOrigin
 host: ReferrerPolicy::StrictOriginWhenCrossOrigin
 host: ReferrerPolicy::UnsafeUrl
 host: RequestMode::Cors
+host: RequestMode::Navigate
 host: RequestMode::NoCors
 host: RequestMode::SameOrigin
 host: ResponseHead.constructed: bool
@@ -454,6 +472,7 @@ host: ResponseHead.content_type: String
 host: ResponseHead.cors: bool
 host: ResponseHead.headers: Vec<(String, String)>
 host: ResponseHead.opaque: bool
+host: ResponseHead.opaque_redirect: bool
 host: ResponseHead.redirected: bool
 host: ResponseHead.status: u16
 host: ResponseHead.status_text: String
@@ -477,15 +496,22 @@ host: ScriptOptions.services: std::rc::Rc<std::cell::RefCell<dyn ScriptServices>
 host: ScriptOptions.task_time: std::time::Duration
 host: ScriptOptions.time_origin_ms: f64
 host: ScriptOptions.time_zone: Vec<TimeChange>
+host: ScriptServices: fn capture(&mut self) -> bool
+host: ScriptServices: fn capture_streams(&mut self) -> bool
 host: ScriptServices: fn clipboard_allowed(&mut self, write: bool) -> bool
 host: ScriptServices: fn cookies(&mut self) -> String
 host: ScriptServices: fn decided_media_formats(&mut self) -> Option<rsm_media::mime::Formats>
+host: ScriptServices: fn device_allowed(&mut self, what: rsm_webapi::devices::Policy) -> bool
+host: ScriptServices: fn devices(&mut self) -> bool
 host: ScriptServices: fn dialog(&mut self, kind: ScriptDialog<'_>, message: &str) -> Option<String>
 host: ScriptServices: fn digest(&mut self, alg: DigestAlg, data: &[u8]) -> Option<Vec<u8>>
+host: ScriptServices: fn file_choose(&mut self, multiple: bool, directory: bool, accept: &str) -> Option<u32>
+host: ScriptServices: fn file_read(&mut self, file: u64, offset: u64, len: u32) -> Option<u32>
 host: ScriptServices: fn fullscreen_allowed(&mut self) -> bool
 host: ScriptServices: fn history_length(&mut self) -> u32
 host: ScriptServices: fn history_list(&mut self) -> rsm_webapi::HistoryList
 host: ScriptServices: fn passkeys(&mut self) -> bool
+host: ScriptServices: fn permission_allowed(&mut self, what: Permission) -> Option<bool>
 host: ScriptServices: fn permission_state(&mut self, what: Permission) -> Option<bool>
 host: ScriptServices: fn picture_in_picture_allowed(&mut self) -> bool
 host: ScriptServices: fn random_bytes(&mut self, out: &mut [u8])
@@ -496,6 +522,7 @@ host: ScriptServices: fn set_cookie(&mut self, line: &str)
 host: ScriptServices: fn storage(&mut self, session: bool, op: StorageOp<'_>) -> Result<StorageReply, StorageError>
 host: ScriptServices: fn storage_access(&mut self) -> bool
 host: ScriptServices: fn thread_crypto(&mut self) -> Option<Arc<dyn ThreadCrypto>>
+host: ScriptServices: fn thread_files(&mut self) -> Option<Arc<dyn ThreadFiles>>
 host: ScriptServices: fn thread_webgl(&mut self) -> Option<Arc<dyn ThreadWebGl>>
 host: ScriptServices: fn video_frame(&mut self, player: u32) -> Option<(u32, u32, Vec<u8>)>
 host: ScriptServices: fn webgl2_enabled(&mut self) -> bool
@@ -515,6 +542,7 @@ host: StorageReply::Keys(Vec<String>)
 host: StorageReply::Value(Option<String>)
 host: ThreadCrypto: fn digest(&self, alg: DigestAlg, data: &[u8]) -> Option<Vec<u8>>
 host: ThreadCrypto: fn random_bytes(&self, out: &mut [u8])
+host: ThreadFiles: fn read(&self, file: u64, offset: u64, len: u32) -> Option<Vec<u8>>
 host: ThreadWebGl: fn backend(&self) -> Option<Box<dyn rsm_webapi::WebGlBackend>>
 host: ThreadWebGl: fn webgl2_enabled(&self) -> bool
 host: TimeChange.from_ms: i64
@@ -527,6 +555,7 @@ host: enum Destination
 host: enum DigestAlg
 host: enum Disposition
 host: enum EditCommand
+host: enum FrameFocus
 host: enum HashAlg
 host: enum InputEvent
 host: enum Key
@@ -562,11 +591,13 @@ host: struct TimeChange
 host: trait Host
 host: trait ScriptServices
 host: trait ThreadCrypto: Send + Sync
+host: trait ThreadFiles: Send + Sync
 host: trait ThreadWebGl: Send + Sync
 host: type RequestId = u32
 host: type Waker = Arc<dyn Fn() + Send + Sync>
 host: use crate::clipboard::{Clipboard, ClipboardImage, ClipboardOutcome}
 host: use rsm_webapi::Priority
+host: use rsm_webapi::{ChosenFile, FileSpan}
 host: use rsm_webapi::{FrameSel, FrameTree, NamedBase, PageBudget, Permission, PopupFeatures, WindowOp, WindowRef, WindowState, WsNotice, validate_message}
 host: use rsm_webapi::{MseCodec, MseRequest}
 impl FieldInfo

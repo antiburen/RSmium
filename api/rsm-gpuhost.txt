@@ -1,0 +1,91 @@
+# Interfaz publica de rsm-gpuhost (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+GpuHost:: fn crash_for_test(&self)
+GpuHost:: fn crash_log(&self) -> Vec<String>
+GpuHost:: fn decided(&self) -> bool
+GpuHost:: fn dxva_h264(&self) -> bool
+GpuHost:: fn dxva_hevc(&self) -> bool
+GpuHost:: fn dxva_vp9(&self, ten_bit: bool) -> Option<(u32, u32)>
+GpuHost:: fn enabled(&self) -> bool
+GpuHost:: fn ensure_started(&self)
+GpuHost:: fn epoch(&self) -> u32
+GpuHost:: fn gl_close(&self, context: u32)
+GpuHost:: fn gl_contexts(&self) -> usize
+GpuHost:: fn gl_send(&self, context: u32, data: Vec<u8>, sink: GlSink) -> bool
+GpuHost:: fn new(cfg: GpuConfig, waker: Waker, start: bool) -> GpuHost
+GpuHost:: fn open_video(&self, stream: u32, owner: u32, codec: u8, width: u32, height: u32, config: Vec<u8>, sink: VideoSink) -> bool
+GpuHost:: fn pid(&self) -> Option<u32>
+GpuHost:: fn running(&self) -> bool
+GpuHost:: fn set_enabled(&self, on: bool)
+GpuHost:: fn shutdown(&self)
+GpuHost:: fn status(&self) -> GpuStatus
+GpuHost:: fn surfaces_in_flight(&self) -> usize
+GpuHost:: fn take_max_wait(&self) -> Duration
+GpuHost:: fn test_switched(&self) -> bool
+GpuHost:: fn video(&self, m: ToGpu) -> bool
+GpuHost:: fn video_drains(&self) -> u32
+GpuHost:: fn video_streams(&self) -> usize
+GpuHost:: fn webgl_available(&self) -> bool
+GpuPending:: fn answered(&self) -> Option<bool>
+GpuPending:: fn poll(self, win: &Window) -> PendingState
+GpuPending:: fn request(host: &GpuHost, win: &Window) -> Option<GpuPending>
+GpuPending:: fn request_size(host: &GpuHost, w: u32, h: u32) -> Option<GpuPending>
+GpuWindow:: fn alive(&self) -> bool
+GpuWindow:: fn copy_bytes(&self) -> usize
+GpuWindow:: fn draw(&mut self, width: u32, height: u32, changed: &[SRect], videos: &[VideoLayer], gl: &[GlLayer], paint: impl FnOnce(&mut [u8])) -> std::io::Result<()>
+GpuWindow:: fn has_surface(&self, width: u32, height: u32) -> bool
+GpuWindow:: fn pid(&self) -> u32
+GpuWindow:: fn read_back(&self) -> std::io::Result<(u32, u32, Vec<u8>)>
+GpuWindow:: fn release_copy(&mut self)
+GpuWindow:: fn up_to_date(&self) -> bool
+GpuWindow:: fn wants_redraw(&self) -> bool
+Vsync:: fn new() -> Vsync
+Vsync:: fn request(&self, chan: Arc<AsyncChannel>, page: PageId)
+gpu: AdapterInfo.description: String
+gpu: AdapterInfo.device: u32
+gpu: AdapterInfo.driver: u64
+gpu: AdapterInfo.dxva_h264: bool
+gpu: AdapterInfo.dxva_hevc: bool
+gpu: AdapterInfo.dxva_vp9: (u32, u32)
+gpu: AdapterInfo.dxva_vp9_10: (u32, u32)
+gpu: AdapterInfo.vendor: u32
+gpu: GpuConfig.crash_window: Option<Duration>
+gpu: GpuConfig.enabled: bool
+gpu: GpuConfig.extra_blocklist: Vec<(u32, Option<u32>, Option<u64>)>
+gpu: GpuConfig.incognito: bool
+gpu: GpuConfig.launch_args: Option<Vec<OsString>>
+gpu: GpuConfig.launch_env: Vec<(OsString, OsString)>
+gpu: GpuConfig.start_cpu_limit: Option<Duration>
+gpu: GpuConfig.start_stall: Option<Duration>
+gpu: GpuStatus::Idle
+gpu: GpuStatus::Off
+gpu: GpuStatus::Running(AdapterInfo)
+gpu: GpuStatus::Starting
+gpu: GpuStatus::Unavailable(String)
+gpu: PendingState::Failed
+gpu: PendingState::Ready(GpuWindow)
+gpu: PendingState::Waiting(GpuPending)
+gpu: const BLOCKLIST: &[(u32, Option<u32>, Option<u64>)]
+gpu: const CRASH_WINDOW: Duration
+gpu: const HANG_TIMEOUT: Duration
+gpu: const MAX_CRASHES: usize
+gpu: const PRESENT_TIMEOUT: Duration
+gpu: enum GpuStatus
+gpu: enum PendingState
+gpu: fn driver_text(v: u64) -> String
+gpu: struct AdapterInfo
+gpu: struct GpuConfig
+gpu: struct GpuHost
+gpu: struct GpuPending
+gpu: struct GpuWindow
+gpu: type GlSink = Arc<dyn Fn(u32, Vec<u8>) + Send + Sync>
+gpu: type VideoSink = Arc<dyn Fn(FromGpu) + Send + Sync>
+impl Default for Vsync
+impl Drop for GpuPending
+impl Drop for GpuWindow
+impl GpuHost
+impl GpuPending
+impl GpuWindow
+impl Vsync
+mod gpu
+mod vsync
+vsync: struct Vsync(Option<Sender<Request>>)

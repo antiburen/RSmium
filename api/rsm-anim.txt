@@ -12,6 +12,7 @@ Animations:: fn shift(&mut self, by: Duration)
 anim: Animations.checked: usize
 anim: Animations.events: Vec<Event>
 anim: Animations.resolved: usize
+anim: CssFrame.composite: Option<AnimationComposition>
 anim: CssFrame.custom: Vec<AnimatedCustom>
 anim: CssFrame.easing: Easing
 anim: CssFrame.offset: f32

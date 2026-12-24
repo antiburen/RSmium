@@ -1,0 +1,90 @@
+# Interfaz publica de rsm-capture (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Broker:: fn before_launch(&mut self, hook: Waker)
+Broker:: fn close(&mut self, stream: u32)
+Broker:: fn closing(&self) -> usize
+Broker:: fn generation(&self) -> u64
+Broker:: fn new(source: Source, args: Option<Vec<OsString>>) -> Broker
+Broker:: fn open(&mut self, device: &str, waker: &Waker) -> io::Result<u32>
+Broker:: fn poll(&mut self) -> Option<Reading>
+Broker:: fn read(&mut self, waker: &Waker)
+Broker:: fn reading(&self) -> bool
+Broker:: fn running(&self) -> bool
+Broker:: fn set_deadlines(&mut self, deadlines: Deadlines)
+Broker:: fn share(&self, stream: u32, process: &SandboxedProcess) -> Option<(u64, u64)>
+Broker:: fn share_here(&self, stream: u32) -> Option<(u64, usize)>
+Broker:: fn simulate_cameras(&mut self, count: u32)
+Broker:: fn streams(&self) -> usize
+Broker:: fn take_stream_events(&mut self) -> Vec<(u32, StreamEvent)>
+Broker:: fn watch_rings(&self) -> Vec<SharedMemory>
+IdKey:: fn bytes(&self) -> [u8; 32]
+IdKey:: fn new(bytes: [u8; 32]) -> IdKey
+IdKey:: fn random() -> Option<IdKey>
+Listing:: fn broker(&mut self) -> &mut Broker
+Listing:: fn enumerate(&mut self, who: K, request: u32) -> Option<Vec<Device>>
+Listing:: fn latest(&self) -> Option<&[Device]>
+Listing:: fn new(broker: Broker, waker: Waker) -> Listing<K>
+Listing:: fn open(&mut self, device: &str) -> std::io::Result<u32>
+Listing:: fn poll(&mut self, exposure: impl Fn(K) -> Exposure) -> Update<K>
+Listing:: fn read(&mut self)
+Listing:: fn retain(&mut self, alive: impl Fn(&K) -> bool)
+Listing:: fn simulate_cameras(&mut self, count: u32)
+Listing:: fn watch(&mut self, who: K)
+Sessions:: fn advance(&mut self, listing: &mut Listing<K>, select: impl Fn(K, &[Device], &str, &str) -> Result<Device, CaptureError>) -> Vec<Act<K>>
+Sessions:: fn answer(&mut self, token: u64, granted: bool) -> Vec<Act<K>>
+Sessions:: fn asking(&self, token: u64) -> Option<K>
+Sessions:: fn indicated(&mut self, token: u64, shown: bool, listing: &mut Listing<K>) -> Vec<Act<K>>
+Sessions:: fn indicating(&self, which: impl Fn(K) -> bool) -> bool
+Sessions:: fn is_empty(&self) -> bool
+Sessions:: fn live(&self, who: K) -> impl Iterator<Item = u32> + '_
+Sessions:: fn retain(&mut self, alive: impl Fn(K) -> bool, listing: Option<&mut Listing<K>>) -> Vec<Act<K>>
+Sessions:: fn revoke(&mut self, which: impl Fn(K) -> bool, listing: Option<&mut Listing<K>>) -> Vec<Act<K>>
+Sessions:: fn start(&mut self, who: K, request: u32, exact: String, ideal: String) -> Vec<Act<K>>
+Sessions:: fn stop(&mut self, who: K, stream: u32, listing: &mut Listing<K>) -> Vec<Act<K>>
+Source:: fn captures(self) -> bool
+broker: Deadlines.close: Duration
+broker: Deadlines.read: Duration
+broker: Deadlines.start_cpu: Duration
+broker: Deadlines.start_stall: Duration
+broker: Reading.devices: Option<Vec<Device>>
+broker: Reading.generation: u64
+broker: Source::Fake
+broker: Source::System
+broker: StreamEvent::Ended
+broker: StreamEvent::Failed { denied: bool }
+broker: StreamEvent::Started
+broker: enum Source
+broker: enum StreamEvent
+broker: struct Broker
+broker: struct Deadlines
+broker: struct Reading
+broker: type Waker = Arc<dyn Fn() + Send + Sync>
+fn choose<'a>(devices: &'a [Device], exact: &str, ideal: &str, ids: &IdKey, origin: &str) -> Result<&'a Device, CaptureError>
+fn view(devices: &[Device], audio: bool, video: bool, ids: &IdKey, origin: &str) -> Vec<MediaDevice>
+impl Broker
+impl Default for Deadlines
+impl IdKey
+impl Source
+impl<K: Copy + Eq + Hash> Listing<K>
+impl<K: Copy + Eq + Hash> Sessions<K>
+impl<K> Default for Sessions<K>
+listing: Update.answers: Vec<(K, u32)>
+listing: Update.before: Vec<Device>
+listing: Update.changed: Vec<(K, Exposure)>
+listing: Update.devices: Vec<Device>
+listing: struct Listing<K>
+listing: struct Update<K>
+listing: type Exposure = (bool, bool)
+mod broker
+mod listing
+mod sessions
+sessions: Act::Ask { who: K, token: u64 }
+sessions: Act::Ended { who: K, stream: u32 }
+sessions: Act::Failed { who: K, request: u32, error: CaptureError }
+sessions: Act::Idle { who: K }
+sessions: Act::Indicate { who: K, token: u64 }
+sessions: Act::Opened { who: K, request: u32, stream: u32, device: Device }
+sessions: enum Act<K>
+sessions: struct Sessions<K>
+struct IdKey([u8; 32])
+use rsm_protocol::capture::{CaptureError, DeviceKind, MediaDevice}
+use rsm_protocol::captureproc::Device

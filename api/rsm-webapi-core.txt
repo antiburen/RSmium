@@ -68,6 +68,7 @@ DocSlot:: fn empty() -> DocSlot
 DocSlot:: fn get(&self) -> &Document
 DocSlot:: fn get_mut(&mut self) -> &mut Document
 DocSlot:: fn parser(&mut self) -> Option<&mut Parser>
+EventData:: fn is_trusted(&self) -> bool
 EventData:: fn num(&self, k: &str) -> f64
 EventData:: fn set_num(&mut self, k: &'static str, v: f64)
 EventData:: fn set_str(&mut self, k: &'static str, v: Option<Rc<str>>)
@@ -133,6 +134,7 @@ areas: Areas.cache_relay: fn(&Cx, u32, Vec<u8>)
 areas: Areas.cache_relay_gone: fn(&Cx, u32)
 areas: Areas.canvas_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>
 areas: Areas.canvas_register: Register
+areas: Areas.capture_register: Register
 areas: Areas.cites_node: fn(&ObjData, &dyn Fn(&NodeId) -> bool) -> bool
 areas: Areas.compat_install: fn(&Rc<Cx>, &mut Runtime, bool) -> Res<()>
 areas: Areas.compat_register: Register
@@ -150,12 +152,17 @@ areas: Areas.csp_violation: fn(&Cx, &mut Runtime, &crate::csp::Violation) -> Res
 areas: Areas.cssom_install: fn(&mut Runtime) -> Result<(), rsm_js::JsError>
 areas: Areas.cssom_register: Register
 areas: Areas.datatransfer_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>
+areas: Areas.device_event: fn(&Cx, &mut Runtime, &str) -> Res<Option<Value>>
+areas: Areas.device_listen: fn(&Cx, &mut Runtime, &str) -> Res<()>
 areas: Areas.document_close: fn(&Cx, &mut Runtime) -> Res<()>
 areas: Areas.document_open: fn(&Cx, &mut Runtime) -> Res<bool>
 areas: Areas.dom_element: fn(Cls) -> Cls
 areas: Areas.dom_members: fn(&str, Cls) -> Cls
 areas: Areas.dom_register: Register
 areas: Areas.eventsource_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>
+areas: Areas.files_choose: fn(&Cx, &mut Runtime, rsm_dom::NodeId) -> Res<()>
+areas: Areas.files_input: fn(Cls) -> Cls
+areas: Areas.files_register: Register
 areas: Areas.fonts_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>
 areas: Areas.frames_register: fn(&Rc<Cx>, &mut Runtime) -> Res<()>
 areas: Areas.fullscreen_after_remove: fn(&Cx)
@@ -219,6 +226,9 @@ areas: Areas.service_scope: fn(&Rc<Cx>, &mut Runtime, &[u8]) -> Res<()>
 areas: Areas.set_window_opener: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult
 areas: Areas.sheet_id: fn(&Cx, &Runtime, Value) -> Option<u64>
 areas: Areas.sheet_owner_mixin: fn(Cls) -> Cls
+areas: Areas.stream_audio: fn(&Cx, &mut Runtime, Value) -> Res<rsm_webapi_host::capture::StreamAudio>
+areas: Areas.stream_from_audio: fn(&Cx, &mut Runtime, Arc<dyn rsm_webapi_host::capture::AudioFeed>, &str) -> Res<Option<Value>>
+areas: Areas.stream_play: fn(&Cx, &mut Runtime, Value) -> Res<Option<Value>>
 areas: Areas.streams_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>
 areas: Areas.style_mixin: fn(Cls) -> Cls
 areas: Areas.style_sheets: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult
@@ -299,6 +309,7 @@ bind: fn array(rt: &mut Runtime, items: &[Value]) -> Res<Value>
 bind: fn boolean(b: bool) -> HostResult
 bind: fn call(cx: &Cx, rt: &mut Runtime, f: Value, this: Value, args: &[Value]) -> Res<Value>
 bind: fn define(cx: &Cx, rt: &mut Runtime, o: Value, name: &str, v: Value) -> Res<()>
+bind: fn define_native(cx: &Cx, rt: &mut Runtime, natives: Value, name: &str, f: Value, enumerable: bool) -> Res<()>
 bind: fn dict_bool(cx: &Cx, rt: &mut Runtime, dict: Value, name: &str, default: bool) -> Res<bool>
 bind: fn dict_get(cx: &Cx, rt: &mut Runtime, dict: Value, name: &str) -> Res<Value>
 bind: fn dict_num(cx: &Cx, rt: &mut Runtime, dict: Value, name: &str) -> Res<Option<f64>>
@@ -535,6 +546,7 @@ cx: Cx.agent: crate::agent::AgentLink
 cx: Cx.audio: std::cell::OnceCell<Box<dyn std::any::Any>>
 cx: Cx.blank: crate::blank::Blank
 cx: Cx.cache: std::cell::OnceCell<Box<dyn std::any::Any>>
+cx: Cx.capture: RefCell<Option<Box<dyn std::any::Any>>>
 cx: Cx.ce: crate::custom::Ce
 cx: Cx.classes: OnceCell<crate::classes::Classes>
 cx: Cx.coord: RefCell<Option<Box<dyn std::any::Any>>>
@@ -542,6 +554,7 @@ cx: Cx.credentials: RefCell<Option<Box<dyn std::any::Any>>>
 cx: Cx.crypto: RefCell<Option<Box<dyn std::any::Any>>>
 cx: Cx.cv: crate::canvas::CanvasState
 cx: Cx.dead: Cell<bool>
+cx: Cx.devices: RefCell<Option<Box<dyn std::any::Any>>>
 cx: Cx.doc: RefCell<DocSlot>
 cx: Cx.ex: crate::extras::Extras
 cx: Cx.fin: Rc<RefCell<Finalized>>
@@ -553,6 +566,7 @@ cx: Cx.job: RefCell<Option<Box<dyn FnOnce(&mut Runtime)>>>
 cx: Cx.me: RefCell<std::rc::Weak<Cx>>
 cx: Cx.page: RefCell<crate::page::PageState>
 cx: Cx.parked: RefCell<Option<Rc<RefCell<Box<dyn Host>>>>>
+cx: Cx.permission_statuses: RefCell<Option<Box<dyn std::any::Any>>>
 cx: Cx.realm: Cell<Option<rsm_js::RealmId>>
 cx: Cx.reporting: Cell<u32>
 cx: Cx.s: RefCell<State>
@@ -610,8 +624,9 @@ cx: struct Slab
 cx: struct State
 cx: struct Wrap
 cx: type Res<T> = Result<T, Value>
-data: BlobData.bytes: Arc<[u8]>
+data: BlobData.bytes: BlobBytes
 data: BlobData.file: Option<(String, f64)>
+data: BlobData.path: Option<Arc<str>>
 data: BlobData.ty: String
 data: CodecData.decoder: Option<rsm_html::encoding::Decoder>
 data: CodecData.encoding: rsm_html::encoding::Encoding
@@ -627,13 +642,18 @@ data: ReaderData.state: u8
 data: UrlData.url: Url
 data: enum FdValue
 data: fn blob_of(cx: &Cx, rt: &Runtime, v: Value) -> Option<BlobData>
+data: fn fill_stream(cx: &Cx, rt: &mut Runtime, s: Value, bytes: BlobBytes) -> Res<()>
 data: fn form_data_entries(cx: &Cx, rt: &Runtime, v: Value) -> Option<Vec<(String, FdValue)>>
 data: fn host_paced(cx: &Cx, rt: &mut Runtime, s: Value, id: Value) -> Res<()>
 data: fn host_stream(cx: &Cx, rt: &mut Runtime) -> HostResult
 data: fn new_blob(cx: &Cx, rt: &mut Runtime, b: BlobData) -> HostResult
+data: fn not_readable(cx: &Cx, rt: &mut Runtime) -> Value
+data: fn read_promise(cx: &Cx, rt: &mut Runtime, bytes: BlobBytes, make: impl FnOnce(&Cx, &mut Runtime, &[u8]) -> Res<Value> + 'static) -> HostResult
+data: fn read_result(cx: &Cx, rt: &mut Runtime, ty: &str, bytes: &[u8], how: u8, enc: Option<&str>) -> HostResult
 data: fn reject_shared(cx: &Cx, rt: &mut Runtime, v: Value, what: &str) -> Res<()>
 data: fn resolve_blob_url(cx: &Cx, url: &str) -> Option<(String, Arc<[u8]>)>
 data: fn resolved(cx: &Cx, rt: &mut Runtime, r: Res<Value>) -> HostResult
+data: fn storage_changed(cx: &Cx, session: bool, key: Option<String>, old: Option<String>, new: Option<String>, url: String)
 data: fn stream_close(cx: &Cx, rt: &mut Runtime, s: Value) -> Res<()>
 data: fn stream_enqueue(cx: &Cx, rt: &mut Runtime, s: Value, chunk: Value) -> Res<()>
 data: fn stream_error(cx: &Cx, rt: &mut Runtime, s: Value, e: Value) -> Res<()>
@@ -683,6 +703,9 @@ eventloop: AbortData.algos: Vec<Algo>
 eventloop: Algo::Callback(Box<dyn FnOnce(&Cx, &mut Runtime) -> Res<()>>)
 eventloop: Algo::Dependent(Rooted)
 eventloop: Algo::Listener(u64, u64)
+eventloop: Lane::First
+eventloop: Lane::Last
+eventloop: Lane::Normal
 eventloop: LoopState.anim_hook: Option<Rooted>
 eventloop: LoopState.css_anim_hook: Option<Rooted>
 eventloop: LoopState.decode_waiters: Vec<(NodeId, Rooted)>
@@ -706,12 +729,15 @@ eventloop: PortData.queue: Vec<(Rooted, Vec<Rooted>)>
 eventloop: PortData.remote: Option<u64>
 eventloop: PortData.started: bool
 eventloop: enum Algo
+eventloop: enum Lane
 eventloop: fn add_algo(cx: &Cx, rt: &Runtime, signal: Value, a: Algo)
 eventloop: fn deliver_message_ports(cx: &Cx, rt: &mut Runtime, target: Value, data: Value, origin: &str, source: Value, ports: &[Value]) -> Res<()>
 eventloop: fn is_signal(cx: &Cx, rt: &Runtime, v: Value) -> bool
+eventloop: fn new_signal(cx: &Cx, rt: &mut Runtime) -> HostResult
 eventloop: fn next_turn(cx: &Cx, now: f64) -> Option<(u64, bool, u64)>
 eventloop: fn next_wakeup(cx: &Cx) -> Option<f64>
 eventloop: fn queue_fire(cx: &Cx, rt: &mut Runtime, t: Tgt, ty: &str, bubbles: bool, cancelable: bool) -> Res<()>
+eventloop: fn queue_ranked(cx: &Cx, lane: Lane, f: TaskFn)
 eventloop: fn queue_task(cx: &Cx, f: TaskFn)
 eventloop: fn run_frames(cx: &Cx, rt: &mut Runtime, now: f64) -> Res<()>
 eventloop: fn run_idle(cx: &Cx, rt: &mut Runtime, deadline: f64) -> Res<()>
@@ -739,7 +765,6 @@ events: EventData.stop: bool
 events: EventData.stop_immediate: bool
 events: EventData.strs: Vec<(&'static str, Option<Rc<str>>)>
 events: EventData.time: f64
-events: EventData.trusted: bool
 events: EventData.ty: Rc<str>
 events: Tgt::Node(NodeId)
 events: Tgt::Obj(u64)
@@ -754,6 +779,7 @@ events: fn current_target_of_event(cx: &Cx, rt: &mut Runtime, ev: Value) -> Valu
 events: fn describe(cx: &Cx, rt: &mut Runtime, v: Value) -> (String, String, u32, u32)
 events: fn dispatch(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ev: Value, d: u64) -> Res<bool>
 events: fn dispatch_along(cx: &Cx, rt: &mut Runtime, path: &[Value], ev: Value, d: u64) -> Res<bool>
+events: fn dispatch_trusted(cx: &Cx, rt: &mut Runtime, target: Value, ev: Value) -> Res<bool>
 events: fn erase_listeners(cx: &Cx, rt: &mut Runtime) -> Res<()>
 events: fn event_ctor(class: &'static str, members: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult
 events: fn event_data(cx: &Cx, rt: &Runtime, v: Value) -> Option<u64>
@@ -764,6 +790,8 @@ events: fn has_listeners(cx: &Cx, rt: &mut Runtime, v: Value) -> bool
 events: fn init_event(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult
 events: fn known_handler(suffix: &str) -> bool
 events: fn new_event(cx: &Cx, rt: &mut Runtime, class: &str, ty: &str, bubbles: bool, cancelable: bool) -> Res<(Value, u64)>
+events: fn new_event_by(cx: &Cx, rt: &mut Runtime, class: &str, ty: &str, bubbles: bool, cancelable: bool, by_browser: bool) -> Res<(Value, u64)>
+events: fn new_trusted_event(cx: &Cx, rt: &mut Runtime, class: &str, ty: &str, bubbles: bool, cancelable: bool) -> Res<(Value, u64)>
 events: fn own_object(cx: &Cx, rt: &mut Runtime, v: Value) -> bool
 events: fn report_exception(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<()>
 events: fn reported() -> u64
@@ -799,14 +827,31 @@ fetchobj: fn request_parts(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Option<Re
 fetchobj: fn response_parts(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Option<ResponseParts>>
 fetchobj: struct ResponseParts
 fetchobj: type RequestParts = (String, String, Vec<(String, String)>)
+files: Choosing.got: Vec<ChosenFile>
+files: Choosing.input: NodeId
+files: Choosing.keep: rsm_js::Rooted
+files: fn data(cx: &Cx, rt: &mut Runtime, request: u32, data: Option<Vec<u8>>) -> Res<()>
+files: fn list_of(cx: &Cx, rt: &Runtime, v: Value) -> Option<Rc<[BlobData]>>
+files: fn list_of_objects(cx: &Cx, rt: &mut Runtime, files: &[Value]) -> HostResult
+files: fn new_list(cx: &Cx, rt: &mut Runtime, files: Vec<BlobData>) -> HostResult
+files: fn picked(cx: &Cx, n: NodeId) -> Option<Rc<Picked>>
+files: fn read(cx: &Cx, rt: &mut Runtime, b: BlobBytes, then: Then) -> Res<()>
+files: fn read_now(cx: &Cx, b: &BlobBytes) -> Option<Arc<[u8]>>
+files: fn set_picked(cx: &Cx, rt: &mut Runtime, n: NodeId, picked: Option<Picked>)
+files: struct Choosing
+files: struct Reading
+files: type Then = Box<dyn FnOnce(&Cx, &mut Runtime, Option<Arc<[u8]>>) -> Res<()>>
 focus: fn set_focus(cx: &Cx, rt: &mut Runtime, new: Option<NodeId>, trusted: bool) -> Res<()>
+focus: fn window_focus_event(cx: &Cx, rt: &mut Runtime, on: bool) -> Res<()>
+focus: fn window_switched(cx: &Cx, rt: &mut Runtime, on: bool) -> Res<()>
 forms: Entry::File(BlobData)
 forms: Entry::Str(String)
 forms: enum Entry
 forms: fn control_state(cx: &Cx, n: NodeId) -> Option<crate::ControlState>
 forms: fn entry_texts(cx: &Cx, form: NodeId, submitter: Option<NodeId>) -> Vec<(String, String)>
 forms: fn implicit_submission(cx: &Cx, rt: &mut Runtime, form: NodeId, submitter: Option<NodeId>) -> Res<()>
-forms: fn multipart(entries: &[(String, Entry)], boundary: &str, enc: Encoding) -> Option<Vec<u8>>
+forms: fn is_disabled(d: &Document, n: NodeId) -> bool
+forms: fn multipart(entries: &[(String, Entry)], boundary: &str, enc: Encoding) -> Option<BlobBytes>
 forms: fn restore_state(cx: &Cx, rt: &mut Runtime, n: NodeId, value: Option<&str>, checked: Option<bool>, selected: Option<&[NodeId]>) -> Res<()>
 forms: fn set_selection_from_user(cx: &Cx, rt: &mut Runtime, n: NodeId, start: u32, end: u32, backward: bool) -> Res<()>
 forms: fn set_value_from_user(cx: &Cx, rt: &mut Runtime, n: NodeId, v: &str) -> Res<()>
@@ -965,6 +1010,7 @@ limits: use crate::mutation::MAX_PENDING_RECORDS
 message: const MAX_MESSAGE_PORTS: usize
 message: fn decode(data: &[u8], ports: &[(u64, u64)]) -> Option<Vec<Item>>
 message: fn encode(items: &[Item], max: usize) -> Result<Encoded, &'static str>
+message: fn materialize(cx: &crate::cx::Cx, items: &mut [Item]) -> Result<(), &'static str>
 message: fn validate(data: &[u8], ports: usize) -> bool
 mod agent
 mod areas
@@ -989,6 +1035,7 @@ mod events
 mod exc
 mod extras
 mod fetchobj
+mod files
 mod focus
 mod forms
 mod frames
@@ -1060,7 +1107,7 @@ mutation: struct ObserverData
 mutation: struct Options
 mutation: struct RecData
 mutation: struct Registration
-net: Body::Bytes(Arc<[u8]>)
+net: Body::Bytes(rsm_webapi_host::files::BlobBytes)
 net: Body::Failed
 net: Body::None
 net: Body::Pending
@@ -1166,6 +1213,7 @@ obj: NodeExtra.flag: u32
 obj: NodeExtra.indeterminate: bool
 obj: NodeExtra.layer_entry: u32
 obj: NodeExtra.other_ns: Option<Rc<str>>
+obj: NodeExtra.picked: Option<Rc<Picked>>
 obj: NodeExtra.popover_invoker: Option<NodeId>
 obj: NodeExtra.popover_open: bool
 obj: NodeExtra.popover_toggle: (u32, Option<&'static str>)
@@ -1192,6 +1240,7 @@ obj: ObjData::Collection(Box<crate::collections::CollData>)
 obj: ObjData::Dataset(NodeId)
 obj: ObjData::DomException { name: Rc<str>, message: String, quota: Option<Box<[Option<f64>; 2]>> }
 obj: ObjData::Event(Box<crate::events::EventData>)
+obj: ObjData::FileList(Rc<[crate::data::BlobData]>)
 obj: ObjData::FormData(Box<crate::data::FormDataData>)
 obj: ObjData::Gradient(std::sync::Arc<crate::canvas_api::GradientSpec>)
 obj: ObjData::Headers(Box<crate::net::HeadersData>)
@@ -1220,6 +1269,8 @@ obj: ObjData::Url(Box<crate::data::UrlData>)
 obj: ObjData::Validity(NodeId)
 obj: ObjData::Ws(Box<crate::websocket::WsData>)
 obj: ObjData::Xhr(Box<crate::net::XhrData>)
+obj: Picked.files: Rc<[crate::data::BlobData]>
+obj: Picked.list: rsm_js::Rooted
 obj: ScriptFlags.already_started: bool
 obj: ScriptFlags.non_blocking: bool
 obj: ScriptFlags.parser_inserted: bool
@@ -1228,10 +1279,12 @@ obj: enum ObjData
 obj: struct AttrData
 obj: struct DocInfo
 obj: struct NodeExtra
+obj: struct Picked
 obj: struct ScriptFlags
 observers: ObsData.intersection: bool
 observers: ObsData.margin: [String; 4]
 observers: ObsData.root: Option<NodeId>
+observers: ObsData.scroll_margin: [String; 4]
 observers: ObsData.targets: Vec<Target>
 observers: ObsData.thresholds: Vec<f64>
 observers: Target.box_kind: u8
@@ -1240,8 +1293,9 @@ observers: Target.node: NodeId
 observers: struct ObsData
 observers: struct Target
 page: PageState.base_cache: Option<(u64, Url)>
-page: PageState.blob_urls: std::collections::HashMap<String, (String, std::sync::Arc<[u8]>)>
+page: PageState.blob_urls: std::collections::HashMap<String, (String, rsm_webapi_host::files::BlobBytes)>
 page: PageState.charset: String
+page: PageState.choosing: std::collections::HashMap<u32, crate::files::Choosing>
 page: PageState.completely_loaded: bool
 page: PageState.console_counts: std::collections::HashMap<String, u32>
 page: PageState.console_group: u32
@@ -1250,6 +1304,7 @@ page: PageState.content_type: String
 page: PageState.cookies_allowed: bool
 page: PageState.cross_origin_isolated: bool
 page: PageState.data_blocked: bool
+page: PageState.editing: u32
 page: PageState.ev: crate::eventloop::LoopState
 page: PageState.focus_visible: bool
 page: PageState.focused: Option<NodeId>
@@ -1274,6 +1329,7 @@ page: PageState.net: crate::net::NetState
 page: PageState.pdf_viewer: bool
 page: PageState.pointer_lock: crate::pointerlock::PointerLockState
 page: PageState.popovers: Vec<NodeId>
+page: PageState.reads: std::collections::HashMap<u32, crate::files::Reading>
 page: PageState.ready_state: &'static str
 page: PageState.referrer: String
 page: PageState.remote_media: bool
@@ -1283,6 +1339,7 @@ page: PageState.sandboxed_origin: bool
 page: PageState.scripts: crate::scripts::ScriptState
 page: PageState.scroll_restoration_manual: bool
 page: PageState.storage_access: (u32, std::collections::HashMap<u32, rsm_js::Rooted>)
+page: PageState.stream_playbacks: std::collections::HashMap<rsm_dom::NodeId, rsm_js::Rooted>
 page: PageState.time_origin: f64
 page: PageState.url: Url
 page: PageState.user_activation: bool
@@ -1460,6 +1517,7 @@ worker: Down::Connect(u64, u64)
 worker: Down::Coord(crate::host::CoordEvent)
 worker: Down::Data(u64, Vec<u8>)
 worker: Down::Done(u64, bool)
+worker: Down::Expect(Vec<u64>)
 worker: Down::Head(u64, ResponseHead)
 worker: Down::Idb(Vec<u8>)
 worker: Down::Media(MediaDown)
@@ -1477,8 +1535,9 @@ worker: ExitGuard.pending: Arc<AtomicUsize>
 worker: ExitGuard.services: Arc<dyn ThreadServices>
 worker: ExitGuard.up: Sender<(u32, Up)>
 worker: HostItem::Bitmap { image: Option<crate::canvas_api::Bitmap>, clean: bool }
-worker: HostItem::Blob { bytes: Arc<[u8]>, ty: String, file: Option<(String, f64)> }
+worker: HostItem::Blob { bytes: rsm_webapi_host::files::BlobBytes, ty: String, file: Option<(String, f64)> }
 worker: HostItem::CryptoKey(Arc<rsm_crypto::Key>)
+worker: HostItem::FileList(Vec<(rsm_webapi_host::files::BlobBytes, String, Option<(String, f64)>)>)
 worker: HostItem::Geometry { kind: crate::geometry::Kind, values: Vec<f64> }
 worker: HostItem::ImageData { width: u32, height: u32, rgba: Vec<u8> }
 worker: HostItem::MediaHandle(u64)
@@ -1534,6 +1593,7 @@ worker: Up::Console(ConsoleLevel, String, String, u32)
 worker: Up::Coord(crate::host::CoordOp)
 worker: Up::Error(String, String, u32, u32)
 worker: Up::Exited
+worker: Up::Exported(Vec<(u64, u64)>)
 worker: Up::Fetch(u64, Box<NetRequest>)
 worker: Up::Idb(Vec<u8>)
 worker: Up::LoadError(String)
@@ -1576,7 +1636,7 @@ worker: fn cache_to_worker(cx: &Cx, id: u32, data: &[u8])
 worker: fn closing(cx: &Cx) -> bool
 worker: fn coord_to_worker(cx: &Cx, id: u32, ev: crate::host::CoordEvent)
 worker: fn deserialize_ports(cx: &Cx, rt: &mut Runtime, items: Vec<Item>) -> Res<(Value, Vec<Value>)>
-worker: fn export(cx: &Cx, from: u32, items: &[Item], max: usize) -> Result<crate::message::Encoded, &'static str>
+worker: fn export(cx: &Cx, from: u32, mut items: Vec<Item>, max: usize) -> Result<crate::message::Encoded, &'static str>
 worker: fn fetch_blocking(cx: &Cx, request: crate::host::FetchRequest, limit: Duration, max_bytes: usize) -> Option<BlockingResponse>
 worker: fn fetch_sync(child: &Child, url: &str, destination: Destination, (mode, credentials): (&str, &str), check_mime: bool, csp_src: Vec<Vec<String>>) -> Result<String, Option<String>>
 worker: fn global_names(rt: &mut Runtime) -> Result<Vec<String>, rsm_js::JsError>
@@ -1620,11 +1680,14 @@ worker: struct WasmShared
 worker: struct WorkerHost
 worker: struct Workers
 worker: use rsm_shmem::pool::{Pool, also_in_pool, drop_held, hold_outside, set_thread_pool, sweep_held, thread_pool}
-worker: use service::{SERVICE_WORKER_ID, shared_connect, start_service_worker, start_shared_worker, sw_to_worker}
+worker: use service::{SERVICE_WORKER_ID, expect_ports, shared_connect, start_service_worker, start_shared_worker, sw_export, sw_ports_arrive, sw_to_worker}
 worker: use shared::fire_connect
 worker::service: const SERVICE_WORKER_ID: u32
+worker::service: fn expect_ports(cx: &Cx, ids: &[u64])
 worker::service: fn shared_connect(cx: &Cx, port: u64, peer: u64)
 worker::service: fn start_service_worker(cx: &Cx, rt: &mut Runtime, url: &str, module: bool, start: Vec<u8>) -> bool
 worker::service: fn start_shared_worker(cx: &Cx, rt: &mut Runtime, url: &str, name: &str, module: bool, credentials: &str, source: Option<Vec<u8>>) -> bool
+worker::service: fn sw_export(cx: &Cx, mut items: Vec<Item>, max: usize) -> Result<(Vec<u8>, Vec<(u64, u64)>), &'static str>
+worker::service: fn sw_ports_arrive(cx: &Cx, ctx: u32, ports: &[(u64, u64)])
 worker::service: fn sw_to_worker(cx: &Cx, id: u32, data: &[u8])
 worker::shared: fn fire_connect(cx: &Cx, rt: &mut Runtime, id: u64, peer: u64) -> Res<()>

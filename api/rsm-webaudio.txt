@@ -32,6 +32,7 @@ Graph:: fn analyser_byte_frequency(&mut self, id: NodeId, out: &mut [u8])
 Graph:: fn analyser_byte_time(&self, id: NodeId, out: &mut [u8])
 Graph:: fn analyser_float_frequency(&mut self, id: NodeId, out: &mut [f32])
 Graph:: fn analyser_float_time(&self, id: NodeId, out: &mut [f32])
+Graph:: fn awaits_script(&self) -> bool
 Graph:: fn builtin_waves(&self) -> BuiltinWaves
 Graph:: fn cancel(&mut self, id: NodeId, param: u32, time: f64)
 Graph:: fn cancel_and_hold(&mut self, id: NodeId, param: u32, time: f64)
@@ -39,11 +40,14 @@ Graph:: fn compressor_reduction(&self, id: NodeId) -> f32
 Graph:: fn connect(&mut self, src: NodeId, output: u32, dst: NodeId, input: u32) -> bool
 Graph:: fn connect_param(&mut self, src: NodeId, output: u32, dst: NodeId, param: u32) -> bool
 Graph:: fn create(&mut self, kind: NodeKind) -> Option<NodeId>
+Graph:: fn create_stream_sink(&mut self, output: Box<dyn StreamOutput>) -> Option<NodeId>
+Graph:: fn create_stream_source(&mut self, input: Box<dyn StreamInput>, audible: Arc<AtomicBool>) -> Option<NodeId>
 Graph:: fn current_frame(&self) -> u64
 Graph:: fn current_time(&self) -> f64
 Graph:: fn disconnect(&mut self, src: NodeId, output: Option<u32>, dst: Option<NodeId>, input: Option<u32>) -> bool
 Graph:: fn disconnect_param(&mut self, src: NodeId, output: Option<u32>, dst: NodeId, param: u32) -> bool
 Graph:: fn frequency_response(&self, id: NodeId, freqs: &[f32], mag: &mut [f32], phase: &mut [f32])
+Graph:: fn has_script_blocks(&self) -> bool
 Graph:: fn headroom(&self) -> usize
 Graph:: fn install_convolver(&mut self, id: NodeId, setup: ConvolverSetup)
 Graph:: fn is_full(&self) -> bool
@@ -60,6 +64,7 @@ Graph:: fn prune_param(&mut self, id: NodeId, param: u32)
 Graph:: fn render_quantum(&mut self) -> &[Vec<f32>]
 Graph:: fn sample_rate(&self) -> f32
 Graph:: fn schedule(&mut self, id: NodeId, param: u32, ev: Automation) -> Result<(), AutomationError>
+Graph:: fn script_output(&mut self, id: NodeId, channels: Vec<Vec<f32>>)
 Graph:: fn set_analyser(&mut self, id: NodeId, fft_size: u32, min_db: f64, max_db: f64, smoothing: f64) -> bool
 Graph:: fn set_automation_rate(&mut self, id: NodeId, param: u32, a_rate: bool)
 Graph:: fn set_buffer(&mut self, id: NodeId, data: Option<Arc<AudioData>>)
@@ -80,6 +85,7 @@ Graph:: fn share_builtin_waves(&mut self, from: BuiltinWaves)
 Graph:: fn start(&mut self, id: NodeId, when: f64, offset: f64, duration: Option<f64>)
 Graph:: fn stop(&mut self, id: NodeId, when: f64)
 Graph:: fn take_ended(&mut self) -> Vec<NodeId>
+Graph:: fn take_script_block(&mut self) -> Option<ScriptBlock>
 Graph:: fn work(&self) -> u64
 Interpretation::Discrete
 Interpretation::Speakers
@@ -96,6 +102,7 @@ NodeKind::Gain
 NodeKind::IirFilter { feedforward: Vec<f64>, feedback: Vec<f64> }
 NodeKind::Oscillator
 NodeKind::Panner
+NodeKind::ScriptProcessor { size: u32, inputs: u32, outputs: u32 }
 NodeKind::Silent { inputs: u32, outputs: u32, output_channels: u32 }
 NodeKind::StereoPanner
 NodeKind::WaveShaper
@@ -162,6 +169,18 @@ param: const MAX_EVENTS: usize
 resample: const MAX_RESAMPLED_SAMPLES: usize
 resample: fn resample(data: &AudioData, sample_rate: f32) -> AudioData
 resample: struct Resampler
+script: ScriptBlock.end: u64
+script: ScriptBlock.input: Vec<Vec<f32>>
+script: ScriptBlock.node: NodeId
+script: ScriptBlock.size: usize
+script: const MAX_SCRIPT_BLOCKS: usize
+script: struct ScriptBlock
+stream: StreamInput: fn rate(&self) -> u32
+stream: StreamInput: fn read(&mut self, out: &mut Vec<f32>, max: usize) -> usize
+stream: StreamOutput: fn bytes(&self) -> usize
+stream: StreamOutput: fn write(&mut self, left: &[f32], right: &[f32])
+stream: trait StreamInput: Send
+stream: trait StreamOutput: Send
 struct AudioData
 struct BuiltinWaves([Option<Arc<WaveTable>>; 4])
 struct ChannelConfig
@@ -176,6 +195,8 @@ use effects::{MAX_DELAY_FRAMES, MAX_DELAY_SAMPLES}
 use filter::MAX_IIR_COEFS
 use param::MAX_EVENTS
 use resample::{MAX_RESAMPLED_SAMPLES, Resampler, resample}
+use script::{MAX_SCRIPT_BLOCKS, ScriptBlock}
+use stream::{StreamInput, StreamOutput}
 use wave::MAX_COEFFICIENTS
 wav: const MAX_CHUNKS: usize
 wav: const MAX_WAV_RATE: u32

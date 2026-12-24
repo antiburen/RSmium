@@ -1,0 +1,7 @@
+# Interfaz publica de rsm-webapi-tasks (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()>
+fn is_global(name: &str) -> bool
+fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()>
+fn report(cx: &Cx, rt: &mut Runtime, ty: &str, url: &str, body: &[(&str, Value)]) -> Res<()>
+frames: fn dedicated_worker(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()>
+use frames::dedicated_worker

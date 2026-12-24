@@ -113,6 +113,7 @@ Device:: fn upload_rect_shared(&self, tex: &Texture, shm: &crate::ipc::SharedMem
 Device:: fn vertex_shader(&self, code: &[u8]) -> io::Result<VertexShader>
 Device:: fn write_buffer(&self, b: &Buffer, offset: u32, data: &[u8]) -> io::Result<()>
 Device:: fn write_texture(&self, t: &Texture, level: u32, layer: u32, rect: [u32; 4], data: &[u8], pitch: u32) -> io::Result<()>
+DialogOwner:: fn of(w: &Window) -> DialogOwner
 EventLoop:: fn exit(&self)
 EventLoop:: fn kill_timer(&self, id: TimerId)
 EventLoop:: fn listen(&self, name: &str)
@@ -189,12 +190,14 @@ Receiver:: fn try_recv(&self) -> Result<T, TryRecvError>
 Rect:: const fn new(x: i32, y: i32, width: i32, height: i32) -> Rect
 Rect:: fn contains(&self, x: i32, y: i32) -> bool
 Rect:: fn intersect(&self, o: &Rect) -> Option<Rect>
+SandboxedProcess:: fn cpu_time(&self) -> io::Result<Duration>
 SandboxedProcess:: fn kill(&self) -> io::Result<()>
 SandboxedProcess:: fn main_thread_id(&self) -> u32
 SandboxedProcess:: fn memory_usage(&self) -> io::Result<crate::process::MemoryUsage>
 SandboxedProcess:: fn pid(&self) -> u32
 SandboxedProcess:: fn set_background(&self, background: bool) -> io::Result<()>
 SandboxedProcess:: fn set_realtime_media(&self) -> io::Result<()>
+SandboxedProcess:: fn share(&self, memory: &crate::ipc::SharedMemory, access: crate::ipc::SharedAccess) -> io::Result<crate::ipc::SharedHandle>
 SandboxedProcess:: fn wait(&self, timeout: Option<Duration>) -> io::Result<Option<u32>>
 Scratch:: fn create(dir: &Path) -> io::Result<Scratch>
 Scratch:: fn read_at(&self, mut out: &mut [u8], mut at: u64) -> io::Result<()>
@@ -311,6 +314,18 @@ alloc: fn reset_peak()
 alloc: fn thread_bytes() -> isize
 alloc: struct Counting
 alloc: struct ThreadCounting
+capture: Device.container: String
+capture: Device.default: bool
+capture: Device.id: String
+capture: Device.kind: Kind
+capture: Device.name: String
+capture: Kind::AudioInput
+capture: Kind::AudioOutput
+capture: Kind::VideoInput
+capture: enum Kind
+capture: fn changes() -> u64
+capture: fn enumerate() -> io::Result<Vec<Device>>
+capture: struct Device
 crypto: HashAlg::Md5
 crypto: HashAlg::Sha1
 crypto: HashAlg::Sha256
@@ -373,6 +388,19 @@ crypto::keys: struct AesEcb(Key)
 crypto::keys: struct EcPrivate
 crypto::keys: struct RsaPrivate
 crypto::keys: struct RsaPublic
+gamepad: Pad.buttons: u16
+gamepad: Pad.left_trigger: u8
+gamepad: Pad.left_x: i16
+gamepad: Pad.left_y: i16
+gamepad: Pad.right_trigger: u8
+gamepad: Pad.right_x: i16
+gamepad: Pad.right_y: i16
+gamepad: Pads: fn read(&self, slot: usize) -> Option<Pad>
+gamepad: Pads: fn rumble(&self, slot: usize, strong: u16, weak: u16)
+gamepad: const SLOTS: usize
+gamepad: fn system() -> Option<Arc<dyn Pads>>
+gamepad: struct Pad
+gamepad: trait Pads: Send + Sync + std::fmt::Debug
 gpu: const MAX_SHADER_SOURCE: usize
 gpu: const MAX_TEXTURE_SIDE: u32
 gpu: fn library_steps() -> Vec<(&'static str, String)>
@@ -685,10 +713,12 @@ impl Default for SandboxConfig
 impl Default for WindowAttributes
 impl Demuxer
 impl Device
+impl DialogOwner
 impl Drop for Armed<'_>
 impl Drop for AsyncChannel
 impl Drop for Demuxer
 impl Drop for EcPrivate
+impl Drop for Event
 impl Drop for EventLoop
 impl Drop for Hasher
 impl Drop for RsaPrivate
@@ -779,6 +809,23 @@ ipc::shm: enum SharedAccess
 ipc::shm: struct FrozenMemory
 ipc::shm: struct SharedHandle(pub u64)
 ipc::shm: struct SharedMemory
+location: Failure::Denied
+location: Failure::Unavailable
+location: Fix.accuracy: f64
+location: Fix.altitude: Option<f64>
+location: Fix.altitude_accuracy: Option<f64>
+location: Fix.heading: Option<f64>
+location: Fix.latitude: f64
+location: Fix.longitude: f64
+location: Fix.speed: Option<f64>
+location: Fix.timestamp_ms: u64
+location: Provider: fn watch(&self, high_accuracy: bool, report: Report) -> Box<dyn Subscription>
+location: enum Failure
+location: fn system() -> Option<Arc<dyn Provider>>
+location: struct Fix
+location: trait Provider: Send + Sync + std::fmt::Debug
+location: trait Subscription: Send
+location: type Report = Box<dyn Fn(Result<Fix, Failure>) + Send + Sync>
 media: use com::{error_code, startup_steps}
 media: use mf::{ AudioChunk, AudioDecoder, Codec, ColorMatrix, Container, Demuxed, Demuxer, MAX_AUDIO_CHANNELS, MAX_VIDEO_PIXELS, MAX_VIDEO_SIDE, Packet, PixelLayout, StreamInfo, StreamKind, TICKS_PER_SECOND, VideoDecoder, VideoFormat, VideoFrame }
 media: use stream::ByteSource
@@ -872,11 +919,14 @@ media::stream: ByteSource: fn seekable(&self) -> bool
 media::stream: trait ByteSource: Send + Sync + 'static
 media::writer: struct MediaWriter
 mod alloc
+mod capture
 mod crypto
 mod crypto::keys
+mod gamepad
 mod gpu
 mod gpu::gl
 mod ipc
+mod location
 mod media
 mod media::audio
 mod net
@@ -884,6 +934,7 @@ mod process
 mod replace
 mod sandbox
 mod scratch
+mod sensors
 mod system
 mod time
 mod tls
@@ -984,6 +1035,7 @@ sandbox: enum MediaProfile
 sandbox: fn app_container_object_path() -> io::Result<String>
 sandbox: fn as_low_integrity<R>(f: impl FnOnce() -> R) -> io::Result<R>
 sandbox: fn can_read_registry(user_hive: bool) -> bool
+sandbox: fn capture_config() -> SandboxConfig
 sandbox: fn child_channel(limits: Limits) -> io::Result<Channel>
 sandbox: fn current_status() -> io::Result<SandboxStatus>
 sandbox: fn gpu_config() -> SandboxConfig
@@ -1008,6 +1060,21 @@ sandbox: struct SandboxStatus
 sandbox: struct SandboxedProcess
 scratch: fn sweep(dir: &Path)
 scratch: struct Scratch(File)
+sensors: Kind::AbsoluteOrientation
+sensors: Kind::Accelerometer
+sensors: Kind::Gyroscope
+sensors: Kind::RelativeOrientation
+sensors: Reading.w: f64
+sensors: Reading.x: f64
+sensors: Reading.y: f64
+sensors: Reading.z: f64
+sensors: Sensors: fn watch(&self, kind: Kind, interval_ms: u32, report: Report) -> Option<Box<dyn Subscription>>
+sensors: enum Kind
+sensors: fn system() -> Option<Arc<dyn Sensors>>
+sensors: struct Reading
+sensors: trait Sensors: Send + Sync + std::fmt::Debug
+sensors: trait Subscription: Send
+sensors: type Report = Box<dyn Fn(Reading) + Send + Sync>
 system: ExternalUrlError::ControlCharacter
 system: ExternalUrlError::Empty
 system: ExternalUrlError::ForbiddenScheme
@@ -1222,11 +1289,13 @@ window::dialog: Buttons::YesNo
 window::dialog: FileFilter.name: String
 window::dialog: FileFilter.patterns: String
 window::dialog: enum Buttons
+window::dialog: fn choose(owner: DialogOwner, title: &str, filters: &[FileFilter], multiple: bool, folder: bool, remember: bool) -> io::Result<Vec<PathBuf>>
 window::dialog: fn message(title: &str, text: &str, buttons: Buttons) -> bool
 window::dialog: fn open_files(owner: Option<&Window>, title: &str, filters: &[FileFilter], multiple: bool) -> io::Result<Vec<PathBuf>>
 window::dialog: fn pick_folder(owner: Option<&Window>, title: &str, initial: Option<&Path>) -> io::Result<Option<PathBuf>>
 window::dialog: fn save_file(owner: Option<&Window>, title: &str, filters: &[FileFilter], suggested_name: &str) -> io::Result<Option<PathBuf>>
 window::dialog: fn save_file_in(owner: Option<&Window>, title: &str, filters: &[FileFilter], suggested_name: &str, folder: Option<&Path>) -> io::Result<Option<PathBuf>>
+window::dialog: struct DialogOwner(usize)
 window::dialog: struct FileFilter
 window::media_panel: PanelButton::Next
 window::media_panel: PanelButton::Pause

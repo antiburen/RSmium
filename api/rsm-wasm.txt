@@ -9,6 +9,8 @@ Error.offset: usize
 ErrorKind::Invalid
 ErrorKind::Malformed
 ImportDesc:: fn kind(&self) -> ExternKind
+Marks:: fn reached(&self, n: Node) -> bool
+Marks:: fn take_fresh(&mut self) -> Vec<Node>
 MemoryBudget:: fn cap(&self) -> u64
 MemoryBudget:: fn new(cap: u64) -> MemoryBudget
 MemoryBudget:: fn release(&self, n: u64)
@@ -39,9 +41,12 @@ Store:: fn exports(&self, inst: u32) -> &[(String, Extern)]
 Store:: fn func_origin(&self, f: u32) -> Option<Result<u32, u32>>
 Store:: fn func_type(&self, f: u32) -> Option<&FuncType>
 Store:: fn gc_collect_now(&mut self)
+Store:: fn gc_hold(&mut self, v: u64)
 Store:: fn gc_root(&mut self, v: u64)
 Store:: fn gc_stats(&self) -> (usize, usize)
+Store:: fn gc_unhold(&mut self, v: u64)
 Store:: fn gc_unroot(&mut self, v: u64)
+Store:: fn generation(&self, n: Node) -> u32
 Store:: fn global_get(&self, g: u32) -> Option<Val>
 Store:: fn global_set(&mut self, g: u32, v: Val) -> bool
 Store:: fn global_type(&self, g: u32) -> Option<GlobalType>
@@ -49,6 +54,9 @@ Store:: fn global_val_type(&self, g: u32) -> Option<ValType>
 Store:: fn heap_hierarchy(&self, h: crate::types::HeapType) -> crate::types::Hierarchy
 Store:: fn instance_count(&self) -> usize
 Store:: fn instantiate(&mut self, cm: &Arc<CompiledModule>, imports: &[Extern], host: &mut dyn Host) -> Result<u32, InstantiateError>
+Store:: fn mark(&self, m: &mut Marks, n: Node)
+Store:: fn mark_run(&self, m: &mut Marks)
+Store:: fn mark_start(&self) -> Marks
 Store:: fn memory(&self, m: u32) -> Option<&[u8]>
 Store:: fn memory_can_grow(&self, m: u32, delta: u64) -> bool
 Store:: fn memory_data_mut(&mut self, m: u32) -> Option<&mut Vec<u8>>
@@ -58,18 +66,22 @@ Store:: fn memory_len(&self, m: u32) -> Option<u64>
 Store:: fn memory_mut(&mut self, m: u32) -> Option<&mut [u8]>
 Store:: fn module_types(&mut self, m: &Module) -> Vec<u32>
 Store:: fn new() -> Store
+Store:: fn pin(&mut self, n: Node) -> usize
+Store:: fn pin_mark(&self) -> usize
 Store:: fn profile(&self) -> Vec<(u64, String)>
 Store:: fn profile_listing(&self, n: usize) -> String
 Store:: fn profile_pairs(&self) -> Vec<(u64, String)>
 Store:: fn ref_kind(&self, v: u64) -> RefKind
 Store:: fn set_memory_budget(&mut self, b: Arc<MemoryBudget>)
 Store:: fn shared_memory(&self, m: u32) -> Option<&Arc<rsm_shmem::SharedMemory>>
+Store:: fn sweep(&mut self, m: &Marks)
 Store:: fn table_elem_type(&self, t: u32) -> Option<crate::types::RefType>
 Store:: fn table_get(&self, t: u32, i: u64) -> Option<Val>
 Store:: fn table_grow(&mut self, t: u32, delta: u64, init: Val) -> Option<u64>
 Store:: fn table_set(&mut self, t: u32, i: u64, v: Val) -> bool
 Store:: fn table_size(&self, t: u32) -> Option<u64>
 Store:: fn tag_params(&self, t: u32) -> Option<Vec<ValType>>
+Store:: fn unpin(&mut self, mark: usize)
 Store:: fn val_matches(&self, v: &crate::Val, t: ValType) -> bool
 SubType:: fn func(&self) -> Option<&FuncType>
 Trap:: fn new(kind: TrapKind) -> Trap
@@ -94,6 +106,7 @@ impl Drop for Store
 impl ElemSegment
 impl Error
 impl ImportDesc
+impl Marks
 impl MemoryBudget
 impl Module
 impl RefType
@@ -230,6 +243,18 @@ module: struct Global
 module: struct Import
 module: struct Module
 module: struct Table
+reach: Node::Exn(u32)
+reach: Node::Extern(u32)
+reach: Node::Func(u32)
+reach: Node::Global(u32)
+reach: Node::Import(u32)
+reach: Node::Instance(u32)
+reach: Node::Memory(u32)
+reach: Node::Object(u64)
+reach: Node::Table(u32)
+reach: Node::Tag(u32)
+reach: enum Node
+reach: struct Marks
 store: CompiledModule.module: Module
 store: Extern::Func(u32)
 store: Extern::Global(u32)
@@ -372,5 +397,6 @@ types: struct TagType
 types: trait TypeContext
 use gc::{MAX_GC_HEAP_BYTES, RefKind, i31_ref}
 use module::Module
+use reach::{Marks, Node}
 use rsm_shmem::SharedMemory
 use store::{ CompiledModule, Extern, Host, InstantiateError, MAX_ACTIVATIONS, MAX_FRAMES, MAX_STACK_SLOTS, MemoryBudget, Store, Trap, TrapKind, Val, compile }

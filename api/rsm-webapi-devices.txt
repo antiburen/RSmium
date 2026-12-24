@@ -1,0 +1,6 @@
+# Interfaz publica de rsm-webapi-devices (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+fn busy(cx: &Cx) -> bool
+fn create_event(cx: &Cx, rt: &mut Runtime, name: &str) -> Res<Option<Value>>
+fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()>
+fn listen(cx: &Cx, rt: &mut Runtime, ty: &str) -> Res<()>
+fn receive(cx: &Cx, ev: DeviceEvent)

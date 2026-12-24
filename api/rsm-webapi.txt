@@ -12,6 +12,7 @@ Window:: fn blocking_script_ready(&self) -> bool
 Window:: fn blocks_back_forward_cache(&self) -> bool
 Window:: fn body_timing(&mut self, id: crate::RequestId, body: &crate::BodyTiming)
 Window:: fn cache_message(&mut self, ctx: u32, data: &[u8])
+Window:: fn capture_event(&mut self, ev: crate::capture::CaptureEvent)
 Window:: fn choose_text_track(&mut self, node: NodeId, index: Option<usize>)
 Window:: fn clear_selection(&mut self)
 Window:: fn clipboard_event(&mut self, target: Option<NodeId>, kind: &str, data: &ClipboardData) -> (bool, ClipboardData)
@@ -20,10 +21,12 @@ Window:: fn clone_to_for_tests(&mut self, to: &mut Window, expr: &str, claim_iso
 Window:: fn collect_garbage(&mut self)
 Window:: fn compose(&mut self, text: &str, done: bool)
 Window:: fn control_state(&self, node: NodeId) -> Option<ControlState>
+Window:: fn cookies_changed(&mut self) -> bool
 Window:: fn coord_event(&mut self, ctx: u32, ev: crate::host::CoordEvent)
 Window:: fn credentials_event(&mut self, ev: crate::credentials::CredentialsEvent)
 Window:: fn deferred_ran(&self) -> Vec<String>
 Window:: fn deliver_for_tests(&mut self, message: HeldMessage, claim_isolated: Option<bool>) -> Result<(), String>
+Window:: fn device_event(&mut self, ev: crate::devices::DeviceEvent)
 Window:: fn dispatch_event(&mut self, target: Option<NodeId>, event: crate::TrustedEvent) -> bool
 Window:: fn dispatch_queued(&mut self, target: Option<NodeId>, event: crate::TrustedEvent, queued: f64) -> bool
 Window:: fn document(&self) -> Ref<'_, Document>
@@ -38,6 +41,8 @@ Window:: fn fetch_data(&mut self, id: crate::RequestId, data: &[u8])
 Window:: fn fetch_finished(&mut self, id: crate::RequestId, ok: bool)
 Window:: fn fetch_response(&mut self, id: crate::RequestId, head: &crate::ResponseHead)
 Window:: fn fetch_stopped(&mut self, id: crate::RequestId)
+Window:: fn file_data(&mut self, request: u32, data: Option<Vec<u8>>)
+Window:: fn files_chosen(&mut self, request: u32, files: Option<Vec<rsm_webapi_host::files::ChosenFile>>, more: bool)
 Window:: fn finish_parsing(&mut self)
 Window:: fn finish_parsing_with(&mut self, last: Vec<rsm_html::Insertion>)
 Window:: fn fire_load(&mut self)
@@ -79,6 +84,7 @@ Window:: fn media_session_action(&mut self, action: &'static str, seek_time: Opt
 Window:: fn media_session_info(&mut self) -> Option<crate::SessionInfo>
 Window:: fn media_source_attach(&mut self, url: &str, node: NodeId) -> bool
 Window:: fn media_source_detach(&mut self, node: NodeId)
+Window:: fn media_stream(&mut self, node: NodeId, op: crate::host::StreamPlayback) -> bool
 Window:: fn media_toggle_loop(&mut self, node: NodeId)
 Window:: fn media_undelivered(&self) -> usize
 Window:: fn message_from(&mut self, source: crate::WindowRef, origin: &str, data: &[u8], ports: &[(u64, u64)])
@@ -100,6 +106,7 @@ Window:: fn perf_layout_shift(&mut self, value: f64, moved: Vec<crate::ShiftedBo
 Window:: fn perf_painted(&mut self, any: bool, contentful: bool, content: Vec<crate::PaintedContent>)
 Window:: fn perf_presented(&mut self)
 Window:: fn permission_reply(&mut self, id: u32, granted: Option<bool>)
+Window:: fn permissions_changed(&mut self)
 Window:: fn picture_in_picture_menu(&mut self, node: NodeId)
 Window:: fn picture_in_picture_notice(&mut self, node: NodeId, notice: crate::PipNotice)
 Window:: fn pointer_capture(&mut self, event: crate::TrustedEvent, release: bool) -> Option<NodeId>
@@ -133,6 +140,7 @@ Window:: fn serialize_for_tests(&mut self, expr: &str) -> Result<HeldMessage, St
 Window:: fn set_control_value(&mut self, node: NodeId, value: &str)
 Window:: fn set_field_selection(&mut self, node: NodeId, start: u32, end: u32, backward: bool)
 Window:: fn set_focus(&mut self, node: Option<NodeId>)
+Window:: fn set_focus_silently(&mut self, node: Option<NodeId>)
 Window:: fn set_frame_tree(&mut self, tree: crate::FrameTree)
 Window:: fn set_hidden(&mut self, hidden: bool)
 Window:: fn set_on_screen(&self, on_screen: bool)
@@ -147,8 +155,10 @@ Window:: fn start_shared_worker(&mut self, url: &str, name: &str, module: bool, 
 Window:: fn stop_document(&mut self)
 Window:: fn stop_loads(&mut self)
 Window:: fn storage_access_reply(&mut self, id: u32, granted: bool)
+Window:: fn storage_changed(&mut self, session: bool, key: Option<String>, old: Option<String>, new: Option<String>, url: String)
 Window:: fn submit_implicitly(&mut self, form: NodeId, submitter: Option<NodeId>)
 Window:: fn sw_message(&mut self, ctx: u32, data: &[u8])
+Window:: fn sw_ports_arrive(&mut self, ctx: u32, ports: &[(u64, u64)])
 Window:: fn swap_frame_tree(&mut self, path: &[(NodeId, u32)], tree: &mut crate::Tree) -> bool
 Window:: fn swap_tree(&mut self, tree: &mut crate::Tree)
 Window:: fn toggle_details(&mut self, details: NodeId)
@@ -162,7 +172,9 @@ Window:: fn user_edit(&mut self, edit: UserEdit)
 Window:: fn wants_animation_frame(&self) -> bool
 Window:: fn wants_idle(&self) -> bool
 Window:: fn wheel_blockers(&self) -> Vec<Option<NodeId>>
+Window:: fn window_focus_event(&mut self, on: bool)
 Window:: fn window_state(&mut self, state: crate::WindowState)
+Window:: fn window_switched(&mut self, on: bool)
 Window:: fn with_parser(host: Box<dyn Host>, options: WindowOptions, parser: Parser) -> Result<Window, String>
 Window:: fn worker_threads(&self) -> usize
 Window:: fn workers_busy(&self) -> bool
@@ -199,11 +211,14 @@ use message::{MAX_MESSAGE_PORTS, validate as validate_message}
 use rsm_webapi_cache::set_in_flight_limit_for_tests as cache_in_flight_limit_for_tests
 use rsm_webapi_core::limits
 use rsm_webapi_core::window_api::clamp_time
+use rsm_webapi_host::capture
 use rsm_webapi_host::credentials
 use rsm_webapi_host::csp::DENY_ALL as CSP_DENY_ALL
 use rsm_webapi_host::csp::redirect_allowed as csp_redirect_allowed
 use rsm_webapi_host::csp::{ CONNECT as CSP_CONNECT, FONT as CSP_FONT, IMG as CSP_IMG, MEDIA as CSP_MEDIA, SCRIPT as CSP_SCRIPT, STYLE as CSP_STYLE, STYLE_ATTR as CSP_STYLE_ATTR, WORKER as CSP_WORKER, violation_message as csp_violation_message }
 use rsm_webapi_host::csp::{Disposition as CspDisposition, enforced_lists as csp_enforced_lists, evaluate as csp_evaluate}
+use rsm_webapi_host::devices
+use rsm_webapi_host::files::{ChosenFile, FileSpan}
 use rsm_webapi_host::history::{HistoryEntry, HistoryList, MAX_STATE_BYTES as MAX_HISTORY_STATE_BYTES}
 use rsm_webapi_host::netinfo
 use rsm_webapi_media::media::VideoFrame

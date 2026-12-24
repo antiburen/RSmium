@@ -18,7 +18,7 @@ Layout:: fn children_changed(&mut self, doc: &Document, parent: NodeId)
 Layout:: fn client_rect(&self, node: NodeId) -> Rect
 Layout:: fn client_rects(&self, node: NodeId) -> Vec<Rect>
 Layout:: fn client_transform(&self, node: NodeId) -> Option<[f32; 6]>
-Layout:: fn clip_to_root(&self, node: NodeId, inside: bool, root: Option<NodeId>, mut r: Rect) -> Option<Option<Rect>>
+Layout:: fn clip_to_root(&self, node: NodeId, inside: bool, root: Option<NodeId>, mut r: Rect, grow: &dyn Fn(f32, f32) -> [f32; 4]) -> Option<Option<Rect>>
 Layout:: fn collapsed_borders(&self, i: &PaintItem) -> Vec<(Rect, &ComputedStyle, u8)>
 Layout:: fn column_rules(&self, i: &PaintItem) -> Vec<Rect>
 Layout:: fn elements_at(&self, x: f32, y: f32) -> Vec<NodeId>
@@ -73,6 +73,7 @@ Rect:: fn new(x: f32, y: f32, w: f32, h: f32) -> Self
 Rect:: fn right(&self) -> f32
 Rect:: fn shift(self, dx: f32, dy: f32) -> Self
 Rect:: fn union(self, o: Self) -> Self
+ReplacedContent: fn content_size(&self, _doc: &Document, _node: NodeId, _style: &ComputedStyle, _hint: Option<&ComputedStyle>) -> Option<(NaturalSize, Option<WrappedHeight>)>
 ReplacedContent: fn default_text(&self, what: DefaultText) -> &'static str
 ReplacedContent: fn image_size(&self, _url: &UrlRef) -> Option<NaturalSize>
 ReplacedContent: fn natural_size(&self, doc: &Document, node: NodeId, style: &ComputedStyle) -> Option<NaturalSize>
@@ -250,6 +251,7 @@ tree: Part::Marker
 tree: Part::Summary
 tree: Part::Text
 tree: enum Part
+type WrappedHeight = Rc<dyn Fn(f32) -> f32>
 use caret::TextPosition
 use engine::LayoutStats
 use fragment::{CollapsedEdge, Frag, ItemKind, Line, LineItem, Lines, Link}

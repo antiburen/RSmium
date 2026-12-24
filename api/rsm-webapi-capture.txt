@@ -1,0 +1,6 @@
+# Interfaz publica de rsm-webapi-capture (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+fn receive(cx: &Cx, ev: CaptureEvent)
+fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()>
+stream: fn audio_of(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<StreamAudio>
+stream: fn from_audio(cx: &Cx, rt: &mut Runtime, feed: Arc<dyn AudioFeed>, label: &str) -> Res<Option<Value>>
+use stream::{audio_of, from_audio}

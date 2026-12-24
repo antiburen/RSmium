@@ -1,0 +1,110 @@
+# Interfaz publica de rsm-mediahost (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+MediaHub:: fn audio_outputs(&self, page: PageId) -> usize
+MediaHub:: fn check_host_start(&self, host: u32) -> Result<(), String>
+MediaHub:: fn check_start(&self) -> Result<(), String>
+MediaHub:: fn clock_threads(&self) -> usize
+MediaHub:: fn close(&self, page: PageId, id: PlayerId)
+MediaHub:: fn close_host(&self, host: u32)
+MediaHub:: fn close_page(&self, page: PageId)
+MediaHub:: fn command(&self, page: PageId, id: PlayerId, c: MediaCommand)
+MediaHub:: fn composite(&self, page: PageId, layers: &[VideoRect], over: &[u8], width: usize, cover: &mut Cover, zone: (i32, i32, i32, i32), out: &mut [u8], stride: usize, origin: (i32, i32))
+MediaHub:: fn extension_processes(&self) -> usize
+MediaHub:: fn extensions(&self) -> bool
+MediaHub:: fn forget_page(&self, page: PageId)
+MediaHub:: fn formats(&self) -> Option<Formats>
+MediaHub:: fn gpu_frame(&self, page: PageId, id: PlayerId) -> Option<(u32, u32)>
+MediaHub:: fn gpu_frames_by_pid(&self) -> Vec<(u32, u32)>
+MediaHub:: fn gpu_last_error(&self) -> String
+MediaHub:: fn gpu_layer(&self, page: PageId, id: PlayerId) -> Option<(u32, u32)>
+MediaHub:: fn gpu_players(&self) -> usize
+MediaHub:: fn gpu_stats(&self) -> [u32; 4]
+MediaHub:: fn gpu_texture_frame(&self, page: PageId, id: PlayerId) -> Option<(u32, u32)>
+MediaHub:: fn housekeeping(&self, now: Instant)
+MediaHub:: fn kill_processes(&self)
+MediaHub:: fn launches(&self) -> usize
+MediaHub:: fn meters(&self, page: PageId) -> Vec<Meter>
+MediaHub:: fn mse(&self, page: PageId, id: PlayerId, op: rsm_protocol::MseOp)
+MediaHub:: fn mse_threads(&self) -> usize
+MediaHub:: fn new(cfg: MediaConfig, listener: HubListener) -> MediaHub
+MediaHub:: fn open(&self, host: u32, (page, doc): (PageId, DocumentId), id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>, source: mediastream::Source, request: Request, mime: String, incognito: bool)
+MediaHub:: fn open_audio(&self, host: u32, (page, doc): (PageId, DocumentId), id: PlayerId, renderer: &SandboxedProcess, chan: &AsyncChannel, sample_rate: u32)
+MediaHub:: fn open_mse(&self, host: u32, (page, doc): (PageId, DocumentId), id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>, incognito: bool)
+MediaHub:: fn playing(&self, page: PageId, id: PlayerId) -> bool
+MediaHub:: fn poll_gpu(&self)
+MediaHub:: fn probe(&self)
+MediaHub:: fn processes(&self) -> Vec<(u32, u64, u64)>
+MediaHub:: fn reconcile(&self, composited: impl Fn(PageId, PlayerId) -> bool)
+MediaHub:: fn refresh_formats(&self)
+MediaHub:: fn remember_gpu(&self, caps: Option<GpuCaps>)
+MediaHub:: fn renderer_formats(&self, incognito: bool) -> Option<Formats>
+MediaHub:: fn seeking(&self) -> bool
+MediaHub:: fn set_extensions(&self, on: bool)
+MediaHub:: fn set_floating(&self, shown: Option<(PageId, PlayerId)>)
+MediaHub:: fn set_gpu(&self, incognito: bool, gpu: GpuHost)
+MediaHub:: fn set_gpu_compositing(&self, incognito: bool, on: bool)
+MediaHub:: fn set_page_muted(&self, page: PageId, muted: bool)
+MediaHub:: fn set_page_visible(&self, page: PageId, visible: bool)
+Mixer:: fn add(&self, player: u32, control: Arc<Shm>, ring: Shm) -> bool
+Mixer:: fn clock(&self, player: u32) -> Option<i64>
+Mixer:: fn clock_threads(&self) -> usize
+Mixer:: fn meter(&self, player: u32) -> Option<Meter>
+Mixer:: fn new(null_audio: bool, listener: Listener) -> Mixer
+Mixer:: fn play(&self, player: u32, on: bool)
+Mixer:: fn remove(&self, player: u32)
+Mixer:: fn seek(&self, player: u32, ticks: i64)
+Mixer:: fn seeked(&self, player: u32)
+Mixer:: fn seeking(&self) -> bool
+Mixer:: fn set_hidden(&self, player: u32, hidden: bool)
+Mixer:: fn set_preserves_pitch(&self, player: u32, on: bool)
+Mixer:: fn set_rate(&self, player: u32, rate: f32)
+Mixer:: fn set_stream(&self, player: u32, rate: u32)
+Mixer:: fn set_tab_muted(&self, player: u32, muted: bool)
+Mixer:: fn set_tracks(&self, player: u32, audio: bool, video: bool)
+Mixer:: fn set_volume(&self, player: u32, volume: f32, muted: bool)
+gpu_memory: fn load(dir: &Path) -> Option<GpuCaps>
+gpu_memory: fn note(media: &MediaHub, gpu: &GpuHost, dir: Option<&Path>)
+impl Drop for MediaHub
+impl Drop for Mixer
+impl MediaHub
+impl Mixer
+impl Source
+media: GpuCaps.decided: bool
+media: GpuCaps.hevc: bool
+media: GpuCaps.ready: bool
+media: GpuCaps.vp9: Option<(u32, u32)>
+media: GpuCaps.vp9_10: Option<(u32, u32)>
+media: HubEvent::Audible { page: PageId, audible: bool }
+media: HubEvent::Formats(Formats)
+media: HubEvent::Frame { page: PageId }
+media: MediaConfig.extensions: bool
+media: MediaConfig.launch_args: Option<Vec<OsString>>
+media: MediaConfig.null_audio: bool
+media: MediaConfig.start_cpu_limit: Option<Duration>
+media: MediaConfig.start_stall: Option<Duration>
+media: const MAX_AUDIO_OUTPUTS_PER_PAGE: usize
+media: const MAX_PLAYERS_PER_PAGE: usize
+media: enum HubEvent
+media: fn with_gpu(base: &Formats, caps: GpuCaps) -> Formats
+media: struct GpuCaps
+media: struct MediaConfig
+media: struct MediaHub
+media: type HubListener = Arc<dyn Fn(HubEvent) + Send + Sync>
+mediastream: Source::Asked(Box<dyn Fn(Request) -> Receiver<Fetch> + Send>)
+mediastream: Source::Net(Client)
+mediastream: enum Source
+mixer: Meter.clock: f64
+mixer: Meter.device_energy: f64
+mixer: Meter.device_open: bool
+mixer: Meter.mean_energy: f64
+mixer: Meter.samples: u64
+mixer: Meter.stats: [u32; rsm_media::shared::STATS]
+mixer: Notice::Audible { player: u32, audible: bool }
+mixer: Notice::Data { player: u32, enough: bool }
+mixer: enum Notice
+mixer: struct Meter
+mixer: struct Mixer
+mixer: type Listener = Arc<dyn Fn(Notice) + Send + Sync>
+mod gpu_memory
+mod media
+mod mediastream
+mod mixer

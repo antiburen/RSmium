@@ -215,6 +215,7 @@ use media::{Cmp, Condition, ContainerCondition, FeatureValue, MediaFeature, Medi
 use properties::*
 use registered::{RegisterError, Registration, Registry, Syntax, UrlResolver}
 use rsm_css_syntax::limits
+use rsm_css_values::motion
 use rsm_css_values::values
 use selector::{ AttrOp, AttrSelector, Combinator, Compound, Nth, NthKind, PseudoClass, PseudoElement, RelativeSelector, Selector, SelectorList, Simple, parse_selector_list }
 use shorthand::ShorthandId

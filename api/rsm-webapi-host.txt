@@ -3,6 +3,15 @@ Bitmap:: fn from_rgba(width: u32, height: u32, rgba: &[u8]) -> Option<Bitmap>
 Bitmap:: fn new(width: u32, height: u32, data: Arc<[u8]>) -> Option<Bitmap>
 Bitmap:: fn read_rgba(&self, x: i32, y: i32, w: u32, h: u32) -> Vec<u8>
 BlankSandbox:: fn and(self, o: BlankSandbox) -> BlankSandbox
+BlobBytes:: fn body(&self) -> (Arc<[u8]>, Vec<FileSpan>)
+BlobBytes:: fn file(id: u64, size: u64) -> BlobBytes
+BlobBytes:: fn from_pieces(mut pieces: Vec<Piece>) -> BlobBytes
+BlobBytes:: fn is_empty(&self) -> bool
+BlobBytes:: fn len(&self) -> u64
+BlobBytes:: fn mem(&self) -> Option<&Arc<[u8]>>
+BlobBytes:: fn pieces(&self) -> Vec<Piece>
+BlobBytes:: fn resident(&self) -> usize
+BlobBytes:: fn slice(&self, start: u64, end: u64) -> BlobBytes
 Builder:: fn add(&mut self, other: &CanvasPath, t: &Matrix)
 Builder:: fn arc_to(&mut self, m: &Matrix, x1: f64, y1: f64, x2: f64, y2: f64, r: f64) -> bool
 Builder:: fn clear(&mut self)
@@ -18,6 +27,8 @@ CompositeOp:: const NAMES: [(&'static str, CompositeOp); 26] = [("", CompositeOp
 Estimator:: fn body(&mut self, id: u64, response_end: f64, transfer_size: u64)
 Estimator:: fn head(&mut self, id: u64, request_start: f64, response_start: f64, from_cache: bool)
 Estimator:: fn quality(&self, multiplier: f64) -> Quality
+Piece:: fn is_empty(&self) -> bool
+Piece:: fn len(&self) -> u64
 Policy:: fn allows(&self, names: &[&str], url: &Url, doc: &Url) -> bool
 Policy:: fn allows_connect(&self, url: &Url, doc: &Url) -> bool
 Policy:: fn allows_eval(&self) -> bool
@@ -214,6 +225,39 @@ canvas_path: fn mul(a: &Matrix, b: &Matrix) -> Matrix
 canvas_path: fn parse_svg(d: &str, b: &mut Builder)
 canvas_path: fn transformed(p: &CanvasPath, t: &Matrix) -> CanvasPath
 canvas_path: struct Builder
+capture: AudioFeed: fn rate(&self) -> u32
+capture: AudioFeed: fn read(&self, out: &mut Vec<f32>, max: usize) -> usize
+capture: AudioFeed: fn reader(&self) -> std::sync::Arc<dyn AudioFeed>
+capture: CaptureError::NotAllowed
+capture: CaptureError::NotFound
+capture: CaptureError::NotReadable
+capture: CaptureError::Overconstrained
+capture: CaptureEvent::Changed
+capture: CaptureEvent::Devices { request: u32, devices: Vec<MediaDevice> }
+capture: CaptureEvent::Ended { stream: u32 }
+capture: CaptureEvent::Failed { request: u32, error: CaptureError }
+capture: CaptureEvent::Opened { request: u32, stream: u32, device: MediaDevice, feed: std::sync::Arc<dyn AudioFeed> }
+capture: CaptureOp::Enumerate { request: u32 }
+capture: CaptureOp::Open { request: u32, exact: String, ideal: String }
+capture: CaptureOp::Stop { stream: u32 }
+capture: CaptureOp::Watch
+capture: DeviceKind::AudioInput
+capture: DeviceKind::AudioOutput
+capture: DeviceKind::VideoInput
+capture: MediaDevice.group: String
+capture: MediaDevice.id: String
+capture: MediaDevice.kind: DeviceKind
+capture: MediaDevice.label: String
+capture: StreamAudio::NoAudioTrack
+capture: StreamAudio::NotAStream
+capture: StreamAudio::Track { feed: Option<std::sync::Arc<dyn AudioFeed>>, audible: std::sync::Arc<std::sync::atomic::AtomicBool>, active: bool }
+capture: enum CaptureError
+capture: enum CaptureEvent
+capture: enum CaptureOp
+capture: enum DeviceKind
+capture: enum StreamAudio
+capture: struct MediaDevice
+capture: trait AudioFeed: std::fmt::Debug + Send + Sync
 credentials: Assertion.attachment: Option<Attachment>
 credentials: Assertion.authenticator_data: Vec<u8>
 credentials: Assertion.client_data_json: Vec<u8>
@@ -315,6 +359,64 @@ csp: fn response_policies(headers: &[(String, String)]) -> Vec<Policy>
 csp: fn violation_message(directive: &str, blocked: &str, report_only: bool) -> String
 csp: struct Policy
 csp: struct Verdict<'a>
+devices: DeviceEvent::Locating { id: u32 }
+devices: DeviceEvent::LocationFailed { id: u32, error: LocationError }
+devices: DeviceEvent::Pads { pads: Vec<PadState> }
+devices: DeviceEvent::Position { id: u32, fix: Fix }
+devices: DeviceEvent::Sensed { kind: u8, available: bool, x: f64, y: f64, z: f64, w: f64 }
+devices: DeviceOp::Locate { id: u32, high_accuracy: bool, watch: bool, maximum_age_ms: u32 }
+devices: DeviceOp::Rumble { slot: u8, delay_ms: u32, duration_ms: u32, strong: u16, weak: u16 }
+devices: DeviceOp::Sense { kind: u8, interval_ms: u32 }
+devices: DeviceOp::StopLocating { id: u32 }
+devices: DeviceOp::WatchPads {}
+devices: Fix.accuracy: f64
+devices: Fix.altitude: Option<f64>
+devices: Fix.altitude_accuracy: Option<f64>
+devices: Fix.heading: Option<f64>
+devices: Fix.latitude: f64
+devices: Fix.longitude: f64
+devices: Fix.speed: Option<f64>
+devices: Fix.timestamp_ms: u64
+devices: LocationError::Denied
+devices: LocationError::Insecure
+devices: LocationError::Policy
+devices: LocationError::Unavailable
+devices: PadState.buttons: u16
+devices: PadState.left_trigger: u8
+devices: PadState.left_x: i32
+devices: PadState.left_y: i32
+devices: PadState.right_trigger: u8
+devices: PadState.right_x: i32
+devices: PadState.right_y: i32
+devices: PadState.slot: u8
+devices: Policy::Accelerometer
+devices: Policy::Gamepad
+devices: Policy::Gyroscope
+devices: Policy::Magnetometer
+devices: enum DeviceEvent
+devices: enum DeviceOp
+devices: enum LocationError
+devices: enum Policy
+devices: struct Fix
+devices: struct PadState
+files: BlobBytes::Mem(Arc<[u8]>)
+files: BlobBytes::Pieces(Arc<[Piece]>)
+files: ChosenFile.id: u64
+files: ChosenFile.mime: String
+files: ChosenFile.modified: f64
+files: ChosenFile.name: String
+files: ChosenFile.relative: String
+files: ChosenFile.size: u64
+files: FileSpan.at: u64
+files: FileSpan.file: u64
+files: FileSpan.len: u64
+files: FileSpan.offset: u64
+files: Piece::File { id: u64, offset: u64, len: u64 }
+files: Piece::Mem(Arc<[u8]>)
+files: enum BlobBytes
+files: enum Piece
+files: struct ChosenFile
+files: struct FileSpan
 gl_backend: CanvasLayer.ctx: u32
 gl_backend: CanvasLayer.height: u32
 gl_backend: CanvasLayer.opaque: bool
@@ -454,6 +556,7 @@ host: CssControl::Cancel
 host: CssControl::Detach
 host: CssControl::Playback { time: f32, rate: f32, paused: bool, own: bool }
 host: CssControl::Timing { delay: Option<f32>, duration: Option<f32>, count: Option<f32>, direction: Option<rsm_css::values::AnimationDirection>, fill: Option<rsm_css::values::AnimationFillMode> }
+host: CssKeyframe.composite: Option<rsm_css::values::AnimationComposition>
 host: CssKeyframe.easing: rsm_css::values::Easing
 host: CssKeyframe.offset: f32
 host: CssKeyframe.values: Vec<(String, String)>
@@ -473,6 +576,7 @@ host: FetchRequest.cache: String
 host: FetchRequest.credentials: String
 host: FetchRequest.csp_src: Vec<Vec<String>>
 host: FetchRequest.destination: Destination
+host: FetchRequest.files: Vec<FileSpan>
 host: FetchRequest.headers: Vec<(String, String)>
 host: FetchRequest.integrity: String
 host: FetchRequest.keepalive: bool
@@ -574,6 +678,9 @@ host: Host: fn can_play_type(&mut self, mime: &str) -> &'static str
 host: Host: fn canvas_backend(&mut self) -> Option<Box<dyn crate::CanvasBackend>>
 host: Host: fn canvas_frame(&mut self, doc: &Document, node: NodeId, frame: Option<crate::Bitmap>)
 host: Host: fn canvas_layer(&mut self, doc: &Document, node: NodeId, layer: Option<crate::gl_backend::CanvasLayer>)
+host: Host: fn capture(&mut self) -> bool
+host: Host: fn capture_send(&mut self, op: crate::capture::CaptureOp)
+host: Host: fn capture_streams(&mut self) -> bool
 host: Host: fn caret_from_point(&mut self, doc: &Document, x: f64, y: f64) -> Option<(NodeId, u32, Option<Rect>)>
 host: Host: fn client_rects(&mut self, doc: &Document, node: NodeId) -> Vec<Rect>
 host: Host: fn clipboard_allowed(&mut self, write: bool) -> bool
@@ -595,12 +702,19 @@ host: Host: fn css_control(&mut self, doc: &Document, id: u64, control: CssContr
 host: Host: fn css_keyframes(&mut self, doc: &Document, id: u64) -> Vec<CssKeyframe>
 host: Host: fn cssom_style(&mut self, node: NodeId, text: &str)
 host: Host: fn decode_image(&mut self, bytes: &[u8]) -> Option<crate::Bitmap>
+host: Host: fn device_allowed(&mut self, what: crate::devices::Policy) -> bool
+host: Host: fn device_send(&mut self, op: crate::devices::DeviceOp)
+host: Host: fn devices(&mut self) -> bool
 host: Host: fn digest(&mut self, algorithm: DigestAlgorithm, data: &[u8]) -> Option<Vec<u8>>
 host: Host: fn element_from_point(&mut self, doc: &Document, x: f64, y: f64) -> Option<NodeId>
 host: Host: fn elements_from_point(&mut self, doc: &Document, x: f64, y: f64) -> Vec<NodeId>
 host: Host: fn fetch(&mut self, request: FetchRequest) -> Option<RequestId>
 host: Host: fn fetch_from_worker(&mut self, request: FetchRequest, worker: u32) -> Option<RequestId>
+host: Host: fn file_choose(&mut self, multiple: bool, directory: bool, accept: &str) -> Option<u32>
+host: Host: fn file_read(&mut self, file: u64, offset: u64, len: u32) -> Option<u32>
+host: Host: fn file_read_now(&mut self, file: u64, offset: u64, len: u32) -> Option<Vec<u8>>
 host: Host: fn focus_changed(&mut self, doc: &Document, node: Option<NodeId>)
+host: Host: fn focus_wanted(&mut self, node: Option<NodeId>)
 host: Host: fn font_face_add(&mut self, key: usize, added: bool) -> bool
 host: Host: fn font_face_create(&mut self, doc: &Document, css: &str) -> Option<usize>
 host: Host: fn font_face_load(&mut self, doc: &Document, key: usize)
@@ -628,7 +742,7 @@ host: Host: fn image_changed(&mut self, doc: &Document, node: NodeId, forced: bo
 host: Host: fn image_state(&mut self, doc: &Document, node: NodeId) -> ImageState
 host: Host: fn input_frame(&mut self, open: Option<&Document>) -> Option<u32>
 host: Host: fn interaction_state(&self, node: NodeId) -> rsm_css::StateFlags
-host: Host: fn intersection(&mut self, doc: &Document, target: NodeId, root: Option<NodeId>, margin: RootMargin) -> Option<Intersection>
+host: Host: fn intersection(&mut self, doc: &Document, target: NodeId, root: Option<NodeId>, margin: RootMargin, scroll: RootMargin) -> Option<Intersection>
 host: Host: fn media_action(&mut self, doc: &Document, node: NodeId, action: MediaAction) -> bool
 host: Host: fn media_budget(&mut self) -> (Arc<Mutex<Option<SendBudget>>>, f64)
 host: Host: fn media_matches(&mut self, query: &str) -> bool
@@ -648,6 +762,7 @@ host: Host: fn now(&mut self) -> f64
 host: Host: fn offset_box(&mut self, doc: &Document, node: NodeId) -> OffsetBox
 host: Host: fn open_frame_view(&mut self, chain: &[FrameStep], outer: &Document, step: FrameStep, inner: &Document, policies: &[crate::csp::Policy], paint: bool) -> bool
 host: Host: fn passkeys(&mut self) -> bool
+host: Host: fn permission_allowed(&mut self, what: Permission) -> Option<bool>
 host: Host: fn permission_state(&mut self, what: Permission) -> Option<bool>
 host: Host: fn picture_in_picture(&mut self, doc: &Document, node: NodeId, on: bool)
 host: Host: fn picture_in_picture_allowed(&mut self) -> bool
@@ -730,6 +845,7 @@ host: MediaAction::PreservesPitch(bool)
 host: MediaAction::Rate(f64)
 host: MediaAction::Seek(f64)
 host: MediaAction::Source
+host: MediaAction::Stream
 host: MediaAction::Volume(f64)
 host: MediaNotice::Fire(&'static str)
 host: MediaNotice::Reject(Vec<u32>, &'static str, &'static str)
@@ -790,6 +906,7 @@ host: NamedBase::Parent
 host: NamedBase::Top
 host: NavigationRequest.body: Option<Vec<u8>>
 host: NavigationRequest.content_type: Option<String>
+host: NavigationRequest.files: Vec<FileSpan>
 host: NavigationRequest.form: bool
 host: NavigationRequest.method: String
 host: NavigationRequest.replace: bool
@@ -811,7 +928,10 @@ host: PaintedContent.image: Option<(String, f64, f64)>
 host: PaintedContent.node: NodeId
 host: PaintedContent.rect: [f64; 4]
 host: PaintedContent.size: f64
+host: Permission::Camera
 host: Permission::ClipboardRead
+host: Permission::Geolocation
+host: Permission::Microphone
 host: Permission::Notifications
 host: PipNotice::Entered { width: u32, height: u32 }
 host: PipNotice::Left
@@ -828,9 +948,12 @@ host: Rect.height: f64
 host: Rect.width: f64
 host: Rect.x: f64
 host: Rect.y: f64
+host: ResourceTiming.content_encoding: String
+host: ResourceTiming.content_type: String
 host: ResourceTiming.from_cache: bool
 host: ResourceTiming.marks: Vec<f64>
 host: ResourceTiming.next_hop_protocol: String
+host: ResourceTiming.server_timing: String
 host: ResourceTiming.timing_allow_passed: bool
 host: ResponseHead.headers: Vec<(String, String)>
 host: ResponseHead.redirected: bool
@@ -890,6 +1013,11 @@ host: StorageError::Denied
 host: StorageError::Quota
 host: StorageKind::Local
 host: StorageKind::Session
+host: StreamPlayback::Active
+host: StreamPlayback::Close
+host: StreamPlayback::Open
+host: StreamPlayback::Run(bool)
+host: StreamPlayback::Volume(f64)
 host: SvgChar.advance: f64
 host: SvgChar.end: (f64, f64)
 host: SvgChar.extent: Rect
@@ -903,6 +1031,7 @@ host: ThreadServices: fn can_play_type(&self, mime: &str) -> &'static str
 host: ThreadServices: fn canvas_backend(&self) -> Option<Box<dyn crate::CanvasBackend>>
 host: ThreadServices: fn decode_image(&self, bytes: &[u8]) -> Option<crate::Bitmap>
 host: ThreadServices: fn digest(&self, algorithm: DigestAlgorithm, data: &[u8]) -> Option<Vec<u8>>
+host: ThreadServices: fn file_read_now(&self, file: u64, offset: u64, len: u32) -> Option<Vec<u8>>
 host: ThreadServices: fn mse_webm(&self, mime: &str) -> bool
 host: ThreadServices: fn random_bytes(&self, out: &mut [u8])
 host: ThreadServices: fn wake(&self)
@@ -916,6 +1045,7 @@ host: Viewport.width: f64
 host: WindowOp::Close(Option<WindowRef>)
 host: WindowOp::Disown
 host: WindowOp::Focus(WindowRef)
+host: WindowOp::FocusSelf
 host: WindowOp::Open { key: u32, url: String, name: String, features: Option<PopupFeatures>, noopener: bool, noreferrer: bool, user_gesture: bool }
 host: WindowRef::Child(u32)
 host: WindowRef::Frame(u32)
@@ -963,6 +1093,7 @@ host: enum Priority
 host: enum ScrollBehavior
 host: enum StorageError
 host: enum StorageKind
+host: enum StreamPlayback
 host: enum WindowOp
 host: enum WindowRef
 host: enum WindowState
@@ -1017,15 +1148,21 @@ host: type Matrix2d = [f64; 6]
 host: type RequestId = u64
 host: type SheetRules = rsm_css::StyleSheet
 host: type WsId = u64
+host: use crate::files::FileSpan
 impl Bitmap
 impl BlankSandbox
+impl BlobBytes
 impl Builder
 impl CompositeOp
 impl Default for BlankSandbox
+impl Default for BlobBytes
 impl Default for MediaState
 impl Default for SessionHistory
 impl Default for Viewport
 impl Estimator
+impl From<Arc<[u8]>> for BlobBytes
+impl From<Vec<u8>> for BlobBytes
+impl Piece
 impl Policy
 impl Priority
 impl RemoteGl
@@ -1034,8 +1171,11 @@ impl SessionHistory
 impl WebGlBackend for RemoteGl
 mod canvas_api
 mod canvas_path
+mod capture
 mod credentials
 mod csp
+mod devices
+mod files
 mod gl_backend
 mod history
 mod host

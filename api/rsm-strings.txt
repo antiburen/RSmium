@@ -9,6 +9,7 @@ Text.es: &'static str
 Text:: const fn new(es: &'static str, en: &'static str) -> Text
 Text:: fn get(&self) -> &'static str
 Text:: fn in_lang(&self, l: Lang) -> &'static str
+const ACCEPTED_FILES: &Text
 const ADDRESSES: &Text
 const ADDR_ADD: &Text
 const ADDR_CITY: &Text
@@ -31,12 +32,14 @@ const ALLOW: &Text
 const ALLOWED: &Text
 const ALLOW_HERE: &Text
 const ALLOW_SITE: &Text
+const ALL_FILES: &Text
 const APP_NAME: &str
 const AUTOFILL: &Text
 const BACK: &Text
 const BACK_TO_SAFETY: &Text
 const BLOCK: &Text
 const BLOCKED: &Text
+const BLOCK_CAPTURE: &Text
 const BLOCK_HERE: &Text
 const BLOCK_SITE: &Text
 const BOOKMARKS: &Text
@@ -106,6 +109,7 @@ const ERR_INVALID_URL: &Text
 const ERR_TITLE: &Text
 const EXIT: &Text
 const FETCH_REJECTED: &Text
+const FILES_BUTTON: &Text
 const FILE_BUTTON: &Text
 const FILE_NONE: &Text
 const FIND: &Text
@@ -300,6 +304,7 @@ const SITE_COOKIES_KEPT: &Text
 const SITE_FIELD_HINT: &Text
 const STARTUP_CONTINUE: &Text
 const STARTUP_NEW_TAB: &Text
+const STOP_CAPTURE: &Text
 const SUBMIT_BUTTON: &Text
 const TAB_NEW_RIGHT: &Text
 const THEME_DARK: &Text
@@ -319,6 +324,7 @@ const UNLOADED_TITLE: &Text
 const UNMUTE_TAB: &Text
 const UNPIN: &Text
 const UNSUPPORTED_TITLE: &Text
+const UPLOAD: &Text
 const YESTERDAY: &Text
 const ZOOM: &Text
 const ZOOM_RESET: &Text
@@ -328,6 +334,7 @@ fn bytes(n: u64) -> String
 fn cert_hsts(host: &str) -> String
 fn cert_no_bypass(host: &str) -> String
 fn cert_text(host: &str) -> String
+fn chooser_title(origin: &str, embedded: bool, multiple: bool, folder: bool) -> String
 fn cookies_in_use(n: usize) -> String
 fn dl_progress(received: u64, total: u64) -> String
 fn embedded_page_says(origin: &str) -> String
@@ -340,6 +347,7 @@ fn err_redirects(host: &str) -> String
 fn err_refused(host: &str) -> String
 fn err_timeout(host: &str) -> String
 fn err_tls(host: &str, code: u32) -> String
+fn file_count(count: usize) -> String
 fn form_over_max(max: &str) -> String
 fn form_too_long(max: usize, len: usize) -> String
 fn form_too_short(min: usize, len: usize) -> String
@@ -369,6 +377,8 @@ fn tp_exception(host: &str) -> String
 fn tp_sites(hosts: &[String]) -> String
 fn tr(es: String, en: String) -> String
 fn unsupported_text(scheme: &str) -> String
+fn upload_folder_text(origin: &str, embedded: bool) -> String
+fn upload_folder_title(count: usize) -> String
 fn waiting_for(host: &str) -> String
 fn wants(origin: &str) -> String
 impl AsRef<str> for Text

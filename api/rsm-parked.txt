@@ -7,6 +7,7 @@ Parked:: fn deliver(&self, owner: Owner, token: u64, feeder: Feeder, request: &R
 Parked:: fn drop_page(&self, page: PageId)
 Parked:: fn open(&self, owner: Owner, place: &Place, head: Box<ResponseHead>) -> (u64, Filling)
 Parked:: fn profile(&self, incognito: bool) -> Arc<dyn Bodies>
+Parked:: fn redirect(&self, owner: Owner, token: u64, url: &Url) -> Option<(u16, Headers)>
 Place.incognito: bool
 Place.key: OriginKey
 enum Filled

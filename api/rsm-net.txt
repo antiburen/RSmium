@@ -1,6 +1,6 @@
 # Interfaz publica de rsm-net (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
 Allowlist:: fn matches(&self, origin: &Origin) -> bool
-Body:: fn bytes(&self) -> &[u8]
+Body:: fn in_memory(&self) -> Option<&[u8]>
 Body:: fn is_empty(&self) -> bool
 Body:: fn len(&self) -> usize
 BodyTiming:: fn response_end_tenths(&self) -> u32
@@ -40,6 +40,7 @@ Client:: fn preconnect(&self, request: Request, dns_only: bool) -> Preconnect
 Client:: fn release_cookies(&self)
 Client:: fn retry_pending(&self)
 Client:: fn revoke_http(&self, host: &str)
+Client:: fn visible_headers(&self, request: &Request) -> Vec<(String, String)>
 Client:: fn websocket(&self, req: WsRequest) -> WebSocket
 Coep:: fn isolates(self) -> bool
 Container:: fn new(allow: &str, allowfullscreen: bool, parent: &Origin, src: &Origin) -> Container
@@ -61,6 +62,7 @@ CookieJar:: fn clears_anything(&self) -> bool
 CookieJar:: fn clears_by_default(&self) -> bool
 CookieJar:: fn clears_on_exit(&self, host: &str) -> bool
 CookieJar:: fn cookie_header(&self, ctx: &CookieContext<'_>) -> Option<String>
+CookieJar:: fn cookie_header_until(&self, ctx: &CookieContext<'_>) -> (Option<String>, Option<i64>)
 CookieJar:: fn inherit_site_rules(&self, parent: &CookieJar)
 CookieJar:: fn is_empty(&self) -> bool
 CookieJar:: fn len(&self) -> usize
@@ -79,10 +81,18 @@ CookieJar:: fn storage_access_decisions(&self) -> Vec<(String, String, bool)>
 CookieJar:: fn store_response<'h>(&self, ctx: &CookieContext<'_>, set_cookies: impl Iterator<Item = &'h str>) -> usize
 CookieJar:: fn third_party_allowed(&self, top_level_site: &Site) -> bool
 CookieJar:: fn third_party_exceptions(&self) -> Vec<String>
+CookieJar:: fn unwatch(&self, who: u64)
+CookieJar:: fn watch(&self, url: &Url, who: u64, tell: Box<dyn Fn() + Send>)
 Destination:: fn as_str(self) -> &'static str
 Destination:: fn is_navigation(self) -> bool
 Destination:: fn priority(self) -> &'static str
-Feature:: const ALL: [Feature; COUNT] = [Feature::CrossOriginIsolated, Feature::Fullscreen, Feature::PictureInPicture, Feature::ClipboardRead, Feature::ClipboardWrite, Feature::PublicKeyCredentialsCreate, Feature::PublicKeyCredentialsGet]
+Entry:: fn blocked(&mut self, why: impl Into<String>)
+Entry:: fn data(&mut self, len: usize)
+Entry:: fn error(&mut self, e: impl std::fmt::Display)
+Entry:: fn finish(self)
+Entry:: fn request(&mut self, headers: &Headers, body_len: usize)
+Entry:: fn response(&mut self, head: &ResponseHead)
+Feature:: const ALL: [Feature; COUNT] = [Feature::CrossOriginIsolated, Feature::Fullscreen, Feature::PictureInPicture, Feature::ClipboardRead, Feature::ClipboardWrite, Feature::PublicKeyCredentialsCreate, Feature::PublicKeyCredentialsGet, Feature::Camera, Feature::Microphone, Feature::Geolocation, Feature::Gamepad, Feature::Accelerometer, Feature::Gyroscope, Feature::Magnetometer]
 Feature:: fn name(self) -> &'static str
 Feeder:: fn hand_over(self, next: Fetch)
 Feeder:: fn send(&self, ev: Event) -> bool
@@ -130,6 +140,8 @@ Method:: fn parse(s: &str) -> Option<Method>
 NetError:: fn is_certificate_error(&self) -> bool
 NetError:: fn is_zstd_window_too_big(&self) -> bool
 NetError:: fn zstd_window_too_big() -> NetError
+NetLog:: fn begin(self: &Arc<Self>, method: &str, url: &str, initiator: String, destination: String) -> Entry
+NetLog:: fn create(path: &Path) -> std::io::Result<Arc<NetLog>>
 Orb:: fn feed(&mut self, data: &[u8]) -> Option<bool>
 Orb:: fn finish(&mut self) -> bool
 Policy:: fn enabled(&self, feature: Feature) -> bool
@@ -144,7 +156,10 @@ Request:: fn cors(method: Method, url: Url, document: &Url, top_level_site: Site
 Request:: fn get(url: Url) -> Request
 Request:: fn navigate(url: Url) -> Request
 Request:: fn subresource(url: Url, document: &Url, destination: Destination, top_level_site: Site) -> Request
+Request:: fn url_list(&self) -> Vec<Url>
 Request:: fn with_range(mut self, start: u64, end: Option<u64>, validator: Option<&str>) -> Request
+Reserved:: fn body(self, data: Vec<u8>) -> Body
+Reserved:: fn stream(self, source: Arc<dyn BodySource>) -> Body
 ResponseHead:: fn content_range(&self) -> Option<ContentRange>
 ResponseHead:: fn supplied(url: Url, from: Option<Url>, status: u16, status_text: String, headers: Headers, response_type: ResponseType) -> ResponseHead
 Timing:: fn marks(&self) -> [u32; MARKS]
@@ -158,8 +173,11 @@ Uploads:: fn forget_peers(&mut self, alive: impl Fn(u32) -> bool)
 Uploads:: fn is_empty(&self) -> bool
 Uploads:: fn new(budget: u64, window: u64, wake: Arc<dyn Fn() + Send + Sync>) -> Self
 Uploads:: fn push(&mut self, key: K, peer: u32, site: Site, length: u64, tag: T)
+Uploads:: fn push_join(&mut self, key: K, peer: u32, site: Site, length: u64, total: u64, tag: T)
 Uploads:: fn remove(&mut self, which: impl Fn(&K, &T) -> bool) -> Vec<Dropped<K, T>>
 Uploads:: fn stalled(&mut self, stall: Duration) -> Vec<Dropped<K, T>>
+Uploads:: fn tags(&self, peer: u32) -> impl Iterator<Item = &T>
+Uploads:: fn take_ready(&mut self) -> Vec<(u32, T, Reserved)>
 WebSocket:: fn abort(&self)
 WebSocket:: fn close(&self, code: Option<u16>, reason: &str)
 WebSocket:: fn controller(&self) -> WsController
@@ -338,6 +356,7 @@ fed: Feed::Closed
 fed: Feed::Read(usize)
 fed: enum Feed
 fed: struct Feeder(Arc<Source>)
+follow: struct Chain
 headers: fn is_forbidden_request_header(name: &str) -> bool
 headers: fn is_token(name: &str) -> bool
 headers: fn is_valid_value(value: &str) -> bool
@@ -367,7 +386,9 @@ impl Drop for Feeder
 impl Drop for Fetch
 impl Drop for Preconnect
 impl Drop for WebSocket
+impl Entry
 impl Feature
+impl Feed
 impl Feeder
 impl Fetch
 impl From<&str> for Body
@@ -381,12 +402,15 @@ impl Keep for CookieJar
 impl Keep for HstsStore
 impl Method
 impl NetError
+impl NetLog
 impl Orb
 impl PartialEq for Body
+impl PartialEq for Reserved
 impl Policy
 impl Preconnect
 impl ReferrerPolicy
 impl Request
+impl Reserved
 impl ResponseHead
 impl Timing
 impl WebSocket
@@ -394,7 +418,9 @@ impl WsController
 impl WsRequest
 impl fmt::Display for NetError
 impl std::error::Error for NetError
+impl std::fmt::Debug for NetLog
 impl std::fmt::Debug for RedirectCheck
+impl std::fmt::Debug for Reserved
 impl std::fmt::Debug for UploadProgress
 impl<K: Copy + Eq + Hash, T> Uploads<K, T>
 isolation: Coep::Credentialless
@@ -418,27 +444,39 @@ mod cookies
 mod headers
 mod hsts
 mod isolation
+mod netlog
 mod orb
 mod permissions_policy
 mod time
 mod timing
 mod uploads
 mod ws
+netlog: struct Entry
+netlog: struct NetLog
 orb: Start::Allow
 orb: Start::Block
 orb: Start::Sniff(Orb)
 orb: const SNIFF_BYTES: usize
 orb: enum Start
 orb: fn is_media(b: &[u8]) -> bool
+orb: fn opaque_body_blocked(content_type: &str) -> bool
 orb: fn start(status: u16, headers: &crate::Headers) -> Start
+orb: fn withheld(h: &crate::ResponseHead) -> bool
 orb: struct Orb
 permissions_policy: Allowlist.all: bool
 permissions_policy: Allowlist.opaque_src: bool
 permissions_policy: Allowlist.origins: Vec<Origin>
+permissions_policy: Feature::Accelerometer
+permissions_policy: Feature::Camera
 permissions_policy: Feature::ClipboardRead
 permissions_policy: Feature::ClipboardWrite
 permissions_policy: Feature::CrossOriginIsolated
 permissions_policy: Feature::Fullscreen
+permissions_policy: Feature::Gamepad
+permissions_policy: Feature::Geolocation
+permissions_policy: Feature::Gyroscope
+permissions_policy: Feature::Magnetometer
+permissions_policy: Feature::Microphone
 permissions_policy: Feature::PictureInPicture
 permissions_policy: Feature::PublicKeyCredentialsCreate
 permissions_policy: Feature::PublicKeyCredentialsGet
@@ -448,6 +486,7 @@ permissions_policy: fn declared_allowlist(headers: &Headers, feature: Feature, o
 permissions_policy: struct Allowlist
 permissions_policy: struct Container([Option<Allowlist>; COUNT])
 permissions_policy: struct Policy
+pipe: const STREAM_MEMORY: u64
 policy: fn compute_referrer(referrer: Option<&Url>, target: &Url, policy: Option<ReferrerPolicy>) -> Option<String>
 policy: fn default_user_agent() -> String
 request: AddressSpace::Local
@@ -456,6 +495,10 @@ request: AddressSpace::Public
 request: Body::Bytes(Arc<[u8]>)
 request: Body::Empty
 request: Body::Stored(Arc<dyn BodyStore>)
+request: Body::Stream(Arc<dyn BodySource>)
+request: BodySource: fn is_empty(&self) -> bool
+request: BodySource: fn len(&self) -> u64
+request: BodySource: fn open(&self) -> std::io::Result<Box<dyn std::io::Read + Send>>
 request: BodyStore: fn bytes(&self) -> &[u8]
 request: CacheMode::Default
 request: CacheMode::ForceCache
@@ -505,8 +548,10 @@ request: ReferrerPolicy::StrictOriginWhenCrossOrigin
 request: ReferrerPolicy::UnsafeUrl
 request: Request.allow_http_fallback: bool
 request: Request.allow_local_network: bool
+request: Request.answered: Option<(u16, Headers)>
 request: Request.body: Body
 request: Request.cache: CacheMode
+request: Request.chain: Option<Box<crate::follow::Chain>>
 request: Request.credentials: CredentialsMode
 request: Request.destination: Destination
 request: Request.embedder_policy: crate::isolation::Coep
@@ -520,6 +565,7 @@ request: Request.redirect: RedirectMode
 request: Request.redirect_check: Option<RedirectCheck>
 request: Request.referrer: Option<Url>
 request: Request.referrer_policy: Option<ReferrerPolicy>
+request: Request.stepwise: bool
 request: Request.storage_access: Option<Site>
 request: Request.timeout: Option<Duration>
 request: Request.top_level_origin: Option<Origin>
@@ -540,6 +586,7 @@ request: enum ReferrerPolicy
 request: struct RedirectCheck(pub std::sync::Arc<dyn Fn(&Url) -> bool + Send + Sync>)
 request: struct Request
 request: struct UploadProgress(pub Arc<dyn Fn(u64) + Send + Sync>)
+request: trait BodySource: std::fmt::Debug + Send + Sync
 request: trait BodyStore: std::fmt::Debug + Send + Sync
 response: ContentRange.end: u64
 response: ContentRange.start: u64
@@ -559,6 +606,7 @@ response: ResponseHead.embeddable: bool
 response: ResponseHead.from_cache: bool
 response: ResponseHead.headers: Headers
 response: ResponseHead.identity: u64
+response: ResponseHead.next: Option<Box<crate::request::Request>>
 response: ResponseHead.posted: bool
 response: ResponseHead.referrer: Option<String>
 response: ResponseHead.referrer_policy: Option<crate::request::ReferrerPolicy>
@@ -627,6 +675,7 @@ tls: fn test_tls_probe(host: &str, port: u16, own: bool, timeout: std::time::Dur
 tls: fn test_tls_verifier(v: Option<Arc<dyn CertVerifier>>)
 tls: struct TlsProbe
 uploads: Chunk::Done(T, Body)
+uploads: Chunk::Join(T, Vec<u8>, Reserved)
 uploads: Chunk::Late
 uploads: Chunk::More { grant: u64 }
 uploads: Chunk::NoMemory(T)
@@ -640,6 +689,7 @@ uploads: Grant.peer: u32
 uploads: enum Chunk<T>
 uploads: struct Dropped<K, T>
 uploads: struct Grant<K>
+uploads: struct Reserved(Room)
 uploads: struct Uploads<K, T>
 use clear::ClearFilter
 use client::{Client, Config, Preconnect, Proxy}
@@ -649,11 +699,14 @@ use connect::test_h2c_port
 use connect::test_public_port
 use error::{BlockReason, CertErrorKind, NetError, TimeoutPhase}
 use fed::{Feed, Feeder}
+use follow::Chain
 use headers::Headers
+use pipe::STREAM_MEMORY
 use policy::{CHROME_MAJOR, compute_referrer, default_user_agent}
-use request::{ AddressSpace, Body, BodyStore, CacheMode, CredentialsMode, Destination, Method, Mode, Priority, RedirectCheck, RedirectMode, ReferrerPolicy, Request, UploadProgress }
+use request::{ AddressSpace, Body, BodySource, BodyStore, CacheMode, CredentialsMode, Destination, Method, Mode, Priority, RedirectCheck, RedirectMode, ReferrerPolicy, Request, UploadProgress }
 use response::{Canceller, ContentRange, Event, Fetch, HttpVersion, ResponseHead, ResponseType, SecurityInfo}
 use rsm_sys::tls::{CertificateInfo, ConnectionInfo, TlsVersion}
+use rsm_tls::server as test_tls_server
 use schemes::{DataUrl, parse_data_url}
 use timing::{BodyTiming, Timing}
 use tls::{TlsProbe, test_tls_probe, test_tls_verifier}

@@ -25,6 +25,7 @@ BgSize:: const AUTO: Self = Self::Size(AutoLength::Auto, AutoLength::Auto)
 Color:: const BLACK: Self = Self::Abs(AbsColor::BLACK)
 Color:: const TAP_HIGHLIGHT: Self = Self::Abs(AbsColor { alpha: 0.18, ..AbsColor::BLACK })
 Color:: const TRANSPARENT: Self = Self::Abs(AbsColor::TRANSPARENT)
+Color:: fn add(&self, other: &Self) -> Option<Self>
 Color:: fn as_abs(&self) -> Option<AbsColor>
 Color:: fn is_transparent(&self) -> bool
 Color:: fn lerp(&self, other: &Self, t: f32) -> Self
@@ -89,6 +90,7 @@ ImageSides:: fn parse_slice(p: &mut Parser, cx: &Ctx) -> Option<Self>
 ImageSides:: fn parse_width(p: &mut Parser, cx: &Ctx) -> Option<Self>
 ImageSides:: fn uniform(s: ImageSide) -> Self
 LengthPercentage:: const ZERO: Self = Self::Px(0.0)
+LengthPercentage:: fn add(&self, other: &Self) -> Option<Self>
 LengthPercentage:: fn as_px(&self) -> Option<f32>
 LengthPercentage:: fn from_far_side(&self) -> Self
 LengthPercentage:: fn has_percent(&self) -> bool
@@ -107,6 +109,15 @@ MediaList:: fn parse(p: &mut Parser) -> Self
 MediaList:: fn parse_str(text: &str) -> Self
 Numeric:: fn length_percentage(self) -> Option<LengthPercentage>
 Numeric:: fn value(&self) -> Option<f32>
+OffsetAnchor:: fn on_path(&self, (point, angle): ((f32, f32), f32), reference: (f32, f32, f32, f32), origin: (f32, f32)) -> Matrix
+OffsetPath:: fn absolute(&self) -> Self
+OffsetPath:: fn is_none(&self) -> bool
+OffsetPath:: fn locate(&self, distance: &LengthPercentage, rotate: OffsetRotate, position: &OffsetPosition, frame: &Placement, url: Option<&Track>) -> Option<((f32, f32), f32)>
+OffsetPath:: fn new(shape: PathShape, coord: CoordBox) -> Self
+OffsetPath:: fn url(&self) -> Option<&str>
+OffsetRotate:: fn computed(self) -> Self
+OffsetRotate:: fn resolve(self, direction: f32) -> f32
+OffsetShape:: fn coord_box(&self) -> CoordBox
 PaintOrder:: const NORMAL: Self = Self
 PaintOrder:: fn stroke_first(&self) -> bool
 Pair:: const ZERO: Self = Self
@@ -122,6 +133,7 @@ PropertyId:: fn name(&self) -> Rc<str>
 PropertyId:: fn parse(name: &str) -> Option<Self>
 Registration:: fn new(name: &str, syntax: &str, inherits: bool, initial: Option<&str>, base: Option<&Rc<str>>) -> Result<Self, RegisterError>
 Registry:: fn base(&self) -> &Rc<CustomMap>
+Registry:: fn composite(&self, name: &str, under: &Option<Rc<str>>, over: &Option<Rc<str>>, accumulate: bool) -> Option<Rc<str>>
 Registry:: fn compute(&self, registration: &Registration, text: &str, base: Option<&Rc<str>>, element: &ElementCx) -> (Option<Rc<str>>, bool)
 Registry:: fn get(&self, name: &str) -> Option<&Rc<Registration>>
 Registry:: fn is_empty(&self) -> bool
@@ -142,12 +154,17 @@ SvgLength:: const fn px(v: f32) -> Self
 SvgLength:: fn computed(&self) -> Self
 SvgLength:: fn non_negative(p: &mut Parser, cx: &Ctx) -> Option<Self>
 SvgPaint:: fn map_color(&self, f: impl Fn(&Color) -> Color) -> Self
+Syntax:: fn composite(&self, under: &str, over: &str, accumulate: bool) -> Option<Rc<str>>
 Syntax:: fn compute(&self, text: &str, cx: &Ctx) -> Option<Rc<str>>
 Syntax:: fn interpolate(&self, a: &str, b: &str, t: f32) -> Option<Rc<str>>
 Syntax:: fn is_universal(&self) -> bool
 Syntax:: fn parse(text: &str) -> Option<Self>
 TouchAction:: const AUTO: Self = Self
 TouchAction:: const NONE: Self = Self
+Track:: fn at(&self, distance: f32) -> Option<(P, f32)>
+Track:: fn from_path(data: &PathData) -> Self
+Track:: fn from_svg_shape<'a>(name: &str, attr: impl Fn(&str) -> Option<&'a str>) -> Option<Self>
+Track:: fn length(&self) -> f32
 TrackSize:: const AUTO: Self = Self::Breadth(TrackBreadth::Auto)
 Transform:: fn is_none(&self) -> bool
 Transform:: fn none() -> Self
@@ -347,8 +364,10 @@ impl AbsColor
 impl Align
 impl AspectRatio
 impl AutoLength
+impl BasicShape
 impl BgSize
 impl CalcNode
+impl ClipPath
 impl Cmp
 impl Color
 impl ColorMix
@@ -401,6 +420,10 @@ impl CssValue for Locale
 impl CssValue for MarkerRef
 impl CssValue for NameList
 impl CssValue for Number
+impl CssValue for OffsetAnchor
+impl CssValue for OffsetPath
+impl CssValue for OffsetPosition
+impl CssValue for OffsetRotate
 impl CssValue for PaintOrder
 impl CssValue for Pair
 impl CssValue for PathData
@@ -435,6 +458,7 @@ impl DashArray
 impl Declaration
 impl DeclarationBlock
 impl Default for Device
+impl Default for OffsetRotate
 impl Device
 impl Easing
 impl ElementCx<'_>
@@ -460,15 +484,20 @@ impl MediaFeature
 impl MediaList
 impl MediaQuery
 impl Numeric
+impl OffsetAnchor
+impl OffsetPath
+impl OffsetRotate
 impl PaintOrder
 impl Pair
 impl PartialEq for AbsColor
 impl PartialEq for CustomMap
+impl PartialEq for OffsetShape
 impl PartialEq for Registry
 impl PathData
 impl Point
 impl PropertyId
 impl Range
+impl Ray
 impl Registration
 impl Registry
 impl RelativeColor
@@ -488,6 +517,7 @@ impl SvgPaint
 impl Syntax
 impl Time
 impl TouchAction
+impl Track
 impl TrackBreadth
 impl TrackSize
 impl Transform
@@ -498,6 +528,7 @@ impl VarDiffs
 impl VarRefs
 impl std::fmt::Debug for AbsColor
 impl std::fmt::Debug for UrlResolver
+impl super::OffsetShape
 impl<'a> Ctx<'a>
 impl<F> Condition<F>
 impl<T: CssValue> CssValue for List<T>
@@ -543,10 +574,45 @@ mod custom
 mod declaration
 mod device
 mod media
+mod motion
 mod properties
 mod registered
 mod shorthand
 mod values
+motion: OffsetAnchor::At(Point)
+motion: OffsetAnchor::Auto
+motion: OffsetPosition::At(Point)
+motion: OffsetPosition::Auto
+motion: OffsetPosition::Normal
+motion: OffsetRotate.angle: f32
+motion: OffsetRotate.auto: bool
+motion: OffsetRotate.reverse: bool
+motion: OffsetShape.shape: PathShape
+motion: PathShape::Basic { shape: BasicShape, positioned: bool }
+motion: PathShape::Box
+motion: PathShape::Data(PathData)
+motion: PathShape::Ray(Ray)
+motion: PathShape::Url(UrlRef)
+motion: Ray.angle: f32
+motion: Ray.at: Option<Point>
+motion: Ray.contain: bool
+motion: Ray.size: RaySize
+motion: enum OffsetAnchor
+motion: enum OffsetPosition
+motion: enum PathShape
+motion: fn uses_url_paths() -> bool
+motion: struct OffsetPath(pub Option<Rc<OffsetShape>>)
+motion: struct OffsetRotate
+motion: struct OffsetShape
+motion: struct Ray
+motion: use track::{Placement, Track, arc_to_cubics}
+motion::track: Placement.at: (f32, f32)
+motion::track: Placement.element: (f32, f32)
+motion::track: Placement.radii: [(f32, f32); 4]
+motion::track: Placement.size: (f32, f32)
+motion::track: fn arc_to_cubics(from: P, r: P, rotation: f32, large: bool, sweep: bool, to: P) -> Option<Vec<[P; 3]>>
+motion::track: struct Placement
+motion::track: struct Track
 properties: Logical::Axis(bool)
 properties: Logical::Corner(bool, bool)
 properties: Logical::Side(u8)
@@ -573,9 +639,13 @@ values: AutoInteger::Auto
 values: AutoInteger::Value(i32)
 values: AutoLength::Auto
 values: AutoLength::Length(LengthPercentage)
+values: CssValue: const APPENDS: bool = false
 values: CssValue: const EMPTY: Option<&'static str> = None
 values: CssValue: const SEPARATOR: &'static str = ""
+values: CssValue: fn accumulate(&self, over: &Self) -> Option<Self>
+values: CssValue: fn add(&self, _over: &Self) -> Option<Self>
 values: CssValue: fn lerp(&self, _other: &Self, _t: f32) -> Option<Self>
+values: CssValue: fn neutral(&self) -> Option<Self>
 values: CssValue: fn parse(p: &mut Parser, cx: &Ctx) -> Option<Self>
 values: CssValue: fn to_css(&self) -> String
 values: CssValue: fn write(&self, out: &mut String)

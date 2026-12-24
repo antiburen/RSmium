@@ -250,6 +250,7 @@ app::tab: NavInFlight.replace: bool
 app::tab: NavInFlight.started: Instant
 app::tab: NavInFlight.transition: Transition
 app::tab: NavInFlight.url: Url
+app::tab: PermissionPrompt.capture: Option<u64>
 app::tab: PermissionPrompt.kind: PermissionKind
 app::tab: PermissionPrompt.origin: Origin
 app::tab: PermissionPrompt.page: PageId
@@ -280,9 +281,10 @@ app::tab: Tab.index: Option<usize>
 app::tab: Tab.input_seq: u64
 app::tab: Tab.last_active: Instant
 app::tab: Tab.leave_refused: Option<u64>
-app::tab: Tab.leaving: Option<super::leave::Leave>
+app::tab: Tab.leaving: Option<crate::leave::Leave>
 app::tab: Tab.load_start: Instant
 app::tab: Tab.loading: bool
+app::tab: Tab.locating: bool
 app::tab: Tab.muted: bool
 app::tab: Tab.nav: Option<NavInFlight>
 app::tab: Tab.opener_popup_blocked: Option<(Url, u32)>
@@ -401,6 +403,7 @@ app::window: Hit::PermAllow
 app::window: Hit::PermBlock
 app::window: Hit::Popup
 app::window: Hit::PwBubble(u8)
+app::window: Hit::Recording
 app::window: Hit::Reload
 app::window: Hit::RetrySettings
 app::window: Hit::SiteField
@@ -426,11 +429,13 @@ app::window: Layout.forward: Rect
 app::window: Layout.fullscreen: bool
 app::window: Layout.h: f32
 app::window: Layout.home: Option<Rect>
+app::window: Layout.location: Option<Rect>
 app::window: Layout.menu: Rect
 app::window: Layout.new_tab: Rect
 app::window: Layout.notice: Option<Rect>
 app::window: Layout.omnibox: Rect
 app::window: Layout.popup: Option<Rect>
+app::window: Layout.recording: Option<Rect>
 app::window: Layout.reload: Rect
 app::window: Layout.site: Rect
 app::window: Layout.star: Rect
@@ -448,6 +453,7 @@ app::window: Menu.y: f32
 app::window: MenuKind::App
 app::window: MenuKind::History
 app::window: MenuKind::Page
+app::window: MenuKind::Recording
 app::window: MenuKind::Tab
 app::window: Overlay::BookmarkAdded(bool)
 app::window: Overlay::Downloads
@@ -572,6 +578,7 @@ cmdline: struct ChildLaunch
 cmdline: struct Options
 commands: Cmd::Autofill(usize)
 commands: Cmd::Back
+commands: Cmd::BlockCapture
 commands: Cmd::ClearSiteData
 commands: Cmd::CloseOthers(usize)
 commands: Cmd::CloseRight(usize)
@@ -627,6 +634,7 @@ commands: Cmd::SelectTab(usize)
 commands: Cmd::Show(Internal)
 commands: Cmd::SiteCookieRule(rsm_net::cookies::SiteRule)
 commands: Cmd::Stop
+commands: Cmd::StopCapture
 commands: Cmd::StopFind
 commands: Cmd::ToggleBookmark
 commands: Cmd::ToggleBookmarksBar
@@ -754,6 +762,8 @@ impl Tab
 impl TextEdit
 impl UaVariant
 impl<'a, H: Copy> Painter<'a, H>
+media: fn child_entry()
+media: use rsm_mediaproc::media::*
 mod app
 mod app::nav
 mod app::tab
@@ -763,6 +773,7 @@ mod cmdline
 mod commands
 mod history
 mod identity
+mod media
 mod omnibox
 mod page_fullscreen
 mod page_pip
@@ -864,6 +875,7 @@ ui::icons: Icon::History
 ui::icons: Icon::Home
 ui::icons: Icon::Incognito
 ui::icons: Icon::Info
+ui::icons: Icon::Location
 ui::icons: Icon::Lock
 ui::icons: Icon::Maximize
 ui::icons: Icon::Menu
@@ -928,7 +940,6 @@ use rsm_gpuproc::gpu
 use rsm_host::host
 use rsm_host::idb
 use rsm_host::inbox
-use rsm_mediaproc::media
 use rsm_profile::downloads
 use rsm_profile::locale
 use rsm_profile::passwords

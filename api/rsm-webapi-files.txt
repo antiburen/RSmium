@@ -1,0 +1,5 @@
+# Interfaz publica de rsm-webapi-files (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+fn choose(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<()>
+fn chosen(cx: &Cx, request: u32, got: Option<Vec<ChosenFile>>, more: bool)
+fn input_members(c: Cls) -> Cls
+fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()>

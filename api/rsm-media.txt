@@ -134,6 +134,11 @@ Header:: fn intra(&self) -> bool
 Header:: fn parse(b: &[u8]) -> Option<Header>
 Header:: fn rate(&self) -> u32
 Init:: fn track(&self, id: u32) -> Option<&Track>
+LiveReader:: fn new(mem: M) -> Option<LiveReader<M>>
+LiveReader:: fn rate(&self) -> u32
+LiveReader:: fn read(&mut self, out: &mut Vec<f32>, max: usize) -> usize
+LiveWriter:: fn new(mem: M, rate: u32) -> Option<LiveWriter<M>>
+LiveWriter:: fn write(&mut self, samples: &[f32])
 LocalBytes:: fn new(len: usize) -> LocalBytes
 Matrix:: fn from_code(c: u32) -> Matrix
 Parser:: fn has_init(&self) -> bool
@@ -239,6 +244,7 @@ element: Element.paused: bool
 element: Element.rate: f64
 element: Element.ready: u8
 element: Element.seeking: bool
+element: Element.stream: bool
 element: Element.varies_pitch: bool
 element: Element.volume: f64
 element: Element.width: u32
@@ -524,6 +530,8 @@ impl<'a> Bits<'a>
 impl<M: SharedBytes> Control<M>
 impl<M: SharedBytes> FrameReader<M>
 impl<M: SharedBytes> FrameWriter<M>
+impl<M: SharedBytes> LiveReader<M>
+impl<M: SharedBytes> LiveWriter<M>
 impl<M: SharedBytes> RingReader<M>
 impl<M: SharedBytes> RingWriter<M>
 mime: Container::Adts = 3
@@ -680,6 +688,7 @@ shared: SharedBytes: fn write(&self, offset: usize, src: &[u8]) -> bool
 shared: const CLOCK_RUNNING: u32
 shared: const CONTROL_LEN: usize
 shared: const FRAME_SLOTS: usize
+shared: const LIVE_WRITTEN: usize
 shared: const MAX_FRAME_SIDE: u32
 shared: const MEDIA_AUDIO_DONE: u32
 shared: const MEDIA_FINISHED: u32
@@ -691,6 +700,8 @@ shared: struct FrameInfo
 shared: struct FrameLayout
 shared: struct FrameReader<M>
 shared: struct FrameWriter<M>
+shared: struct LiveReader<M>
+shared: struct LiveWriter<M>
 shared: struct LocalBytes
 shared: struct RingReader<M>
 shared: struct RingWriter<M>

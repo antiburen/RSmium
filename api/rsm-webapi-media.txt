@@ -18,6 +18,7 @@ mod mse
 mod pip
 mod remote
 mod session
+mod stream
 mod texttracks
 mse: fn attach(cx: &Cx, rt: &mut Runtime, url: &str, node: NodeId) -> bool
 mse: fn detach(cx: &Cx, rt: &mut Runtime, node: NodeId)
@@ -52,6 +53,7 @@ session: fn info(cx: &Cx, rt: &mut Runtime) -> Res<Option<SessionInfo>>
 session: fn navigator_session(cx: &Cx, rt: &mut Runtime, navigator: Value) -> HostResult
 session: fn run_action(cx: &Cx, rt: &mut Runtime, action: &str, seek_time: Option<f64>) -> bool
 session: struct SessionInfo
+stream: fn control(cx: &Cx, rt: &mut Runtime, node: NodeId, op: StreamPlayback) -> bool
 texttracks: CueState.choices: Vec<TrackChoice>
 texttracks: CueState.next: Option<f64>
 texttracks: CueState.shown: Vec<ShownCue>

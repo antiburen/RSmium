@@ -19,4 +19,9 @@ audio: fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()>
 audio: fn running(cx: &Cx) -> bool
 audio: use rsm_webaudio::delay_bytes
 mod audio
+script: fn pump(cx: &Cx, rt: &mut Runtime) -> bool
+script: fn ready(cx: &Cx) -> bool
+stream: fn play(cx: &Cx, rt: &mut Runtime, stream: Value) -> Res<Option<Value>>
 use audio::{install, running}
+use script::{pump, ready}
+use stream::play

@@ -1,0 +1,47 @@
+# Interfaz publica de rsm-host-base (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Inbox:: fn drain(&self, max: usize) -> Vec<T>
+Inbox:: fn is_empty(&self) -> bool
+Inbox:: fn len(&self) -> usize
+Inbox:: fn new(waker: Waker) -> Arc<Inbox<T>>
+Inbox:: fn push(&self, m: T)
+Inbox:: fn wait(&self, timeout: Duration)
+Inbox:: fn wake(&self)
+Silence:: fn hung(&self, limit: Duration) -> bool
+Silence:: fn look(&mut self, now: Instant, cpu: Option<Duration>)
+Silence:: fn lost(&self, limit: Duration, cap: Duration) -> bool
+Silence:: fn new(now: Instant) -> Silence
+Silence:: fn overdue(&self, limit: Duration) -> bool
+Unacked:: fn answers(&self, seq: u32) -> bool
+Unacked:: fn look(&mut self, now: Instant, limit: Duration, probe_limit: Duration) -> Verdict
+Unacked:: fn new(page: PageId, seq: u32, now: Instant) -> Unacked
+Unacked:: fn probed(&mut self, seq: u32)
+Unacked:: fn restart(&mut self, now: Instant)
+hang: Unacked.more: bool
+hang: Unacked.page: PageId
+hang: Verdict::Hung
+hang: Verdict::Probe
+hang: Verdict::Wait
+hang: enum Verdict
+hang: fn cpu(process: &SandboxedProcess) -> Option<Duration>
+hang: struct Silence
+hang: struct Unacked
+impl Silence
+impl Unacked
+impl<T> Inbox<T>
+inbox: struct Inbox<T>
+inbox: type Waker = Arc<dyn Fn() + Send + Sync>
+mod hang
+mod inbox
+mod send
+mod startup
+send: fn checked(m: &ToRenderer) -> bool
+send: fn is_control(m: &ToRenderer) -> bool
+send: fn post(chan: &AsyncChannel, m: &ToRenderer) -> Result<(), IpcError>
+startup: Child: fn cpu(&self) -> Option<Duration>
+startup: Child: fn exited(&self) -> bool
+startup: Limits.cpu_limit: Duration
+startup: Limits.stall: Duration
+startup: const PROGRESS: Duration
+startup: fn wait<T>(rx: &Receiver<T>, child: &dyn Child, want: usize, limits: Limits, wanted: &dyn Fn() -> bool) -> (Vec<T>, String)
+startup: struct Limits
+startup: trait Child

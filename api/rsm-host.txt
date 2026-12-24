@@ -2,52 +2,9 @@
 DocContext:: fn features(&self) -> u32
 DocContext:: fn may_become(&self, url: &Url) -> bool
 DocContext:: fn network_url(&self) -> Option<Url>
-Entry:: fn blocked(&mut self, why: impl Into<String>)
-Entry:: fn data(&mut self, len: usize)
-Entry:: fn error(&mut self, e: impl std::fmt::Display)
-Entry:: fn finish(self)
-Entry:: fn request(&mut self, headers: &Headers, body_len: usize)
-Entry:: fn response(&mut self, head: &ResponseHead)
 FontServer:: fn new(source: Arc<DirSource>, files: u32) -> FontServer
 FontServer:: fn request(&self, file: u32, process: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>)
 FontShare:: fn system() -> FontShare
-GpuHost:: fn crash_for_test(&self)
-GpuHost:: fn crash_log(&self) -> Vec<String>
-GpuHost:: fn decided(&self) -> bool
-GpuHost:: fn dxva_h264(&self) -> bool
-GpuHost:: fn dxva_hevc(&self) -> bool
-GpuHost:: fn dxva_vp9(&self, ten_bit: bool) -> Option<(u32, u32)>
-GpuHost:: fn enabled(&self) -> bool
-GpuHost:: fn ensure_started(&self)
-GpuHost:: fn epoch(&self) -> u32
-GpuHost:: fn gl_close(&self, context: u32)
-GpuHost:: fn gl_contexts(&self) -> usize
-GpuHost:: fn gl_send(&self, context: u32, data: Vec<u8>, sink: GlSink) -> bool
-GpuHost:: fn new(cfg: GpuConfig, waker: Waker, start: bool) -> GpuHost
-GpuHost:: fn open_video(&self, stream: u32, owner: u32, codec: u8, width: u32, height: u32, config: Vec<u8>, sink: VideoSink) -> bool
-GpuHost:: fn pid(&self) -> Option<u32>
-GpuHost:: fn running(&self) -> bool
-GpuHost:: fn set_enabled(&self, on: bool)
-GpuHost:: fn shutdown(&self)
-GpuHost:: fn status(&self) -> GpuStatus
-GpuHost:: fn surfaces_in_flight(&self) -> usize
-GpuHost:: fn take_max_wait(&self) -> Duration
-GpuHost:: fn video(&self, m: ToGpu) -> bool
-GpuHost:: fn video_streams(&self) -> usize
-GpuHost:: fn webgl_available(&self) -> bool
-GpuPending:: fn answered(&self) -> Option<bool>
-GpuPending:: fn poll(self, win: &Window) -> PendingState
-GpuPending:: fn request(host: &GpuHost, win: &Window) -> Option<GpuPending>
-GpuPending:: fn request_size(host: &GpuHost, w: u32, h: u32) -> Option<GpuPending>
-GpuWindow:: fn alive(&self) -> bool
-GpuWindow:: fn copy_bytes(&self) -> usize
-GpuWindow:: fn draw(&mut self, width: u32, height: u32, changed: &[SRect], videos: &[VideoLayer], gl: &[GlLayer], paint: impl FnOnce(&mut [u8])) -> std::io::Result<()>
-GpuWindow:: fn has_surface(&self, width: u32, height: u32) -> bool
-GpuWindow:: fn pid(&self) -> u32
-GpuWindow:: fn read_back(&self) -> std::io::Result<(u32, u32, Vec<u8>)>
-GpuWindow:: fn release_copy(&mut self)
-GpuWindow:: fn up_to_date(&self) -> bool
-GpuWindow:: fn wants_redraw(&self) -> bool
 IdbHub:: fn clear(&mut self, incognito: bool, pred: impl Fn(&str, &str, i64) -> bool)
 IdbHub:: fn flush(&mut self)
 IdbHub:: fn forget(&mut self, incognito: bool, key: &(String, String))
@@ -65,74 +22,6 @@ IdbHub:: fn set_max_unsent(&mut self, bytes: usize)
 IdbHub:: fn take_out(&mut self) -> Vec<(Client, Vec<u8>)>
 IdbHub:: fn tick(&mut self)
 IdbHub:: fn with_usage(normal: SharedUsage, incognito: SharedUsage) -> IdbHub
-Inbox:: fn drain(&self, max: usize) -> Vec<T>
-Inbox:: fn is_empty(&self) -> bool
-Inbox:: fn len(&self) -> usize
-Inbox:: fn new(waker: Waker) -> Arc<Inbox<T>>
-Inbox:: fn push(&self, m: T)
-Inbox:: fn wait(&self, timeout: Duration)
-Inbox:: fn wake(&self)
-MediaHub:: fn audio_outputs(&self, page: PageId) -> usize
-MediaHub:: fn check_host_start(&self, host: u32) -> Result<(), String>
-MediaHub:: fn check_start(&self) -> Result<(), String>
-MediaHub:: fn clock_threads(&self) -> usize
-MediaHub:: fn close(&self, page: PageId, id: PlayerId)
-MediaHub:: fn close_host(&self, host: u32)
-MediaHub:: fn close_page(&self, page: PageId)
-MediaHub:: fn command(&self, page: PageId, id: PlayerId, c: MediaCommand)
-MediaHub:: fn composite(&self, page: PageId, layers: &[VideoRect], over: &[u8], width: usize, cover: &mut Cover, zone: (i32, i32, i32, i32), out: &mut [u8], stride: usize, origin: (i32, i32))
-MediaHub:: fn extension_processes(&self) -> usize
-MediaHub:: fn extensions(&self) -> bool
-MediaHub:: fn forget_page(&self, page: PageId)
-MediaHub:: fn formats(&self) -> Option<Formats>
-MediaHub:: fn gpu_frame(&self, page: PageId, id: PlayerId) -> Option<(u32, u32)>
-MediaHub:: fn gpu_layer(&self, page: PageId, id: PlayerId) -> Option<(u32, u32)>
-MediaHub:: fn gpu_players(&self) -> usize
-MediaHub:: fn gpu_texture_frame(&self, page: PageId, id: PlayerId) -> Option<(u32, u32)>
-MediaHub:: fn housekeeping(&self, now: Instant)
-MediaHub:: fn kill_processes(&self)
-MediaHub:: fn launches(&self) -> usize
-MediaHub:: fn meters(&self, page: PageId) -> Vec<Meter>
-MediaHub:: fn mse(&self, page: PageId, id: PlayerId, op: rsm_protocol::MseOp)
-MediaHub:: fn mse_threads(&self) -> usize
-MediaHub:: fn new(cfg: MediaConfig, listener: HubListener) -> MediaHub
-MediaHub:: fn open(&self, host: u32, (page, doc): (PageId, DocumentId), id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>, client: Client, request: Request, mime: String, incognito: bool)
-MediaHub:: fn open_audio(&self, host: u32, (page, doc): (PageId, DocumentId), id: PlayerId, renderer: &SandboxedProcess, chan: &AsyncChannel, sample_rate: u32)
-MediaHub:: fn open_mse(&self, host: u32, (page, doc): (PageId, DocumentId), id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>, incognito: bool)
-MediaHub:: fn playing(&self, page: PageId, id: PlayerId) -> bool
-MediaHub:: fn poll_gpu(&self)
-MediaHub:: fn probe(&self)
-MediaHub:: fn processes(&self) -> Vec<(u32, u64, u64)>
-MediaHub:: fn reconcile(&self, composited: impl Fn(PageId, PlayerId) -> bool)
-MediaHub:: fn refresh_formats(&self)
-MediaHub:: fn remember_gpu(&self, caps: Option<GpuCaps>)
-MediaHub:: fn renderer_formats(&self, incognito: bool) -> Option<Formats>
-MediaHub:: fn seeking(&self) -> bool
-MediaHub:: fn set_extensions(&self, on: bool)
-MediaHub:: fn set_floating(&self, shown: Option<(PageId, PlayerId)>)
-MediaHub:: fn set_gpu(&self, incognito: bool, gpu: GpuHost)
-MediaHub:: fn set_gpu_compositing(&self, incognito: bool, on: bool)
-MediaHub:: fn set_page_muted(&self, page: PageId, muted: bool)
-MediaHub:: fn set_page_visible(&self, page: PageId, visible: bool)
-Mixer:: fn add(&self, player: u32, control: Arc<Shm>, ring: Shm) -> bool
-Mixer:: fn clock(&self, player: u32) -> Option<i64>
-Mixer:: fn clock_threads(&self) -> usize
-Mixer:: fn meter(&self, player: u32) -> Option<Meter>
-Mixer:: fn new(null_audio: bool, listener: Listener) -> Mixer
-Mixer:: fn play(&self, player: u32, on: bool)
-Mixer:: fn remove(&self, player: u32)
-Mixer:: fn seek(&self, player: u32, ticks: i64)
-Mixer:: fn seeked(&self, player: u32)
-Mixer:: fn seeking(&self) -> bool
-Mixer:: fn set_hidden(&self, player: u32, hidden: bool)
-Mixer:: fn set_preserves_pitch(&self, player: u32, on: bool)
-Mixer:: fn set_rate(&self, player: u32, rate: f32)
-Mixer:: fn set_stream(&self, player: u32, rate: u32)
-Mixer:: fn set_tab_muted(&self, player: u32, muted: bool)
-Mixer:: fn set_tracks(&self, player: u32, audio: bool, video: bool)
-Mixer:: fn set_volume(&self, player: u32, volume: f32, muted: bool)
-NetLog:: fn begin(self: &Arc<Self>, method: &str, url: &str, initiator: String, destination: String) -> Entry
-NetLog:: fn create(path: &Path) -> std::io::Result<Arc<NetLog>>
 Pace:: fn consumed(&self, bytes: usize)
 Pace:: fn new(process: Arc<AtomicUsize>) -> Arc<Pace>
 Pace:: fn release(&self)
@@ -140,8 +29,12 @@ Processes:: fn agent_of(&self, page: PageId) -> Option<u64>
 Processes:: fn autofill_fill(&mut self, page: PageId, doc: DocumentId, field: u32, origin: &Origin, values: Vec<(FieldRole, String)>) -> bool
 Processes:: fn background_at_create(&self, page: PageId) -> Option<bool>
 Processes:: fn before_unload(&mut self, top: PageId) -> bool
+Processes:: fn before_unload_by_user(&mut self, top: PageId) -> bool
 Processes:: fn bind_window(&mut self, window: u32, tab: u64)
 Processes:: fn broadcast_pending(&self, page: PageId) -> u64
+Processes:: fn capture_indicator(&mut self, token: u64, shown: bool)
+Processes:: fn capture_permission(&mut self, token: u64, granted: Option<bool>)
+Processes:: fn capturing(&self, tab: PageId) -> bool
 Processes:: fn clear_on_exit(&mut self, net: &NetContext)
 Processes:: fn clear_service_workers(&mut self, incognito: bool, pred: impl Fn(&str, &str) -> bool)
 Processes:: fn clear_service_workers_since(&mut self, incognito: bool, since: i64)
@@ -156,6 +49,7 @@ Processes:: fn config(&self) -> &HostConfig
 Processes:: fn console(&self, page: PageId) -> Vec<String>
 Processes:: fn content(&self, page: PageId) -> Option<&Arc<rsm_gfx::Image>>
 Processes:: fn create_page(&mut self, o: PageOptions) -> Result<PageId, String>
+Processes:: fn decided_sites(&self) -> usize
 Processes:: fn dialog_reply(&mut self, page: PageId, dialog: u32, accepted: bool, text: Option<String>)
 Processes:: fn dialog_waiting(&self, page: PageId, dialog: u32) -> bool
 Processes:: fn document_data(&mut self, page: PageId, doc: DocumentId, data: &[u8]) -> bool
@@ -167,9 +61,15 @@ Processes:: fn drop_navigation_uploads(&mut self, page: PageId)
 Processes:: fn edit(&mut self, page: PageId, command: EditCommand, contents: Option<Contents>)
 Processes:: fn exit_fullscreen(&mut self, top: PageId) -> bool
 Processes:: fn fetch_as(&mut self, asker: Asker, client: &rsm_net::Client, request: Request) -> Fetch
+Processes:: fn fetch_tab(&mut self, tab: u64, net: &NetContext, request: Request) -> Fetch
 Processes:: fn fetch_threads(&self, page: PageId) -> (usize, usize)
+Processes:: fn file_chooser_reply(&self, chooser: u32) -> impl FnOnce(Option<Vec<PathBuf>>) + Send + 'static
+Processes:: fn file_chooser_waiting(&self, chooser: u32) -> bool
+Processes:: fn file_reads(&self, page: PageId) -> (usize, usize)
+Processes:: fn files_chosen(&mut self, chooser: u32, paths: Option<Vec<PathBuf>>)
 Processes:: fn find(&mut self, page: PageId, find_id: u32, text: &str, forward: bool, match_case: bool, find_next: bool)
 Processes:: fn flush_service_workers(&mut self)
+Processes:: fn folder_confirmed(&mut self, chooser: u32, accepted: bool)
 Processes:: fn forget_origin(&mut self, incognito: bool, key: (String, String))
 Processes:: fn forget_retired(&mut self, incognito: bool)
 Processes:: fn frame_leave_answer(&mut self, top: PageId, go: bool)
@@ -188,11 +88,15 @@ Processes:: fn keep_waiting(&mut self, page: PageId, out: &mut Vec<PageEvent>)
 Processes:: fn keepalive_in_flight(&self) -> usize
 Processes:: fn kill_page_renderer(&mut self, page: PageId, reason: GoneReason, out: &mut Vec<PageEvent>)
 Processes:: fn load_document(&mut self, page: PageId, head: &rsm_net::ResponseHead, referrer: String, history_length: u32) -> Option<DocumentId>
+Processes:: fn location_decision(&mut self, token: RequestId, granted: bool)
+Processes:: fn location_revoked(&mut self, origin: &str, incognito: bool)
+Processes:: fn location_watching(&self) -> bool
 Processes:: fn media_button(&mut self, frame: PageId, button: MediaButton, position_ms: u64)
 Processes:: fn media_menu(&mut self, frame: PageId, action: MediaMenuAction)
 Processes:: fn media_panel(&self, is_tab: impl Fn(PageId) -> bool) -> Option<MediaPanelSource>
 Processes:: fn memory_report(&self) -> Vec<ProcessInfo>
 Processes:: fn new(cfg: HostConfig, fonts: Arc<fonts::FontShare>, waker: Waker) -> Processes
+Processes:: fn new_private_capture_key(&mut self)
 Processes:: fn opaque_document(&self, page: PageId, head: &rsm_net::ResponseHead) -> bool
 Processes:: fn open_service_workers(&mut self, dir: &Path, encrypt: bool)
 Processes:: fn page_at(&self, top: PageId, x: i32, y: i32) -> (PageId, (i32, i32))
@@ -207,6 +111,7 @@ Processes:: fn passkey_pending(&self) -> bool
 Processes:: fn passkey_reply(&mut self, token: u64, owner: Option<Owner>)
 Processes:: fn permission_dismiss(&mut self, page: PageId, request: RequestId)
 Processes:: fn permission_reply(&mut self, page: PageId, request: RequestId, granted: bool)
+Processes:: fn permission_sites(&self) -> Vec<(bool, String)>
 Processes:: fn picture_in_picture(&self) -> Option<PipVideo>
 Processes:: fn picture_in_picture_asked(&self) -> Option<PipVideo>
 Processes:: fn picture_in_picture_reply(&mut self, window: Option<(u32, u32)>) -> bool
@@ -219,24 +124,27 @@ Processes:: fn priority_restores(&self, page: PageId) -> u32
 Processes:: fn process_count(&self) -> usize
 Processes:: fn queued_total(&self) -> usize
 Processes:: fn release_pointer(&mut self, top: PageId) -> bool
+Processes:: fn remembered_navigations(&self) -> (usize, usize)
 Processes:: fn resize(&mut self, page: PageId, width: u32, height: u32, scale: f32)
 Processes:: fn restore_canceled(&mut self, page: PageId, url: &Url)
 Processes:: fn restore_same_document(&mut self, page: PageId, doc: DocumentId, url: &Url, index: u32, history: rsm_protocol::HistoryView, by: Traversal) -> bool
 Processes:: fn retiring_count(&self) -> usize
+Processes:: fn revoke_capture(&mut self, incognito: bool, origin: &str)
 Processes:: fn sandbox_tab(&mut self, tab: u64, flags: u32)
+Processes:: fn service_worker_held_messages(&self) -> usize
 Processes:: fn service_worker_registrations(&self, incognito: bool) -> usize
 Processes:: fn service_worker_threads(&self) -> usize
-Processes:: fn set_clipboard_permission(&mut self, page: PageId, decided: Option<bool>)
+Processes:: fn set_capture_key(&mut self, key: IdKey)
 Processes:: fn set_color_scheme(&mut self, dark: bool)
 Processes:: fn set_delivery(&mut self, page: PageId, test: TestDelivery)
 Processes:: fn set_frame_forms(&mut self, page: PageId, forms: &[FrameForm])
 Processes:: fn set_gl_layers(&self, page: PageId, on: bool)
 Processes:: fn set_history(&mut self, page: PageId, history: rsm_protocol::HistoryView)
 Processes:: fn set_navigation_kind(&mut self, page: PageId, kind: u32)
-Processes:: fn set_notification_permission(&mut self, page: PageId, decided: Option<bool>)
 Processes:: fn set_pdf_viewer(&mut self, permissions: &mut Vec<(String, u32)>, on: bool)
 Processes:: fn set_queue_limits(&mut self, limit: usize, total_limit: usize)
 Processes:: fn set_session_storage(&mut self, page: PageId, store: Arc<LocalStorage>)
+Processes:: fn set_site_permissions(&mut self, incognito: bool, origin: &str, permissions: u32)
 Processes:: fn set_system_media_keys(&mut self, on: bool)
 Processes:: fn set_tab_muted(&mut self, top: PageId, muted: bool)
 Processes:: fn set_tab_screen(&mut self, top: PageId, screen: Rect, avail: Rect, window: Rect)
@@ -245,8 +153,10 @@ Processes:: fn set_window_focused(&mut self, page: PageId, focused: bool)
 Processes:: fn set_zoom(&mut self, page: PageId, factor: f32)
 Processes:: fn shared_worker_count(&self) -> usize
 Processes:: fn shutdown(&mut self)
+Processes:: fn simulate_cameras(&mut self, count: u32)
 Processes:: fn snapshot(&self, page: PageId) -> Option<Vec<u8>>
 Processes:: fn stop(&mut self, page: PageId)
+Processes:: fn stop_capture(&mut self, tab: PageId)
 Processes:: fn stop_find(&mut self, page: PageId, action: StopFindAction)
 Processes:: fn storage_access_reply(&mut self, page: PageId, request: RequestId, decision: Option<bool>) -> Option<(Site, Site)>
 Processes:: fn tab_closed(&mut self, tab: u64)
@@ -256,9 +166,12 @@ Processes:: fn test_eval(&mut self, page: PageId, code: &str)
 Processes:: fn thaw(&mut self, page: PageId)
 Processes:: fn top_of(&self, page: PageId) -> PageId
 Processes:: fn traversal_leaving(&mut self, page: PageId, doc: DocumentId, key: String)
+Processes:: fn uploads_waiting(&self, page: PageId) -> usize
 Processes:: fn videos(&self, page: PageId) -> &[rsm_protocol::VideoRect]
 Processes:: fn wait(&self, timeout: Duration)
 Processes:: fn waited_notices(&self) -> u64
+Processes:: fn watch_capture_rings(&mut self)
+Processes:: fn watched_capture_rings(&self) -> Vec<u64>
 Processes:: fn window_closed(&mut self, window: u32)
 Processes:: fn window_has_opener(&self, window: u32) -> bool
 Processes:: fn window_tab(&self, window: u32) -> Option<u64>
@@ -324,46 +237,9 @@ frames::storage_access: fn remember_rule(permissions: &mut Vec<(String, u32)>, h
 frames::storage_access: fn set_clear_on_exit_setting(permissions: &mut Vec<(String, u32)>, on: bool)
 frames::storage_access: fn set_third_party_setting(permissions: &mut Vec<(String, u32)>, v: u32)
 frames::storage_access: fn third_party_setting(permissions: &[(String, u32)]) -> u32
-graphics::gpu: AdapterInfo.description: String
-graphics::gpu: AdapterInfo.device: u32
-graphics::gpu: AdapterInfo.driver: u64
-graphics::gpu: AdapterInfo.dxva_h264: bool
-graphics::gpu: AdapterInfo.dxva_hevc: bool
-graphics::gpu: AdapterInfo.dxva_vp9: (u32, u32)
-graphics::gpu: AdapterInfo.dxva_vp9_10: (u32, u32)
-graphics::gpu: AdapterInfo.vendor: u32
-graphics::gpu: GpuConfig.crash_window: Option<Duration>
-graphics::gpu: GpuConfig.enabled: bool
-graphics::gpu: GpuConfig.extra_blocklist: Vec<(u32, Option<u32>, Option<u64>)>
-graphics::gpu: GpuConfig.incognito: bool
-graphics::gpu: GpuConfig.launch_args: Option<Vec<OsString>>
-graphics::gpu: GpuConfig.launch_env: Vec<(OsString, OsString)>
-graphics::gpu: GpuConfig.start_cpu_limit: Option<Duration>
-graphics::gpu: GpuConfig.start_stall: Option<Duration>
-graphics::gpu: GpuStatus::Idle
-graphics::gpu: GpuStatus::Off
-graphics::gpu: GpuStatus::Running(AdapterInfo)
-graphics::gpu: GpuStatus::Starting
-graphics::gpu: GpuStatus::Unavailable(String)
-graphics::gpu: PendingState::Failed
-graphics::gpu: PendingState::Ready(GpuWindow)
-graphics::gpu: PendingState::Waiting(GpuPending)
-graphics::gpu: const BLOCKLIST: &[(u32, Option<u32>, Option<u64>)]
-graphics::gpu: const CRASH_WINDOW: Duration
-graphics::gpu: const HANG_TIMEOUT: Duration
-graphics::gpu: const MAX_CRASHES: usize
-graphics::gpu: const PRESENT_TIMEOUT: Duration
-graphics::gpu: enum GpuStatus
-graphics::gpu: enum PendingState
-graphics::gpu: fn driver_text(v: u64) -> String
-graphics::gpu: struct AdapterInfo
-graphics::gpu: struct GpuConfig
-graphics::gpu: struct GpuHost
-graphics::gpu: struct GpuPending
-graphics::gpu: struct GpuWindow
-graphics::gpu: type GlSink = Arc<dyn Fn(u32, Vec<u8>) + Send + Sync>
-graphics::gpu: type VideoSink = Arc<dyn Fn(FromGpu) + Send + Sync>
 host: HostConfig.autofill_loopback_http: bool
+host: HostConfig.capture: Option<capture::Config>
+host: HostConfig.devices: rsm_devices::Providers
 host: HostConfig.first_paint_hold: Duration
 host: HostConfig.frame_load_priority: Duration
 host: HostConfig.frame_processes: usize
@@ -424,13 +300,17 @@ host: use crate::delivery::TestDelivery
 host: use crate::embed
 host: use crate::frames::pip::PipVideo
 host: use crate::frames::storage_access
-host: use crate::graphics::gpu
 host: use crate::network::{broker, scripts}
 host: use crate::page_events::{GoneReason, PageEvent, PageNavigation, ProcessInfo, Traversal}
-host: use crate::playback::{gpu_memory, media, mixer}
 host: use crate::service_workers::Asker
 host: use media_panel::{MediaPanelSource, clean_shown}
+host: use rsm_gpuhost::gpu
+host: use rsm_mediahost::{gpu_memory, media, mixer}
 host: use rsm_sw::Timeouts as ServiceWorkerTimeouts
+host::capture: Config.key: IdKey
+host::capture: Config.launch_args: Option<Vec<OsString>>
+host::capture: Config.source: Source
+host::capture: struct Config
 host::fonts: FontShare.db: Arc<FontDb>
 host::fonts: FontShare.files: u32
 host::fonts: FontShare.index: Arc<Vec<u8>>
@@ -457,44 +337,27 @@ impl Default for HostConfig
 impl Default for IdbHub
 impl Default for ScriptPolicy
 impl DocContext
-impl Drop for GpuPending
-impl Drop for GpuWindow
-impl Drop for MediaHub
-impl Drop for Mixer
 impl Drop for Processes
-impl Entry
 impl Fake
 impl FontServer
 impl FontShare
-impl GpuHost
-impl GpuPending
-impl GpuWindow
 impl IdbHub
-impl MediaHub
-impl Mixer
-impl NetLog
 impl Pace
 impl Processes
 impl ScriptPolicy
 impl SiteKey
-impl std::fmt::Debug for NetLog
-impl<T> Inbox<T>
-inbox: struct Inbox<T>
-inbox: type Waker = Arc<dyn Fn() + Send + Sync>
+impl std::fmt::Debug for Config
 mod embed
 mod frame_forms
 mod host
+mod host::capture
 mod host::fonts
 mod host::isolation
 mod host::passkeys
 mod host::passkeys::fake
 mod idb
-mod inbox
-mod netlog
 mod page_events
 mod timing
-netlog: struct Entry
-netlog: struct NetLog
 network::broker: DocContext.address_space: rsm_net::AddressSpace
 network::broker: DocContext.isolation: crate::host::isolation::Isolation
 network::broker: DocContext.origin: Origin
@@ -549,6 +412,8 @@ page_events: GoneReason::UserKilled
 page_events: PageEvent::Audible { page: PageId, audible: bool }
 page_events: PageEvent::AutofillFocus { page: PageId, frame: PageId, doc: DocumentId, field: Option<rsm_protocol::autofill::AutofillField>, origin: Origin }
 page_events: PageEvent::BeforeUnload { page: PageId, ask: bool, frame: bool }
+page_events: PageEvent::CaptureIndicator { page: PageId, token: Option<u64> }
+page_events: PageEvent::CapturePermission { page: PageId, token: u64, origin: Origin }
 page_events: PageEvent::Clipboard { page: PageId, data: rsm_sys::window::clipboard::Contents, reply: Option<(PageId, DocumentId, u32)> }
 page_events: PageEvent::CloseWindow { page: PageId, window: u32 }
 page_events: PageEvent::ContextMenu { page: PageId, frame: PageId, info: ContextMenuInfo }
@@ -556,8 +421,10 @@ page_events: PageEvent::Cursor { page: PageId, cursor: Cursor }
 page_events: PageEvent::Dialog { page: PageId, dialog: u32, kind: DialogKind, message: String, default_text: String, origin: String, embedded: bool }
 page_events: PageEvent::Download { page: PageId, url: Url }
 page_events: PageEvent::Favicon { page: PageId, image: Arc<rsm_gfx::Image> }
+page_events: PageEvent::FileChooser { page: PageId, chooser: u32, multiple: bool, directory: bool, accept: String, origin: String, embedded: bool }
 page_events: PageEvent::FindResult { page: PageId, find_id: u32, matches: u32, active: u32, final_update: bool }
 page_events: PageEvent::FocusWindow { page: PageId, window: u32 }
+page_events: PageEvent::FolderConfirm { page: PageId, chooser: u32, count: usize, origin: String }
 page_events: PageEvent::Form { page: PageId, state: Box<rsm_protocol::FormState> }
 page_events: PageEvent::FormSubmitted { page: PageId, origin: Origin, url: Url, form: rsm_protocol::autofill::SubmittedForm, incognito: bool }
 page_events: PageEvent::Frame { page: PageId, damage: Vec<Rect> }
@@ -572,6 +439,8 @@ page_events: PageEvent::HistoryTraverse { page: PageId, key: String }
 page_events: PageEvent::HistoryTraverseCanceled { page: PageId, key: String }
 page_events: PageEvent::HoverLink { page: PageId, url: Option<Url> }
 page_events: PageEvent::LoadState { page: PageId, state: LoadState, progress: f32 }
+page_events: PageEvent::LocationInUse { page: PageId, on: bool }
+page_events: PageEvent::LocationRequest { page: PageId, token: RequestId, origin: Origin }
 page_events: PageEvent::Navigate { page: PageId, nav: Box<PageNavigation> }
 page_events: PageEvent::NavigationState { page: PageId, state: Vec<u8> }
 page_events: PageEvent::PasskeyRequest { page: PageId, token: u64 }
@@ -615,46 +484,11 @@ page_events: enum PageEvent
 page_events: struct PageNavigation
 page_events: struct ProcessInfo
 page_events: struct Traversal
-playback::gpu_memory: fn load(dir: &Path) -> Option<GpuCaps>
-playback::gpu_memory: fn note(media: &MediaHub, gpu: &GpuHost, dir: Option<&Path>)
-playback::media: GpuCaps.decided: bool
-playback::media: GpuCaps.hevc: bool
-playback::media: GpuCaps.ready: bool
-playback::media: GpuCaps.vp9: Option<(u32, u32)>
-playback::media: GpuCaps.vp9_10: Option<(u32, u32)>
-playback::media: HubEvent::Audible { page: PageId, audible: bool }
-playback::media: HubEvent::Formats(Formats)
-playback::media: HubEvent::Frame { page: PageId }
-playback::media: MediaConfig.extensions: bool
-playback::media: MediaConfig.launch_args: Option<Vec<OsString>>
-playback::media: MediaConfig.null_audio: bool
-playback::media: MediaConfig.start_cpu_limit: Option<Duration>
-playback::media: MediaConfig.start_stall: Option<Duration>
-playback::media: const MAX_AUDIO_OUTPUTS_PER_PAGE: usize
-playback::media: const MAX_PLAYERS_PER_PAGE: usize
-playback::media: enum HubEvent
-playback::media: fn gpu_frames_by_pid() -> Vec<(u32, u32)>
-playback::media: fn gpu_last_error() -> String
-playback::media: fn gpu_stats() -> [u32; 4]
-playback::media: fn with_gpu(base: &Formats, caps: GpuCaps) -> Formats
-playback::media: struct GpuCaps
-playback::media: struct MediaConfig
-playback::media: struct MediaHub
-playback::media: type HubListener = Arc<dyn Fn(HubEvent) + Send + Sync>
-playback::mixer: Meter.clock: f64
-playback::mixer: Meter.device_energy: f64
-playback::mixer: Meter.device_open: bool
-playback::mixer: Meter.mean_energy: f64
-playback::mixer: Meter.samples: u64
-playback::mixer: Meter.stats: [u32; rsm_media::shared::STATS]
-playback::mixer: Notice::Audible { player: u32, audible: bool }
-playback::mixer: Notice::Data { player: u32, enough: bool }
-playback::mixer: enum Notice
-playback::mixer: struct Meter
-playback::mixer: struct Mixer
-playback::mixer: type Listener = Arc<dyn Fn(Notice) + Send + Sync>
 timing: fn body_timing(b: &rsm_net::BodyTiming, withheld: bool) -> p::BodyTiming
 timing: fn navigation_timing(head: &rsm_net::ResponseHead) -> p::ResourceTiming
 timing: fn no_timing() -> p::ResourceTiming
 timing: fn redirect_count(head: &rsm_net::ResponseHead) -> u32
-timing: fn resource_timing(t: &rsm_net::Timing, withheld: bool) -> p::ResourceTiming
+timing: fn resource_timing(t: &rsm_net::Timing, withheld: bool, headers: &rsm_net::Headers) -> p::ResourceTiming
+use rsm_files::extensions as accepted_extensions
+use rsm_host_base::inbox
+use rsm_net::netlog

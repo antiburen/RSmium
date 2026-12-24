@@ -29,8 +29,10 @@ LocalStorage:: fn is_held(&self) -> bool
 LocalStorage:: fn load(&self, items: Vec<(String, String, String, String)>)
 LocalStorage:: fn new() -> LocalStorage
 LocalStorage:: fn origins(&self) -> Vec<String>
+LocalStorage:: fn take_cleared(&self) -> Vec<(String, String)>
 LocalStorage:: fn take_dirty(&self) -> Option<Vec<(String, String, String, String)>>
 LocalStorage:: fn version(&self) -> u64
+LocalStorage:: fn write(&self, partition: &str, origin: &str, op: &StorageOp) -> Written
 Notes:: fn add(&mut self, note: Note)
 Notes:: fn add_all(&mut self, notes: Vec<Note>)
 Notes:: fn all(&self) -> bool
@@ -336,6 +338,10 @@ profile::reread: Recovered.settings: bool
 profile::reread: struct Recovered
 profile::reread: type ResetSites = fn(&mut Vec<(String, u32)>)
 profile::settings_file: fn saved_settings(dir: &Path) -> Settings
+storage: Written.changed: bool
+storage: Written.new: Option<String>
+storage: Written.old: Option<String>
 storage: const MAX_AREAS: usize
 storage: const QUOTA: usize
 storage: struct LocalStorage
+storage: struct Written

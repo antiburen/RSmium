@@ -5,6 +5,7 @@ FieldText:: fn hit(&self, x: f32, y: f32) -> usize
 FieldText:: fn line_of(&self, at: usize) -> usize
 FieldText:: fn new(shaper: &TextShaper, style: &TextStyle, line_height: f32, text: &str, wrap: Option<f32>) -> Self
 FieldText:: fn spans(&self, r: &Range<usize>) -> Vec<(f32, f32, f32)>
+FieldText:: fn update(shaper: &TextShaper, style: &TextStyle, text: &str, wrap: Option<f32>, old_text: &str, mut old: FieldText) -> Self
 FieldText:: fn width(&self) -> f32
 Find:: fn clear(&mut self)
 Find:: fn count(&self) -> usize

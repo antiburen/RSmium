@@ -1,0 +1,51 @@
+# Interfaz publica de rsm-files (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Chosen:: fn mime(&self) -> &'static str
+Chosen:: fn modified_ms(&self) -> f64
+Grants:: fn add(&mut self, owner: O, chosen: &Chosen) -> u64
+Grants:: fn count(&self, owner: O) -> usize
+Grants:: fn get(&self, id: u64, allowed: impl Fn(O) -> bool) -> Option<Arc<Source>>
+Grants:: fn is_empty(&self) -> bool
+Grants:: fn retain(&mut self, alive: impl Fn(O) -> bool)
+Pieces:: fn is_empty(&self) -> bool
+Pieces:: fn len(&self) -> u64
+Pieces:: fn new(parts: Vec<Part>) -> Result<Pieces, ReadError>
+Pieces:: fn reader(self: &Arc<Self>) -> PieceReader
+Readers:: fn available(&self) -> bool
+Readers:: fn forget(&self, owner: u32)
+Readers:: fn run(&self, owner: u32, job: impl FnOnce() + Send + 'static)
+grants: struct Grants<O>
+impl Chosen
+impl Pieces
+impl Read for PieceReader
+impl Readers
+impl<O: Copy + PartialEq> Grants<O>
+impl<O> Default for Grants<O>
+mime: fn extensions(accept: &str) -> Vec<String>
+mime: fn mime(name: &str) -> &'static str
+read: Part::Bytes(Arc<[u8]>)
+read: Part::File { source: Arc<Source>, offset: u64, len: u64 }
+read: ReadError::NoMemory
+read: ReadError::NotReadable
+read: enum Part
+read: enum ReadError
+read: fn assemble(parts: &[Part]) -> Result<Vec<u8>, ReadError>
+read: struct Readers(Arc<(Mutex<Queue>, Condvar)>)
+stream: struct PieceReader
+stream: struct Pieces
+use grants::Grants
+use mime::{extensions, mime}
+use read::{Part, ReadError, Readers, assemble}
+use stream::{PieceReader, Pieces}
+use walk::{Chosen, MAX_DEPTH, MAX_FILES, Source, describe, folder}
+walk: Chosen.name: String
+walk: Chosen.relative: String
+walk: Chosen.source: Arc<Source>
+walk: Source.modified: Option<SystemTime>
+walk: Source.path: PathBuf
+walk: Source.size: u64
+walk: const MAX_DEPTH: usize
+walk: const MAX_FILES: usize
+walk: fn describe(path: &Path) -> Option<Chosen>
+walk: fn folder(root: &Path, cancelled: &AtomicBool) -> Option<Vec<Chosen>>
+walk: struct Chosen
+walk: struct Source
