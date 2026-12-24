@@ -348,6 +348,8 @@ struct Counters {
 pub(crate) struct RendererHost {
     key: SiteKey,
     pub(crate) process: Arc<SandboxedProcess>,
+    /// Antes que el canal: al irse deja de avisarle.
+    pub(crate) watching: frames::script_cookies::Watching,
     pub(crate) chan: Arc<AsyncChannel>,
     counters: Arc<Counters>,
     hello: bool,
@@ -804,6 +806,7 @@ impl Processes {
                 hello: false,
                 pages: Vec::new(),
                 closed_pages: HashSet::new(),
+                watching: Default::default(),
                 ping: None,
                 last_ping: now,
                 silence: Silence::new(now),

@@ -142,6 +142,8 @@ fn read_browser(chan: &Channel, replies: &fonts::FontReplies, comp: &mpsc::Sende
         match ToRenderer::decode(&b) {
             Ok(ToRenderer::FontData { file, shared, frozen }) => replies.deliver(file, shared, frozen),
             Ok(ToRenderer::Gl { ctx, data }) => webgl::deliver(ctx, data.0),
+            // Se cuenta aqui, sin esperar al motor: el script que esta corriendo ya lo ve.
+            Ok(ToRenderer::CookiesChanged {}) => crate::jar::changed(),
             // El hilo principal esta esperandola.
             Ok(m @ (ToRenderer::DialogReply { .. } | ToRenderer::CookieReply { .. })) => dialogs::on_message(&m),
             Ok(m) => {
@@ -954,7 +956,7 @@ impl Process {
                 self.send(&ToBrowser::Pong { seq: *seq });
                 return true;
             }
-            T::Init { .. } | T::FontData { .. } | T::Gl { .. } => return true,
+            T::Init { .. } | T::FontData { .. } | T::Gl { .. } | T::CookiesChanged {} => return true,
             T::MessageCredit { bytes, messages } => {
                 let chan = &self.chan;
                 self.outbox.credit(*bytes, *messages, &mut |m| {

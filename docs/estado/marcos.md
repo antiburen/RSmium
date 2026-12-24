@@ -167,8 +167,8 @@ No soportado o pendiente:
   en procesos distintos; Chrome sí).
 - No hay `WindowProxy`: la ventana que se tomó de un marco antes de que cargara, o de antes de navegarlo, no pasa a ser la
   del documento nuevo. Un marco que aún carga un `src` de otro origen no muestra el `about:blank`.
-- Cada documento tiene su copia de `localStorage` y de las cookies, leída al cargar: lo que escribe uno no lo ve otro ya
-  cargado (tampoco otra pestaña), aunque sea del mismo origen y lo haga llamando a sus funciones.
+- El `localStorage` de un origen es común a sus documentos de un mismo proceso; lo que escribe uno de otro proceso se ve
+  al cargar. `document.cookie` sí dice lo que haya en el navegador, sea quien sea quien lo cambió.
 - Llamando a lo de otro documento del mismo origen: los errores de una tarea se notifican en la ventana que la corre.
   `open` (también con `_self`, `_parent`, `_top` o un nombre) y `location.reload()` de su ventana usan el `sandbox` de ese
   documento, no el de quien llama, como en Chrome 159; `location`, `form.submit()` de sus formularios y sus diálogos, también

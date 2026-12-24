@@ -79,7 +79,11 @@ wire_enum! {
         PermissionStates = 40 { page: PageId, permissions: u32 },
         /// Lista de dispositivos y `devicechange` del documento `doc`.
         Capture = 900 { page: PageId, doc: DocumentId, event: CaptureEvent },
-        CookieReply = 23 { page: PageId, request: RequestId, cookies: String },
+        /// Lo que el documento ve en `document.cookie`, y los segundos que vale como mucho (hasta que
+        /// caduque la primera cookie; `u32::MAX`, sin tope). Vale mientras no llegue `CookiesChanged`.
+        CookieReply = 23 { page: PageId, request: RequestId, cookies: String, fresh_for: u32 },
+        /// Pudo cambiar lo que dijo algun `CookieReply`: una vez por cada lectura pedida.
+        CookiesChanged = 36 {},
         StorageReply = 24 { page: PageId, request: RequestId, result: StorageResult },
         /// Recorrido del historial dentro del mismo documento (fragmentos, `pushState`). `index`:
         /// posicion de la entrada entre las del documento, empezando por la que lo cargo.

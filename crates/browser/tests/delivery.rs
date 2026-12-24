@@ -88,7 +88,10 @@ fn serve(page: fn(&str, u16) -> &'static str) -> u16 {
                 }
                 let req = String::from_utf8_lossy(&buf).into_owned();
                 let path = req.split_whitespace().nth(1).unwrap_or("/");
-                let cookie = path.split_once("?pon=").map_or(String::new(), |(_, c)| format!("Set-Cookie: {c}=1; Path=/\r\n"));
+                let cookie = path.split_once("?pon=").map_or(String::new(), |(_, c)| {
+                    let value = if c.contains('=') { "" } else { "=1" };
+                    format!("Set-Cookie: {c}{value}; Path=/\r\n")
+                });
                 let body = page(path, port).replace("PUERTO", &port.to_string());
                 let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n{cookie}Connection: close\r\n\r\n", body.len());
                 let _ = s.write_all(head.as_bytes()).and_then(|()| s.write_all(body.as_bytes()));
@@ -107,11 +110,16 @@ struct Browser {
 
 impl Browser {
     fn new() -> Browser {
-        let cfg = HostConfig {
+        Browser::with(|_| {})
+    }
+
+    fn with(tune: impl FnOnce(&mut HostConfig)) -> Browser {
+        let mut cfg = HostConfig {
             launch_args: ["engine_entry", "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect(),
             media: media::MediaConfig { null_audio: true, ..Default::default() },
             ..HostConfig::default()
         };
+        tune(&mut cfg);
         let client = Client::new(Config { incognito: true, ..Config::default() }).unwrap();
         client.allow_http("127.0.0.1");
         client.allow_http("localhost");
@@ -258,6 +266,76 @@ fn un_arbol_de_marcos_no_admitido_se_repite() {
 
 /// Cada respuesta fija una cookie y quien se entera de ella la busca en seguida en
 /// `document.cookie`; al final, otro documento escribe la suya. El titulo dice que falto.
+fn reading_pages(path: &str, _: u16) -> &'static str {
+    match path {
+        // Cada respuesta del marco, de otro sitio y por tanto de otro proceso, es un turno del motor.
+        "/lee" => {
+            r#"<!DOCTYPE html><body><script>
+const marco = document.createElement('iframe');
+marco.src = 'http://localhost:PUERTO/eco';
+const otra = () => marco.contentWindow.postMessage(0, '*');
+const mira = () => { if (document.cookie.includes('x=1')) document.title = 'vista'; else setTimeout(mira, 10); };
+let n = 0;
+onmessage = () => {
+  document.cookie;
+  if (++n % 500 === 0) document.title = 'van ' + n;
+  if (n < 3000) otra(); else mira();
+};
+marco.onload = otra;
+document.body.appendChild(marco);
+</script>"#
+        }
+        "/eco" => "<!DOCTYPE html><script>onmessage = e => parent.postMessage(e.data, '*')</script>",
+        "/escribe" => "<!DOCTYPE html><body><script>document.cookie = 'x=1; path=/'</script>",
+        _ => "",
+    }
+}
+
+/// Leer `document.cookie` en cada tarea no cuesta mensajes mientras nada cambie: una pagina que lo
+/// hace miles de veces no gasta su cupo. Y lo que cambie desde otro proceso lo ve sin que le
+/// llegue ninguna otra cosa.
+#[test]
+fn reading_cookies_over_and_over_asks_only_after_a_change() {
+    let port = serve(reading_pages);
+    // Un cupo que no se repone: con un mensaje por lectura no llegaria.
+    let mut b = Browser::with(|cfg| (cfg.message_burst, cfg.message_rate) = (1000, 0));
+    let reader = b.open(&format!("http://127.0.0.1:{port}/lee"), "");
+    for done in (500..=3000).step_by(500) {
+        b.title(reader, &format!("van {done}"));
+    }
+    b.open(&format!("http://127.0.0.1:{port}/escribe"), "aparte");
+    b.title(reader, "vista");
+}
+
+fn repeated_pages(path: &str, _: u16) -> &'static str {
+    if path != "/mil" {
+        return "";
+    }
+    r#"<!DOCTYPE html><body><script>
+(async () => {
+  document.cookie;
+  for (let i = 0; i < 1000; i++) {
+    await fetch('/nada?pon=v=' + i);
+    if (document.cookie !== 'v=' + i) return document.title = 'en ' + i + ': ' + document.cookie;
+    if (i % 50 === 49) document.title = 'van ' + (i + 1);
+  }
+})();
+</script>"#
+}
+
+/// El aviso de que las cookies cambiaron sale antes que la cabecera de la respuesta que las cambio:
+/// mil veces seguidas, lo que se lee en su `then` es lo de esa respuesta.
+#[test]
+fn a_thousand_responses_in_a_row_are_each_read_at_once() {
+    let port = serve(repeated_pages);
+    let mut b = Browser::new();
+    let page = b.open(&format!("http://127.0.0.1:{port}/mil"), "");
+    // De cincuenta en cincuenta: el plazo de cada espera es contra un cuelgue, no contra una maquina lenta.
+    for done in (50..=1000).step_by(50) {
+        b.title(page, &format!("van {done}"));
+    }
+}
+
 fn cookie_pages(path: &str, _: u16) -> &'static str {
     if path != "/vuelta" {
         return "";

@@ -4,8 +4,8 @@
 //! El motor no conoce `rsm-protocol`. Aqui viven tambien los servicios que los scripts
 //! necesitan con respuesta inmediata ([`Services`]):
 //!
-//! - **Cookies**: `document.cookie` lee una copia que solo vale dentro del turno del motor; en
-//!   otro, la lectura pregunta al navegador y espera ([`crate::jar`]).
+//! - **Cookies**: `document.cookie` lee una copia que vale hasta que el navegador avisa de que pudo
+//!   cambiar; entonces la lectura le pregunta y espera ([`crate::jar`]).
 //! - **`localStorage`**: copia del area del origen, enviada con el documento y comun a los
 //!   documentos del proceso ([`crate::area`]). Las escrituras se aplican a ella con la misma cuota
 //!   que el navegador y se le envian; no hay evento `storage`.
@@ -396,7 +396,9 @@ impl e::ScriptServices for Services {
         let (page, doc) = self.gl;
         // Con una escritura aun en la cola, la respuesta no la tendria.
         let queued = self.out.iter().any(|m| matches!(m, Out::SetCookie(_)));
-        self.jar.read(|| (!queued).then(|| super::dialogs::cookies(page, doc)).flatten()).to_string()
+        let now = Instant::now();
+        let ask = || (!queued && jar::may_ask(now)).then(|| super::dialogs::cookies(page, doc)).flatten();
+        self.jar.read(jar::changes(), now, ask).to_string()
     }
     fn set_cookie(&mut self, line: &str) {
         if !self.cookies_allowed || line.len() > p::limits::MAX_COOKIE_LINE || line.chars().any(char::is_control) {
@@ -407,7 +409,7 @@ impl e::ScriptServices for Services {
         if !self.third_party || self.access || is_partitioned(line) {
             self.jar.write(line);
         } else {
-            jar::next_turn();
+            jar::changed();
         }
         self.push(Out::SetCookie(line.to_string()));
     }
@@ -1314,7 +1316,7 @@ impl PageEngine for Engine {
             (s.storage_allowed, s.cookies_allowed) = (false, false);
             s.session_synced = false;
             (s.third_party, s.access) = (cookies_blocked, false);
-            s.jar.set(String::new());
+            s.jar.load(String::new());
             s.permissions = ctx.as_ref().map_or(0, |c| c.permissions);
             match ctx {
                 Some(c) => {
@@ -1323,7 +1325,7 @@ impl PageEngine for Engine {
                     s.storage_allowed = c.enabled && !c.data_blocked && origin.as_ref().is_some_and(|o| !o.is_opaque());
                     // Bloqueadas por ser de terceros: el navegador solo manda las particionadas.
                     s.cookies_allowed = c.cookies_allowed;
-                    s.jar.set(c.cookies);
+                    s.jar.load(c.cookies);
                     s.history = crate::history::list(c.history);
                     s.history.length = c.history_length;
                     if s.storage_allowed {
@@ -1468,7 +1470,7 @@ impl PageEngine for Engine {
         }
         // Concedido: la proxima lectura de `document.cookie` ya pregunta con el acceso.
         self.services.borrow_mut().access = true;
-        jar::next_turn();
+        jar::changed();
         self.page.storage_access_reply(&mut Bridge(host, &self.services), sid, true);
     }
     fn resize(&mut self, host: &mut dyn EngineHost, width: u32, height: u32, scale: f32) {

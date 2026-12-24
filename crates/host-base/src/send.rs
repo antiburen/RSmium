@@ -36,6 +36,8 @@ pub fn is_control(m: &ToRenderer) -> bool {
         | R::MessageCredit { .. }
         // Quien sube algo grande no manda mas hasta tenerlo.
         | R::UploadCredit { .. }
+        // Como mucho uno por lectura pedida, y delante de lo que se envie despues.
+        | R::CookiesChanged {}
         | R::BeforeUnload { .. }
         // Hay script parado esperandola.
         | R::DialogReply { .. } => true,

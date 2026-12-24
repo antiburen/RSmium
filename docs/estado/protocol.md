@@ -20,6 +20,14 @@ navegador quita el documento antes, eso no llega (Chrome sí lo entrega).
 
 Un mensaje de WebSocket recibido de más de 4 MiB va en `WsPart` delante de su `WsMessage`.
 
+## `document.cookie`
+El renderer pregunta (`GetCookies`, parado hasta la respuesta) y guarda lo que le dicen (`CookieReply`, con los segundos
+que vale hasta que caduque alguna). No vuelve a preguntar hasta recibir `CookiesChanged`, que el navegador encola con el
+almacén aún tomado: llega antes que cualquier cosa posterior a ese cambio. Se manda como mucho uno por pregunta (y cambios
+de otro sitio o de cookies `HttpOnly`, que el renderer no puede ver, no lo provocan), así que no da tráfico a quien no lee ni deja a una página mover el de otra más allá de lo
+que esta pide. Preguntar tiene además un tope en el renderer (1 000 de golpe y 500 por segundo), por debajo del ritmo que
+el navegador admite.
+
 ## Cuerpos de petición
 Hasta 1 MiB van dentro de `Fetch`, `Navigate` o `NavigateFrame`. Los mayores se anuncian (`upload`: número y total) y
 salen detrás en `UploadChunk`, en orden y según admite el navegador (`UploadCredit`, con 4 MiB de ventana; 0: que lo

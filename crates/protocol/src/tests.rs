@@ -195,7 +195,8 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
         ToRenderer::FontData { file: 2, shared: Some((0x44, 1234)), frozen: true },
         ToRenderer::DialogReply { page: 1, dialog: 1, accepted: true, text: None },
         ToRenderer::PermissionReply { page: 1, request: 2, granted: None },
-        ToRenderer::CookieReply { page: 1, request: 3, cookies: "a=b".into() },
+        ToRenderer::CookieReply { page: 1, request: 3, cookies: "a=b".into(), fresh_for: u32::MAX },
+        ToRenderer::CookiesChanged {},
         ToRenderer::StorageReply { page: 1, request: 3, result: StorageResult::Keys { keys: vec!["k".into()] } },
         ToRenderer::RestoreSameDocument {
             page: 1,

@@ -65,6 +65,7 @@ fn page_of(m: &ToRenderer) -> Option<PageId> {
         | R::Environment { .. }
         | R::SetColorScheme { .. }
         | R::MessageCredit { .. }
+        | R::CookiesChanged {}
         | R::Gl { .. } => None,
         R::CreatePage { page, .. }
         | R::ClosePage { page }

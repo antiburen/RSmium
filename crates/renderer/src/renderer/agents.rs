@@ -112,8 +112,6 @@ impl Process {
     /// Deja la pagina lista para atender algo suyo. Lo que se presta vuelve con
     /// [`Process::give_back`].
     pub(super) fn lend(&mut self, page: PageId) {
-        // El motor va a correr: lo que copio pudo cambiar fuera.
-        crate::jar::next_turn();
         let Some(at) = self.group_of(page) else { return };
         for other in self.agents[at].members.iter().filter(|m| **m != page) {
             if let Some(p) = self.pages.get_mut(other) {

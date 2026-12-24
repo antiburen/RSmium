@@ -1,56 +1,109 @@
 //! La copia de `document.cookie` de un documento.
 //!
 //! La verdad la tiene el navegador, que la cambia con cada respuesta de la red y con lo que
-//! escriben otros documentos, de este proceso o de otro. La copia solo vale dentro del turno del
-//! motor en que se tomo: en cualquier otro, la primera lectura pregunta y espera la respuesta,
-//! como Chrome. Un turno es lo que el motor hace de una vez (un mensaje del navegador, un tic):
-//! lo que cambie fuera no puede notarlo un script hasta el siguiente.
+//! escriben otros documentos, de este proceso o de otro. Lo que contesta a una lectura vale hasta
+//! que avisa de que pudo cambiar (`CookiesChanged`, una vez por lectura), alguien escribe en este
+//! proceso o caduca una de sus cookies; entonces la siguiente lectura pregunta y espera, como
+//! Chrome. Preguntar tiene un tope, por debajo de lo que el navegador admite a un renderer: pasado
+//! (una pagina que escribe y lee en bucle), se lee la copia que hay.
 
-use std::cell::Cell;
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+/// Cuantas veces pudo cambiar lo de alguna copia. Lo cuentan el hilo que lee del navegador y el
+/// del motor.
+static CHANGES: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn changed() {
+    CHANGES.fetch_add(1, Ordering::Release);
+}
+
+pub(crate) fn changes() -> u64 {
+    CHANGES.load(Ordering::Acquire)
+}
+
+/// Preguntas de golpe y por segundo que hace el proceso. Con sus escrituras (800 y 400) queda
+/// lejos de los 20 000 mensajes y 2 000 por segundo que el navegador admite.
+const ASK_BURST: u32 = 1000;
+const ASK_RATE: u32 = 500;
+
+/// Lo que queda del cupo de preguntas.
+struct Asks {
+    left: f64,
+    at: Option<Instant>,
+}
+
+impl Asks {
+    const fn new() -> Asks {
+        Asks { left: ASK_BURST as f64, at: None }
+    }
+
+    fn take(&mut self, now: Instant) -> bool {
+        let elapsed = self.at.map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f64());
+        self.at = Some(now);
+        self.left = (self.left + elapsed * f64::from(ASK_RATE)).min(f64::from(ASK_BURST));
+        if self.left < 1.0 {
+            return false;
+        }
+        self.left -= 1.0;
+        true
+    }
+}
 
 thread_local! {
-    static TURN: Cell<u64> = const { Cell::new(1) };
+    static ASKS: RefCell<Asks> = const { RefCell::new(Asks::new()) };
 }
 
-/// El motor va a correr, o algo se ha escrito: las copias tomadas antes pueden estar atrasadas.
-pub(crate) fn next_turn() {
-    TURN.set(TURN.get() + 1);
+/// Gasta una pregunta del cupo; `false` si no queda.
+pub(crate) fn may_ask(now: Instant) -> bool {
+    ASKS.with_borrow_mut(|a| a.take(now))
 }
 
-/// El turno de una copia que ya no se vuelve a preguntar.
+/// La marca de una copia que hay que preguntar y la de una que ya no se vuelve a preguntar.
+const STALE: u64 = 0;
 const HELD: u64 = u64::MAX;
 
 #[derive(Default)]
 pub(crate) struct Jar {
     value: String,
-    turn: u64,
+    /// [`changes`] cuando se pregunto.
+    seen: u64,
+    /// Cuando caduca la primera de sus cookies.
+    until: Option<Instant>,
 }
 
 impl Jar {
-    /// Lo que dice el navegador en este turno.
-    pub(crate) fn set(&mut self, value: String) {
-        (self.value, self.turn) = (value, TURN.get());
+    /// Lo que llega con el documento. La primera lectura pregunta, que es lo que apunta a este
+    /// proceso para que se le avise.
+    pub(crate) fn load(&mut self, value: String) {
+        (self.value, self.seen) = (value, STALE);
     }
 
     /// El documento se va: sus oyentes de salida leen lo que habia, sin esperar a nadie.
     pub(crate) fn hold(&mut self) {
-        self.turn = HELD;
+        self.seen = HELD;
     }
 
     /// Un script escribe `line`, que la copia recoge ya; la proxima lectura pregunta, en este
     /// documento y en los demas.
     pub(crate) fn write(&mut self, line: &str) {
         self.value = apply_cookie(&self.value, line);
-        next_turn();
+        if self.seen != HELD {
+            self.seen = STALE;
+        }
+        changed();
     }
 
-    /// Lo que lee un script. `ask` pregunta al navegador; `None` si no se puede.
-    pub(crate) fn read(&mut self, ask: impl FnOnce() -> Option<String>) -> &str {
-        if self.turn != HELD
-            && self.turn != TURN.get()
-            && let Some(value) = ask()
+    /// Lo que lee un script. `ask` pregunta al navegador y dice cuantos segundos vale como mucho;
+    /// `None` si no se puede. `changes` es [`changes`] antes de preguntar.
+    pub(crate) fn read(&mut self, changes: u64, now: Instant, ask: impl FnOnce() -> Option<(String, u32)>) -> &str {
+        if self.seen != HELD
+            && (self.seen != changes || self.until.is_some_and(|t| t <= now))
+            && let Some((value, fresh_for)) = ask()
         {
-            self.set(value);
+            (self.value, self.seen) = (value, changes);
+            self.until = (fresh_for != u32::MAX).then(|| now + Duration::from_secs(fresh_for.into()));
         }
         &self.value
     }
@@ -110,19 +163,32 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_is_asked_for_again_in_another_turn_and_never_by_a_leaving_document() {
+    fn a_copy_lasts_until_something_changes_or_a_cookie_expires() {
+        let start = Instant::now();
+        let later = |s| start + Duration::from_secs(s);
         let mut jar = Jar::default();
-        jar.set("a=1".into());
-        assert_eq!(jar.read(|| panic!("es de este turno")), "a=1");
-        next_turn();
-        assert_eq!(jar.read(|| None), "a=1", "si no se puede preguntar, la que habia");
-        assert_eq!(jar.read(|| Some("a=2".into())), "a=2");
-        assert_eq!(jar.read(|| panic!("es de este turno")), "a=2");
+        jar.load("a=0".into());
+        assert_eq!(jar.read(7, start, || None), "a=0", "si no se puede preguntar, la que habia");
+        assert_eq!(jar.read(7, start, || Some(("a=1".into(), 60))), "a=1");
+        assert_eq!(jar.read(7, later(59), || panic!("vale aun")), "a=1");
+        assert_eq!(jar.read(7, later(60), || Some(("a=2".into(), u32::MAX))), "a=2", "caduco una");
+        assert_eq!(jar.read(7, later(9999), || panic!("nada cambio")), "a=2");
+        assert_eq!(jar.read(8, start, || Some(("a=3".into(), u32::MAX))), "a=3", "pudo cambiar");
         jar.write("b=1");
-        assert_eq!(jar.read(|| Some("a=2".into())), "a=2", "el navegador pudo no admitirla");
+        assert_eq!(jar.read(8, start, || Some(("a=3".into(), u32::MAX))), "a=3", "el navegador pudo no admitirla");
         jar.hold();
-        next_turn();
         jar.write("c=1");
-        assert_eq!(jar.read(|| panic!("el documento se va")), "a=2; c=1");
+        assert_eq!(jar.read(99, start, || panic!("el documento se va")), "a=3; c=1");
+    }
+
+    #[test]
+    fn asking_has_a_budget() {
+        let start = Instant::now();
+        let mut asks = Asks::new();
+        assert!((0..ASK_BURST).all(|_| asks.take(start)));
+        assert!(!asks.take(start));
+        let later = start + Duration::from_secs(1);
+        assert!((0..ASK_RATE).all(|_| asks.take(later)));
+        assert!(!asks.take(later));
     }
 }

@@ -6,6 +6,7 @@
 //! el; los sitios de nivel superior a los que el usuario dio una excepcion, y los documentos
 //! que obtuvieron acceso con la Storage Access API (`CookieContext::storage_access`).
 
+use crate::cookie_watch::Watchers;
 use crate::held::{Gone, Keep};
 use crate::time;
 use rsm_url::{Host, Site, Url};
@@ -287,6 +288,8 @@ pub struct CookieJar {
     storage_access: Mutex<HashMap<(String, String), bool>>,
     /// Sitios de terceros cuyas cookies se bloquearon, por sitio de nivel superior (en memoria).
     blocked_log: Mutex<HashMap<String, Vec<String>>>,
+    /// Quien espera saber que lo que leyo ha cambiado.
+    watchers: Arc<Watchers>,
 }
 
 fn guard<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -310,9 +313,24 @@ impl CookieJar {
         CookieJar { block_third_party: AtomicBool::new(block_third_party), ..CookieJar::default() }
     }
 
+    /// Avisa una vez a `who` cuando pueda haber cambiado lo que ve un documento de `url`. Hay que
+    /// apuntarse antes de leer. `tell` solo debe encolar el aviso: se llama con el almacen tomado.
+    pub fn watch(&self, url: &Url, who: u64, tell: Box<dyn Fn() + Send>) {
+        if let Some(host) = canonical_host(url) {
+            self.watchers.add(registrable_or_host(&host), who, tell);
+        }
+    }
+
+    /// `who` ya no espera avisos.
+    pub fn unwatch(&self, who: u64) {
+        self.watchers.remove(who);
+    }
+
     /// Activa o quita el bloqueo de cookies de terceros.
     pub fn set_block_third_party(&self, block: bool) {
-        self.block_third_party.store(block, Ordering::Relaxed);
+        if self.block_third_party.swap(block, Ordering::Relaxed) != block {
+            self.watchers.all_changed();
+        }
     }
 
     pub fn blocks_third_party(&self) -> bool {
@@ -333,6 +351,7 @@ impl CookieJar {
             }
         }
         drop(map);
+        self.watchers.rules_changed();
         self.resave_session();
     }
 
@@ -346,12 +365,14 @@ impl CookieJar {
     /// Quita las reglas propias.
     pub fn clear_site_rules(&self) {
         guard(&self.rules).clear();
+        self.watchers.rules_changed();
         self.resave_session();
     }
 
     /// Ve ademas las reglas de `parent` (el perfil normal), tambien las que se pongan despues.
     pub fn inherit_site_rules(&self, parent: &CookieJar) {
         *guard(&self.inherited) = Some(parent.rules.clone());
+        parent.watchers.inherited_by(&self.watchers);
     }
 
     /// La regla que rige para `host`: la del dominio mas concreto que la tenga y, en el mismo, la
@@ -395,6 +416,7 @@ impl CookieJar {
     /// Si los sitios sin regla se borran al cerrar.
     pub fn set_clear_by_default(&self, on: bool) {
         self.clear_by_default.store(on, Ordering::Relaxed);
+        self.watchers.all_changed();
         self.resave_session();
     }
 
@@ -424,6 +446,7 @@ impl CookieJar {
         let removed = before - st.cookies.len();
         if removed > 0 {
             st.dirty = true;
+            self.watchers.all_changed();
         }
         removed
     }
@@ -469,6 +492,8 @@ impl CookieJar {
         } else {
             set.remove(&key);
         }
+        drop(set);
+        self.watchers.all_changed();
     }
 
     /// Las paginas de ese sitio tienen la excepcion.
@@ -486,6 +511,7 @@ impl CookieJar {
     /// Quita todas las excepciones.
     pub fn clear_third_party_exceptions(&self) {
         guard(&self.third_party_allowed).clear();
+        self.watchers.all_changed();
     }
 
     /// Lo que decidio el usuario sobre el acceso de `embedded` a sus cookies dentro de `top`
@@ -510,6 +536,8 @@ impl CookieJar {
                 map.remove(&key);
             }
         }
+        drop(map);
+        self.watchers.all_changed();
     }
 
     /// Decisiones recordadas: (sitio incrustado, sitio de nivel superior, concedido), ordenadas.
@@ -522,6 +550,7 @@ impl CookieJar {
     /// Olvida todas las decisiones de acceso al almacenamiento.
     pub fn clear_storage_access(&self) {
         guard(&self.storage_access).clear();
+        self.watchers.all_changed();
     }
 
     /// Sitios de terceros a los que se bloquearon cookies en paginas de `top_level_site`
@@ -709,6 +738,8 @@ impl CookieJar {
             }
         }
         let mut creation = now;
+        // Si cambia algo que un script pueda ver: de lo demas no se avisa a nadie.
+        let mut seen = false;
         if let Some(i) =
             st.cookies.iter().position(|c| c.name == p.name && c.domain == domain && c.host_only == host_only && c.path == path && c.partition == partition)
         {
@@ -716,14 +747,20 @@ impl CookieJar {
                 return false;
             }
             creation = st.cookies[i].creation;
+            seen = !st.cookies[i].http_only;
             st.cookies.remove(i);
             st.dirty = true;
         }
+        // Los avisos salen con el almacen aun tomado: quien lea lo nuevo ya los tiene delante.
         if let Some(gone) = gone {
             // Caducada: solo sirve para borrar.
             st.note(gone);
+            if seen {
+                self.watchers.changed(&registrable_or_host(&domain));
+            }
             return true;
         }
+        seen |= !p.http_only;
         st.seq += 1;
         let seq = st.seq;
         st.cookies.push(Cookie {
@@ -742,12 +779,18 @@ impl CookieJar {
             seq,
         });
         st.dirty = true;
-        Self::enforce_limits(&mut st, &domain, partition.as_deref(), now);
+        let (here, anywhere) = Self::enforce_limits(&mut st, &domain, partition.as_deref(), now);
+        if anywhere {
+            self.watchers.all_changed();
+        } else if seen || here {
+            self.watchers.changed(&registrable_or_host(&domain));
+        }
         true
     }
 
-    /// Limites por sitio (dentro de cada particion) y en total.
-    fn enforce_limits(st: &mut Store, domain: &str, partition: Option<&str>, now: i64) {
+    /// Limites por sitio (dentro de cada particion) y en total. Dice si se desalojo algo que un
+    /// script viera, del sitio y, al pasar del total, de cualquiera.
+    fn enforce_limits(st: &mut Store, domain: &str, partition: Option<&str>, now: i64) -> (bool, bool) {
         st.cookies.retain(|c| c.expires.is_none_or(|e| e > now));
         let site = registrable_or_host(domain);
         let mut same: Vec<usize> =
@@ -766,6 +809,8 @@ impl CookieJar {
                 n += 1;
             }
         }
+        let here = same[..n].iter().any(|&i| !st.cookies[i].http_only);
+        let mut anywhere = false;
         if n > 0 {
             let mut drop: Vec<usize> = same[..n].to_vec();
             drop.sort_unstable_by(|a, b| b.cmp(a));
@@ -779,18 +824,24 @@ impl CookieJar {
             let mut drop: Vec<usize> = idx[..st.cookies.len() - MAX_TOTAL].to_vec();
             drop.sort_unstable_by(|a, b| b.cmp(a));
             for i in drop {
-                st.cookies.remove(i);
+                anywhere |= !st.cookies.remove(i).http_only;
             }
         }
+        (here, anywhere)
     }
 
     /// Valor de la cabecera `Cookie` para una peticion, o `None` si no hay ninguna.
     pub fn cookie_header(&self, ctx: &CookieContext<'_>) -> Option<String> {
+        self.cookie_header_until(ctx).0
+    }
+
+    /// Como [`Self::cookie_header`], con la hora Unix en que caduca la primera de ellas.
+    pub fn cookie_header_until(&self, ctx: &CookieContext<'_>) -> (Option<String>, Option<i64>) {
         let list = self.matching(ctx);
-        if list.is_empty() {
-            return None;
-        }
-        Some(list.iter().map(|c| if c.name.is_empty() { c.value.clone() } else { format!("{}={}", c.name, c.value) }).collect::<Vec<_>>().join("; "))
+        let until = list.iter().filter_map(|c| c.expires).min();
+        let header = (!list.is_empty())
+            .then(|| list.iter().map(|c| if c.name.is_empty() { c.value.clone() } else { format!("{}={}", c.name, c.value) }).collect::<Vec<_>>().join("; "));
+        (header, until)
     }
 
     /// Cookies que se enviarian (seccion 5.8.3), ordenadas por ruta mas larga y antiguedad.
@@ -856,6 +907,7 @@ impl CookieJar {
         st.cookies.clear();
         st.note(Gone::All);
         st.dirty = true;
+        self.watchers.all_changed();
     }
 
     /// Borra las cookies cuyo dominio pertenece al sitio registrable de `host`, y las que
@@ -877,6 +929,7 @@ impl CookieJar {
         let removed = before - st.cookies.len();
         if removed > 0 {
             st.dirty = true;
+            self.watchers.all_changed();
         }
         removed
     }
@@ -985,6 +1038,7 @@ impl CookieJar {
             });
         }
         st.dirty = unwanted;
+        self.watchers.all_changed();
     }
 }
 
@@ -1046,6 +1100,7 @@ impl Keep for CookieJar {
             st.cookies.push(c);
         }
         st.dirty = true;
+        self.watchers.all_changed();
     }
 
     fn filtered(file: &[u8], gone: &[Gone]) -> Vec<u8> {
@@ -1089,6 +1144,100 @@ mod tests {
         let url = u(url);
         let top = Site::from_url(&url);
         jar.cookie_header(&ctx(&url, &top))
+    }
+
+    /// Quien se apunta se entera una vez del siguiente cambio de su sitio, y de lo que cambie
+    /// para todos; quien no lee no vuelve a recibir avisos.
+    #[test]
+    fn a_watcher_hears_once_of_a_change_to_what_it_reads() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let jar = CookieJar::new(true);
+        let heard = Arc::new(AtomicUsize::new(0));
+        let watch = |jar: &CookieJar, who| {
+            let heard = heard.clone();
+            jar.watch(
+                &u("https://www.example.com/a"),
+                who,
+                Box::new(move || {
+                    heard.fetch_add(1, Ordering::Relaxed);
+                }),
+            );
+        };
+        let take = || heard.swap(0, Ordering::Relaxed);
+        watch(&jar, 1);
+        watch(&jar, 1);
+        watch(&jar, 2);
+        assert!(set(&jar, "https://other.org/", "a=1"));
+        assert_eq!(take(), 0, "es de otro sitio");
+        assert!(set(&jar, "https://sub.example.com/", "b=1; domain=example.com"));
+        assert_eq!(take(), 2, "una vez cada uno");
+        assert!(set(&jar, "https://www.example.com/", "c=1"));
+        assert_eq!(take(), 0, "nadie ha vuelto a leer");
+        type Change = fn(&CookieJar);
+        let changes: [Change; 6] = [
+            |j| j.clear(),
+            |j| j.set_block_third_party(false),
+            |j| j.set_site_rule("example.com", Some(SiteRule::Block)),
+            |j| j.allow_third_party(&Site::from_url(&Url::parse("https://a.com/").unwrap()), true),
+            |j| j.clear_storage_access(),
+            |j| j.set_clear_by_default(true),
+        ];
+        for (i, change) in changes.iter().enumerate() {
+            watch(&jar, 1);
+            change(&jar);
+            assert_eq!(take(), 1, "cambio {i}");
+        }
+        watch(&jar, 1);
+        jar.unwatch(1);
+        jar.clear();
+        assert_eq!(take(), 0);
+        // El de incognito hereda las reglas: tambien el aviso, pero no lo de las cookies.
+        let private = CookieJar::new(true);
+        private.inherit_site_rules(&jar);
+        watch(&private, 3);
+        jar.set_site_rule("example.com", None);
+        assert_eq!(take(), 1, "regla heredada");
+        watch(&private, 3);
+        assert!(set(&jar, "https://example.com/", "d=1"));
+        assert_eq!(take(), 0, "sus cookies son otras");
+    }
+
+    /// Lo que un script no ve no se avisa: una cookie `HttpOnly` cambia sin que el renderer se
+    /// entere. Dejar de serlo, o pasar a serlo, si se nota. Y lo contestado dice hasta cuando vale.
+    #[test]
+    fn a_watcher_does_not_hear_of_cookies_scripts_cannot_see() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let jar = CookieJar::new(true);
+        let heard = Arc::new(AtomicUsize::new(0));
+        let url = u("https://www.example.com/");
+        let watch = || {
+            let heard = heard.clone();
+            let tell = move || {
+                heard.fetch_add(1, Ordering::Relaxed);
+            };
+            jar.watch(&url, 1, Box::new(tell));
+        };
+        let after = |line: &str| {
+            watch();
+            set(&jar, "https://www.example.com/", line);
+            heard.swap(0, Ordering::Relaxed)
+        };
+        assert_eq!(after("s=1; HttpOnly"), 0);
+        assert_eq!(after("s=2; HttpOnly"), 0);
+        assert_eq!(after("s=; Max-Age=0; HttpOnly"), 0);
+        assert_eq!(after("v=; Max-Age=0"), 0, "no habia nada que borrar");
+        assert_eq!(after("v=1"), 1);
+        assert_eq!(after("v=2; HttpOnly"), 1, "deja de verse");
+        assert_eq!(after("v=3"), 1, "vuelve a verse");
+
+        let top = Site::from_url(&url);
+        let script = CookieContext { http_api: false, ..ctx(&url, &top) };
+        let before = time::now();
+        assert!(set(&jar, "https://www.example.com/", "t=1; Max-Age=60"));
+        assert!(set(&jar, "https://www.example.com/", "u=1; Max-Age=30; HttpOnly"));
+        let (header, until) = jar.cookie_header_until(&script);
+        assert_eq!(header.as_deref(), Some("v=3; t=1"));
+        assert!(until.is_some_and(|t| (before + 60..=time::now() + 60).contains(&t)), "{until:?}");
     }
 
     #[test]

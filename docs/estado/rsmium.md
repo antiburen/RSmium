@@ -8,8 +8,8 @@ Medido en release: arranque en 64 ms; 14 MB de memoria privada en reposo y 50 MB
 JavaScript se puede desactivar en Configuración (general) y por sitio desde la información del sitio; las páginas
 internas no pasan por el renderer y nunca ejecutan scripts. Lo que los scripts necesitan del navegador:
 - Cookies y `localStorage`: copia en el renderer, enviada con cada documento; las escrituras se aplican a la copia y las
-  valida el navegador. `document.cookie` se pregunta al navegador al leerlo en un turno del motor distinto del de la
-  última lectura.
+  valida el navegador. `document.cookie` se pregunta al navegador al leerlo y lo contestado vale hasta que este avisa de
+  que pudo cambiar, así que leerlo en bucle no cuesta mensajes.
 - Diálogos: `alert`, `confirm` y `prompt` bloquean el script hasta que se contestan (la espera no gasta su presupuesto,
   que es de CPU; el navegador no da el renderer por colgado y el compositor sigue desplazando). Como en Chrome: solo en
   la pestaña activa de la última ventana usada y sin minimizar; desde otra, `confirm` y `prompt` salen cancelados y

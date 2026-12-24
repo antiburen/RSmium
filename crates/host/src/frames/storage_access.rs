@@ -320,18 +320,6 @@ pub fn is_cookie_setting(key: &str) -> bool {
 }
 
 impl Processes {
-    /// Contesta lo que el documento de `page` ve en `document.cookie`. Siempre hay respuesta, que
-    /// su renderer la espera parado: vacia si la pagina o el documento ya no estan (`current`).
-    pub(crate) fn send_cookies(&mut self, host: u32, page: PageId, request: RequestId, current: bool) {
-        let cross = current && self.cross_site(page);
-        let cookies = self.pages.get(&page).filter(|p| current && !p.data_blocked).and_then(|p| {
-            let c = p.ctx.as_ref()?;
-            let url = c.network_url()?;
-            p.net.client.cookies().cookie_header(&script_cookies(p, c, &url, cross))
-        });
-        let _ = self.send(host, ToRenderer::CookieReply { page, request, cookies: cookies.unwrap_or_default() });
-    }
-
     /// `document.requestStorageAccess()` de un marco. Responde al momento salvo si hay que
     /// preguntar al usuario: entonces avisa a la interfaz y espera a `storage_access_reply`.
     pub(crate) fn on_storage_access_request(&mut self, page: PageId, request: RequestId, top: PageId, out: &mut Vec<PageEvent>) {

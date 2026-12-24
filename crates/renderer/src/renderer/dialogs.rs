@@ -24,13 +24,15 @@ struct State {
     /// Pagina y dialogo por los que espera el hilo del motor.
     waiting: Option<(PageId, u32)>,
     answer: Option<Option<String>>,
+    /// Los segundos que vale la ultima respuesta de cookies.
+    fresh_for: u32,
     /// El canal se corto: ningun dialogo se contestara.
     closed: bool,
 }
 
 impl Gate {
     pub const fn new() -> Gate {
-        Gate { state: Mutex::new(State { waiting: None, answer: None, closed: false }), changed: Condvar::new() }
+        Gate { state: Mutex::new(State { waiting: None, answer: None, fresh_for: 0, closed: false }), changed: Condvar::new() }
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -74,7 +76,10 @@ impl Gate {
         let Some((page, id)) = s.waiting else { return };
         let answer = match m {
             ToRenderer::DialogReply { page: p, dialog, accepted, text } if *p == page && *dialog == id => accepted.then(|| text.clone().unwrap_or_default()),
-            ToRenderer::CookieReply { page: p, request, cookies } if *p == page && *request == id => Some(cookies.clone()),
+            ToRenderer::CookieReply { page: p, request, cookies, fresh_for } if *p == page && *request == id => {
+                s.fresh_for = *fresh_for;
+                Some(cookies.clone())
+            }
             ToRenderer::ClosePage { page: p } | ToRenderer::Freeze { page: p } | ToRenderer::LoadDocument { page: p, .. } if *p == page => None,
             _ => return,
         };
@@ -113,13 +118,15 @@ pub fn ask(page: PageId, doc: DocumentId, kind: DialogKind, message: &str, defau
     GATE.ask(page, dialog, || chan.send(&m.encode()).is_ok())
 }
 
-/// Desde el hilo del motor: las cookies que el documento `doc` de `page` ve ahora, esperando a que
-/// el navegador las diga. `None` si no se pudo preguntar o la pagina ya no esta.
-pub fn cookies(page: PageId, doc: DocumentId) -> Option<String> {
+/// Desde el hilo del motor: las cookies que el documento `doc` de `page` ve ahora y los segundos
+/// que valen, esperando a que el navegador las diga. `None` si no se pudo preguntar o la pagina ya
+/// no esta.
+pub fn cookies(page: PageId, doc: DocumentId) -> Option<(String, u32)> {
     let chan = CHANNEL.get()?;
     let request = NEXT.fetch_add(1, Ordering::Relaxed);
     let m = ToBrowser::GetCookies { page, doc, request };
-    GATE.ask(page, request, || chan.send(&m.encode()).is_ok())
+    let cookies = GATE.ask(page, request, || chan.send(&m.encode()).is_ok())?;
+    Some((cookies, GATE.lock().fresh_for))
 }
 
 pub fn on_message(m: &ToRenderer) {

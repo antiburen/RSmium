@@ -14,6 +14,7 @@ mod clear;
 mod client;
 mod client_hints;
 mod connect;
+mod cookie_watch;
 pub mod cookies;
 mod decode;
 mod error;

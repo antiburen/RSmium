@@ -41,6 +41,7 @@ pub(crate) mod fullscreen;
 pub mod pip;
 pub(crate) mod pointerlock;
 pub(crate) mod ports;
+pub(crate) mod script_cookies;
 pub mod storage_access;
 
 use crate::delivery::Credit;
