@@ -127,6 +127,9 @@ impl CssValue for FontWeight {
     fn lerp(&self, o: &Self, t: f32) -> Option<Self> {
         Some(Self(mix(self.0, o.0, t).clamp(1.0, 1000.0)))
     }
+    fn add(&self, o: &Self) -> Option<Self> {
+        Some(Self((self.0 + o.0).clamp(1.0, 1000.0)))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -204,6 +207,9 @@ impl CssValue for FontStretch {
     fn lerp(&self, o: &Self, t: f32) -> Option<Self> {
         Some(Self(mix(self.0, o.0, t).max(0.0)))
     }
+    fn add(&self, o: &Self) -> Option<Self> {
+        Some(Self(self.0 + o.0))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -249,6 +255,13 @@ impl CssValue for LineHeight {
         match (self, o) {
             (Self::Number(a), Self::Number(b)) => Some(Self::Number(mix(*a, *b, t))),
             (Self::Length(a), Self::Length(b)) => Some(Self::Length(mix(*a, *b, t))),
+            _ => None,
+        }
+    }
+    fn add(&self, o: &Self) -> Option<Self> {
+        match (self, o) {
+            (Self::Number(a), Self::Number(b)) => Some(Self::Number(a + b)),
+            (Self::Length(a), Self::Length(b)) => Some(Self::Length(a + b)),
             _ => None,
         }
     }
@@ -398,6 +411,12 @@ impl CssValue for VerticalAlign {
             _ => None,
         }
     }
+    fn add(&self, o: &Self) -> Option<Self> {
+        match (self, o) {
+            (Self::Length(a), Self::Length(b)) => a.add(b).map(Self::Length),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -486,6 +505,13 @@ impl CssValue for TabSize {
         match self {
             Self::Spaces(n) => write_number(*n, out),
             Self::Length(l) => write_unit(*l, "px", out),
+        }
+    }
+    fn add(&self, o: &Self) -> Option<Self> {
+        match (self, o) {
+            (Self::Spaces(a), Self::Spaces(b)) => Some(Self::Spaces(a + b)),
+            (Self::Length(a), Self::Length(b)) => Some(Self::Length(a + b)),
+            _ => None,
         }
     }
 }

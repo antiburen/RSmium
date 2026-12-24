@@ -116,6 +116,18 @@ macro_rules! properties {
                 match self { $( $( Self::$field(v) => CssValue::write(v, out), )* )* }
             }
 
+            /// Este valor, que es el de debajo, con `over` compuesto encima (`add`, o
+            /// `accumulate`); `None` si no se componen y queda `over`.
+            pub fn composite(&self, over: &Self, accumulate: bool) -> Option<Self> {
+                match (self, over) {
+                    $( $( (Self::$field(a), Self::$field(b)) => {
+                        let v = if accumulate { CssValue::accumulate(a, b) } else { CssValue::add(a, b) };
+                        v.map(Self::$field)
+                    } )* )*
+                    _ => None,
+                }
+            }
+
             /// Interpolacion entre dos valores de la misma propiedad; `None` si es discreta.
             pub fn lerp(&self, other: &Self, t: f32) -> Option<Self> {
                 match (self, other) {

@@ -272,6 +272,20 @@ impl LengthPercentage {
         Some(Self::from_node(a.scale(1.0 - t).add(b.scale(t))))
     }
 
+    /// La suma; `None` si el `calc` resultante creceria sin fin.
+    pub fn add(&self, other: &Self) -> Option<Self> {
+        match (self, other) {
+            (Self::Px(a), Self::Px(b)) => return Some(Self::Px(a + b)),
+            (Self::Percent(a), Self::Percent(b)) => return Some(Self::Percent(a + b)),
+            _ => {}
+        }
+        let (a, b) = (self.node(), other.node());
+        if a.size() + b.size() > MAX_CALC_NODES || a.depth().max(b.depth()) > 64 {
+            return None;
+        }
+        Some(Self::from_node(a.add(b)))
+    }
+
     pub fn write(&self, out: &mut String) {
         match self {
             Self::Px(v) => write_unit(*v, "px", out),

@@ -508,6 +508,23 @@ impl Color {
         }
     }
 
+    /// La suma componente a componente, con la opacidad aplicada; `None` si alguno depende de
+    /// `currentcolor`.
+    pub fn add(&self, other: &Self) -> Option<Self> {
+        let (a, b) = (self.as_abs()?, other.as_abs()?);
+        let legacy = a.space == ColorSpace::Legacy && b.space == ColorSpace::Legacy;
+        let space = if legacy { ColorSpace::Legacy } else { ColorSpace::Oklab };
+        let (a, b) = (a.convert(space), b.convert(space));
+        let alpha = (a.alpha + b.alpha).min(1.0);
+        let mut r = a;
+        for (i, c) in r.c.iter_mut().enumerate() {
+            let sum = a.c[i] * a.alpha + b.c[i] * b.alpha;
+            *c = if alpha > 0.0 { sum / alpha } else { 0.0 };
+        }
+        (r.alpha, r.keyword) = (alpha, 0);
+        Some(Self::Abs(r))
+    }
+
     /// Interpolacion para animaciones.
     pub fn lerp(&self, other: &Self, t: f32) -> Self {
         if let (Some(a), Some(b)) = (self.as_abs(), other.as_abs()) {

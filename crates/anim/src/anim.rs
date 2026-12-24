@@ -17,11 +17,15 @@
 //! Para `getAnimations()`, cada una tiene un numero con el que un script la para, la mueve o
 //! la cancela ([`Animations::css_control`]).
 //!
-//! No soportado: `animation-composition` distinto de `replace`.
+//! Con `animation-composition` (o `composite`) `add` y `accumulate`, cada fotograma clave se
+//! compone sobre lo que haya debajo: el estilo base, las animaciones anteriores y las
+//! transiciones. Los extremos que faltan toman ese mismo valor. Las propiedades personalizadas
+//! siempre sustituyen.
 
 use crate::limits::MAX_ANIMATIONS;
 use rsm_css::values::{
-    AnimationDirection, AnimationFillMode, AnimationName, AnimationPlayState, Display, Easing, IterationCount, TransitionBehavior, TransitionProperty,
+    AnimationComposition, AnimationDirection, AnimationFillMode, AnimationName, AnimationPlayState, Display, Easing, IterationCount, TransitionBehavior,
+    TransitionProperty,
 };
 use rsm_css::{
     AnimatedCustom, ComputedStyle, DeclId, DeclarationBlock, ElementState, Keyframe, KeyframesRule, LonghandId, ParseOptions, PropertyId, PropertyValue,
@@ -108,6 +112,10 @@ struct Frame {
     easing: Option<Easing>,
     values: Vec<PropertyValue>,
     custom: Vec<AnimatedCustom>,
+    /// El `animation-composition` del fotograma, si lo dice.
+    composite: Option<AnimationComposition>,
+    /// Las de `values` que el fotograma no declara: valen lo que haya debajo.
+    implicit: Vec<LonghandId>,
 }
 
 /// Los tiempos que un script ha cambiado en una animacion de CSS.
@@ -136,6 +144,7 @@ struct Animation {
     direction: AnimationDirection,
     fill: AnimationFillMode,
     easing: Easing,
+    composite: AnimationComposition,
     frames: Vec<Frame>,
     over: bool,
     /// Ya empezo su fase activa (se aviso con `animationstart`) y vuelta en la que va.
@@ -488,6 +497,7 @@ impl Animations {
             direction: spec.direction,
             fill: spec.fill,
             easing: linear,
+            composite: AnimationComposition::Replace,
             frames,
             over: false,
             started: false,
@@ -715,6 +725,7 @@ impl Animations {
                 direction,
                 fill,
                 easing: a.animation_timing_function.cycle(i).cloned().unwrap_or(Easing::EASE),
+                composite: a.animation_composition.cycle(i).copied().unwrap_or(AnimationComposition::Replace),
                 frames,
                 over,
                 started,
@@ -739,17 +750,18 @@ impl Animations {
     pub fn apply(&mut self, styles: &mut StyleEngine, now: Instant) -> bool {
         let mut changed = false;
         let registry = styles.registry();
-        // Las de scripts van por encima de las de CSS.
-        let mut scripted: HashMap<Key, Sample> = HashMap::new();
+        // Las de scripts van por encima de las de CSS y de las transiciones.
+        let mut scripted: HashMap<Key, Vec<&mut Animation>> = HashMap::new();
         for s in &mut self.scripted {
-            s.anim.sample(now, &registry, scripted.entry((s.node, s.pseudo)).or_default());
+            scripted.entry((s.node, s.pseudo)).or_default().push(&mut s.anim);
         }
         let mut done = Vec::new();
         for (&(node, pseudo), t) in &mut self.targets {
             let mut out = Sample::default();
+            let base = base_of(styles, (node, pseudo));
             for a in t.animations.iter_mut().filter(|a| !a.cancelled) {
                 let was = a.over;
-                a.sample(now, &registry, &mut out);
+                a.sample(now, &registry, base.as_deref(), &mut out);
                 let local = a.local(now);
                 let active_len = a.duration * a.count;
                 if !a.started && (local >= 0.0 || a.over) {
@@ -819,9 +831,8 @@ impl Animations {
                 }
                 !ended
             });
-            if let Some(s) = scripted.remove(&(node, pseudo)) {
-                out.values.extend(s.values);
-                out.custom.extend(s.custom);
+            for a in scripted.remove(&(node, pseudo)).into_iter().flatten() {
+                a.sample(now, &registry, base.as_deref(), &mut out);
             }
             match pseudo {
                 None => {
@@ -831,7 +842,12 @@ impl Animations {
                 Some(p) => changed |= impose_pseudo(styles, &mut self.applied_pseudo, (node, p), out),
             }
         }
-        for ((n, pseudo), out) in scripted {
+        for ((n, pseudo), list) in scripted {
+            let mut out = Sample::default();
+            let base = base_of(styles, (n, pseudo));
+            for a in list {
+                a.sample(now, &registry, base.as_deref(), &mut out);
+            }
             match pseudo {
                 None => {
                     changed |= impose(styles, &mut self.applied, n, out.values);
@@ -1006,6 +1022,14 @@ impl Animations {
     }
 }
 
+/// El estilo de `key` sin los valores animados.
+fn base_of(styles: &StyleEngine, (n, pseudo): Key) -> Option<Rc<ComputedStyle>> {
+    match pseudo {
+        None => styles.base_style(n),
+        Some(p) => styles.base_pseudo_style(n, p),
+    }
+}
+
 /// Impone a `n` los valores de este instante, o le retira los que tuviera si no hay ninguno.
 fn impose(styles: &mut StyleEngine, applied: &mut HashSet<NodeId>, n: NodeId, values: HashMap<LonghandId, PropertyValue>) -> bool {
     if values.is_empty() {
@@ -1167,8 +1191,9 @@ impl Animation {
         let len = if self.count.is_finite() { self.duration * self.count } else { f32::MAX };
         self.local(now).clamp(0.0, len.max(0.0))
     }
-    /// Anade a `out` los valores de este instante.
-    fn sample(&mut self, now: Instant, registry: &Registry, out: &mut Sample) {
+    /// Anade a `out`, que trae lo que hay debajo, los valores de este instante; `base` es el
+    /// estilo del elemento sin animaciones.
+    fn sample(&mut self, now: Instant, registry: &Registry, base: Option<&ComputedStyle>, out: &mut Sample) {
         let t = self.local(now);
         let active = if self.duration > 0.0 { self.duration * self.count } else { 0.0 };
         // Un script puede volver atras en una que ya habia acabado.
@@ -1212,11 +1237,26 @@ impl Animation {
             ids.extend(f.values.iter().map(PropertyValue::id));
         }
         for id in ids {
-            let find = |f: &Frame| f.values.iter().find(|v| v.id() == id).cloned();
+            let find = |f: &Frame| {
+                let v = f.values.iter().find(|v| v.id() == id)?;
+                Some((v.clone(), (!f.implicit.contains(&id)).then(|| f.composite.unwrap_or(self.composite))))
+            };
             let Some((va, to)) = self.around(p, find) else { continue };
+            // El valor de un fotograma, compuesto sobre lo que haya debajo.
+            let under = out.values.get(&id);
+            let compose = |(v, how): (PropertyValue, Option<AnimationComposition>)| {
+                if how == Some(AnimationComposition::Replace) {
+                    return v;
+                }
+                let Some(below) = under.cloned().or_else(|| base.map(|b| b.get(id))) else { return v };
+                match how {
+                    None => below,
+                    Some(how) => below.composite(&v, how == AnimationComposition::Accumulate).unwrap_or(v),
+                }
+            };
             let v = match to {
-                Some((vb, k)) => interpolate(&va, &vb, k),
-                None => va,
+                Some((vb, k)) => interpolate(&compose(va), &compose(vb), k),
+                None => compose(va),
             };
             out.values.insert(id, v);
         }
@@ -1270,6 +1310,7 @@ fn frames(doc: &Document, styles: &mut StyleEngine, state: &dyn ElementState, ke
         };
         let Some(st) = st else { continue };
         let mut easing = None;
+        let mut composite = None;
         let mut ids = Vec::new();
         let mut custom: Vec<AnimatedCustom> = Vec::new();
         for d in k.block.declarations() {
@@ -1280,6 +1321,8 @@ fn frames(doc: &Document, styles: &mut StyleEngine, state: &dyn ElementState, ke
             if let DeclId::Longhand(id) = &d.id {
                 if *id == LonghandId::animation_timing_function {
                     easing = st.animation.animation_timing_function.first().cloned();
+                } else if *id == LonghandId::animation_composition {
+                    composite = st.animation.animation_composition.first().copied();
                 } else {
                     ids.push(id.physical(st.text.writing_mode, st.text.direction));
                 }
@@ -1294,8 +1337,9 @@ fn frames(doc: &Document, styles: &mut StyleEngine, state: &dyn ElementState, ke
                     f.custom.retain(|v| custom.iter().all(|w| w.0 != v.0));
                     f.custom.extend(custom.iter().cloned());
                     f.easing = easing.clone().or(f.easing.take());
+                    f.composite = composite.or(f.composite);
                 }
-                None => out.push(Frame { at: *at, easing: easing.clone(), values: values.clone(), custom: custom.clone() }),
+                None => out.push(Frame { at: *at, easing: easing.clone(), values: values.clone(), custom: custom.clone(), composite, implicit: Vec::new() }),
             }
         }
     }
@@ -1305,12 +1349,13 @@ fn frames(doc: &Document, styles: &mut StyleEngine, state: &dyn ElementState, ke
     for at in [0.0, 1.0] {
         if !out.iter().any(|f| f.at == at) {
             let i = if at == 0.0 { 0 } else { out.len() };
-            out.insert(i, Frame { at, easing: None, values: Vec::new(), custom: Vec::new() });
+            out.insert(i, Frame { at, easing: None, values: Vec::new(), custom: Vec::new(), composite: None, implicit: Vec::new() });
         }
         if let Some(f) = out.iter_mut().find(|f| f.at == at) {
             for id in &ids {
                 if f.values.iter().all(|v| v.id() != *id) {
                     f.values.push(base.get(*id));
+                    f.implicit.push(*id);
                 }
             }
             for name in &names {
@@ -1542,6 +1587,25 @@ mod tests {
             assert!((o - v).abs() < 0.01, "{ms}: {o}");
         }
         assert!(!a.running());
+    }
+
+    #[test]
+    fn keyframes_compose_over_what_is_underneath() {
+        // Con `add`, lo del fotograma se suma al estilo base; el extremo que falta es lo de debajo,
+        // que con dos animaciones es lo que deja la primera.
+        let (doc, mut s, n, mut a) = setup(
+            "@keyframes add{from,to{opacity:.25;animation-composition:add}} \
+             @keyframes down{to{opacity:0}} #a{opacity:.5;animation:add 1s linear forwards}",
+        );
+        let t0 = Instant::now();
+        a.detect(&doc, &mut s, &NoState, t0);
+        a.apply(&mut s, t0 + Duration::from_millis(500));
+        assert!((opacity(&doc, &mut s, n) - 0.75).abs() < 0.01);
+        let (doc, mut s, n, mut a) =
+            setup("@keyframes half{from,to{opacity:.5}} @keyframes down{to{opacity:0}} #a{animation:half 1s forwards, down 1s linear forwards}");
+        a.detect(&doc, &mut s, &NoState, t0);
+        a.apply(&mut s, t0 + Duration::from_millis(500));
+        assert!((opacity(&doc, &mut s, n) - 0.25).abs() < 0.01);
     }
 
     #[test]

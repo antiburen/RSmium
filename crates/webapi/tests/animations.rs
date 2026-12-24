@@ -154,3 +154,24 @@ fn reloj_y_eventos_deterministas() {
     advance(&mut w, &sh, 16.0);
     check(&mut w, "eq(order.join(), 'cancel,raf,true');");
 }
+
+#[test]
+fn composite_llega_con_cada_fotograma() {
+    let (mut w, sh) = window();
+    check(
+        &mut w,
+        r#"
+        document.body.innerHTML = '<div id=a></div>';
+        const a = document.getElementById('a').animate([{ width: '1px' }, { width: '2px', composite: 'accumulate' }, { width: '3px', composite: 'replace' }], { duration: 200, composite: 'add' });
+        eq(a.effect.composite, 'add');
+        eq(a.effect.getKeyframes().map(k => k.composite).join(), 'auto,accumulate,replace');
+        // Fuera de la enumeracion: el atributo no cambia; en una opcion, se lanza.
+        a.effect.composite = 'nada'; eq(a.effect.composite, 'add');
+        let name; try { document.body.animate([], { composite: 'nada' }); } catch (e) { name = e.name; }
+        eq(name, 'TypeError');
+        "#,
+    );
+    let m = sh.animations.borrow();
+    let css: Vec<&str> = m.values().next().unwrap().as_ref().unwrap().keyframes.iter().map(|k| k.2.as_str()).collect();
+    assert_eq!(css, ["width:1px;animation-composition:add", "width:2px;animation-composition:accumulate", "width:3px"]);
+}

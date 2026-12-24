@@ -145,6 +145,13 @@
       if (!(n >= 0 && n <= 1)) throw new TE('Offsets must be null or in the range [0,1].');
       return n;
     };
+    // `composite`: como se compone cada fotograma con lo que hay debajo; `auto`, lo del efecto.
+    const COMPOSITES = { __proto__: null, replace: 1, add: 1, accumulate: 1 };
+    const compositeOf = (v, auto) => {
+      const c = Str(v);
+      if (!COMPOSITES[c] && !(auto && c === 'auto')) throw new TE(`The provided value '${c}' is not a valid enum value of type CompositeOperation${auto ? 'OrAuto' : ''}.`);
+      return c;
+    };
     const frameOf = (offset, easing, composite) => ({ __proto__: null, offset, easing, composite, props: new MapC(), at: undefined, computed: undefined });
     const push = (a, v) => { a[a.length] = v; };
     // La secuencia que entrega la pagina se recorre con su iterador, como en la plataforma: en estos
@@ -162,7 +169,7 @@
           for (let i = 0; i < keys.length; i++) { const k = keys[i]; if (!skip(k) && f[k] !== undefined) mapSet(frame.props, cssName(k), Str(f[k])); }
           frame.offset = offsetOf(f.offset);
           frame.easing = f.easing === undefined ? 'linear' : Str(f.easing);
-          frame.composite = f.composite === undefined ? 'auto' : Str(f.composite);
+          frame.composite = f.composite === undefined ? 'auto' : compositeOf(f.composite, true);
           push(out, frame);
         }
       } else {
@@ -190,6 +197,9 @@
         else if (offs !== undefined && out.length) out[0].offset = offsetOf(offs);
         if (isArray(eas)) { if (eas.length) each(out, (f, i) => { f.easing = Str(eas[i % eas.length]); }); }
         else if (eas !== undefined) each(out, f => { f.easing = Str(eas); });
+        const com = kf.composite;
+        if (isArray(com)) { if (com.length) each(out, (f, i) => { f.composite = compositeOf(com[i % com.length], true); }); }
+        else if (com !== undefined) { const c = compositeOf(com, true); each(out, f => { f.composite = c; }); }
         // Sin posicion explicita, las de cada propiedad se reparten por su cuenta.
         if (offs === undefined) each(out, f => { f.computed = f.at; });
       }
@@ -286,20 +296,26 @@
         const self = create(new.target.prototype);
         if (target instanceof KeyframeEffect && arguments.length === 1) {
           const o = ef(target);
-          E.set(self, { __proto__: null, target: o.target, pseudo: o.pseudo, frames: framesOf(o), timing: { __proto__: null, ...o.timing }, anim: null, css: 0 });
+          E.set(self, { __proto__: null, target: o.target, pseudo: o.pseudo, frames: framesOf(o), composite: o.composite, timing: { __proto__: null, ...o.timing }, anim: null, css: 0 });
           return self;
         }
         if (target !== null && !(target instanceof El)) throw new TE("Failed to construct 'KeyframeEffect': parameter 1 is not of type 'Element'.");
         const pseudo = options !== null && typeof options === 'object' ? pseudoOf(options.pseudoElement) : null;
-        E.set(self, { __proto__: null, target, pseudo, frames: parseFrames(keyframes), timing: timing(options), anim: null, css: 0 });
+        const composite = options !== null && typeof options === 'object' && options.composite !== undefined ? compositeOf(options.composite, false) : 'replace';
+        E.set(self, { __proto__: null, target, pseudo, frames: parseFrames(keyframes), composite, timing: timing(options), anim: null, css: 0 });
         return self;
       }
       get target() { return ef(this).target; }
       set target(v) { const s = ef(this); if (v !== null && !(v instanceof El)) throw new TE("Failed to set the 'target' property: The provided value is not of type 'Element'."); own(s); if (s.anim) sync(s.anim, true); s.target = v; if (s.anim) sync(s.anim); }
       get pseudoElement() { return ef(this).pseudo; }
       set pseudoElement(v) { const s = ef(this), p = pseudoOf(v); own(s); if (s.anim) sync(s.anim, true); s.pseudo = p; if (s.anim) sync(s.anim); }
-      get composite() { ef(this); return 'replace'; }
-      set composite(v) { ef(this); }
+      get composite() { return ef(this).composite || 'replace'; }
+      set composite(v) {
+        const s = ef(this), c = Str(v);
+        // Un valor fuera de la enumeracion no cambia nada, como en cualquier atributo.
+        if (!COMPOSITES[c]) return;
+        own(s); s.composite = c; if (s.anim) sync(s.anim);
+      }
       getKeyframes() {
         const s = ef(this), out = [];
         each(framesOf(s), (f, i) => {
@@ -461,7 +477,11 @@
       each(framesOf(e), f => {
         if (!mapSize(f.props)) return;
         let css = '';
-        mapEach(f.props, (v, k) => { css += (css === '' ? '' : ';') + k + ':' + v; });
+        // Las propiedades `animation-*` de un fotograma no se animan: las de tiempo y composicion
+        // que lleva la declaracion son las de sus campos.
+        mapEach(f.props, (v, k) => { if (k !== 'animation-composition' && k !== 'animation-timing-function') css += (css === '' ? '' : ';') + k + ':' + v; });
+        const composite = f.composite === 'auto' ? e.composite : f.composite;
+        if (composite && composite !== 'replace') css += ';animation-composition:' + composite;
         own_(frames, count++, [f.computed, f.easing === 'linear' ? null : f.easing, css]);
       });
       hostSet(e.target, s.id, { __proto__: null, pe: e.pseudo || '', k: frames, d: dur(t) / 1000, de: t.delay / 1000, it: t.iterations, dir: t.direction, fill: fill(t), e: t.easing, t: ct / 1000, r: s.rate, p: s.paused || s.hold !== null || s.start === null });

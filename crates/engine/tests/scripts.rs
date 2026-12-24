@@ -479,6 +479,15 @@ fn computed_style_reads_do_not_force_layout() {
     assert_eq!(t.rect("b")[2], 49.0);
 }
 
+#[test]
+fn composite_adds_to_what_is_underneath() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><div id=a style='width: 100px; transform: translateX(10px)'></div>");
+    t.js("var a = document.getElementById('a'); a.animate({width: ['10px', '10px'], transform: ['translateY(5px)', 'translateY(5px)']}, {duration: 100000, composite: 'add'})");
+    assert_eq!(t.js("getComputedStyle(a).width"), "110px");
+    assert_eq!(t.js("getComputedStyle(a).transform"), "matrix(1, 0, 0, 1, 10, 5)");
+}
+
 /// reddit anima con `element.animate()` entre inserciones: cada llamada hacia estilos y layout.
 /// Ahora las animaciones entran con la siguiente pasada, y quien las lee antes las ve igual.
 #[test]

@@ -88,6 +88,22 @@ impl CssValue for Shadow {
             inset: self.inset,
         })
     }
+    const APPENDS: bool = true;
+
+    fn add(&self, o: &Self) -> Option<Self> {
+        (self.inset == o.inset).then(|| Self {
+            color: self.color.add(&o.color).unwrap_or_else(|| o.color.clone()),
+            x: self.x + o.x,
+            y: self.y + o.y,
+            blur: self.blur + o.blur,
+            spread: self.spread + o.spread,
+            inset: self.inset,
+        })
+    }
+
+    fn neutral(&self) -> Option<Self> {
+        Some(Self { color: Color::TRANSPARENT, x: 0.0, y: 0.0, blur: 0.0, spread: 0.0, inset: self.inset })
+    }
 }
 
 /// Matriz 4x4 por columnas, como en `matrix3d()`.
@@ -130,6 +146,23 @@ impl TransformOp {
             Self::Matrix(_) => Self::Matrix(IDENTITY.into()),
             Self::Perspective(_) => Self::Perspective(None),
         }
+    }
+
+    /// Los parametros de dos funciones del mismo tipo sumados; `None` si no son del mismo o no
+    /// se suman.
+    fn accumulate(&self, o: &Self) -> Option<Self> {
+        Some(match (self, o) {
+            (Self::Translate(a, b, c), Self::Translate(d, e, f)) => Self::Translate(a.add(d)?, b.add(e)?, c + f),
+            (Self::Scale(a, b, c), Self::Scale(d, e, f)) => Self::Scale(a + d - 1.0, b + e - 1.0, c + f - 1.0),
+            (Self::Rotate(a, b, c, x), Self::Rotate(d, e, f, y)) => compose_rotations([*a, *b, *c], *x, [*d, *e, *f], *y),
+            (Self::Skew(a, b), Self::Skew(c, d)) => Self::Skew(a + c, b + d),
+            (Self::Perspective(a), Self::Perspective(b)) => {
+                let inverse = |d: &Option<f32>| d.map_or(0.0, |d| 1.0 / d.max(1.0));
+                let inv = inverse(a) + inverse(b);
+                Self::Perspective((inv > 0.0).then(|| 1.0 / inv))
+            }
+            _ => return None,
+        })
     }
 
     /// Los porcentajes de las traslaciones se refieren a la caja de referencia.
@@ -333,23 +366,44 @@ impl TransformOp {
     }
 }
 
+type Axis = [f64; 3];
+
+fn dot(a: &[f64], b: &[f64]) -> f64 {
+    a.iter().zip(b).map(|(a, b)| a * b).sum()
+}
+
+/// El eje unitario de un giro; `None` si no gira.
+fn turning_axis(axis: [f32; 3], degrees: f32) -> Option<Axis> {
+    let v = axis.map(f64::from);
+    let len = dot(&v, &v).sqrt();
+    (len > 0.0 && degrees.abs() >= 1e-6).then(|| v.map(|c| c / len))
+}
+
+fn turn(axis: Axis, degrees: f32) -> TransformOp {
+    // El ruido del calculo es un cero, que no se escriba como si no lo fuera.
+    let [x, y, z] = axis.map(|c| if c.abs() < 1e-6 { 0.0 } else { c as f32 });
+    TransformOp::Rotate(x, y, z, degrees)
+}
+
+fn quaternion(axis: Axis, degrees: f32) -> [f64; 4] {
+    let (s, c) = (f64::from(degrees).to_radians() / 2.0).sin_cos();
+    [axis[0] * s, axis[1] * s, axis[2] * s, c]
+}
+
+fn from_quaternion(q: [f64; 4]) -> TransformOp {
+    let w = q[3].clamp(-1.0, 1.0);
+    let s = (1.0 - w * w).sqrt();
+    if s < 1e-6 {
+        return turn([0.0, 0.0, 1.0], 0.0);
+    }
+    turn([q[0] / s, q[1] / s, q[2] / s], (2.0 * w.acos()).to_degrees() as f32)
+}
+
 /// Giro intermedio entre `x` grados sobre `a` e `y` sobre `b`. Si comparten eje, o uno no
 /// gira, se mezcla el angulo sobre ese eje; si no, se va por el arco que une los dos giros
 /// (`slerp` de sus cuaterniones). El eje del resultado sale unitario.
 fn mix_rotation(a: [f32; 3], x: f32, b: [f32; 3], y: f32, t: f32) -> TransformOp {
-    let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
-    let unit = |v: [f32; 3]| {
-        let v = v.map(f64::from);
-        let len = dot(&v, &v).sqrt();
-        (len > 0.0).then(|| v.map(|c| c / len))
-    };
-    // El ruido del calculo es un cero, que no se escriba como si no lo fuera.
-    let turn = |axis: [f64; 3], angle: f32| {
-        let [x, y, z] = axis.map(|c| if c.abs() < 1e-6 { 0.0 } else { c as f32 });
-        TransformOp::Rotate(x, y, z, angle)
-    };
-    let still = |axis: Option<[f64; 3]>, angle: f32| axis.filter(|_| angle.abs() >= 1e-6);
-    let (u, v) = match (still(unit(a), x), still(unit(b), y)) {
+    let (u, v) = match (turning_axis(a, x), turning_axis(b, y)) {
         (None, None) => return turn([0.0, 0.0, 1.0], 0.0),
         (None, Some(v)) => return turn(v, mix(0.0, y, t)),
         (Some(u), None) => return turn(u, mix(x, 0.0, t)),
@@ -358,10 +412,6 @@ fn mix_rotation(a: [f32; 3], x: f32, b: [f32; 3], y: f32, t: f32) -> TransformOp
     if dot(&u, &v) > 1.0 - 1e-6 {
         return turn(u, mix(x, y, t));
     }
-    let quaternion = |axis: [f64; 3], degrees: f32| {
-        let (s, c) = (f64::from(degrees).to_radians() / 2.0).sin_cos();
-        [axis[0] * s, axis[1] * s, axis[2] * s, c]
-    };
     let (p, q) = (quaternion(u, x), quaternion(v, y));
     let cos = dot(&p, &q).clamp(-1.0, 1.0);
     let mut r = p;
@@ -372,13 +422,25 @@ fn mix_rotation(a: [f32; 3], x: f32, b: [f32; 3], y: f32, t: f32) -> TransformOp
         let from = (t * angle).cos() - cos * to;
         r = std::array::from_fn(|i| from * p[i] + to * q[i]);
     }
-    let w = r[3].clamp(-1.0, 1.0);
-    let s = (1.0 - w * w).sqrt();
-    if s < 1e-6 {
-        return turn([0.0, 0.0, 1.0], 0.0);
-    }
-    turn([r[0] / s, r[1] / s, r[2] / s], (2.0 * w.acos()).to_degrees() as f32)
+    from_quaternion(r)
 }
+
+/// El giro de `y` grados sobre `b` seguido del de `x` sobre `a`, como `rotate(a) rotate(b)`.
+fn compose_rotations(a: [f32; 3], x: f32, b: [f32; 3], y: f32) -> TransformOp {
+    let (u, v) = match (turning_axis(a, x), turning_axis(b, y)) {
+        (None, None) => return turn([0.0, 0.0, 1.0], 0.0),
+        (None, Some(v)) => return turn(v, y),
+        (Some(u), None) => return turn(u, x),
+        (Some(u), Some(v)) => (u, v),
+    };
+    if dot(&u, &v) > 1.0 - 1e-6 {
+        return turn(u, x + y);
+    }
+    let ([a, b, c, d], [e, f, g, h]) = (quaternion(u, x), quaternion(v, y));
+    from_quaternion([d * e + a * h + b * g - c * f, d * f - a * g + b * h + c * e, d * g + a * f - b * e + c * h, d * h - a * e - b * f - c * g])
+}
+
+const MAX_APPENDED_TRANSFORMS: usize = 1024;
 
 /// `transform`: lista de funciones; vacia es `none`.
 #[derive(Clone, PartialEq, Debug)]
@@ -512,6 +574,19 @@ impl CssValue for Transform {
         (out[12], out[13]) = (mix(ta[0], tb[0], t), mix(ta[1], tb[1], t));
         Some(Self(Rc::new([TransformOp::Matrix(out.into())])))
     }
+    fn add(&self, over: &Self) -> Option<Self> {
+        // Una lista detras de la otra.
+        (self.0.len() + over.0.len() <= MAX_APPENDED_TRANSFORMS).then(|| Self(self.0.iter().chain(over.0.iter()).cloned().collect()))
+    }
+
+    fn accumulate(&self, over: &Self) -> Option<Self> {
+        let at = |a: &Self, b: &Self, i: usize| a.0.get(i).cloned().unwrap_or_else(|| b.0[i].identity());
+        let sum: Option<Vec<TransformOp>> = (0..self.0.len().max(over.0.len())).map(|i| at(self, over, i).accumulate(&at(over, self, i))).collect();
+        match sum {
+            Some(v) => Some(Self(v.into())),
+            None => self.add(over),
+        }
+    }
 }
 
 /// Propiedades `translate`, `rotate` y `scale`.
@@ -615,6 +690,21 @@ impl CssValue for SingleTransform {
         };
         a.lerp(&b, t).map(|op| Self(Some(op)))
     }
+    fn add(&self, over: &Self) -> Option<Self> {
+        match (&self.0, &over.0) {
+            // `scale` multiplica al componerse; los giros y los desplazamientos, se suman.
+            (Some(TransformOp::Scale(a, b, c)), Some(TransformOp::Scale(d, e, f))) => Some(Self(Some(TransformOp::Scale(a * d, b * e, c * f)))),
+            _ => self.accumulate(over),
+        }
+    }
+
+    fn accumulate(&self, over: &Self) -> Option<Self> {
+        match (&self.0, &over.0) {
+            (Some(a), Some(b)) => a.accumulate(b).map(|op| Self(Some(op))),
+            (Some(_), None) => Some(self.clone()),
+            _ => Some(over.clone()),
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -705,6 +795,42 @@ impl CssValue for FilterOp {
             (Self::HueRotate(a), Self::HueRotate(b)) => Self::HueRotate(mix(*a, *b, t)),
             (Self::DropShadow(a), Self::DropShadow(b)) => Self::DropShadow(a.lerp(b, t)?),
             _ => return None,
+        })
+    }
+    const APPENDS: bool = true;
+
+    /// Solo al acumular: las que parten de 1 suman lo que se apartan de 1.
+    fn add(&self, o: &Self) -> Option<Self> {
+        let past_one = |a: f32, b: f32| (a + b - 1.0).max(0.0);
+        let unit = |a: f32, b: f32| (a + b).clamp(0.0, 1.0);
+        Some(match (self, o) {
+            (Self::Blur(a), Self::Blur(b)) => Self::Blur(a + b),
+            (Self::Brightness(a), Self::Brightness(b)) => Self::Brightness(past_one(*a, *b)),
+            (Self::Contrast(a), Self::Contrast(b)) => Self::Contrast(past_one(*a, *b)),
+            (Self::Saturate(a), Self::Saturate(b)) => Self::Saturate(past_one(*a, *b)),
+            (Self::Opacity(a), Self::Opacity(b)) => Self::Opacity(past_one(*a, *b).min(1.0)),
+            (Self::Grayscale(a), Self::Grayscale(b)) => Self::Grayscale(unit(*a, *b)),
+            (Self::Invert(a), Self::Invert(b)) => Self::Invert(unit(*a, *b)),
+            (Self::Sepia(a), Self::Sepia(b)) => Self::Sepia(unit(*a, *b)),
+            (Self::HueRotate(a), Self::HueRotate(b)) => Self::HueRotate(a + b),
+            (Self::DropShadow(a), Self::DropShadow(b)) => Self::DropShadow(a.add(b)?),
+            _ => return None,
+        })
+    }
+
+    fn neutral(&self) -> Option<Self> {
+        Some(match self {
+            Self::Blur(_) => Self::Blur(0.0),
+            Self::Brightness(_) => Self::Brightness(1.0),
+            Self::Contrast(_) => Self::Contrast(1.0),
+            Self::Saturate(_) => Self::Saturate(1.0),
+            Self::Opacity(_) => Self::Opacity(1.0),
+            Self::Grayscale(_) => Self::Grayscale(0.0),
+            Self::Invert(_) => Self::Invert(0.0),
+            Self::Sepia(_) => Self::Sepia(0.0),
+            Self::HueRotate(_) => Self::HueRotate(0.0),
+            Self::DropShadow(s) => Self::DropShadow(s.neutral()?),
+            Self::Url(_) => return None,
         })
     }
 }

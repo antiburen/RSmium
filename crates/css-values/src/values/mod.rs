@@ -42,6 +42,25 @@ pub trait CssValue: Clone + PartialEq {
         None
     }
 
+    /// Si la suma de dos listas de estos es una seguida de la otra (`filter`, las sombras).
+    const APPENDS: bool = false;
+
+    /// `self`, que es lo de debajo, mas `over` (`animation-composition: add`); `None` si no se
+    /// suman y queda `over`.
+    fn add(&self, _over: &Self) -> Option<Self> {
+        None
+    }
+
+    /// Como [`CssValue::add`], para `accumulate`.
+    fn accumulate(&self, over: &Self) -> Option<Self> {
+        self.add(over)
+    }
+
+    /// El elemento de una lista que no hace nada, para acumular listas de distinto largo.
+    fn neutral(&self) -> Option<Self> {
+        None
+    }
+
     fn to_css(&self) -> String {
         let mut s = String::new();
         self.write(&mut s);
@@ -125,7 +144,29 @@ impl<T: CssValue> CssValue for List<T> {
         let v: Option<Vec<T>> = self.iter().zip(&*other.0).map(|(a, b)| a.lerp(b, t)).collect();
         v.map(Into::into)
     }
+    fn add(&self, over: &Self) -> Option<Self> {
+        if T::APPENDS {
+            return (self.len() + over.len() <= MAX_APPENDED).then(|| self.iter().chain(over.iter()).cloned().collect::<Vec<_>>().into());
+        }
+        if self.len() != over.len() {
+            return None;
+        }
+        let v: Option<Vec<T>> = self.iter().zip(&*over.0).map(|(a, b)| a.add(b)).collect();
+        v.map(Into::into)
+    }
+
+    fn accumulate(&self, over: &Self) -> Option<Self> {
+        if !T::APPENDS && self.len() != over.len() {
+            return None;
+        }
+        let at = |a: &Self, b: &Self, i: usize| a.get(i).cloned().or_else(|| b.0[i].neutral());
+        let v: Option<Vec<T>> = (0..self.len().max(over.len())).map(|i| at(self, over, i)?.accumulate(&at(over, self, i)?)).collect();
+        v.map(Into::into)
+    }
 }
+
+/// Tope de una lista a la que se le van sumando otras.
+const MAX_APPENDED: usize = 1024;
 
 pub(crate) fn write_joined<T: CssValue>(items: &[T], separator: &str, out: &mut String) {
     for (i, v) in items.iter().enumerate() {
@@ -179,6 +220,9 @@ impl CssValue for Length {
     fn lerp(&self, o: &Self, t: f32) -> Option<Self> {
         Some(Self(mix(self.0, o.0, t)))
     }
+    fn add(&self, o: &Self) -> Option<Self> {
+        Some(Self(self.0 + o.0))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug, Default, PartialOrd)]
@@ -194,6 +238,9 @@ impl CssValue for Number {
     fn lerp(&self, o: &Self, t: f32) -> Option<Self> {
         Some(Self(mix(self.0, o.0, t)))
     }
+    fn add(&self, o: &Self) -> Option<Self> {
+        Some(Self(self.0 + o.0))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, PartialOrd, Ord)]
@@ -208,6 +255,9 @@ impl CssValue for Integer {
     }
     fn lerp(&self, o: &Self, t: f32) -> Option<Self> {
         Some(Self((mix(self.0 as f32, o.0 as f32, t) + 0.5).floor() as i32))
+    }
+    fn add(&self, o: &Self) -> Option<Self> {
+        Some(Self(self.0.saturating_add(o.0)))
     }
 }
 
@@ -237,6 +287,12 @@ impl CssValue for AutoInteger {
             _ => None,
         }
     }
+    fn add(&self, o: &Self) -> Option<Self> {
+        match (self, o) {
+            (Self::Value(a), Self::Value(b)) => Some(Self::Value(a.saturating_add(*b))),
+            _ => None,
+        }
+    }
 }
 
 impl CssValue for LengthPercentage {
@@ -249,6 +305,9 @@ impl CssValue for LengthPercentage {
     fn lerp(&self, o: &Self, t: f32) -> Option<Self> {
         LengthPercentage::lerp(self, o, t)
     }
+    fn add(&self, o: &Self) -> Option<Self> {
+        LengthPercentage::add(self, o)
+    }
 }
 
 impl CssValue for Color {
@@ -260,6 +319,9 @@ impl CssValue for Color {
     }
     fn lerp(&self, o: &Self, t: f32) -> Option<Self> {
         Some(Color::lerp(self, o, t))
+    }
+    fn add(&self, o: &Self) -> Option<Self> {
+        Color::add(self, o)
     }
 }
 
@@ -286,6 +348,12 @@ impl CssValue for AutoColor {
     fn lerp(&self, o: &Self, t: f32) -> Option<Self> {
         match (self, o) {
             (Self::Color(a), Self::Color(b)) => Some(Self::Color(a.lerp(b, t))),
+            _ => None,
+        }
+    }
+    fn add(&self, o: &Self) -> Option<Self> {
+        match (self, o) {
+            (Self::Color(a), Self::Color(b)) => Color::add(a, b).map(Self::Color),
             _ => None,
         }
     }
@@ -326,6 +394,12 @@ impl CssValue for AutoLength {
     fn lerp(&self, o: &Self, t: f32) -> Option<Self> {
         match (self, o) {
             (Self::Length(a), Self::Length(b)) => a.lerp(b, t).map(Self::Length),
+            _ => None,
+        }
+    }
+    fn add(&self, o: &Self) -> Option<Self> {
+        match (self, o) {
+            (Self::Length(a), Self::Length(b)) => a.add(b).map(Self::Length),
             _ => None,
         }
     }
@@ -416,6 +490,12 @@ impl CssValue for Size {
             _ => None,
         }
     }
+    fn add(&self, o: &Self) -> Option<Self> {
+        match (self, o) {
+            (Self::Length(a), Self::Length(b)) => a.add(b).map(Self::Length),
+            _ => None,
+        }
+    }
 }
 
 /// `normal` o una longitud: `gap`, `letter-spacing`, `word-spacing`.
@@ -461,6 +541,13 @@ impl CssValue for Spacing {
         };
         get(self).lerp(&get(o), t).map(Self::Length)
     }
+    fn add(&self, o: &Self) -> Option<Self> {
+        let get = |s: &Self| match s {
+            Self::Normal => LengthPercentage::ZERO,
+            Self::Length(l) => l.clone(),
+        };
+        get(self).add(&get(o)).map(Self::Length)
+    }
 }
 
 /// Dos longitudes: radios de borde (horizontal y vertical) y `border-spacing`.
@@ -496,6 +583,9 @@ impl CssValue for Pair {
     }
     fn lerp(&self, o: &Self, t: f32) -> Option<Self> {
         Some(Self { x: self.x.lerp(&o.x, t)?, y: self.y.lerp(&o.y, t)? })
+    }
+    fn add(&self, o: &Self) -> Option<Self> {
+        Some(Self { x: self.x.add(&o.x)?, y: self.y.add(&o.y)? })
     }
 }
 

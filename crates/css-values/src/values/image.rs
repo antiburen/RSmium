@@ -755,6 +755,9 @@ impl CssValue for Point {
     fn lerp(&self, o: &Self, t: f32) -> Option<Self> {
         Some(Self { x: self.x.lerp(&o.x, t)?, y: self.y.lerp(&o.y, t)? })
     }
+    fn add(&self, o: &Self) -> Option<Self> {
+        Some(Self { x: self.x.add(&o.x)?, y: self.y.add(&o.y)? })
+    }
 }
 
 /// Un eje de `background-position`: `low` y `high` son sus bordes (`left` y `right`).
@@ -821,6 +824,17 @@ impl CssValue for BgSize {
             (Self::Size(a, b), Self::Size(c, d)) => {
                 let axis = |a: &AutoLength, b: &AutoLength| {
                     if a == b { Some(a.clone()) } else { a.lerp(b, t) }
+                };
+                Some(Self::Size(axis(a, c)?, axis(b, d)?))
+            }
+            _ => None,
+        }
+    }
+    fn add(&self, o: &Self) -> Option<Self> {
+        match (self, o) {
+            (Self::Size(a, b), Self::Size(c, d)) => {
+                let axis = |a: &AutoLength, b: &AutoLength| {
+                    if a == b && *a == AutoLength::Auto { Some(AutoLength::Auto) } else { a.add(b) }
                 };
                 Some(Self::Size(axis(a, c)?, axis(b, d)?))
             }
@@ -1016,6 +1030,17 @@ impl CssValue for ImageSides {
             };
         }
         (self.fill == o.fill).then_some(r)
+    }
+    fn add(&self, o: &Self) -> Option<Self> {
+        let mut r = self.clone();
+        for (a, b) in r.sides.iter_mut().zip(&o.sides) {
+            *a = match (&*a, b) {
+                (ImageSide::Number(x), ImageSide::Number(y)) => ImageSide::Number(x + y),
+                (ImageSide::Length(x), ImageSide::Length(y)) => ImageSide::Length(x.add(y)?),
+                _ => return None,
+            };
+        }
+        Some(r)
     }
 }
 

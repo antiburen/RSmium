@@ -929,6 +929,32 @@ fn interpolation() {
 }
 
 #[test]
+fn composition() {
+    let over = |property: &str, below: &str, value: &str, accumulate: bool| {
+        let (a, b) = (style_of(&format!("{property}: {below}")), style_of(&format!("{property}: {value}")));
+        let id = LonghandId::from_name(property).unwrap();
+        a.get(id).composite(&b.get(id), accumulate).map_or_else(|| "discreto".to_string(), |v| v.to_css())
+    };
+    for accumulate in [false, true] {
+        assert_eq!(over("width", "10px", "5px", accumulate), "15px");
+        assert_eq!(over("width", "10%", "5px", accumulate), "calc(10% + 5px)");
+        assert_eq!(over("width", "auto", "5px", accumulate), "discreto");
+        assert_eq!(over("display", "block", "none", accumulate), "discreto");
+        assert_eq!(over("translate", "10px", "1px 2px", accumulate), "11px 2px");
+        assert_eq!(over("rotate", "30deg", "15deg", accumulate), "45deg");
+        assert_eq!(over("color", "rgb(10, 20, 30)", "rgb(1, 2, 3)", accumulate), "rgb(11, 22, 33)");
+    }
+    // `scale` multiplica al sumar; al acumular suma lo que se aparta de 1.
+    assert_eq!(over("scale", "2 1", "3 1", false), "6 1");
+    assert_eq!(over("scale", "2 1", "3 1", true), "4 1");
+    // Las listas de `transform`, `filter` y sombras van una detras de otra; al acumular, a pares.
+    assert_eq!(over("transform", "translateX(10px)", "translateX(5px)", false), "translate(10px, 0px) translate(5px, 0px)");
+    assert_eq!(over("transform", "translateX(10px)", "translateX(5px)", true), "translate(15px, 0px)");
+    assert_eq!(over("filter", "blur(1px)", "blur(2px)", false), "blur(1px) blur(2px)");
+    assert_eq!(over("filter", "blur(1px) brightness(2)", "blur(2px)", true), "blur(3px) brightness(2)");
+}
+
+#[test]
 fn computed_shorthand_serialization() {
     let s = style_of(
         "margin: 1px 2px; padding: 3px; border: 1px solid red; outline: 2px dotted; flex: 2 1 10px; gap: 4px 8px; overflow: hidden; inset: 0; transition: opacity 1s; list-style: square inside; columns: 2; font: bold 20px/2 serif; place-items: center",

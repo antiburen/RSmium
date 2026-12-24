@@ -74,6 +74,9 @@ impl CssValue for SvgLength {
     fn lerp(&self, o: &Self, t: f32) -> Option<Self> {
         Some(Self { value: self.value.lerp(&o.value, t)?, number: false })
     }
+    fn add(&self, o: &Self) -> Option<Self> {
+        Some(Self { value: self.value.add(&o.value)?, number: false })
+    }
 }
 
 /// `rx` y `ry`: `auto` toma el del otro eje.
@@ -101,6 +104,12 @@ impl CssValue for SvgRadius {
     fn lerp(&self, o: &Self, t: f32) -> Option<Self> {
         match (self, o) {
             (Self::Length(a), Self::Length(b)) => a.lerp(b, t).map(Self::Length),
+            _ => None,
+        }
+    }
+    fn add(&self, o: &Self) -> Option<Self> {
+        match (self, o) {
+            (Self::Length(a), Self::Length(b)) => a.add(b).map(Self::Length),
             _ => None,
         }
     }
