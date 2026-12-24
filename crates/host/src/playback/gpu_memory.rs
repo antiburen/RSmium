@@ -13,7 +13,7 @@
 //! [`MediaHub::remember_gpu`]: super::media::MediaHub::remember_gpu
 
 use super::media::{GpuCaps, MediaHub};
-use crate::graphics::gpu::{GpuHost, GpuStatus};
+use rsm_gpuhost::gpu::{GpuHost, GpuStatus};
 use rsm_profile::profile;
 use std::path::Path;
 

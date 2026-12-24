@@ -18,6 +18,8 @@ rsm-gpuproc = { path = "crates/gpuproc" }
 rsm-renderer = { path = "crates/renderer" }
 rsm-profile = { path = "crates/profile" }
 rsm-host = { path = "crates/host" }
+rsm-host-base = { path = "crates/host-base" }
+rsm-gpuhost = { path = "crates/gpuhost" }
 rsm-codec = { path = "crates/codec" }
 rsm-av1 = { path = "crates/av1" }
 rsm-codecs = { path = "crates/codecs" }

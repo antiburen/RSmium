@@ -12,8 +12,8 @@
 
 use super::mediastream;
 use super::mixer::{Listener, Meter, Mixer, Notice};
-use crate::graphics::gpu::GpuHost;
 use crate::media;
+use rsm_gpuhost::gpu::GpuHost;
 use rsm_media::mime::Formats;
 use rsm_media::scale::{Cover, Placement, compose};
 use rsm_media::shared::{FrameLayout, FrameReader, SharedBytes};
@@ -942,7 +942,7 @@ impl Inner {
         let inner = Arc::downgrade(self);
         let pid = gpu.pid();
         let counters = Arc::clone(&self.gpu_counters);
-        let sink: crate::graphics::gpu::VideoSink = Arc::new(move |m: FromGpu| {
+        let sink: rsm_gpuhost::gpu::VideoSink = Arc::new(move |m: FromGpu| {
             let Some(p) = weak.upgrade() else { return };
             let player = p.key;
             let to = match m {

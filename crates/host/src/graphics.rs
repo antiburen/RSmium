@@ -1,5 +1,3 @@
-//! Graficos del navegador: el proceso de GPU, WebGL por paginas y el ritmo de pintado.
+//! WebGL de las paginas sobre el proceso de GPU (su lado del navegador esta en `rsm-gpuhost`).
 
-pub mod gpu;
-pub(crate) mod vsync;
 pub(crate) mod webgl;

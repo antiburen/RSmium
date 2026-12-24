@@ -27,13 +27,13 @@ const MIN_QUIET: Duration = Duration::from_secs(5);
 const MAX_LIMITS: u32 = 6;
 
 /// CPU que lleva gastada `process`.
-pub(crate) fn cpu(process: &SandboxedProcess) -> Option<Duration> {
+pub fn cpu(process: &SandboxedProcess) -> Option<Duration> {
     crate::startup::Child::cpu(process)
 }
 
 /// Lo que se lleva esperando una respuesta de un proceso.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Silence {
+pub struct Silence {
     clock: Patience,
     last: Instant,
     waited: Duration,
@@ -97,7 +97,7 @@ impl Silence {
 /// la entrada va un `Ping`: su `Pong` la confirma. Pasado el plazo sin el, se comprueba el hilo
 /// principal con otro, y si tampoco contesta en su propio plazo, la pagina no responde.
 #[derive(Debug)]
-pub(crate) struct Unacked {
+pub struct Unacked {
     /// Pestana a la que iba la entrada.
     pub page: PageId,
     seq: u32,
@@ -110,7 +110,7 @@ pub(crate) struct Unacked {
 
 /// Que toca hacer con una entrada sin confirmar.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Verdict {
+pub enum Verdict {
     Wait,
     /// Mandar el `Ping` de comprobacion (ver [`Unacked::probed`]).
     Probe,

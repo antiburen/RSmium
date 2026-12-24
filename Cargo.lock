@@ -179,6 +179,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsm-gpuhost"
+version = "0.1.0"
+dependencies = [
+ "rsm-gpuproc",
+ "rsm-host-base",
+ "rsm-protocol",
+ "rsm-sys",
+ "rsm-webgl",
+]
+
+[[package]]
 name = "rsm-gpuproc"
 version = "0.1.0"
 dependencies = [
@@ -200,10 +211,11 @@ dependencies = [
  "rsm-coord",
  "rsm-encoding",
  "rsm-gfx",
- "rsm-gpuproc",
+ "rsm-gpuhost",
+ "rsm-host-base",
  "rsm-idb",
  "rsm-media",
- "rsm-mediaproc",
+ "rsm-mediahost",
  "rsm-net",
  "rsm-parked",
  "rsm-profile",
@@ -215,6 +227,14 @@ dependencies = [
  "rsm-url",
  "rsm-webapi",
  "rsm-webgl",
+]
+
+[[package]]
+name = "rsm-host-base"
+version = "0.1.0"
+dependencies = [
+ "rsm-protocol",
+ "rsm-sys",
 ]
 
 [[package]]
@@ -286,6 +306,21 @@ dependencies = [
 [[package]]
 name = "rsm-media"
 version = "0.1.0"
+
+[[package]]
+name = "rsm-mediahost"
+version = "0.1.0"
+dependencies = [
+ "rsm-gpuhost",
+ "rsm-host-base",
+ "rsm-media",
+ "rsm-mediaproc",
+ "rsm-net",
+ "rsm-profile",
+ "rsm-protocol",
+ "rsm-sys",
+ "rsm-url",
+]
 
 [[package]]
 name = "rsm-mediaproc"

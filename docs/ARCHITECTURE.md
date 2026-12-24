@@ -295,11 +295,13 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | compose | gfx, layout, text | display list recording with its damage, and composition of frames (scrolling without the page); no DOM or scripts |
 | engine | the renderer ones | page lifecycle, style, layout and painting |
 | protocol | - | browser-renderer messages, with decoding that validates everything |
-| host | sys, url, net, protocol, media, idb, coord, gfx, text, webgl, webapi, strings, profile, mediaproc, gpuproc | broker: orchestration of renderers and of the media and GPU processes, network broker, frames, ports, sockets, the browser's IndexedDB; never the renderer or the engine (`prohibido`) |
+| host | sys, url, net, protocol, media, idb, coord, gfx, text, webgl, webapi, strings, profile, mediaproc, host-base, gpuhost | broker: orchestration of renderers and of the media and GPU processes, network broker, frames, ports, sockets, the browser's IndexedDB; never the renderer or the engine (`prohibido`) |
 | profile | sys, url, protocol | browser profile (broker only): encrypted files, `localStorage`, passwords, downloads, language |
 | renderer | sys, url, image, text, gfx, protocol, engine, media, webapi, webgl, strings | sandboxed renderer process: page engines, compositor, fonts, identity read from the environment; never network, broker, profile or other processes (`prohibido`) |
 | gpuproc | sys, media, protocol, webgl, webgl-gpu | isolated GPU process: window compositing, video with DXVA, WebGL on Direct3D 11 |
 | mediaproc | sys, media, protocol | isolated media process: Media Foundation on hostile data, talks only to the browser |
+| host-base | sys, protocol | what the broker's side shares to launch and attend processes: waiting for a startup, giving a process up for hung, sending to a renderer, the queue to the interface thread |
+| gpuhost | sys, protocol, gpuproc, webgl, host-base | the browser's side of the GPU process: launch and watch, windows, video, WebGL orders, frame pacing |
 | strings | - | user interface strings (no broker types); used by renderer, broker and application |
 | rsmium | all | application, user interface and process orchestration |
 | xtask | - | project tools (`cargo x`): checks, test levels and suite minimums |

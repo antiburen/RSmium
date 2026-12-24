@@ -9,13 +9,13 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 /// Tiempo de CPU que cuenta como avance.
-pub(crate) const PROGRESS: Duration = Duration::from_millis(20);
+pub const PROGRESS: Duration = Duration::from_millis(20);
 /// Cada cuanto se mira el proceso mientras no llega nada.
 const POLL: Duration = Duration::from_millis(250);
 
 /// Topes de un arranque.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Limits {
+pub struct Limits {
     /// Lo que puede pasar sin avanzar.
     pub stall: Duration,
     /// CPU propia que puede gastar.
@@ -23,7 +23,7 @@ pub(crate) struct Limits {
 }
 
 /// Lo que se sabe del proceso mientras arranca.
-pub(crate) trait Child {
+pub trait Child {
     /// CPU gastada hasta ahora.
     fn cpu(&self) -> Option<Duration>;
     /// Ya termino.
@@ -41,7 +41,7 @@ impl Child for rsm_sys::sandbox::SandboxedProcess {
 
 /// Espera `want` mensajes de `rx`. Devuelve los que llegaron y, para el registro, por que se
 /// dejo de esperar. Deja de esperar tambien cuando `wanted` dice que ya no hace falta.
-pub(crate) fn wait<T>(rx: &Receiver<T>, child: &dyn Child, want: usize, limits: Limits, wanted: &dyn Fn() -> bool) -> (Vec<T>, String) {
+pub fn wait<T>(rx: &Receiver<T>, child: &dyn Child, want: usize, limits: Limits, wanted: &dyn Fn() -> bool) -> (Vec<T>, String) {
     wait_polling(rx, child, want, limits, POLL, wanted)
 }
 

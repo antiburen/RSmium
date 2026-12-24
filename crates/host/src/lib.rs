@@ -10,7 +10,8 @@
 // Modulos de otros crates con sus rutas de siempre (`crate::media`...).
 use rsm_cache::hub as cache;
 use rsm_coord as coord;
-use rsm_gpuproc::gpu;
+pub use rsm_host_base::inbox;
+use rsm_host_base::{hang, startup};
 use rsm_mediaproc::media;
 use rsm_profile::storage;
 use rsm_strings as strings;
@@ -21,10 +22,8 @@ pub mod embed;
 pub mod frame_forms;
 mod frames;
 mod graphics;
-mod hang;
 pub mod host;
 pub mod idb;
-pub mod inbox;
 mod keepalive;
 pub mod netlog;
 mod network;
@@ -32,7 +31,6 @@ pub mod page_events;
 mod playback;
 mod service_workers;
 mod shared_workers;
-mod startup;
 pub mod timing;
 mod uploads;
 mod windows;

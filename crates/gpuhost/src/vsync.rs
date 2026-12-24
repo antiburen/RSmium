@@ -16,6 +16,12 @@ type Request = (Arc<AsyncChannel>, PageId);
 
 pub struct Vsync(Option<Sender<Request>>);
 
+impl Default for Vsync {
+    fn default() -> Vsync {
+        Vsync::new()
+    }
+}
+
 impl Vsync {
     pub fn new() -> Vsync {
         let (tx, rx) = channel();

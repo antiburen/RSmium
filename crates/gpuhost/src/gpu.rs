@@ -13,9 +13,9 @@
 //! respuestas a algo que no se pidio, lo expulsan. Los handles que nombra se duplican desde el
 //! y solo se usan si el sistema los acepta como superficie de composicion.
 
-use crate::gpu as child;
-use crate::hang::{self, Silence};
-use crate::inbox::Waker;
+use rsm_gpuproc::gpu as child;
+use rsm_host_base::hang::{self, Silence};
+use rsm_host_base::inbox::Waker;
 use rsm_protocol::gpu::{FromGpu, GPU_PROTOCOL_VERSION, GlLayer, MAX_SURFACE_SIDE, ToGpu, VideoLayer};
 use rsm_protocol::{Bytes, Rect};
 use rsm_sys::gpu::SurfaceView;
@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 /// uno que gasta poca CPU sin estar parado tiene varios.
 pub const HANG_TIMEOUT: Duration = Duration::from_secs(10);
 const PING_INTERVAL: Duration = Duration::from_secs(1);
-/// Arranque (ver [`crate::startup`]): sin avanzar en [`START_STALL`], o gastados
+/// Arranque (ver [`rsm_host_base::startup`]): sin avanzar en [`START_STALL`], o gastados
 /// [`START_CPU_LIMIT`] de CPU propia sin terminar, es una caida. Normalmente el arranque gasta
 /// menos de 1 s.
 const START_STALL: Duration = Duration::from_secs(15);
@@ -543,7 +543,8 @@ impl GpuHost {
     }
 
     /// Lleva algun interruptor de pruebas en el arranque del proceso.
-    pub(crate) fn test_switched(&self) -> bool {
+    #[doc(hidden)]
+    pub fn test_switched(&self) -> bool {
         let c = lock(&self.inner.cfg);
         !c.launch_env.is_empty() || !c.extra_blocklist.is_empty() || c.start_cpu_limit.is_some()
     }
@@ -850,7 +851,7 @@ impl Inner {
         // Solo queda este hilo: se cerro el navegador (o incognito) mientras arrancaba. Sin
         // dejarlo aqui, los arranques abandonados se acumulan y con el equipo cargado se ahogan.
         let wanted = || Arc::strong_count(self) > 1;
-        let (got, waited) = crate::startup::wait(&rx, &process, 2, crate::startup::Limits { stall, cpu_limit }, &wanted);
+        let (got, waited) = rsm_host_base::startup::wait(&rx, &process, 2, rsm_host_base::startup::Limits { stall, cpu_limit }, &wanted);
         if !wanted() {
             let _ = process.kill();
             return Err(fail("ya no hace falta".into(), false));
