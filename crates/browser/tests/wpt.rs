@@ -57,7 +57,7 @@ fn web_platform_tests() {
     eprintln!("Navegador: {}", options.browser());
     eprint!("{}", summary(&results));
     eprintln!(
-        "No ejecutados: {} sin arnes, {} que piden TLS, {} que dependen del azar de la sesion",
+        "No ejecutados: {} sin arnes, {} que piden TLS fuera de service-workers, {} que dependen del azar de la sesion",
         skipped.no_harness.len(),
         skipped.https.len(),
         skipped.session_random.len()

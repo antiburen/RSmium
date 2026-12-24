@@ -66,6 +66,9 @@ pub use request::{
 };
 pub use response::{Canceller, ContentRange, Event, Fetch, HttpVersion, ResponseHead, ResponseType, SecurityInfo};
 pub use rsm_sys::tls::{CertificateInfo, ConnectionInfo, TlsVersion};
+/// El servidor TLS de pruebas (con su CA y su verificador), para las de quien usa este crate.
+#[cfg(feature = "pruebas")]
+pub use rsm_tls::server as test_tls_server;
 pub use schemes::{DataUrl, parse_data_url};
 pub use timing::{BodyTiming, Timing};
 #[cfg(feature = "pruebas")]

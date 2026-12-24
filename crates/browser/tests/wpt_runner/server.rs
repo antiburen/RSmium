@@ -3,12 +3,15 @@
 //! se abren. Archivos, `.headers`, `.sub.` y la mayoria de los manejadores son los del arnes del
 //! motor (`wptserve`); aqui van la red de verdad, las esperas y los manejadores que faltan.
 //!
-//! Sin TLS: un `CONNECT` a un puerto seguro se corta. Lo que no es de WPT tambien.
+//! `https`: un `CONNECT` a un puerto seguro lo contesta el TLS de pruebas, con un certificado de una
+//! CA que solo este proceso conoce (ver [`Tls`]); ni el almacen del sistema ni `hosts` se tocan. Lo
+//! que no es de WPT se corta.
 //!
 //! Las conexiones se reutilizan (HTTP/1.1): una por peticion dejaba cada puerto efimero unos dos
 //! minutos en TIME_WAIT y, con varios barridos a la vez, Windows se quedaba sin ninguno.
 
 use crate::wptserve;
+use rsm_net::test_tls_server::{self as tls, CipherSuite, Setup};
 use rsm_url::Url;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::io::{Read, Write};
@@ -29,6 +32,8 @@ const IDLE: Duration = Duration::from_secs(120);
 const MAX_KEPT: usize = 256;
 /// Puertos HTTP de WPT (virtuales: todo entra por el del proxy).
 const HTTP_PORTS: [u16; 2] = [80, 81];
+/// Puertos HTTPS de WPT.
+const HTTPS_PORTS: [u16; 2] = [443, 444];
 /// Destino de los informes de un navegador que no es el nuestro.
 pub const REPORT_PATH: &str = "/__rsm/informe";
 
@@ -90,6 +95,44 @@ pub fn host_names() -> Vec<String> {
     out
 }
 
+/// El TLS del servidor: una CA de prueba y su certificado para los nombres de WPT. Solo vale en
+/// este proceso, que es quien hace de intermediario de red.
+pub struct Tls {
+    setup: Setup,
+}
+
+impl Tls {
+    pub fn new() -> Arc<Tls> {
+        let ca = tls::Ca::new();
+        let key = rsm_sys::crypto::keys::ec_generate(rsm_sys::crypto::keys::Curve::P256).expect("clave de prueba");
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        let names = host_names();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let chain = vec![ca.issue(&key, &names, now - 86_400, now + 30 * 86_400)];
+        rsm_net::test_tls_verifier(Some(Arc::new(tls::CaVerifier(ca.public()))));
+        let setup =
+            Setup { chain, key, suite: CipherSuite::AES_128_GCM_SHA256, alpn: vec![b"http/1.1".to_vec()], faults: Default::default(), http_reply: None };
+        Arc::new(Tls { setup })
+    }
+}
+
+/// Una conexion, con TLS o sin el.
+trait Wire: Read + Write {
+    fn socket(&self) -> &TcpStream;
+}
+
+impl Wire for TcpStream {
+    fn socket(&self) -> &TcpStream {
+        self
+    }
+}
+
+impl Wire for tls::Stream {
+    fn socket(&self) -> &TcpStream {
+        tls::Stream::socket(self)
+    }
+}
+
 struct State {
     wpt: wptserve::Server,
     /// Recursos sinteticos: ruta, (tipo, cuerpo).
@@ -107,6 +150,7 @@ impl State {
 
 struct Shared {
     root: PathBuf,
+    tls: Arc<Tls>,
     state: Mutex<State>,
     /// Peticiones recibidas y contestadas: mientras sube, la pagina hace algo.
     activity: AtomicU64,
@@ -131,11 +175,12 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Server {
-    pub fn start(root: &Path) -> std::io::Result<Server> {
+    pub fn start(root: &Path, tls: Arc<Tls>) -> std::io::Result<Server> {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         let addr = listener.local_addr()?;
         let state = State::new(root, HashMap::new());
         let shared = Arc::new(Shared {
+            tls,
             root: root.to_path_buf(),
             state: Mutex::new(state),
             activity: AtomicU64::new(0),
@@ -201,7 +246,7 @@ fn says_close<'a>(headers: impl IntoIterator<Item = &'a (String, String)>) -> bo
 }
 
 /// La siguiente peticion. `buf` guarda lo leido de mas para la que venga despues.
-fn read_request(s: &mut TcpStream, buf: &mut Vec<u8>) -> Option<Incoming> {
+fn read_request(s: &mut dyn Wire, buf: &mut Vec<u8>) -> Option<Incoming> {
     let mut chunk = [0u8; 4096];
     let mut more = |buf: &mut Vec<u8>| match s.read(&mut chunk) {
         Ok(0) | Err(_) => None,
@@ -247,29 +292,43 @@ fn connection(shared: &Shared, mut s: TcpStream) {
 /// Contesta las peticiones de una conexion hasta que haya que cerrarla.
 fn requests(shared: &Shared, s: &mut TcpStream, keep: bool) {
     let mut buf = Vec::new();
-    let Some(mut req) = read_request(s, &mut buf) else { return };
-    if req.method == "CONNECT" {
-        // Tunel: `ws:` llega asi. Los puertos seguros se cortan (sin TLS).
-        let port = req.target.rsplit_once(':').and_then(|(_, p)| p.parse::<u16>().ok());
-        if !port.is_some_and(|p| HTTP_PORTS.contains(&p)) || s.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").is_err() {
-            return;
-        }
-        let Some(next) = read_request(s, &mut buf) else { return };
-        req = next;
+    let Some(req) = read_request(s, &mut buf) else { return };
+    if req.method != "CONNECT" {
+        return serve(shared, s, &mut buf, req, keep, "http");
     }
-    while answer(shared, s, &req, keep && !req.last) {
+    // Tunel: `https:` y `ws:` llegan asi.
+    let port = req.target.rsplit_once(':').and_then(|(_, p)| p.parse::<u16>().ok());
+    let secure = port.is_some_and(|p| HTTPS_PORTS.contains(&p));
+    if !secure && !port.is_some_and(|p| HTTP_PORTS.contains(&p)) || s.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").is_err() {
+        return;
+    }
+    if !secure {
         let Some(next) = read_request(s, &mut buf) else { return };
+        return serve(shared, s, &mut buf, next, keep, "http");
+    }
+    let Ok(s) = s.try_clone() else { return };
+    let Ok(mut s) = tls::accept(s, &shared.tls.setup) else { return };
+    let _ = Wire::socket(&s).set_read_timeout(Some(IDLE));
+    buf.clear();
+    let Some(next) = read_request(&mut s, &mut buf) else { return };
+    serve(shared, &mut s, &mut buf, next, keep, "https");
+}
+
+fn serve(shared: &Shared, s: &mut dyn Wire, buf: &mut Vec<u8>, mut req: Incoming, keep: bool, scheme: &str) {
+    while answer(shared, s, &req, keep && !req.last, scheme) {
+        let Some(next) = read_request(s, buf) else { return };
         req = next;
     }
 }
 
 /// Contesta una peticion. `true` si la conexion sirve para otra.
-fn answer(shared: &Shared, s: &mut TcpStream, req: &Incoming, keep: bool) -> bool {
-    let target = if req.target.starts_with("http://") { req.target.clone() } else { format!("http://{}{}", req.header("Host").unwrap_or(""), req.target) };
+fn answer(shared: &Shared, s: &mut dyn Wire, req: &Incoming, keep: bool, scheme: &str) -> bool {
+    let target = if req.target.starts_with("http://") { req.target.clone() } else { format!("{scheme}://{}{}", req.header("Host").unwrap_or(""), req.target) };
     let Ok(url) = Url::parse(&target) else { return false };
     let ours = url.host_str().is_some_and(|h| host_names().iter().any(|n| n == h));
     // Cerrar sin contestar es un error de red para quien pide.
-    if !ours || !url.port_or_default().is_some_and(|p| HTTP_PORTS.contains(&p)) {
+    let ports = if url.scheme() == "https" { HTTPS_PORTS } else { HTTP_PORTS };
+    if !ours || !url.port_or_default().is_some_and(|p| ports.contains(&p)) {
         return false;
     }
     let generation = shared.generation.load(Ordering::SeqCst);
@@ -282,13 +341,14 @@ fn answer(shared: &Shared, s: &mut TcpStream, req: &Incoming, keep: bool) -> boo
     std::thread::sleep(delay.min(MAX_DELAY));
     let endless = reply.endless.clone();
     // Lo que la prueba quiere cerrar (o no acaba, o deja de ser HTTP) se cierra.
-    let keep = keep && endless.is_none() && reply.status != 101 && !says_close(&reply.headers);
+    let raw = reply.header(wptserve::service_workers::RAW_CHUNKED).is_some();
+    let keep = keep && endless.is_none() && !raw && reply.status != 101 && !says_close(&reply.headers);
     let sent = write_reply(s, &req.method, &reply, keep);
     shared.pending.fetch_sub(count as usize, Ordering::SeqCst);
     shared.activity.fetch_add(count, Ordering::SeqCst);
     let Some(endless) = endless.filter(|_| sent) else { return sent && keep };
     // Abierta hasta que la pagina la corte, se pida cerrarla o empiece otro archivo.
-    let _ = s.set_read_timeout(Some(Duration::from_millis(20)));
+    let _ = s.socket().set_read_timeout(Some(Duration::from_millis(20)));
     let mut byte = [0u8; 64];
     while shared.generation.load(Ordering::SeqCst) == generation {
         match s.read(&mut byte) {
@@ -401,6 +461,9 @@ fn respond(shared: &Shared, url: &Url, req: &Incoming) -> (wptserve::Reply, Dura
     if path == "/xhr/resources/delay.py" {
         delay = millis("ms", 500);
     }
+    if path.starts_with("/service-workers/") && path.ends_with(".py") {
+        delay = wptserve::service_workers::delay(&path, url.query().unwrap_or(""));
+    }
     let request = wptserve::Request { method: &req.method, url, headers: req.headers.clone(), body: &req.body };
     let r = st.wpt.respond(&request);
     if r.status == 404 && path.ends_with(".py") {
@@ -409,7 +472,7 @@ fn respond(shared: &Shared, url: &Url, req: &Incoming) -> (wptserve::Reply, Dura
     (r, delay)
 }
 
-fn write_reply(s: &mut TcpStream, method: &str, r: &wptserve::Reply, keep: bool) -> bool {
+fn write_reply(s: &mut dyn Wire, method: &str, r: &wptserve::Reply, keep: bool) -> bool {
     let mut head = format!("HTTP/1.1 {} {}\r\n", r.status, r.text);
     for (n, v) in &r.headers {
         if !["content-length", "connection", "transfer-encoding"].iter().any(|x| n.eq_ignore_ascii_case(x)) {
@@ -417,7 +480,10 @@ fn write_reply(s: &mut TcpStream, method: &str, r: &wptserve::Reply, keep: bool)
         }
     }
     let bodyless = matches!(r.status, 101 | 204 | 205 | 304);
-    if !bodyless && r.endless.is_none() {
+    // Un cuerpo a trozos puesto a mano (y quiza mal) sale tal cual.
+    if r.header(wptserve::service_workers::RAW_CHUNKED).is_some() {
+        head.push_str("Transfer-Encoding: chunked\r\n");
+    } else if !bodyless && r.endless.is_none() {
         head.push_str(&format!("Content-Length: {}\r\n", r.body.len()));
     } else if r.status == 205 {
         head.push_str("Content-Length: 0\r\n");

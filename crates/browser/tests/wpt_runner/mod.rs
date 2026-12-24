@@ -6,7 +6,7 @@
 
 mod server;
 
-use crate::wptserve::files::{collect, variants};
+use crate::wptserve::files::{collect, variants_in};
 use rsm_net::{Client, Config, Proxy, Request};
 use rsm_protocol::{InputEvent, Modifiers, MouseButton};
 use rsm_url::Url;
@@ -15,7 +15,7 @@ use rsmium::history::EntryState;
 use rsmium::host::fonts::FontShare;
 use rsmium::host::{HostConfig, NetContext, PageEvent, PageNavigation, PageOptions, Processes, SiteKey, Traversal};
 use rsmium::storage::LocalStorage;
-use server::{REPORT_PATH, Server, host_names};
+use server::{REPORT_PATH, Server, Tls, host_names};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -23,6 +23,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const ORIGIN: &str = "http://web-platform.test";
+const SECURE_ORIGIN: &str = "https://web-platform.test";
+/// Las carpetas que corren con los service workers encendidos, y con ellas sus paginas `.https.`.
+const SERVICE_WORKERS: &str = "service-workers/";
 const MAX_ERRORS: usize = 8;
 /// Sin ninguna novedad durante este tiempo, la pagina no va a avanzar. Solo decide cuanto se
 /// tarda en dar por colgado un archivo que no acaba: uno que acaba no depende de el.
@@ -195,6 +198,15 @@ struct Job {
     url: String,
     overlay: HashMap<String, (String, Vec<u8>)>,
     long: bool,
+    /// Se carga por `https`.
+    secure: bool,
+    service_workers: bool,
+}
+
+impl Job {
+    fn address(&self) -> String {
+        format!("{}{}", if self.secure { SECURE_ORIGIN } else { ORIGIN }, self.url)
+    }
 }
 
 /// Lo que se ha visto en las carpetas y no se ejecuta.
@@ -202,7 +214,7 @@ struct Job {
 pub struct Skipped {
     /// Sin `testharness.js`: comparaciones de imagen, pruebas de caida y manuales.
     pub no_harness: Vec<String>,
-    /// `.https.`: el corredor no tiene TLS.
+    /// `.https.` fuera de [`SERVICE_WORKERS`]: sus suelos se midieron sin ellas.
     pub https: Vec<String>,
     /// Los de [`SESSION_RANDOM`].
     pub session_random: Vec<String>,
@@ -231,7 +243,8 @@ fn jobs(root: &Path, dirs: &[String], other: bool) -> (VecDeque<Job>, Skipped) {
                 skipped.session_random.push(rel);
                 continue;
             }
-            if rel.rsplit('/').next().is_some_and(|n| n.contains(".https.")) {
+            let service_workers = rel.starts_with(SERVICE_WORKERS);
+            if !service_workers && rel.rsplit('/').next().is_some_and(|n| n.contains(".https.")) {
                 skipped.https.push(rel);
                 continue;
             }
@@ -240,7 +253,8 @@ fn jobs(root: &Path, dirs: &[String], other: bool) -> (VecDeque<Job>, Skipped) {
                 continue;
             }
             let long = src.contains("META: timeout=long") || (src.contains("name=\"timeout\"") || src.contains("name=timeout")) && src.contains("long");
-            for (url, html, extra) in variants(root, &f) {
+            for (url, html, extra) in variants_in(root, &f, service_workers) {
+                let secure = url.contains(".https.") || url.contains(".any.serviceworker.");
                 let mut overlay: HashMap<String, (String, Vec<u8>)> =
                     extra.into_iter().map(|(p, body)| (p, ("text/javascript".to_string(), body.into_bytes()))).collect();
                 overlay.insert("/resources/testharnessreport.js".into(), ("text/javascript".into(), report.clone().into_bytes()));
@@ -250,7 +264,7 @@ fn jobs(root: &Path, dirs: &[String], other: bool) -> (VecDeque<Job>, Skipped) {
                 if let Some(html) = html {
                     overlay.insert(url.split('?').next().unwrap_or("").into(), ("text/html; charset=utf-8".into(), html.into_bytes()));
                 }
-                jobs.push_back(Job { url, overlay, long });
+                jobs.push_back(Job { url, overlay, long, secure, service_workers });
             }
         }
     }
@@ -558,6 +572,7 @@ impl Tab {
         let mut r = Request::navigate(nav.url.clone());
         r.initiator = Some(nav.initiator.clone());
         r.referrer = Some(nav.referrer.clone());
+        r.referrer_policy = nav.referrer_policy;
         r.redirect_check = nav.form_check.clone();
         r.user_activated = false;
         r.method = method;
@@ -573,7 +588,8 @@ impl Tab {
 
 fn client(server: &Server) -> NetContext {
     let proxy = Some(Proxy { host: "127.0.0.1".into(), port: server.addr.port() });
-    let client = Client::new(Config { proxy, ..Config::default() }).expect("cliente de red");
+    // El TLS propio es el que admite la CA de prueba del intermediario.
+    let client = Client::new(Config { proxy, own_tls13: true, ..Config::default() }).expect("cliente de red");
     for h in host_names() {
         client.allow_http(&h);
     }
@@ -593,12 +609,13 @@ fn run_ours(server: &Server, job: &Job, options: &Options, fonts: &Arc<FontShare
             gamepads: Some(Arc::new(rsm_devices::gamepad::fake::Fake::default())),
             sensors: Some(Arc::new(rsm_devices::sensors::fake::Fake::default())),
         },
+        service_workers: job.service_workers.then(Default::default),
         media: rsmium::host::media::MediaConfig { null_audio: true, launch_args: Some(options.media_args.clone()), ..Default::default() },
         ..HostConfig::default()
     };
     let net = client(server);
     let mut procs = Processes::new(cfg, fonts.clone(), Arc::new(|| {}));
-    let url = Url::parse(&format!("{ORIGIN}{}", job.url)).map_err(|_| "url invalida")?;
+    let url = Url::parse(&job.address()).map_err(|_| "url invalida")?;
     let page = procs.create_page(Tab::options(&net, SiteKey::for_url(&url, false)))?;
     let mut tab = Tab { procs, net, page, popups: HashMap::new(), sessions: HashMap::new(), pending: BTreeMap::new(), leaving: HashMap::new() };
     let started = Instant::now();
@@ -761,11 +778,13 @@ fn run_other(server: &Server, job: &Job, exe: &Path, profile: &Path, result: &mu
             "--autoplay-policy=no-user-gesture-required",
             "--disable-popup-blocking",
             "--disable-features=HttpsUpgrades",
+            // El certificado es el de la CA de prueba del intermediario.
+            "--ignore-certificate-errors",
         ])
         .arg(format!("--user-data-dir={}", profile.display()))
         .arg(format!("--proxy-server=http://127.0.0.1:{}", server.addr.port()))
         .arg("--proxy-bypass-list=<-loopback>")
-        .arg(format!("{ORIGIN}{}", job.url))
+        .arg(job.address())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -808,11 +827,12 @@ pub fn run(root: &Path, dirs: &[String], options: &Options) -> (Vec<FileResult>,
     let jobs = Mutex::new(jobs);
     let results = Mutex::new(Vec::new());
     let fonts = Arc::new(FontShare::system());
+    let tls = Tls::new();
     std::thread::scope(|scope| {
         for worker in 0..options.threads.clamp(1, 16) {
-            let (jobs, results, fonts) = (&jobs, &results, &fonts);
+            let (jobs, results, fonts, tls) = (&jobs, &results, &fonts, tls.clone());
             scope.spawn(move || {
-                let server = Server::start(root).unwrap_or_else(|e| no_ports(&e));
+                let server = Server::start(root, tls).unwrap_or_else(|e| no_ports(&e));
                 for n in 0.. {
                     let Some(job) = jobs.lock().unwrap_or_else(|e| e.into_inner()).pop_front() else { return };
                     server.reset(job.overlay.clone());

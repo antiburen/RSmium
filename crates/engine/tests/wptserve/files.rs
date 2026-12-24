@@ -66,6 +66,12 @@ fn with_variants(url: String, list: Vec<String>) -> Vec<String> {
 }
 
 pub fn variants(root: &Path, path: &Path) -> Vec<Variant> {
+    variants_in(root, path, false)
+}
+
+/// Como [`variants`]; con `service_worker`, tambien la de service worker, para el corredor que los
+/// tiene (y que la sirve por `https`).
+pub fn variants_in(root: &Path, path: &Path, service_worker: bool) -> Vec<Variant> {
     let rel = path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/");
     let src = String::from_utf8_lossy(&std::fs::read(path).unwrap_or_default()).into_owned();
     let file = rel.rsplit('/').next().unwrap_or("").to_string();
@@ -104,6 +110,27 @@ pub fn variants(root: &Path, path: &Path) -> Vec<Variant> {
         let worker = format!("{}importScripts('/resources/testharness.js');\n{imports}importScripts('{file}');\ndone();\n", global_object(false));
         let html = format!("{head}<div id=log></div><script>fetch_tests_from_worker(new Worker('{stem}.any.worker.js' + location.search));</script>");
         out.extend(each(format!("/{dir}/{stem}.any.worker.html"), html, vec![(format!("/{dir}/{stem}.any.worker.js"), worker)]));
+    }
+    let classic = globals.iter().any(|g| matches!(*g, "serviceworker" | "worker"));
+    let module = globals.contains(&"serviceworker-module");
+    if service_worker && (classic || module) {
+        let (js, worker, kind) = if module {
+            let imports: String = scripts.iter().map(|s| format!("import {s:?};\n")).collect();
+            let body = format!("{}import '/resources/testharness.js';\n{imports}import '/{rel}';\ndone();\n", global_object(false));
+            (format!("{stem}.any.worker-module.js"), body, ", type: 'module'")
+        } else {
+            let imports: String = scripts.iter().map(|s| format!("importScripts({s:?});\n")).collect();
+            let body = format!("{}importScripts('/resources/testharness.js');\n{imports}importScripts('{file}');\ndone();\n", global_object(false));
+            (format!("{stem}.any.worker.js"), body, "")
+        };
+        // El envoltorio de `wptserve`: registra el worker en un ambito que nadie usa.
+        let html = format!(
+            "{head}<div id=log></div><script>(async function () {{ const scope = 'does/not/exist'; \
+             let reg = await navigator.serviceWorker.getRegistration(scope); if (reg) await reg.unregister(); \
+             reg = await navigator.serviceWorker.register('{js}' + location.search, {{ scope{kind} }}); \
+             fetch_tests_from_worker(reg.installing); }})();</script>"
+        );
+        out.extend(each(format!("/{dir}/{stem}.any.serviceworker.html"), html, vec![(format!("/{dir}/{js}"), worker)]));
     }
     out
 }

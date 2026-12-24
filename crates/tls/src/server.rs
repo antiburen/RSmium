@@ -13,7 +13,8 @@ use crate::codec::{put_u16, put_vec};
 use crate::error::CertError;
 use crate::hello::{self, EXT_ALPN, EXT_KEY_SHARE, EXT_SUPPORTED_VERSIONS, Offer};
 use crate::record::{self, Deframer, Protection, RawRecord};
-use crate::schedule::{self, CipherSuite, HandshakeSecrets, Transcript};
+pub use crate::schedule::CipherSuite;
+use crate::schedule::{self, HandshakeSecrets, Transcript};
 use crate::verify::{CertVerifier, VerifiedChain, check_leaf};
 use rsm_crypto::der::{self, tlv, wrap};
 use rsm_crypto::prim::{EcCurve, EcdhKey, PublicKey, Sha256, X25519Key};
@@ -346,6 +347,64 @@ pub fn connect(addr: SocketAddr) -> TcpStream {
     s
 }
 
+/// Una conexion ya negociada, para hablar por ella como por un `TcpStream` (un servidor de
+/// pruebas que contesta varias peticiones). Sin los fallos de [`Faults`] posteriores al handshake.
+pub struct Stream {
+    conn: Conn,
+    /// Descifrado y aun sin leer.
+    pending: Vec<u8>,
+    closed: bool,
+}
+
+/// Negocia TLS en una conexion ya aceptada.
+pub fn accept(s: TcpStream, setup: &Setup) -> Result<Stream, String> {
+    s.set_read_timeout(Some(SAFETY_TIMEOUT)).map_err(|e| e.to_string())?;
+    let mut conn = Conn { s, d: Deframer::default(), read: None, write: None, byte_by_byte: false };
+    conn.negotiate(setup)?.ok_or("handshake cortado")?;
+    Ok(Stream { conn, pending: Vec::new(), closed: false })
+}
+
+impl Stream {
+    /// El socket, para sus plazos.
+    pub fn socket(&self) -> &TcpStream {
+        &self.conn.s
+    }
+}
+
+impl Read for Stream {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        while self.pending.is_empty() && !self.closed {
+            // Un plazo vencido no pierde nada: lo leido a medias sigue en el `Deframer`.
+            let (ty, body) = self.conn.record_io()?;
+            match ty {
+                record::APPLICATION_DATA => self.pending = body,
+                record::ALERT => self.closed = true,
+                _ => {}
+            }
+        }
+        let n = out.len().min(self.pending.len());
+        out[..n].copy_from_slice(&self.pending[..n]);
+        self.pending.drain(..n);
+        Ok(n)
+    }
+}
+
+impl Write for Stream {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if !data.is_empty() {
+            self.conn.seal(record::APPLICATION_DATA, data).map_err(std::io::Error::other)?;
+        }
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Secretos de aplicacion (cliente y servidor), con su hash y su cifrado.
+type Keys = (schedule::Secret, schedule::Secret, rsm_crypto::prim::HashKind, rsm_crypto::prim::AeadAlg);
+
 /// Grupos con los que sabe acordar claves: X25519 y P-256.
 const GROUPS: [u16; 2] = [0x1d, 0x17];
 
@@ -373,16 +432,37 @@ impl Conn {
         }
     }
 
+    /// El siguiente registro de lo ya leido, descifrado.
+    fn deframed(&mut self) -> Result<Option<(u8, Vec<u8>)>, String> {
+        let Some(mut r) = self.d.next().map_err(e)? else { return Ok(None) };
+        let ty = match (&mut self.read, r.content_type()) {
+            (_, record::CHANGE_CIPHER_SPEC) => record::CHANGE_CIPHER_SPEC,
+            (Some(p), _) => p.open(&mut r).map_err(e)?,
+            (None, t) => t,
+        };
+        let RawRecord { body, .. } = r;
+        Ok(Some((ty, body)))
+    }
+
+    /// Como [`Self::record`], con los errores del socket tal cual (un plazo vencido se puede
+    /// repetir); el cierre sin mas se ve como una alerta.
+    fn record_io(&mut self) -> std::io::Result<(u8, Vec<u8>)> {
+        loop {
+            if let Some(r) = self.deframed().map_err(std::io::Error::other)? {
+                return Ok(r);
+            }
+            let mut buf = [0u8; 4096];
+            match self.s.read(&mut buf)? {
+                0 => return Ok((record::ALERT, Vec::new())),
+                n => self.d.push(&buf[..n]),
+            }
+        }
+    }
+
     fn record(&mut self) -> Result<(u8, Vec<u8>), String> {
         loop {
-            if let Some(mut r) = self.d.next().map_err(e)? {
-                let ty = match (&mut self.read, r.content_type()) {
-                    (_, record::CHANGE_CIPHER_SPEC) => record::CHANGE_CIPHER_SPEC,
-                    (Some(p), _) => p.open(&mut r).map_err(e)?,
-                    (None, t) => t,
-                };
-                let RawRecord { body, .. } = r;
-                return Ok((ty, body));
+            if let Some(r) = self.deframed()? {
+                return Ok(r);
             }
             let mut buf = [0u8; 4096];
             let n = self.s.read(&mut buf).map_err(e)?;
@@ -435,7 +515,9 @@ impl Conn {
         self.send(&out)
     }
 
-    fn serve(mut self, st: &Setup) -> Outcome {
+    /// El handshake: los secretos de aplicacion de los dos sentidos, o `None` si un fallo pedido
+    /// lo corta antes.
+    fn negotiate(&mut self, st: &Setup) -> Result<Option<Keys>, String> {
         let f = &st.faults;
         let mut ch = self.handshake()?;
         let mut offer = Offer::parse(&ch).ok_or("ClientHello")?;
@@ -445,11 +527,11 @@ impl Conn {
             let mut out = Vec::new();
             record::plaintext(record::ALERT, 3, &[2, a], &mut out);
             self.send(&out)?;
-            return Ok(Vec::new());
+            return Ok(None);
         }
         if let Some(downgrade) = f.tls12 {
             self.send_tls12_hello(&offer, downgrade)?;
-            return Ok(Vec::new());
+            return Ok(None);
         }
         // Sin ninguna clave de un grupo que entienda (las pone cada cliente a su gusto), pide otra.
         let retry = f.retry_group.or_else(|| offer.shares.iter().all(|s| !GROUPS.contains(&s.0)).then_some(GROUPS[1]));
@@ -483,11 +565,11 @@ impl Conn {
                 let mut out = Vec::new();
                 record::plaintext(record::ALERT, 3, &[2, a], &mut out);
                 self.send(&out)?;
-                return Ok(Vec::new());
+                return Ok(None);
             }
             if f.tls12_after_retry {
                 self.send_tls12_hello(&offer, false)?;
-                return Ok(Vec::new());
+                return Ok(None);
             }
         }
         transcript.add(&ch);
@@ -544,7 +626,7 @@ impl Conn {
         }
         self.send(&out)?;
         if f.close_after_hello {
-            return Ok(Vec::new());
+            return Ok(None);
         }
         self.write = Some(schedule::protection(aead, hash, &secrets.server.0).map_err(e)?);
         self.read = Some(schedule::protection(aead, hash, &secrets.client.0).map_err(e)?);
@@ -619,7 +701,7 @@ impl Conn {
             let all: Vec<u8> = flight.concat();
             self.seal(record::HANDSHAKE, &all)?;
             self.seal(record::ALERT, &[2, a])?;
-            return Ok(Vec::new());
+            return Ok(None);
         }
         for m in &flight {
             transcript.add(m);
@@ -673,6 +755,12 @@ impl Conn {
         }
         self.read = Some(schedule::protection(aead, hash, &c_ap.0).map_err(e)?);
         self.write = Some(schedule::protection(aead, hash, &s_ap.0).map_err(e)?);
+        Ok(Some((c_ap, s_ap, hash, aead)))
+    }
+
+    fn serve(mut self, st: &Setup) -> Outcome {
+        let f = &st.faults;
+        let Some((c_ap, s_ap, hash, aead)) = self.negotiate(st)? else { return Ok(Vec::new()) };
         let mut read_secret = c_ap;
         let mut write_secret = s_ap;
 
