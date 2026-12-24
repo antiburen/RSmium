@@ -320,7 +320,7 @@ impl TransformOp {
         Some(match (self, o) {
             (Self::Translate(a, b, c), Self::Translate(d, e, f)) => Self::Translate(a.lerp(d, t)?, b.lerp(e, t)?, mix(*c, *f, t)),
             (Self::Scale(a, b, c), Self::Scale(d, e, f)) => Self::Scale(mix(*a, *d, t), mix(*b, *e, t), mix(*c, *f, t)),
-            (Self::Rotate(a, b, c, x), Self::Rotate(d, e, f, y)) if (a, b, c) == (d, e, f) => Self::Rotate(*a, *b, *c, mix(*x, *y, t)),
+            (Self::Rotate(a, b, c, x), Self::Rotate(d, e, f, y)) => mix_rotation([*a, *b, *c], *x, [*d, *e, *f], *y, t),
             (Self::Skew(a, b), Self::Skew(c, d)) => Self::Skew(mix(*a, *c, t), mix(*b, *d, t)),
             (Self::Perspective(a), Self::Perspective(b)) => {
                 // Se interpola la inversa de la distancia; `none` es el infinito.
@@ -331,6 +331,53 @@ impl TransformOp {
             _ => return None,
         })
     }
+}
+
+/// Giro intermedio entre `x` grados sobre `a` e `y` sobre `b`. Si comparten eje, o uno no
+/// gira, se mezcla el angulo sobre ese eje; si no, se va por el arco que une los dos giros
+/// (`slerp` de sus cuaterniones). El eje del resultado sale unitario.
+fn mix_rotation(a: [f32; 3], x: f32, b: [f32; 3], y: f32, t: f32) -> TransformOp {
+    let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+    let unit = |v: [f32; 3]| {
+        let v = v.map(f64::from);
+        let len = dot(&v, &v).sqrt();
+        (len > 0.0).then(|| v.map(|c| c / len))
+    };
+    // El ruido del calculo es un cero, que no se escriba como si no lo fuera.
+    let turn = |axis: [f64; 3], angle: f32| {
+        let [x, y, z] = axis.map(|c| if c.abs() < 1e-6 { 0.0 } else { c as f32 });
+        TransformOp::Rotate(x, y, z, angle)
+    };
+    let still = |axis: Option<[f64; 3]>, angle: f32| axis.filter(|_| angle.abs() >= 1e-6);
+    let (u, v) = match (still(unit(a), x), still(unit(b), y)) {
+        (None, None) => return turn([0.0, 0.0, 1.0], 0.0),
+        (None, Some(v)) => return turn(v, mix(0.0, y, t)),
+        (Some(u), None) => return turn(u, mix(x, 0.0, t)),
+        (Some(u), Some(v)) => (u, v),
+    };
+    if dot(&u, &v) > 1.0 - 1e-6 {
+        return turn(u, mix(x, y, t));
+    }
+    let quaternion = |axis: [f64; 3], degrees: f32| {
+        let (s, c) = (f64::from(degrees).to_radians() / 2.0).sin_cos();
+        [axis[0] * s, axis[1] * s, axis[2] * s, c]
+    };
+    let (p, q) = (quaternion(u, x), quaternion(v, y));
+    let cos = dot(&p, &q).clamp(-1.0, 1.0);
+    let mut r = p;
+    if cos.abs() < 1.0 - 1e-5 {
+        let angle = cos.acos();
+        let t = f64::from(t);
+        let to = (t * angle).sin() / (1.0 - cos * cos).sqrt();
+        let from = (t * angle).cos() - cos * to;
+        r = std::array::from_fn(|i| from * p[i] + to * q[i]);
+    }
+    let w = r[3].clamp(-1.0, 1.0);
+    let s = (1.0 - w * w).sqrt();
+    if s < 1e-6 {
+        return turn([0.0, 0.0, 1.0], 0.0);
+    }
+    turn([r[0] / s, r[1] / s, r[2] / s], (2.0 * w.acos()).to_degrees() as f32)
 }
 
 /// `transform`: lista de funciones; vacia es `none`.
@@ -559,10 +606,14 @@ impl CssValue for SingleTransform {
         }
     }
     fn lerp(&self, o: &Self, t: f32) -> Option<Self> {
-        match (&self.0, &o.0) {
-            (Some(a), Some(b)) => a.lerp(b, t).map(|op| Self(Some(op))),
-            _ => None,
-        }
+        // A `none` le vale la funcion del otro extremo sin efecto.
+        let (a, b) = match (&self.0, &o.0) {
+            (None, None) => return Some(Self(None)),
+            (Some(a), Some(b)) => (a.clone(), b.clone()),
+            (Some(a), None) => (a.clone(), a.identity()),
+            (None, Some(b)) => (b.identity(), b.clone()),
+        };
+        a.lerp(&b, t).map(|op| Self(Some(op)))
     }
 }
 

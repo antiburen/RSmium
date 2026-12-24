@@ -913,6 +913,19 @@ fn interpolation() {
     assert_eq!(lerp("visibility", "hidden", "collapse", 0.4), "hidden");
     assert_eq!(lerp("translate", "0px", "100px 50px", 0.5), "50px 25px");
     assert_eq!(lerp("scale", "1", "3 5", 0.5), "2 3");
+    // A `none` le vale la funcion del otro extremo sin efecto.
+    assert_eq!(lerp("translate", "none", "100px", 0.5), "50px");
+    assert_eq!(lerp("translate", "none", "100px", -1.0), "-100px");
+    assert_eq!(lerp("rotate", "30deg", "none", 0.25), "22.5deg");
+    assert_eq!(lerp("scale", "2", "none", 0.5), "1.5");
+    assert_eq!(lerp("rotate", "none", "none", 0.5), "none");
+    // Ejes distintos: con un giro nulo manda el eje del otro; si no, el arco entre los dos, con
+    // los valores que da WPT (`rotate-interpolation.html`).
+    assert_eq!(lerp("rotate", "0 1 0 100deg", "0 1 0 -100deg", 0.25), "0 1 0 50deg");
+    assert_eq!(lerp("rotate", "1 0 0 0deg", "0 1 0 10deg", 0.25), "0 1 0 2.5deg");
+    assert_eq!(lerp("rotate", "1 1 0 90deg", "0 1 1 135deg", 0.25), "0.544172 0.799255 0.255083 94.834deg");
+    assert_eq!(lerp("rotate", "1 1 0 90deg", "0 1 1 135deg", -1.0), "0.673392 -0.063189 -0.73658 124.975deg");
+    assert_eq!(lerp("transform", "rotateX(90deg)", "rotateY(90deg)", 0.5), "rotate3d(0.707107, 0.707107, 0, 70.5288deg)");
 }
 
 #[test]
