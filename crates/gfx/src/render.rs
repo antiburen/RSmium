@@ -801,15 +801,7 @@ impl Renderer {
                 }
             }
         };
-        if threads == 1 {
-            work();
-        } else {
-            std::thread::scope(|s| {
-                for _ in 0..threads {
-                    s.spawn(work);
-                }
-            });
-        }
+        in_threads(threads, work);
         stats.tiles = tiles_done.into_inner();
         stats.filtered_px = filtered.into_inner();
         stats.raster_us = t1.elapsed().as_micros() as u64;
@@ -867,15 +859,7 @@ impl Renderer {
                             filtered.fetch_add(std::mem::take(&mut sc.filtered), std::sync::atomic::Ordering::Relaxed);
                         }
                     };
-                    if threads == 1 {
-                        work();
-                    } else {
-                        std::thread::scope(|s| {
-                            for _ in 0..threads {
-                                s.spawn(work);
-                            }
-                        });
-                    }
+                    in_threads(threads, work);
                     for f in filters {
                         match *f {
                             Filter::Blur(s) => blend::blur(&mut under, w, h, 4, s),
@@ -1052,6 +1036,22 @@ const MAX_BACKDROP_DEPTH: u8 = 2;
 const MAX_FILTER_TILE: i32 = 256;
 /// `backdrop-filter` que se preparan por fotograma; los demas, baldosa a baldosa.
 const MAX_CACHED_BACKDROPS: usize = 16;
+
+/// `work` en `threads` hilos, contando el que llama: dibuja como los demas en vez de esperarlos
+/// parado, y si el sistema no da mas hilos acaba el solo.
+fn in_threads(threads: usize, work: impl Fn() + Copy + Send) {
+    if threads <= 1 {
+        return work();
+    }
+    std::thread::scope(|s| {
+        for _ in 1..threads {
+            if std::thread::Builder::new().spawn_scoped(s, work).is_err() {
+                break;
+            }
+        }
+        work();
+    });
+}
 
 /// Pinta `tile` en `base`, cuyo primer pixel es `origin` (bytes por fila, x, y).
 fn render_tile(ops: &[Op], base: &mut [u8], origin: (usize, i32, i32), tile: IRect, bg: u32, sc: &mut Scratch, depth: u8) {
