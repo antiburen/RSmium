@@ -191,7 +191,7 @@ pub(crate) enum Source {
     Net {
         url: Url,
         method: String,
-        body: Option<Vec<u8>>,
+        body: Option<rsm_net::Body>,
         content_type: Option<String>,
         check: Option<rsm_net::RedirectCheck>,
     },
@@ -884,7 +884,7 @@ impl Processes {
                 };
                 r.method = m;
                 if let Some(b) = b {
-                    r.body = rsm_net::Body::from(b);
+                    r.body = b;
                 }
                 if let Some(ct) = &ct {
                     r.headers.set("content-type", ct);
@@ -1578,9 +1578,9 @@ impl Processes {
         name: &str,
         url: &str,
         method: String,
-        body: Option<Vec<u8>>,
+        body: Option<rsm_net::Body>,
         content_type: Option<String>,
-        (user_gesture, replace, form, opener, referrer_policy): (bool, bool, bool, bool, ReferrerPolicy),
+        (arrived_gesture, user_gesture, replace, form, opener, referrer_policy): (Option<bool>, bool, bool, bool, bool, ReferrerPolicy),
         out: &mut Vec<PageEvent>,
     ) {
         let Ok(url) = Url::parse(url) else { return };
@@ -1590,7 +1590,7 @@ impl Processes {
         let method = method.to_ascii_uppercase();
         let form = form || method == "POST";
         let form_check = crate::csp::form_action(form, &p.tree.policies(), &url, ctx);
-        let gesture = user_gesture && p.last_input.is_some_and(|t| t.elapsed() < self.cfg.user_activation);
+        let gesture = user_gesture && arrived_gesture.unwrap_or_else(|| p.last_input.is_some_and(|t| t.elapsed() < self.cfg.user_activation));
         let (initiator, referrer) = (ctx.origin.clone(), self.referrer_source(page).unwrap_or_else(|| ctx.url.clone()));
         let own = self.frame_of(page).map(|f| f.0);
         let top = self.top_of(page);

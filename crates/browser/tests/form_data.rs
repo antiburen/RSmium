@@ -222,7 +222,7 @@ fn form_data_and_multipart_forms_send_every_byte() {
     check(
         "formulario",
         form.content_type.as_deref().unwrap(),
-        form.body.as_deref().unwrap(),
+        form.body.as_ref().unwrap().bytes(),
         &[Part::Text("a", "2"), Part::File("f", "", "application/octet-stream", Vec::new()), Part::File("g", "g.png", "image/png", todos())],
     );
     let implicit = &sent[1];
@@ -230,7 +230,7 @@ fn form_data_and_multipart_forms_send_every_byte() {
     check(
         "Intro",
         implicit.content_type.as_deref().unwrap(),
-        implicit.body.as_deref().unwrap(),
+        implicit.body.as_ref().unwrap().bytes(),
         &[Part::Text("t", "x"), Part::File("h", "h.txt", "text/plain", b"intro".to_vec())],
     );
 }

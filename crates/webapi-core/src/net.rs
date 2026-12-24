@@ -306,4 +306,6 @@ pub struct XhrData {
     pub mime_override: Option<String>,
     /// `open(..., false)`: solo en workers, que esperan bloqueando su propio hilo.
     pub sync: bool,
+    /// Subida que alguien escucha y aun no termino: bytes en total y enviados.
+    pub upload: Option<(u64, u64)>,
 }

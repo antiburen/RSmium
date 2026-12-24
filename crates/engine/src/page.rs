@@ -871,6 +871,15 @@ impl Page {
         }
     }
 
+    /// Van enviados `sent` bytes del cuerpo de la peticion `id`.
+    pub fn upload_sent(&mut self, host: &mut dyn Host, id: RequestId, sent: u64) {
+        let Some(d) = &mut self.doc else { return };
+        if let Some(Fetch::Script(sid, ..)) = d.fetches.get(&id).cloned() {
+            d.js(move |w| w.upload_sent(sid, sent));
+            self.sync(host);
+        }
+    }
+
     /// Novedad del WebSocket `socket` del documento.
     pub fn ws_notice(&mut self, host: &mut dyn Host, socket: u32, notice: rsm_webapi::WsNotice) {
         if let Some(d) = &mut self.doc {

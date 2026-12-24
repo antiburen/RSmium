@@ -129,7 +129,7 @@ pub struct FetchRequest {
     pub referrer_policy: Option<ReferrerPolicy>,
     pub method: String,
     pub headers: Vec<(String, String)>,
-    pub body: Option<Vec<u8>>,
+    pub body: Option<std::sync::Arc<[u8]>>,
     pub cache: CacheMode,
     pub redirect: RedirectMode,
     /// El script la pidio con `keepalive` (`sendBeacon`, `fetch`): sigue aunque su documento se
@@ -141,6 +141,8 @@ pub struct FetchRequest {
     pub paced: bool,
     /// Lo que la pagina dice de su urgencia.
     pub priority: Priority,
+    /// Hay quien escucha la subida: se avisa de lo enviado ([`Page::upload_sent`]).
+    pub progress: bool,
 }
 
 /// Cabecera de una respuesta. Las opacas llegan con `url` vacia y estado 0.

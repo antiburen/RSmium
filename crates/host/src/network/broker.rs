@@ -151,7 +151,7 @@ pub fn build_request(
     url: &str,
     method: &str,
     headers: &[(String, String)],
-    body: Option<Vec<u8>>,
+    body: Option<Body>,
     dest: p::Destination,
     mode: p::RequestMode,
     credentials: p::Credentials,
@@ -233,7 +233,7 @@ pub fn build_request(
         req.headers.append(n, v);
     }
     if let Some(b) = body {
-        req.body = Body::from(b);
+        req.body = b;
     }
     Ok(req)
 }
@@ -242,7 +242,7 @@ pub fn build_request(
 /// formulario). Solo GET y POST; en POST, solo los tres tipos de los formularios
 /// (`application/x-www-form-urlencoded`, `text/plain` y `multipart/form-data` con su `boundary`).
 /// Un GET va sin cuerpo ni tipo. `None`: la navegacion no se hace.
-pub fn form_navigation(method: &str, content_type: Option<&str>, body: Option<Vec<u8>>) -> Option<(Method, Option<String>, Option<Vec<u8>>)> {
+pub fn form_navigation(method: &str, content_type: Option<&str>, body: Option<Body>) -> Option<(Method, Option<String>, Option<Body>)> {
     if method.eq_ignore_ascii_case("GET") {
         return Some((Method::Get, None, None));
     }
@@ -268,6 +268,27 @@ pub fn form_navigation(method: &str, content_type: Option<&str>, body: Option<Ve
         _ => false,
     };
     ok.then(|| (Method::Post, Some(ct.to_string()), Some(body.unwrap_or_default())))
+}
+
+/// Aviso al renderer de lo que va saliendo del cuerpo (`upload` de XHR), como mucho veinte veces
+/// por segundo y siempre al acabar. Sale del hilo de red, antes que la respuesta.
+pub(crate) fn upload_progress(
+    chan: Arc<AsyncChannel>,
+    (page, doc, request): (p::PageId, p::DocumentId, p::RequestId),
+    total: usize,
+    gone: Arc<Mutex<bool>>,
+) -> rsm_net::UploadProgress {
+    let last = Mutex::new(None::<Instant>);
+    rsm_net::UploadProgress(Arc::new(move |sent| {
+        let mut last = last.lock().unwrap_or_else(|p| p.into_inner());
+        if sent < total as u64 && last.is_some_and(|t| t.elapsed() < Duration::from_millis(50)) {
+            return;
+        }
+        *last = Some(Instant::now());
+        if !*gone.lock().unwrap_or_else(|p| p.into_inner()) {
+            let _ = crate::delivery::post(&chan, &p::ToRenderer::UploadSent { page, doc, request, sent });
+        }
+    }))
 }
 
 /// Cabecera "no-CORS-safelisted" de Fetch: `accept`, `accept-language`, `content-language` y

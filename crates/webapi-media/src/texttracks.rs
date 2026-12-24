@@ -611,6 +611,7 @@ fn load(cx: &Cx, rt: &mut Runtime, tv: Value, t: u64, media: NodeId) -> Res<()> 
             csp_src: crate::csp::media_lists(cx),
             paced: false,
             priority: Priority::Auto,
+            progress: false,
         };
         cx.host().fetch(request)
     });

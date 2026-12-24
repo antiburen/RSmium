@@ -81,6 +81,8 @@ fn is_control(m: &ToRenderer) -> bool {
         | R::SetColorScheme { .. }
         // Quien lo espera tiene mensajes parados.
         | R::MessageCredit { .. }
+        // Quien sube algo grande no manda mas hasta tenerlo.
+        | R::UploadCredit { .. }
         | R::BeforeUnload { .. }
         // Hay script parado esperandola.
         | R::DialogReply { .. } => true,
@@ -141,6 +143,8 @@ fn is_control(m: &ToRenderer) -> bool {
         | R::WsMessage { .. }
         | R::WsPart { .. }
         | R::WsSent { .. }
+        // Antes que la respuesta de su peticion.
+        | R::UploadSent { .. }
         | R::WsFailed { .. }
         | R::WsClosed { .. }
         // El siguiente fotograma lo vuelve a pedir; las de WebGL se reenvian solas.
@@ -229,6 +233,8 @@ fn page_of(m: &ToRenderer) -> Option<PageId> {
         | R::WsMessage { page, .. }
         | R::WsPart { page, .. }
         | R::WsSent { page, .. }
+        | R::UploadCredit { page, .. }
+        | R::UploadSent { page, .. }
         | R::WsFailed { page, .. }
         | R::WsClosed { page, .. }
         | R::FrameTick { page } => Some(*page),

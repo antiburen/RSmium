@@ -32,6 +32,8 @@ const FILE_CHUNK: usize = 64 * 1024;
 const NO_DEADLINE: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
 /// Escritura atascada: el otro extremo no recoge nada en este tiempo.
 const WRITE_STALL: Duration = Duration::from_secs(60);
+/// Trozo en que sale un cuerpo grande: entre uno y otro se mira si se cancelo o ya hay respuesta.
+const UPLOAD_CHUNK: usize = 64 << 10;
 /// Bytes maximos de la respuesta de un proxy a CONNECT.
 const MAX_PROXY_RESPONSE: usize = 16 * 1024;
 /// Cuerpo de un preflight que aun se lee para no cerrar su conexion.
@@ -743,7 +745,8 @@ impl Fetcher {
         if !self.tainted && init.same_origin(&url.origin()) {
             return Ok(());
         }
-        if !policy::needs_preflight(&self.method, &self.author_headers) {
+        // Quien escucha la subida lo veria avanzar hacia un servidor que no la admite de otro origen.
+        if self.req.upload_progress.is_none() && !policy::needs_preflight(&self.method, &self.author_headers) {
             return Ok(());
         }
         let unsafe_h = policy::unsafe_request_headers(&self.author_headers);
@@ -932,7 +935,8 @@ impl Fetcher {
         } else {
             url.path_and_query().to_string()
         };
-        let data = h1::serialize_request(method.as_str(), &target, &list, body.bytes());
+        let whole = body.len() <= UPLOAD_CHUNK;
+        let data = h1::serialize_request(method.as_str(), &target, &list, if whole { body.bytes() } else { &[] });
         // Como `ShouldResendRequest` de Chrome: solo en una conexion reutilizada que se cierra sin
         // haber mandado nada de la respuesta.
         let retry = |e: NetError, conn: &Conn| {
@@ -943,10 +947,32 @@ impl Fetcher {
         if let Err(e) = conn.write_all(&data) {
             return Err(retry(e, &conn));
         }
+        // El cuerpo grande sale por trozos. Si no acaba de salir, la conexion ya no vale; pero la
+        // respuesta puede haber llegado, y es lo que hay que entregar.
+        let (mut cut, mut failed) = (false, None);
+        if whole {
+            self.uploaded(body.len());
+        } else {
+            let mut sent = 0;
+            for chunk in body.bytes().chunks(UPLOAD_CHUNK) {
+                self.ctx.check().map_err(|e| (e, false))?;
+                if conn.answered(&self.ctx) {
+                    cut = true;
+                    break;
+                }
+                if let Err(e) = conn.write_all(chunk) {
+                    failed = Some(e);
+                    break;
+                }
+                sent += chunk.len();
+                self.uploaded(sent);
+            }
+        }
         let head = match h1::read_head(&mut conn, &self.ctx, self.limit(self.inner.config.response_timeout)) {
             Ok(h) => h,
-            Err(e) => return Err(retry(e, &conn)),
+            Err(e) => return Err(retry(failed.unwrap_or(e), &conn)),
         };
+        let cut = cut || failed.is_some();
         // Un 408 en una conexion reutilizada es el servidor cerrandola por inactiva (Chrome la
         // repite en otra).
         if reused && head.status == 408 {
@@ -954,6 +980,7 @@ impl Fetcher {
         }
         self.rec.response_start();
         let (framing, reusable) = h1::framing(&head, *method == Method::Head).map_err(|e| (e, false))?;
+        let reusable = reusable && !cut;
         let remote = conn.stream.tcp().peer_addr().ok();
         let tls = conn.stream.tls_info().cloned();
         let reader = BodyReader::new(conn, framing, reusable);
@@ -975,9 +1002,8 @@ impl Fetcher {
     fn send_h2(&self, conn: &Arc<H2Conn>, url: &Url, method: &Method, headers: &Headers, body: &Body) -> Result<Resp, (NetError, bool)> {
         let sized = !body.is_empty() || matches!(method, Method::Post | Method::Put | Method::Patch);
         let fields = h2_fields(method, url, headers, sized.then_some(body.len()), self.req.destination.priority());
-        let data: Arc<[u8]> = Arc::from(body.bytes());
         self.rec.request_start();
-        let mut stream = conn.open(fields, data).map_err(|e| (e, true))?;
+        let mut stream = conn.open(fields, body.clone(), self.req.upload_progress.clone()).map_err(|e| (e, true))?;
         let (status, headers) = stream.wait_head(&self.ctx, self.limit(self.inner.config.response_timeout)).map_err(|e| (e.error, e.retryable))?;
         self.rec.response_start();
         Ok(Resp {
@@ -993,6 +1019,14 @@ impl Fetcher {
             body: BodySrc::H2(stream),
             store: None,
         })
+    }
+
+    fn uploaded(&self, sent: usize) {
+        if let Some(p) = &self.req.upload_progress
+            && sent > 0
+        {
+            (p.0)(sent as u64);
+        }
     }
 
     fn response_tainting(&self, url: &Url) -> ResponseType {
@@ -1152,6 +1186,12 @@ impl Fetcher {
 
     /// Comprobaciones finales y entrega del cuerpo.
     fn deliver(&mut self, mut resp: Resp, sink: &Sink) -> Result<(), NetError> {
+        // No habra otro salto: el cuerpo enviado ya no puede hacer falta (el de un documento se
+        // guarda hasta que acaba).
+        if !matches!(self.req.destination, Destination::Document | Destination::Iframe) {
+            self.body = Body::Empty;
+            self.req.body = Body::Empty;
+        }
         let url = self.url.clone();
         if self.manual_redirect {
             // Respuesta "opaque-redirect": cabecera completa para que el integrador decida, sin cuerpo.

@@ -1312,7 +1312,7 @@ impl Server {
         let mut policy = req.referrer_policy.unwrap_or(ReferrerPolicy::StrictOriginWhenCrossOrigin);
         let Ok(mut url) = Url::parse(&req.url) else { return Outcome::NetworkError };
         let mut method = req.method.clone();
-        let mut body = req.body.clone().unwrap_or_default();
+        let mut body = req.body.as_ref().map(|b| b.to_vec()).unwrap_or_default();
         let mut headers = req.headers.clone();
         let mut redirected = false;
         // Fetch: una vez que una redireccion pasa por otro origen, la respuesta es de otro origen.
@@ -1732,6 +1732,7 @@ mod pruebas {
             worker: 0,
             paced: false,
             priority: rsm_engine::host::Priority::Auto,
+            progress: false,
         };
         assert!(matches!(server().fetch("http://web-platform.test/a.html", &req, &[]), Outcome::Response(..)));
     }

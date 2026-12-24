@@ -109,6 +109,11 @@ pub struct HostConfig {
     /// pantalla completa...). La aplicacion lo alarga en modo de prueba: cuenta desde que el
     /// navegador entrega la entrada, y en un equipo cargado el renderer puede tardar mas.
     pub user_activation: Duration,
+    /// Bytes de cuerpos de peticion que llegan en trozos y se guardan a la vez entre todos los
+    /// renderers; un sitio, como mucho la mitad.
+    pub upload_budget: u64,
+    /// Con otra subida esperando sitio, lo que puede estar sin mandar quien lo tiene.
+    pub upload_stall: Duration,
     /// Tope de renderers que ocupan los marcos de una pestana. Pasado, un marco que necesite uno
     /// nuevo se queda en blanco; uno sin su origen va con otro que tampoco lo tenga y, si no hay
     /// ninguno, en uno mas. Las pruebas lo bajan.
@@ -163,6 +168,8 @@ impl Default for HostConfig {
             autofill_loopback_http: false,
             popups_without_gesture: false,
             user_activation: USER_ACTIVATION,
+            upload_budget: crate::uploads::BUDGET,
+            upload_stall: Duration::from_secs(30),
             frame_processes: 24,
             frame_load_priority: Duration::from_secs(30),
             gpu: gpu::GpuConfig::default(),
@@ -299,7 +306,7 @@ pub struct PageNavigation {
     pub referrer: Url,
     pub referrer_policy: Option<rsm_net::ReferrerPolicy>,
     pub method: String,
-    pub body: Option<Vec<u8>>,
+    pub body: Option<rsm_net::Body>,
     pub content_type: Option<String>,
     pub disposition: Disposition,
     pub user_gesture: bool,
@@ -860,6 +867,10 @@ pub struct Processes {
     pub(crate) ports: ports::Ports,
     /// Eventos nacidos fuera de `poll`, que salen en el siguiente.
     pub(crate) deferred: Vec<PageEvent>,
+    /// Cuerpos de peticion que van llegando en trozos.
+    pub(crate) uploads: crate::uploads::Uploads,
+    /// El de la peticion que se esta atendiendo, si llego asi.
+    pub(crate) arrived: Option<crate::uploads::Arrived>,
     /// Peticiones con `keepalive` de documentos retirados, en vuelo.
     pub(crate) keepalive: keepalive::Keepalive,
     pub(crate) pip: crate::frames::pip::Pip,
@@ -923,6 +934,10 @@ impl Processes {
         let mut script_policy = scripts::ScriptPolicy::offering_passkeys(cfg.passkeys.is_some());
         script_policy.service_workers = cfg.service_workers.is_some();
         let inbox = Inbox::new(waker.clone());
+        let uploads = crate::uploads::Uploads::new(cfg.upload_budget, limits::UPLOAD_WINDOW, {
+            let inbox = inbox.clone();
+            Arc::new(move || inbox.wake())
+        });
         let mut cache = crate::cache::CacheHub::new();
         let sw = crate::service_workers::ServiceWorkers::default();
         cache.set_bodies(sw.parked.profile(false), sw.parked.profile(true));
@@ -964,6 +979,8 @@ impl Processes {
             next_frame: 1,
             ports: ports::Ports::default(),
             deferred: Vec::new(),
+            uploads,
+            arrived: None,
             keepalive: keepalive::Keepalive::default(),
             pip: Default::default(),
             closed: Default::default(),
@@ -2125,6 +2142,7 @@ impl Processes {
         self.before_unload_expired(out);
         self.keepalive.expire(Instant::now());
         self.start_queued();
+        self.uploads_tick();
         let mut retired: Vec<u32> = Vec::new();
         for (&id, h) in self.hosts.iter_mut() {
             if let Some(silence) = &mut h.retiring {
@@ -2333,7 +2351,7 @@ impl Processes {
             | ToBrowser::BodyLater {}
             | ToBrowser::MessageBody { .. }
             | ToBrowser::Broadcast { op: BroadcastOp::Post { .. } | BroadcastOp::Delivered { .. }, .. } => true,
-            ToBrowser::WsSend { .. } | ToBrowser::NetRead { .. } | ToBrowser::ServiceWorker { .. } => {
+            ToBrowser::WsSend { .. } | ToBrowser::NetRead { .. } | ToBrowser::ServiceWorker { .. } | ToBrowser::UploadChunk { .. } => {
                 h.bulk_quota.take(now, burst.saturating_mul(4), rate.saturating_mul(20))
             }
             _ => h.quota.take(now, burst, rate),
@@ -2580,9 +2598,19 @@ impl Processes {
         if Url::parse(&url).is_ok_and(|u| !crate::csp::allowed(&lists, &u, &own)) {
             return;
         }
-        let Ok(mut req) =
-            broker::build_request(ctx, &url, &method, &headers, body.map(|b| b.0), destination, mode, credentials, cache, redirect, referrer_policy)
-        else {
+        let Ok(mut req) = broker::build_request(
+            ctx,
+            &url,
+            &method,
+            &headers,
+            body.map(|b| rsm_net::Body::from(b.0)),
+            destination,
+            mode,
+            credentials,
+            cache,
+            redirect,
+            referrer_policy,
+        ) else {
             return;
         };
         if access {
@@ -2630,7 +2658,7 @@ impl Processes {
     }
 
     /// Mensajes de pagina: la pagina debe ser de este renderer y el documento el actual.
-    fn on_page_message(&mut self, host_id: u32, m: ToBrowser, credit: Option<delivery::Credit>, out: &mut Vec<PageEvent>) {
+    pub(crate) fn on_page_message(&mut self, host_id: u32, mut m: ToBrowser, credit: Option<delivery::Credit>, out: &mut Vec<PageEvent>) {
         use ToBrowser as B;
         // Aparte: su script esta esperando y todos se contestan.
         if let B::Dialog { page, .. } = &m
@@ -2651,6 +2679,7 @@ impl Processes {
             | B::ZoomWheel { page, .. }
             | B::FindResult { page, .. }
             | B::CancelFetch { page, .. }
+            | B::UploadChunk { page, .. }
             | B::NetRead { page, .. }
             | B::ClipboardPixels { page, .. }
             | B::MediaCommand { page, .. }
@@ -2776,6 +2805,20 @@ impl Processes {
         {
             p.retired = None;
         }
+        if self.arrived.is_none() && !self.uploads.is_empty() {
+            self.uploads_superseded(page, &m);
+        }
+        // Su cuerpo viene detras: la peticion espera a tenerlo entero.
+        if let Some(upload) = crate::uploads::take_announced(&mut m)
+            && let Some(d) = doc
+        {
+            return self.upload_begin(host_id, page, d, m, upload, out);
+        }
+        match m {
+            B::UploadChunk { request, offset, data, .. } => return self.upload_chunk(host_id, page, request, offset, &data.0, out),
+            B::CancelFetch { request, .. } => self.upload_cancel(page, request),
+            _ => {}
+        }
         // Una pagina oculta no tiene `SharedWorker`: solo las ventanas.
         if matches!(m, B::SharedWorker { .. }) && self.is_hidden_page(page) || matches!(m, B::SharedWorkerClosed { .. }) && !self.shared.is_hidden(page) {
             return self.violation(host_id, "mensaje de SharedWorker fuera de lugar".into(), out);
@@ -2873,15 +2916,18 @@ impl Processes {
                 return self.on_picture_in_picture((page, doc, player), ask, (width, height), out);
             }
             B::NavigateFrame { window, name, url, method, body, content_type, user_gesture, replace, form, opener, referrer_policy, .. } => {
+                let arrived = self.arrived.take();
+                let gesture = arrived.as_ref().map(|a| a.gesture);
+                let body = arrived.map(|a| a.body).or_else(|| body.map(|b| rsm_net::Body::from(b.0)));
                 return self.on_navigate_frame(
                     page,
                     window,
                     &name,
                     &url,
                     method,
-                    body.map(|b| b.0),
+                    body,
                     content_type,
-                    (user_gesture, replace, form, opener, referrer_policy),
+                    (gesture, user_gesture, replace, form, opener, referrer_policy),
                     out,
                 );
             }
@@ -2984,13 +3030,16 @@ impl Processes {
                 // Solo un formulario navega con POST: aunque el renderer no lo marque, lo es.
                 let form = form || method == "POST";
                 let Ok(check) = crate::csp::form_action(form, &p.tree.policies(), &url, ctx) else { return push_console(p, "CSP form-action".into()) };
-                let gesture = user_gesture && p.last_input.is_some_and(|t| t.elapsed() < self.cfg.user_activation);
+                let arrived = self.arrived.take();
+                let fresh = || p.last_input.is_some_and(|t| t.elapsed() < self.cfg.user_activation);
+                let gesture = user_gesture && arrived.as_ref().map_or_else(fresh, |a| a.gesture);
+                let body = arrived.map(|a| a.body).or_else(|| body.map(|b| rsm_net::Body::from(b.0)));
                 if form && !rsm_protocol::sandbox::allows(flags, rsm_protocol::sandbox::FORMS) {
                     return push_console(p, "sandbox sin allow-forms".into());
                 }
                 if framed && disposition == Disposition::CurrentTab {
                     // Un marco que navega se navega a si mismo: la pestana no se entera.
-                    return self.navigate_own_frame(page, frames::Source::Net { url, method, body: body.map(|b| b.0), content_type, check }, gesture);
+                    return self.navigate_own_frame(page, frames::Source::Net { url, method, body, content_type, check }, gesture);
                 }
                 if disposition != Disposition::CurrentTab && !rsm_protocol::sandbox::allows(flags, rsm_protocol::sandbox::POPUPS) {
                     return;
@@ -3013,7 +3062,7 @@ impl Processes {
                     initiator: ctx.origin.clone(),
                     referrer: ctx.url.clone(),
                     referrer_policy: broker::referrer_policy(referrer_policy),
-                    body: if method == "POST" { body.map(|b| b.0) } else { None },
+                    body: if method == "POST" { body } else { None },
                     method,
                     content_type,
                     disposition,
@@ -3122,8 +3171,10 @@ impl Processes {
                 worker,
                 paced,
                 priority,
+                progress,
                 ..
             } => {
+                let body = self.arrived.take().map(|a| a.body).or_else(|| body.map(|b| rsm_net::Body::from(b.0)));
                 if p.fetches.contains_key(&request) {
                     return self.violation(host_id, format!("peticion {request} repetida"), out);
                 }
@@ -3155,19 +3206,8 @@ impl Processes {
                     let _ = self.send(host_id, reply_err(NetErrorCode::TooManyRequests));
                     return;
                 };
-                let mut req = match broker::build_request(
-                    ctx,
-                    &url,
-                    &method,
-                    &headers,
-                    body.map(|b| b.0),
-                    destination,
-                    mode,
-                    credentials,
-                    cache,
-                    redirect,
-                    referrer_policy,
-                ) {
+                let mut req = match broker::build_request(ctx, &url, &method, &headers, body, destination, mode, credentials, cache, redirect, referrer_policy)
+                {
                     Ok(r) => r,
                     Err(broker::Reject::Policy(why)) => {
                         if let Some(mut e) = log {
@@ -3200,6 +3240,10 @@ impl Processes {
                 if let Some(c) = &csp {
                     req.redirect_check = Some(crate::csp::redirect_check(lists, own, c.clone()));
                 }
+                let gone = Arc::new(Mutex::new(false));
+                if progress {
+                    req.upload_progress = Some(broker::upload_progress(chan.clone(), (page, p.doc, request), req.body.len(), gone.clone()));
+                }
                 let size = req.body.len();
                 let beacon = keepalive.then(|| (size, Site::from_origin(&ctx.origin)));
                 let pace = paced.then(|| broker::Pace::new(h.unread.clone()));
@@ -3212,7 +3256,7 @@ impl Processes {
                 let park = script.then(|| (self.sw.parked.clone(), (page, p.doc), place));
                 let fetch = self.fetch_as(Asker::Subresource { top, client: doc }, &client, req);
                 let Some(p) = self.pages.get_mut(&page) else { return };
-                let (id, gone) = (self.keepalive.number(), Arc::new(Mutex::new(false)));
+                let id = self.keepalive.number();
                 p.fetches.insert(request, keepalive::PageFetch { id, cancel: fetch.canceller(), beacon, gone: gone.clone(), pace: pace.clone() });
                 let inbox = self.inbox.clone();
                 let spawned = std::thread::Builder::new().name("rsm-fetch".into()).stack_size(256 << 10).spawn(move || {
@@ -3401,7 +3445,7 @@ impl Processes {
             }
             B::BeforeUnloadListeners { doc, any, .. } => p.before_unload = any.then_some(doc),
             B::BeforeUnloadReply { .. } => {}
-            B::Hello { .. } | B::Pong { .. } | B::Waited { .. } | B::FontRequest { .. } | B::Dialog { .. } => {}
+            B::Hello { .. } | B::Pong { .. } | B::Waited { .. } | B::FontRequest { .. } | B::Dialog { .. } | B::UploadChunk { .. } => {}
             B::FrameNavigate { .. } | B::FrameDetach { .. } | B::FramePlacements { .. } | B::PostMessage { .. } | B::NavigateFrame { .. } => {}
             B::MetaPolicy { .. } => {}
             B::Window { .. } => {}

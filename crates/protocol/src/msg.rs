@@ -26,6 +26,7 @@ wire_enum! {
     // rango 500..=599: claves de acceso (WebAuthn)
     // rango 600..=609: service workers
     // rango 700..=799: SharedWorker
+    // rango 800..=899: subidas y archivos
     /// Del navegador al renderer.
     pub enum ToRenderer {
         /// Primer mensaje tras `Hello`. `font_index` es el indice de caras de `rsm_text::db::encode_index`.
@@ -265,6 +266,11 @@ wire_enum! {
         /// Bloque 200-299: modo de prueba y diagnostico. Solo en el modo de prueba (`--prueba`):
         /// evalua `code` en el documento activo y escribe el resultado o la excepcion en su consola.
         TestEval = 200 { page: PageId, code: String },
+        /// El navegador admite `bytes` mas del cuerpo de la subida `request` (ver
+        /// `ToBrowser::UploadChunk`); 0: ya no la quiere.
+        UploadCredit = 800 { page: PageId, request: RequestId, bytes: u32 },
+        /// Van enviados `sent` bytes del cuerpo de la peticion `request` (se pidio con `progress`).
+        UploadSent = 801 { page: PageId, doc: DocumentId, request: RequestId, sent: u64 },
     }
 }
 
@@ -283,6 +289,7 @@ wire_enum! {
     // rango 500..=599: claves de acceso (WebAuthn)
     // rango 600..=609: service workers
     // rango 700..=799: SharedWorker
+    // rango 800..=899: subidas y archivos
     /// Del renderer al navegador. Todo se valida como hostil.
     pub enum ToBrowser {
         Hello = 1 { version: u16 },
@@ -306,6 +313,9 @@ wire_enum! {
             /// Envio de un formulario (lo rige `form-action`). Un renderer comprometido puede
             /// callarlo: es una segunda barrera; la primera la pone el renderer.
             form: bool,
+            /// El cuerpo no va en `body`: numero de la subida y bytes en total, que llegan despues
+            /// en `UploadChunk`. La peticion no se atiende hasta tenerlos.
+            upload: Option<(RequestId, u64)>,
         },
         Dialog = 9 { page: PageId, doc: DocumentId, dialog: u32, kind: DialogKind, message: String, default_text: String },
         ContextMenu = 10 { page: PageId, doc: DocumentId, info: ContextMenuInfo },
@@ -341,6 +351,11 @@ wire_enum! {
             /// leer de la red por encima de un tope de bytes sin consumir.
             paced: bool,
             priority: FetchPriority,
+            /// Como en `Navigate`; el numero es `request`.
+            upload: Option<(RequestId, u64)>,
+            /// Alguien mira lo que se va enviando del cuerpo (`upload` de XHR): se le cuenta con
+            /// `UploadSent`.
+            progress: bool,
         },
         CancelFetch = 19 { page: PageId, request: RequestId },
         /// Bytes del cuerpo de una peticion `paced` que la pagina ya consumio; `u32::MAX`: lo espera
@@ -431,6 +446,8 @@ wire_enum! {
             /// La ventana nueva que abra tiene `opener`.
             opener: bool,
             referrer_policy: ReferrerPolicy,
+            /// Como en `Navigate`.
+            upload: Option<(RequestId, u64)>,
         },
         /// Mensaje para un puerto que este documento entrego a otra ventana (o cuyo par recibio).
         PortMessage = 65 { page: PageId, doc: DocumentId, port: u64, data: Bytes, ports: Vec<(u64, u64)> },
@@ -448,6 +465,9 @@ wire_enum! {
         PortClose = 66 { page: PageId, doc: DocumentId, port: u64 },
         /// `window.open`, `close`, `focus` y `opener = null`.
         Window = 69 { page: PageId, doc: DocumentId, op: WindowOp },
+        /// Trozo de un cuerpo que no cabia en su peticion, en orden (`offset` bytes van por
+        /// delante) y sin pasar de lo admitido con `UploadCredit`.
+        UploadChunk = 800 { page: PageId, request: RequestId, offset: u64, data: Bytes },
         /// El elemento del marco tiene caja en la pagina, o dejo de tenerla (`display: none`).
         FrameRendered = 67 { page: PageId, doc: DocumentId, frame: u32, rendered: bool },
         /// Videos y lienzos WebGL de la superficie `surface` a partir de su proximo `FrameReady`.
@@ -545,6 +565,12 @@ fn no_controls(s: &str, what: &'static str) -> Result<(), DecodeError> {
 fn check_url(s: &str) -> Result<(), DecodeError> {
     max_len(s, limits::MAX_URL, "url")?;
     check(!s.is_empty(), "url vacia")
+}
+
+/// El cuerpo de una peticion: dentro de ella, o anunciado para llegar detras, nunca las dos cosas.
+fn check_upload(body: &Option<Bytes>, upload: &Option<(RequestId, u64)>) -> Result<(), DecodeError> {
+    check(body.as_ref().is_none_or(|b| b.0.len() <= limits::MAX_INLINE_BODY), "cuerpo")?;
+    check(upload.is_none_or(|u| body.is_none() && (1..=limits::MAX_UPLOAD_BODY).contains(&u.1)), "subida")
 }
 
 /// Listas de la CSP de una peticion, dentro de los topes.
@@ -843,10 +869,14 @@ impl ToBrowser {
                 check(rgba.0.len() == *width as usize * *height as usize * 4, "pixeles del icono")
             }
             HoverLink { url, .. } => url.as_ref().map_or(Ok(()), |u| check_url(u)),
-            Navigate { url, method, body, content_type, .. } => {
+            UploadChunk { offset, data, .. } => {
+                let end = offset.checked_add(data.0.len() as u64);
+                check(!data.0.is_empty() && data.0.len() <= limits::MAX_DATA_CHUNK && end.is_some_and(|e| e <= limits::MAX_UPLOAD_BODY), "subida")
+            }
+            Navigate { url, method, body, content_type, upload, .. } => {
                 check_url(url)?;
+                check_upload(body, upload)?;
                 check(!method.is_empty() && method.len() <= 32 && method.bytes().all(|b| b.is_ascii_alphabetic()), "metodo")?;
-                check(body.as_ref().is_none_or(|b| b.0.len() <= limits::MAX_REQUEST_BODY), "cuerpo")?;
                 content_type.as_ref().map_or(Ok(()), |c| {
                     max_len(c, 256, "tipo")?;
                     no_controls(c, "tipo")
@@ -893,12 +923,14 @@ impl ToBrowser {
                 max_len(name, limits::MAX_WORKER_NAME, "nombre de worker")?;
                 check_csp(csp_src)
             }
-            Fetch { url, method, headers, body, csp_src, .. } => {
+            Fetch { url, method, headers, body, csp_src, upload, request, keepalive, .. } => {
                 check_url(url)?;
                 check_csp(csp_src)?;
                 check(!method.is_empty() && method.len() <= 32 && method.bytes().all(|b| b.is_ascii_graphic()), "metodo")?;
                 check_headers(headers)?;
-                check(body.as_ref().is_none_or(|b| b.0.len() <= limits::MAX_REQUEST_BODY), "cuerpo")
+                // Lo que sigue al documento (`keepalive`) cabe entero en la peticion.
+                check(upload.is_none_or(|u| u.0 == *request && !*keepalive), "subida")?;
+                check_upload(body, upload)
             }
             FontRequest { file } => check(*file < limits::MAX_FONT_FILES, "archivo de fuente"),
             MediaOpen { url, mime, csp_src, .. } => {
@@ -945,13 +977,13 @@ impl ToBrowser {
             CoordGone { ctx, .. } => check(*ctx != 0, "worker"),
             Cache { data, .. } => check(data.0.len() <= limits::MAX_CACHE_CHUNK && !data.0.is_empty(), "cache storage"),
             ServiceWorker { data, .. } => check(data.0.len() <= limits::MAX_SW_CHUNK && !data.0.is_empty(), "service worker"),
-            NavigateFrame { name, url, method, body, content_type, window, .. } => {
+            NavigateFrame { name, url, method, body, content_type, window, upload, .. } => {
                 check(window.as_ref().is_none_or(WindowRef::is_valid), "ventana")?;
                 check_url(url)?;
                 max_len(name, limits::MAX_FRAME_NAME, "nombre de marco")?;
                 no_controls(name, "nombre de marco")?;
                 check(!method.is_empty() && method.len() <= 32 && method.bytes().all(|b| b.is_ascii_alphabetic()), "metodo")?;
-                check(body.as_ref().is_none_or(|b| b.0.len() <= limits::MAX_REQUEST_BODY), "cuerpo")?;
+                check_upload(body, upload)?;
                 content_type.as_ref().map_or(Ok(()), |c| {
                     max_len(c, 256, "tipo")?;
                     no_controls(c, "tipo")

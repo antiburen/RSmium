@@ -370,10 +370,18 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   `URLSearchParams` (no flujos) y con un tipo fuera de la lista segura de CORS pide permiso antes (preflight). Cómo
   siguen tras irse el documento: `rsmium.md`.
 - `multipart/form-data` (`fetch`, XHR, `sendBeacon`, `Request`, `Response` y formularios) lleva los bytes de cada
-  `Blob` y `File`, con `formdata`/`FormDataEvent`. El cuerpo entero tiene como mucho 256 MiB, y lo que sale del
-  renderer (un envío de formulario, `fetch`), 4 MiB: un formulario mayor no se envía y se avisa en la consola. El
-  `formData` del evento `navigate` de la API de navegación solo lleva el nombre de cada archivo, y
-  `Response.formData()` no lee `multipart`.
+  `Blob` y `File`, con `formdata`/`FormDataEvent`. El `formData` del evento `navigate` de la API de navegación solo
+  lleva el nombre de cada archivo, y `Response.formData()` no lee `multipart`.
+- Cuerpos de petición (`fetch`, XHR, formularios): hasta 256 MiB, con su `Content-Length`; uno mayor no se envía (un
+  formulario lo avisa en la consola). El que pasa de 1 MiB llega al navegador en trozos, que lo guarda entero antes de
+  pedir nada: entre todos los renderers 512 MiB, un sitio como mucho la mitad, y lo que no cabe espera su turno (a quien
+  aparta sitio y pasa 30 s sin mandar mientras otro espera, se le corta). Un envío de formulario que aún sube lo
+  sustituye otra navegación posterior. Un service worker no recibe los cuerpos que no caben en su mensaje (64 MiB):
+  esas peticiones van a la red.
+- `XMLHttpRequest.upload`: `loadstart`, `progress` (lo que se va escribiendo en la red), `load`, `abort`, `error`,
+  `timeout` y `loadend`, también en workers; con oyentes puestos antes de `send`, hacia otro origen pide permiso antes
+  (preflight). Con la respuesta la subida se da por terminada, también si el servidor la cortó. `fetch` no tiene
+  progreso de subida.
 - `WebSocket`: sin WebSocket sobre HTTP/2 (RFC 8441), `WebSocketStream` ni `permessage-deflate` con contexto compartido; un
   mensaje recibido de más de 128 MiB hace fallar la conexión. La CSP `connect-src` (con
   `default-src`) se aplica en el renderer a `fetch`, XHR, `EventSource` (que entonces cierra sin reintentar),

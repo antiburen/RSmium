@@ -539,6 +539,7 @@ fn fetch_request(r: e::FetchRequest) -> FetchRequest {
     req.method = r.method;
     req.keepalive = r.keepalive;
     req.paced = r.paced;
+    req.progress = r.progress;
     req.priority = match r.priority {
         e::Priority::Auto => p::FetchPriority::Auto,
         e::Priority::Low => p::FetchPriority::Low,
@@ -1361,6 +1362,9 @@ impl PageEngine for Engine {
     }
     fn fetch_response(&mut self, host: &mut dyn EngineHost, id: p::RequestId, h: &p::ResponseHead) {
         self.page.fetch_response(&mut Bridge(host, &self.services), id, &head(h));
+    }
+    fn upload_sent(&mut self, host: &mut dyn EngineHost, id: p::RequestId, sent: u64) {
+        self.page.upload_sent(&mut Bridge(host, &self.services), id, sent);
     }
     fn fetch_data(&mut self, host: &mut dyn EngineHost, id: p::RequestId, data: &[u8]) {
         self.page.fetch_data(&mut Bridge(host, &self.services), id, data);

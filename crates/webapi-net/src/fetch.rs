@@ -747,6 +747,7 @@ fn start_fetch(cx: &Cx, rt: &mut Runtime, call: &CallInfo, in_box: bool) -> Host
         csp_src: crate::csp::source_lists(cx, crate::csp::CONNECT),
         paced: true,
         priority,
+        progress: false,
     });
     let Some(id) = id else {
         let e = network_error(cx, rt);
@@ -859,6 +860,7 @@ pub fn on_stopped(cx: &Cx, rt: &mut Runtime, id: RequestId) -> Res<bool> {
             r.response_headers.clear();
         });
         set_state(cx, rt, x, 4)?;
+        xhr_upload_failed(cx, rt, x, d, "abort")?;
         xhr_progress(cx, rt, x, "abort", 0, 0)?;
         xhr_progress(cx, rt, x, "loadend", 0, 0)?;
     }
@@ -1169,8 +1171,54 @@ fn xhr_response(cx: &Cx, rt: &mut Runtime, x: Value, head: &ResponseHead) -> Res
             .map(|(k, v)| (k.to_ascii_lowercase(), v.clone()))
             .collect();
     });
+    // Con la respuesta, la subida termino: entera o hasta donde el servidor la dejo.
+    if let Some((total, sent)) = with_xhr(cx, d, |r| r.upload.take()).flatten() {
+        xhr_upload_end(cx, rt, x, "load", if sent == 0 { total } else { sent }, total)?;
+    }
     set_state(cx, rt, x, 2)?;
     Ok(())
+}
+/// Los ultimos eventos de `upload`: en `load`, lo enviado; si fallo, ceros.
+fn xhr_upload_end(cx: &Cx, rt: &mut Runtime, x: Value, ty: &str, sent: u64, total: u64) -> Res<()> {
+    let upload = cx.slot_get(rt, x, "upload")?;
+    let (sent, total) = if ty == "load" { (sent as usize, total as usize) } else { (0, 0) };
+    if ty == "load" {
+        xhr_progress(cx, rt, upload, "progress", sent, total)?;
+    }
+    xhr_progress(cx, rt, upload, ty, sent, total)?;
+    xhr_progress(cx, rt, upload, "loadend", sent, total)
+}
+/// Si la subida no habia terminado, falla con `ty` (`abort`, `error` o `timeout`).
+fn xhr_upload_failed(cx: &Cx, rt: &mut Runtime, x: Value, d: u64, ty: &str) -> Res<()> {
+    match with_xhr(cx, d, |r| r.upload.take()).flatten() {
+        Some(_) => xhr_upload_end(cx, rt, x, ty, 0, 0),
+        None => Ok(()),
+    }
+}
+
+/// Van enviados `sent` bytes del cuerpo de la peticion `id`.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn on_upload(cx: &Cx, rt: &mut Runtime, id: RequestId, sent: u64) -> Res<()> {
+    let xhr = cx.page.borrow().net.inflight.get(&id).and_then(|i| i.xhr.as_ref().map(|x| x.get(rt)));
+    let Some(x) = xhr else { return Ok(()) };
+    let Some(d) = xhr_of(cx, rt, x) else { return Ok(()) };
+    // Un reenvio (307, reintento) vuelve a empezar: la pagina no lo ve retroceder.
+    let step = with_xhr(cx, d, |r| match r.upload {
+        Some((total, last)) if sent > last => {
+            r.upload = (sent < total).then_some((total, sent));
+            Some(total)
+        }
+        _ => None,
+    })
+    .flatten();
+    match step {
+        Some(total) if sent < total => {
+            let upload = cx.slot_get(rt, x, "upload")?;
+            xhr_progress(cx, rt, upload, "progress", sent as usize, total as usize)
+        }
+        Some(total) => xhr_upload_end(cx, rt, x, "load", total, total),
+        None => Ok(()),
+    }
 }
 fn xhr_data(cx: &Cx, rt: &mut Runtime, x: Value, bytes: &[u8]) -> Res<()> {
     let Some(d) = xhr_of(cx, rt, x) else { return Ok(()) };
@@ -1212,6 +1260,7 @@ fn xhr_done(cx: &Cx, rt: &mut Runtime, x: Value, ok: bool) -> Res<()> {
             r.response_headers.clear();
         });
         set_state(cx, rt, x, 4)?;
+        xhr_upload_failed(cx, rt, x, d, "error")?;
         xhr_progress(cx, rt, x, "error", 0, 0)?;
         return xhr_progress(cx, rt, x, "loadend", 0, 0);
     }
@@ -1289,6 +1338,7 @@ fn xhr_send_sync(
             csp_src: crate::csp::source_lists(cx, crate::csp::CONNECT),
             paced: false,
             priority: Priority::Auto,
+            progress: false,
         };
         let limit = if timeout > 0 { std::time::Duration::from_millis(u64::from(timeout)).min(MAX_SYNC_XHR_WAIT) } else { MAX_SYNC_XHR_WAIT };
         let Some(r) = crate::worker::fetch_blocking(cx, req, limit, MAX_BLOB_BYTES) else {
@@ -1351,6 +1401,7 @@ fn xhr_open(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         r.response_headers.clear();
         r.error = false;
         r.sync = sync;
+        r.upload = None;
         old
     })
     .flatten();
@@ -1389,7 +1440,22 @@ fn xhr_send(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     if sync {
         return xhr_send_sync(cx, rt, call.this, d, url, method, headers, body, creds, timeout);
     }
+    // Quien escucha `upload` antes de `send` ve avanzar la subida.
+    let length = body.as_ref().map(|b| b.len() as u64);
+    let upload = cx.slot_get(rt, call.this, "upload")?;
+    let listening = length.filter(|_| events::has_listeners(cx, rt, upload));
+    with_xhr(cx, d, |r| r.upload = listening.map(|total| (total, 0)));
     xhr_progress(cx, rt, call.this, "loadstart", 0, 0)?;
+    if let Some(total) = listening {
+        // El oyente de `loadstart` puede haberlo abandonado o reabierto.
+        if !with_xhr(cx, d, |r| r.state == 1 && r.send_flag && r.upload.is_some()).unwrap_or(false) {
+            return UNDEF;
+        }
+        xhr_progress(cx, rt, upload, "loadstart", 0, total as usize)?;
+        if !with_xhr(cx, d, |r| r.state == 1 && r.send_flag && r.upload.is_some()).unwrap_or(false) {
+            return UNDEF;
+        }
+    }
     let u = Url::parse(&url).ok();
     // CSP `connect-src`: negada, error de red (como una URL que no se puede pedir).
     let mark = crate::csp::mark(cx);
@@ -1439,6 +1505,7 @@ fn xhr_send(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
             csp_src: crate::csp::source_lists(cx, crate::csp::CONNECT),
             paced: false,
             priority: Priority::Auto,
+            progress: listening.is_some(),
         })
     } else {
         None
@@ -1491,6 +1558,7 @@ fn xhr_send(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
                     r.body.clear();
                 });
                 set_state(&c2, rt, x, 4)?;
+                xhr_upload_failed(&c2, rt, x, d, "timeout")?;
                 xhr_progress(&c2, rt, x, "timeout", 0, 0)?;
                 xhr_progress(&c2, rt, x, "loadend", 0, 0)?;
             }
@@ -1897,6 +1965,7 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
                     error: false,
                     mime_override: None,
                     sync: false,
+                    upload: None,
                 })),
             )?;
             let uc = cx.c().get("XMLHttpRequestUpload");
@@ -1934,6 +2003,7 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
             });
             if (state == 1 && sent) || state == 2 || state == 3 {
                 set_state(cx, rt, call.this, 4)?;
+                xhr_upload_failed(cx, rt, call.this, d, "abort")?;
                 xhr_progress(cx, rt, call.this, "abort", 0, 0)?;
                 xhr_progress(cx, rt, call.this, "loadend", 0, 0)?;
             }
@@ -2180,6 +2250,7 @@ pub fn send_beacon(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> HostResult {
         csp_src: crate::csp::source_lists(cx, crate::csp::CONNECT),
         paced: false,
         priority: Priority::Auto,
+        progress: false,
     };
     // La respuesta no le llega a nadie: la ventana ignora las de peticiones que no conoce. Se
     // recuerda solo para avisar si una redireccion suya choca con la CSP.

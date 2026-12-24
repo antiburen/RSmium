@@ -539,7 +539,17 @@ impl Processes {
         if !noopener && !name.is_empty() && !name.eq_ignore_ascii_case("_blank") {
             if let Some(f) = self.find_named(top, name) {
                 if !blank {
-                    self.on_navigate_frame(page, None, name, url.as_str(), "GET".into(), None, None, (user_gesture, false, false, false, referrer_policy), out);
+                    self.on_navigate_frame(
+                        page,
+                        None,
+                        name,
+                        url.as_str(),
+                        "GET".into(),
+                        None,
+                        None,
+                        (None, user_gesture, false, false, false, referrer_policy),
+                        out,
+                    );
                 }
                 return Some(Target::Frame(f));
             }

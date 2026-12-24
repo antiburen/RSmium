@@ -57,7 +57,7 @@ fn no_cors(doc: &DocContext, url: &str, method: &str, headers: &[(&str, &str)]) 
         url,
         method,
         &headers,
-        body,
+        body.map(rsm_net::Body::from),
         p::Destination::Script,
         p::RequestMode::NoCors,
         p::Credentials::Include,
@@ -178,7 +178,7 @@ fn same_origin_mode_never_reaches_another_origin() {
             url,
             method,
             &headers,
-            (method != "GET").then(|| b"{}".to_vec()),
+            (method != "GET").then(|| b"{}".to_vec().into()),
             p::Destination::Empty,
             p::RequestMode::SameOrigin,
             p::Credentials::Include,
@@ -228,7 +228,7 @@ fn same_origin_redirect_to_another_origin_is_not_followed() {
         &format!("http://127.0.0.1:{rport}/salto"),
         "PUT",
         &[],
-        Some(b"x".to_vec()),
+        Some(b"x".to_vec().into()),
         p::Destination::Empty,
         p::RequestMode::SameOrigin,
         p::Credentials::Include,
@@ -257,7 +257,7 @@ fn no_cors_checks_combined_header_values() {
 /// Navegaciones pedidas por un renderer: solo GET y POST con los tipos de un formulario.
 #[test]
 fn navigations_only_get_or_form_post() {
-    assert_eq!(form_navigation("get", Some("application/json"), Some(b"x".to_vec())), Some((Method::Get, None, None)));
+    assert_eq!(form_navigation("get", Some("application/json"), Some(b"x".to_vec().into())), Some((Method::Get, None, None)));
     for m in ["PUT", "DELETE", "PATCH", "OPTIONS", "TRACE", ""] {
         assert_eq!(form_navigation(m, None, None), None, "{m}");
     }
@@ -268,7 +268,7 @@ fn navigations_only_get_or_form_post() {
         "multipart/form-data; boundary=----RsmFormBoundaryab12",
         "Multipart/Form-Data; Boundary=x",
     ] {
-        assert!(form_navigation("POST", Some(ct), Some(b"a=1".to_vec())).is_some(), "{ct}");
+        assert!(form_navigation("POST", Some(ct), Some(b"a=1".to_vec().into())).is_some(), "{ct}");
     }
     for ct in [
         "application/json",
@@ -282,7 +282,7 @@ fn navigations_only_get_or_form_post() {
     ] {
         assert_eq!(form_navigation("POST", Some(ct), None), None, "{ct}");
     }
-    assert_eq!(form_navigation("post", None, None), Some((Method::Post, Some("application/x-www-form-urlencoded".into()), Some(Vec::new()))));
+    assert_eq!(form_navigation("post", None, None), Some((Method::Post, Some("application/x-www-form-urlencoded".into()), Some(Vec::new().into()))));
 }
 
 /// Lo que recibe el renderer de una peticion `no-cors` de otro origen: (clase del tipo, cuerpo

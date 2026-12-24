@@ -977,6 +977,10 @@ impl Doc {
         }
         let disposition = if background { Disposition::BackgroundTab } else { self.disposition(request.user_gesture, to == Some("_blank")) };
         let noreferrer = has("noreferrer");
+        // Sin parte del cuerpo no se envia nada: llegaria otra cosa que la que se mando.
+        if request.body.as_ref().is_some_and(|b| b.len() > MAX_FORM_BODY) {
+            return host.warn("envio de formulario bloqueado: demasiado grande", "");
+        }
         let req = NavigationRequest {
             opener: !has("noopener") && !noreferrer && (has("opener") || to != Some("_blank")),
             referrer_policy: if noreferrer {
@@ -986,7 +990,7 @@ impl Doc {
             },
             url: request.url,
             method,
-            body: request.body.filter(|b| b.len() <= MAX_FORM_BODY),
+            body: request.body,
             content_type: request.content_type,
             disposition,
             user_gesture: request.user_gesture,

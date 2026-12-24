@@ -211,6 +211,7 @@ fn event_loop(w: &mut crate::Window, child: &Rc<Child>, net_module: bool) {
                 Down::Timing(id, t) => w.resource_timing(id, &t),
                 Down::Body(id, b) => w.body_timing(id, &b),
                 Down::Data(id, data) => w.fetch_data(id, &data),
+                Down::Upload(id, sent) => w.upload_sent(id, sent),
                 Down::Done(id, ok) => w.fetch_finished(id, ok),
                 Down::Connect(port, peer) => {
                     if !child.started.get() {

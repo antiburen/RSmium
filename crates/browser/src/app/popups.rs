@@ -44,7 +44,7 @@ impl App {
         r.initiator_address_space = self.windows[w].tabs[t].address_space;
         r.method = method;
         if let Some(b) = body {
-            r.body = rsm_net::Body::from(b);
+            r.body = b;
         }
         if let Some(ct) = &ct {
             r.headers.set("content-type", ct);

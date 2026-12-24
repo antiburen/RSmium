@@ -1917,7 +1917,7 @@ pub(crate) fn fetch_request(r: &w::FetchRequest) -> host::FetchRequest {
         referrer_policy: host::ReferrerPolicy::parse(&r.referrer_policy),
         method: r.method.clone(),
         headers: r.headers.clone(),
-        body: r.body.as_ref().map(|b| b.to_vec()),
+        body: r.body.clone(),
         cache: match r.cache.as_str() {
             "no-store" => C::NoStore,
             "reload" => C::Reload,
@@ -1935,6 +1935,7 @@ pub(crate) fn fetch_request(r: &w::FetchRequest) -> host::FetchRequest {
         worker: 0,
         paced: r.paced,
         priority: r.priority,
+        progress: r.progress,
     }
 }
 

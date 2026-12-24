@@ -210,12 +210,20 @@ pub enum AddressSpace {
     Public,
 }
 
-/// Cuerpo de la peticion. Se guarda entero para poder repetirlo en 307/308 y reintentos.
+/// Cuerpo de la peticion. Se guarda entero para poder repetirlo en 307/308 y reintentos, y se
+/// suelta en cuanto ya no puede hacer falta.
 #[derive(Debug, Clone, Default)]
 pub enum Body {
     #[default]
     Empty,
     Bytes(Arc<[u8]>),
+    /// Guardado por quien lo junto, que asi se entera de cuando se suelta.
+    Stored(Arc<dyn BodyStore>),
+}
+
+/// Donde esta un cuerpo que no llego entero con la peticion.
+pub trait BodyStore: std::fmt::Debug + Send + Sync {
+    fn bytes(&self) -> &[u8];
 }
 
 impl Body {
@@ -223,6 +231,7 @@ impl Body {
         match self {
             Body::Empty => 0,
             Body::Bytes(b) => b.len(),
+            Body::Stored(s) => s.bytes().len(),
         }
     }
 
@@ -230,11 +239,18 @@ impl Body {
         self.len() == 0
     }
 
-    pub(crate) fn bytes(&self) -> &[u8] {
+    pub fn bytes(&self) -> &[u8] {
         match self {
             Body::Empty => &[],
             Body::Bytes(b) => b,
+            Body::Stored(s) => s.bytes(),
         }
+    }
+}
+
+impl PartialEq for Body {
+    fn eq(&self, other: &Body) -> bool {
+        self.bytes() == other.bytes()
     }
 }
 
@@ -302,10 +318,23 @@ pub struct Request {
     /// Comprobacion de cada redireccion antes de abrir la conexion a su destino (CSP
     /// `connect-src`): si niega, la peticion falla con [`crate::BlockReason::Csp`].
     pub redirect_check: Option<RedirectCheck>,
+    /// Se llama desde el hilo de red con los bytes del cuerpo que ya salieron (vuelve a cero si la
+    /// peticion se repite).
+    pub upload_progress: Option<UploadProgress>,
     /// `Cross-Origin-Embedder-Policy` del documento que pide (ver [`crate::isolation`]). Lo pone
     /// el navegador.
     pub embedder_policy: crate::isolation::Coep,
     pub priority: Priority,
+}
+
+/// Aviso de lo enviado del cuerpo.
+#[derive(Clone)]
+pub struct UploadProgress(pub Arc<dyn Fn(u64) + Send + Sync>);
+
+impl std::fmt::Debug for UploadProgress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("UploadProgress")
+    }
 }
 
 /// Decide si se sigue una redireccion a una URL.
@@ -344,6 +373,7 @@ impl Request {
             storage_access: None,
             embedder_policy: crate::isolation::Coep::UnsafeNone,
             redirect_check: None,
+            upload_progress: None,
             priority: Priority::Auto,
         }
     }

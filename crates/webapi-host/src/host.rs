@@ -488,6 +488,8 @@ pub struct FetchRequest {
     /// entrega mucho mas de lo consumido.
     pub paced: bool,
     pub priority: Priority,
+    /// Hay quien escucha la subida (`XMLHttpRequest.upload`): se avisa de lo enviado.
+    pub progress: bool,
 }
 
 /// `new SharedWorker` de un documento. El navegador decide a que worker lo conecta.

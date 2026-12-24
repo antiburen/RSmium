@@ -1729,3 +1729,109 @@ fn a_reused_connection_reset_by_the_server_is_retried() {
     assert_eq!(send(&c, url, Method::Post).unwrap(), 200);
     assert_eq!(server.join().unwrap(), b"a=1");
 }
+
+/// Bytes reconocibles: con uno cambiado, de sitio o de mas, la suma no sale.
+fn pattern(len: usize) -> Vec<u8> {
+    (0..len).map(|i| (i.wrapping_mul(31) % 251) as u8).collect()
+}
+
+fn checksum(data: &[u8]) -> u64 {
+    data.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
+}
+
+/// Lee la cabecera de una peticion, sin tocar su cuerpo.
+fn read_request_head(s: &mut TcpStream) -> String {
+    let (mut head, mut b) = (Vec::new(), [0u8; 1]);
+    while !head.ends_with(b"\r\n\r\n") && matches!(s.read(&mut b), Ok(1)) {
+        head.push(b[0]);
+    }
+    String::from_utf8_lossy(&head).into_owned()
+}
+
+fn post(url: Url, body: Vec<u8>, sent: &Arc<Mutex<Vec<u64>>>) -> Request {
+    let mut r = Request::navigate(url);
+    r.method = Method::Post;
+    r.body = Body::from(body);
+    let sent = sent.clone();
+    r.upload_progress = Some(UploadProgress(Arc::new(move |n| sent.lock().unwrap().push(n))));
+    r
+}
+
+#[test]
+fn large_bodies_arrive_whole_and_report_what_was_sent() {
+    let srv = serve(|s, r, _| {
+        let answer = format!("{} {}", r.body.len(), checksum(&r.body));
+        respond(s, "200 OK", &[], answer.as_bytes())
+    });
+    let c = http_client();
+    for len in [5 << 20, 50 << 20, 200 << 20] {
+        let body = pattern(len);
+        let want = format!("{len} {}", checksum(&body));
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let (head, got, _) = c.fetch(post(srv.url("/subida"), body, &sent)).collect().unwrap();
+        assert_eq!((head.status, String::from_utf8_lossy(&got).into_owned()), (200, want), "{len}");
+        let sent = sent.lock().unwrap();
+        assert!(sent.len() > 1 && sent.is_sorted() && sent.last() == Some(&(len as u64)), "{len}: {:?}", sent.last());
+        // El servidor guarda cada cuerpo: no se acumulan.
+        srv.reqs.lock().unwrap().clear();
+    }
+}
+
+/// Un 413 o un 401 que llega con el cuerpo a medias es la respuesta de la peticion.
+#[test]
+fn an_answer_before_the_body_is_read_reaches_the_page() {
+    for status in ["413 Payload Too Large", "401 Unauthorized"] {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            read_request_head(&mut s);
+            assert!(respond(&mut s, status, &[("Connection", "close")], b"no"));
+            // Lee lo que aun llegue, sin guardarlo, hasta que el cliente cierre.
+            let (mut b, mut total) = (vec![0u8; 64 << 10], 0usize);
+            while let Ok(n @ 1..) = s.read(&mut b) {
+                total += n;
+            }
+            total
+        });
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let url = Url::parse(&format!("http://{addr}/")).unwrap();
+        let c = http_client();
+        let (head, body, _) = c.fetch(post(url, pattern(64 << 20), &sent)).collect().unwrap();
+        assert_eq!((head.status.to_string(), body), (status[..3].to_string(), b"no".to_vec()));
+        // La conexion no vuelve al pool: el servidor la ve cerrarse sin el cuerpo entero.
+        assert!(server.join().unwrap() < 64 << 20);
+    }
+}
+
+#[test]
+fn cancelling_an_upload_closes_the_connection_with_the_body_unfinished() {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        read_request_head(&mut s);
+        // Lee el primer MiB y despacio: la peticion se cancela entretanto.
+        let (mut b, mut total) = (vec![0u8; 64 << 10], 0usize);
+        while let Ok(n @ 1..) = s.read(&mut b) {
+            total += n;
+            if total >= 1 << 20 {
+                let _ = wait.recv_timeout(Duration::from_secs(60));
+            }
+        }
+        total
+    });
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let url = Url::parse(&format!("http://{addr}/")).unwrap();
+    let c = http_client();
+    let fetch = c.fetch(post(url, pattern(128 << 20), &sent));
+    let end = Instant::now() + Duration::from_secs(60);
+    while sent.lock().unwrap().is_empty() {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    drop(fetch);
+    drop(go);
+    assert!(server.join().unwrap() < 128 << 20);
+}

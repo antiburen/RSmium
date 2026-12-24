@@ -276,6 +276,11 @@ impl Stream {
         self.peek() != Some(Pending::Nothing)
     }
 
+    /// Hay algo que leer (datos o el cierre), sin esperar.
+    pub(crate) fn has_input(&self) -> bool {
+        self.peek() != Some(Pending::Nothing)
+    }
+
     /// El otro extremo cerro (o la conexion fallo); lo que quede por leer no cuenta.
     pub(crate) fn is_closed(&self) -> bool {
         self.peek().is_none()

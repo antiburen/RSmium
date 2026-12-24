@@ -601,6 +601,12 @@ pub enum Tgt {
     Obj(u64),
 }
 
+/// Si el `EventTarget` `v` tiene algun oyente, contando los de sus propiedades `on*`.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn has_listeners(cx: &Cx, rt: &mut Runtime, v: Value) -> bool {
+    listener_key(cx, rt, v).is_some_and(|k| cx.s.borrow().listeners.get(&k).is_some_and(|l| !l.is_empty()))
+}
+
 /// Clave de los oyentes de un objeto JS (`None` si no es un `EventTarget`).
 fn listener_key(cx: &Cx, rt: &mut Runtime, v: Value) -> Option<u64> {
     if v.is_undefined() || rt.strict_equals(v, rt.global_object()) {

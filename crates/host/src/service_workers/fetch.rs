@@ -247,7 +247,7 @@ fn interceptable(r: &Request) -> bool {
         && r.url.as_str().len() <= op::MAX_URL
         // Los medios piden rangos: de momento van directos.
         && !matches!(r.destination, Dest::Media | Dest::Worker | Dest::SharedWorker)
-        && !matches!(&r.body, Body::Bytes(b) if b.len() > op::MAX_MESSAGE)
+        && r.body.len() <= op::MAX_MESSAGE
 }
 
 fn mode(m: Mode) -> &'static str {
@@ -271,8 +271,8 @@ fn redirect(r: Redirect) -> &'static str {
 fn request_item(r: &Request) -> Item {
     let headers = r.headers.iter().map(|(n, v)| Item::List(vec![Item::str(n), Item::str(v)])).collect();
     let body = match &r.body {
-        Body::Bytes(b) => Item::Bytes(b.to_vec()),
-        _ => Item::Null,
+        Body::Empty => Item::Null,
+        b => Item::Bytes(b.bytes().to_vec()),
     };
     let destination = match r.destination {
         Dest::Empty => "",

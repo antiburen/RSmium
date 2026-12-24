@@ -436,6 +436,8 @@ fn fetch(page: u32, doc: u64, request: u32, url: &str, headers: Vec<(String, Str
         url: url.into(),
         method: "GET".into(),
         headers,
+        upload: None,
+        progress: false,
         body: None,
         destination: Destination::Image,
         mode: RequestMode::NoCors,
@@ -453,6 +455,19 @@ fn fetch(page: u32, doc: u64, request: u32, url: &str, headers: Vec<(String, Str
 
 /// Peticiones que pide y cancela por pagina el escenario `pedir_y_cancelar`.
 const FLOOD: u32 = 1500;
+
+fn chunk(page: u32, request: u32, offset: u64, len: usize) -> ToBrowser {
+    ToBrowser::UploadChunk { page, request, offset, data: rsm_protocol::Bytes(vec![7; len]) }
+}
+
+/// Un POST cuyo cuerpo, de `length` bytes, se anuncia para mandarlo en trozos.
+fn upload(page: u32, doc: u64, url: &str, request: u32, length: u64) -> ToBrowser {
+    let mut m = fetch(page, doc, request, url, vec![]);
+    if let ToBrowser::Fetch { method, upload, destination, mode, .. } = &mut m {
+        (*method, *upload, *destination, *mode) = ("POST".into(), Some((request, length)), Destination::Empty, RequestMode::SameOrigin);
+    }
+    m
+}
 
 fn hostile_main() -> ! {
     if sandbox::verify_current().is_err() {
@@ -789,6 +804,7 @@ fn hostile_main() -> ! {
                 doc,
                 url,
                 method: "GET".into(),
+                upload: None,
                 body: None,
                 content_type: None,
                 disposition,
@@ -804,6 +820,7 @@ fn hostile_main() -> ! {
                 name: name.into(),
                 url: code(),
                 method: "GET".into(),
+                upload: None,
                 body: None,
                 content_type: None,
                 user_gesture: true,
@@ -1106,6 +1123,7 @@ fn hostile_main() -> ! {
                 doc,
                 url: to,
                 method: "POST".into(),
+                upload: None,
                 body: Some(rsm_protocol::Bytes(b"a=1".to_vec())),
                 content_type: Some("application/x-www-form-urlencoded".into()),
                 disposition: rsm_protocol::Disposition::CurrentTab,
@@ -1135,6 +1153,7 @@ fn hostile_main() -> ! {
                     doc,
                     url: to,
                     method: method.into(),
+                    upload: None,
                     body: (method == "POST").then(|| rsm_protocol::Bytes(b"a=1".to_vec())),
                     content_type: None,
                     disposition,
@@ -1152,6 +1171,7 @@ fn hostile_main() -> ! {
                     name: name.into(),
                     url: to,
                     method: "POST".into(),
+                    upload: None,
                     body: Some(rsm_protocol::Bytes(b"a=1".to_vec())),
                     content_type: None,
                     user_gesture: false,
@@ -1416,6 +1436,39 @@ fn hostile_main() -> ! {
                 }
             }
         }
+        // Cuerpos en trozos (`UploadChunk`): sin pedirlos, de otro, sin orden o de mas.
+        "trozo_sin_pedir" => {
+            send(&chunk(page, 7, 0, 10));
+        }
+        "trozo_ajeno" => {
+            send(&chunk(page + 1000, 7, 0, 10));
+        }
+        "trozo_fuera_de_orden" | "trozos_de_mas" => {
+            send(&upload(page, doc, &url, 1, 100));
+            loop {
+                let Ok(b) = chan.recv() else { std::process::exit(7) };
+                if matches!(ToRenderer::decode(&b), Ok(ToRenderer::UploadCredit { request: 1, .. })) {
+                    break;
+                }
+            }
+            // Fuera de su sitio, o mas de lo anunciado.
+            let (offset, len) = if scenario == "trozo_fuera_de_orden" { (5, 10) } else { (0, 101) };
+            send(&chunk(page, 1, offset, len));
+        }
+        // Dos cuerpos que no caben a la vez y ninguno se manda: al primero se le corta y el
+        // segundo pasa.
+        "subida_parada" => {
+            send(&upload(page, doc, &url, 1, 10 << 20));
+            send(&upload(page, doc, &url, 2, 10 << 20));
+            let mut seen = Vec::new();
+            while !seen.iter().any(|s: &String| s.starts_with("2:") && s != "2:0") {
+                let Ok(b) = chan.recv() else { std::process::exit(7) };
+                if let Ok(ToRenderer::UploadCredit { request, bytes, .. }) = ToRenderer::decode(&b) {
+                    seen.push(format!("{request}:{bytes}"));
+                }
+            }
+            send(&report(format!("creditos {}", seen.join(" "))));
+        }
         _ => {}
     }
     // Todo enviado: si el navegador lo lee sin haberlo expulsado, el escenario no se detecto.
@@ -1493,6 +1546,35 @@ fn expect_killed_with(scenario: &str, extra: Vec<(OsString, OsString)>, tweak: i
     assert!(matches!(gone, Some(GoneReason::Killed(_))), "{scenario}: {gone:?}");
     assert_eq!(p.process_count(), 0);
     p.violations.clone()
+}
+
+#[test]
+fn hostile_upload_chunks_are_killed() {
+    for (scenario, why) in
+        [("trozo_sin_pedir", "no se pidio"), ("trozo_ajeno", "ajena"), ("trozo_fuera_de_orden", "fuera de orden"), ("trozos_de_mas", "o de mas")]
+    {
+        let v = expect_killed(scenario);
+        assert!(v[0].contains(why), "{scenario}: {v:?}");
+    }
+}
+
+/// Quien aparta sitio para un cuerpo y no lo manda no deja fuera a los que esperan.
+#[test]
+fn a_stalled_upload_gives_way_to_a_waiting_one() {
+    let (mut p, page, _) = hostile_with("subida_parada", vec![], |c| {
+        c.upload_budget = 24 << 20;
+        c.upload_stall = Duration::from_secs(1);
+    });
+    wait_started(&mut p, page);
+    // El tope solo corta un cuelgue.
+    let end = Instant::now() + Duration::from_secs(300);
+    while Instant::now() < end && !p.console(page).iter().any(|l| l.contains("creditos")) {
+        pump_until(&mut p, Duration::from_millis(100), |_| false);
+    }
+    let joined = p.console(page).join("\n");
+    assert!(joined.contains("creditos 1:4194304 1:0 2:4194304"), "{joined}");
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+    p.close_page(page);
 }
 
 #[test]

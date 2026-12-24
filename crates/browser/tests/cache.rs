@@ -105,6 +105,8 @@ fn renderer_main() -> ! {
                 url: format!("http://localhost:{port}/secreto"),
                 method: "GET".into(),
                 headers: Vec::new(),
+                upload: None,
+                progress: false,
                 body: None,
                 destination: Destination::Empty,
                 mode: RequestMode::NoCors,

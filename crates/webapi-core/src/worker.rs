@@ -958,6 +958,7 @@ pub struct NetRequest {
     csp_src: Vec<Vec<String>>,
     paced: bool,
     priority: Priority,
+    progress: bool,
 }
 impl From<FetchRequest> for NetRequest {
     fn from(r: FetchRequest) -> Self {
@@ -977,6 +978,7 @@ impl From<FetchRequest> for NetRequest {
             csp_src: r.csp_src,
             paced: r.paced,
             priority: r.priority,
+            progress: r.progress,
         }
     }
 }
@@ -998,6 +1000,7 @@ impl From<NetRequest> for FetchRequest {
             csp_src: r.csp_src,
             paced: r.paced,
             priority: r.priority,
+            progress: r.progress,
         }
     }
 }
@@ -1063,6 +1066,8 @@ pub enum Down {
     Message(Vec<Item>),
     Port(u64, Vec<Item>),
     Head(u64, ResponseHead),
+    /// Bytes enviados del cuerpo de una peticion con `progress`.
+    Upload(u64, u64),
     /// Tiempos de Resource Timing de una respuesta y fin de su cuerpo.
     Timing(u64, crate::host::ResourceTiming),
     Body(u64, crate::host::BodyTiming),
@@ -2048,6 +2053,10 @@ pub fn route_body(cx: &Cx, id: RequestId, b: &crate::host::BodyTiming) -> bool {
     route(cx, id, false, |wid| Down::Body(wid, b.clone()))
 }
 #[doc(hidden)] // interno de rsm-webapi
+pub fn route_upload(cx: &Cx, id: RequestId, sent: u64) -> bool {
+    route(cx, id, false, |wid| Down::Upload(wid, sent))
+}
+#[doc(hidden)] // interno de rsm-webapi
 pub fn route_data(cx: &Cx, id: RequestId, data: &[u8]) -> bool {
     route(cx, id, false, |wid| Down::Data(wid, data.to_vec()))
 }
@@ -2218,6 +2227,7 @@ pub fn fetch_sync(
         csp_src,
         paced: false,
         priority: Priority::Auto,
+        progress: false,
     };
     child.send(Up::Fetch(id, Box::new(req)));
     let (mut status, mut ct, mut bytes, mut too_big) = (0u16, None::<String>, Vec::new(), false);

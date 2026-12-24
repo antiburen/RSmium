@@ -33,4 +33,5 @@ mod service_workers;
 mod shared_workers;
 mod startup;
 pub mod timing;
+mod uploads;
 mod windows;

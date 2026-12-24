@@ -355,6 +355,12 @@ pub enum Wake {
     Shown(PageId),
 }
 
+/// Un cuerpo que sale en trozos.
+struct Upload {
+    body: Arc<[u8]>,
+    sent: usize,
+}
+
 /// Estado del motor visible para el [`EngineHost`]: mensajes salientes y dano.
 pub(crate) struct PageCtx {
     id: PageId,
@@ -369,6 +375,8 @@ pub(crate) struct PageCtx {
     frame_acks: Vec<u32>,
     /// Pixeles de la imagen del portapapeles que esta llegando.
     pixels: Vec<u8>,
+    /// Cuerpos grandes que el navegador aun no tiene enteros (ver `ToBrowser::UploadChunk`).
+    uploads: HashMap<RequestId, Upload>,
     /// El documento ha pedido irse desde la ultima vez que se miro.
     navigated: bool,
     /// Se va o se esconde: falta que los marcos cuenten lo escrito (`report_left_behind`).
@@ -390,6 +398,7 @@ impl PageCtx {
             next_id: 0,
             frame_acks: Vec::new(),
             pixels: Vec::new(),
+            uploads: HashMap::new(),
             navigated: false,
             leaving: false,
             loaded: 0,
@@ -401,8 +410,45 @@ impl PageCtx {
         self.next_id
     }
 
+    /// Lo que va del cuerpo de la peticion `request` dentro de su mensaje y, si no cabe, el
+    /// anuncio de que sale detras, a medida que el navegador lo admita.
+    fn body(&mut self, request: RequestId, body: Option<Arc<[u8]>>) -> (Option<Bytes>, Option<(RequestId, u64)>) {
+        match body {
+            Some(body) if body.len() > limits::MAX_INLINE_BODY => {
+                let length = body.len() as u64;
+                self.uploads.insert(request, Upload { body, sent: 0 });
+                (None, Some((request, length)))
+            }
+            body => (body.map(|b| Bytes(b.to_vec())), None),
+        }
+    }
+
+    /// El navegador admite `bytes` mas de una subida; 0: no la quiere.
+    fn upload_credit(&mut self, request: RequestId, bytes: u32) {
+        let page = self.id;
+        let Some(u) = self.uploads.get_mut(&request) else {
+            // Ya abandonada: que lo sepa.
+            if bytes > 0 {
+                self.out.push(ToBrowser::CancelFetch { page, request });
+            }
+            return;
+        };
+        let mut left = bytes as usize;
+        while left > 0 && u.sent < u.body.len() {
+            let n = left.min(limits::MAX_DATA_CHUNK).min(u.body.len() - u.sent);
+            let data = Bytes(u.body[u.sent..u.sent + n].to_vec());
+            self.out.push(ToBrowser::UploadChunk { page, request, offset: u.sent as u64, data });
+            u.sent += n;
+            left -= n;
+        }
+        if bytes == 0 || u.sent == u.body.len() {
+            self.uploads.remove(&request);
+        }
+    }
+
     fn send_fetch(&mut self, req: FetchRequest) -> RequestId {
         let request = self.id();
+        let (body, upload) = self.body(request, req.body);
         self.out.push(ToBrowser::Fetch {
             page: self.id,
             doc: self.doc,
@@ -410,7 +456,9 @@ impl PageCtx {
             url: req.url,
             method: req.method,
             headers: req.headers,
-            body: req.body.map(Bytes),
+            body,
+            upload,
+            progress: req.progress,
             destination: req.destination,
             mode: req.mode,
             credentials: req.credentials,
@@ -456,6 +504,7 @@ impl EngineHost for PageCtx {
         self.out.push(ToBrowser::BeforeUnloadListeners { page: self.id, doc: self.doc, any });
     }
     fn cancel_fetch(&mut self, id: RequestId) {
+        self.uploads.remove(&id);
         self.out.push(ToBrowser::CancelFetch { page: self.id, request: id });
     }
     fn net_read(&mut self, id: RequestId, bytes: usize) {
@@ -503,12 +552,15 @@ impl EngineHost for PageCtx {
     }
     fn navigate(&mut self, req: NavigationRequest) {
         (self.navigated, self.leaving) = (true, true);
+        let id = self.id();
+        let (body, upload) = self.body(id, req.body.map(Arc::from));
         self.out.push(ToBrowser::Navigate {
             page: self.id,
             doc: self.doc,
             url: req.url,
             method: req.method,
-            body: req.body.map(Bytes),
+            body,
+            upload,
             content_type: req.content_type,
             disposition: req.disposition,
             user_gesture: req.user_gesture,
@@ -701,6 +753,8 @@ impl EngineHost for PageCtx {
     }
     fn navigate_frame(&mut self, window: Option<rsm_protocol::WindowRef>, name: &str, req: NavigationRequest) {
         (self.navigated, self.leaving) = (true, true);
+        let id = self.id();
+        let (body, upload) = self.body(id, req.body.map(Arc::from));
         self.out.push(ToBrowser::NavigateFrame {
             page: self.id,
             doc: self.doc,
@@ -708,7 +762,8 @@ impl EngineHost for PageCtx {
             name: name.chars().filter(|c| !c.is_control()).take(256).collect(),
             url: req.url,
             method: req.method,
-            body: req.body.map(Bytes),
+            body,
+            upload,
             content_type: req.content_type,
             user_gesture: req.user_gesture,
             replace: req.replace,
@@ -966,6 +1021,7 @@ impl Process {
                     next_id: 0,
                     frame_acks: Vec::new(),
                     pixels: Vec::new(),
+                    uploads: HashMap::new(),
                     navigated: false,
                     leaving: false,
                     loaded: 0,
@@ -1010,6 +1066,13 @@ impl Process {
             }
             // Son del compositor.
             T::Surface { .. } | T::SurfaceAck { .. } | T::FrameTick { .. } => return true,
+            T::UploadCredit { page, request, bytes } => {
+                if let Some(p) = self.pages.get_mut(page) {
+                    p.ctx.upload_credit(*request, *bytes);
+                    Self::flush(&self.chan, &mut self.outbox, &mut p.ctx);
+                }
+                return true;
+            }
             T::LoadDocument { page, .. }
             | T::DocumentData { page, .. }
             | T::DocumentEnd { page, .. }
@@ -1018,6 +1081,7 @@ impl Process {
             | T::NetData { page, .. }
             | T::NetEnd { page, .. }
             | T::NetBlocked { page, .. }
+            | T::UploadSent { page, .. }
             | T::Input { page, .. }
             | T::Resize { page, .. }
             | T::Screen { page, .. }
@@ -1143,6 +1207,7 @@ impl Process {
             T::LoadDocument { doc, response, secure_context, .. } => {
                 p.parts = Vec::new();
                 p.ws_parts = HashMap::new();
+                h.uploads.clear();
                 start_document(e.as_mut(), h, doc, &response, secure_context, |h| Self::flush(&self.chan, &mut self.outbox, h));
             }
             T::DocumentData { doc, data, .. } if doc == h.doc => e.document_data(h, &data.0),
@@ -1154,10 +1219,12 @@ impl Process {
             }
             T::NetData { request, data, .. } => e.fetch_data(h, request, &data.0),
             T::NetEnd { request, error, body, .. } => {
+                h.uploads.remove(&request);
                 e.resource_timing(h, request, None, body.as_ref());
                 e.fetch_end(h, request, error)
             }
             T::NetBlocked { request, blocked, .. } => e.fetch_blocked(h, request, &blocked),
+            T::UploadSent { doc, request, sent, .. } if doc == h.doc => e.upload_sent(h, request, sent),
             T::Input { doc, event, .. } if doc == h.doc || !event.acts_on_document() => e.input(h, &event),
             T::Resize { width, height, scale, .. } => {
                 (p.geometry.0, p.geometry.1, p.geometry.2) = (width, height, scale);

@@ -20,6 +20,13 @@ navegador quita el documento antes, eso no llega (Chrome sí lo entrega).
 
 Un mensaje de WebSocket recibido de más de 4 MiB va en `WsPart` delante de su `WsMessage`.
 
+## Cuerpos de petición
+Hasta 1 MiB van dentro de `Fetch`, `Navigate` o `NavigateFrame`. Los mayores se anuncian (`upload`: número y total) y
+salen detrás en `UploadChunk`, en orden y según admite el navegador (`UploadCredit`, con 4 MiB de ventana; 0: que lo
+suelte). Un trozo sin pedir, de otra página, fuera de orden o de más expulsa al renderer. La petición no se atiende (ni
+se comprueba la política que depende de ella) hasta que el cuerpo está entero. `UploadSent` devuelve lo escrito en la
+red de un `Fetch` con `progress`.
+
 ## Cuerpos de `fetch()`
 Con `paced` en `Fetch`, el renderer avisa con `NetRead` de lo que la página consume del cuerpo (`u32::MAX`: lo espera
 entero) y el navegador no lee de la red más de 1 MiB por delante por petición, ni más de 32 MiB por proceso.

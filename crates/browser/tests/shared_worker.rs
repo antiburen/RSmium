@@ -183,6 +183,8 @@ impl Fake {
             url: url.to_string(),
             method: "GET".into(),
             headers: Vec::new(),
+            upload: None,
+            progress: false,
             body: None,
             destination,
             mode: if destination == Destination::Worker { RequestMode::SameOrigin } else { RequestMode::NoCors },

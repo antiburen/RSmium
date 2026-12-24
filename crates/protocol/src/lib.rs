@@ -22,7 +22,7 @@ pub use types::*;
 pub use wire::{Bytes, DecodeError};
 
 /// Version del protocolo; ambos extremos deben coincidir.
-pub const PROTOCOL_VERSION: u16 = 63;
+pub const PROTOCOL_VERSION: u16 = 64;
 
 /// Codigo de salida de un renderer al que llego del navegador un mensaje que no puede leer: esta
 /// base mas la etiqueta del mensaje (0 si no se llega a leer). Ver
@@ -68,7 +68,12 @@ pub mod limits {
     pub const MAX_HEADER_VALUE: usize = 8192;
     /// Politica `Content-Security-Policy` de un `<meta>`.
     pub const MAX_META_CSP: usize = 64 << 10;
-    pub const MAX_REQUEST_BODY: usize = 4 << 20;
+    /// Cuerpo de una peticion que va dentro de su mensaje; uno mayor llega detras, en trozos.
+    pub const MAX_INLINE_BODY: usize = 1 << 20;
+    /// Cuerpo mas grande que puede enviar una pagina (el de un `Blob`).
+    pub const MAX_UPLOAD_BODY: u64 = 256 << 20;
+    /// Trozos de una subida que el navegador admite por delante de los recibidos.
+    pub const UPLOAD_WINDOW: u64 = 4 << 20;
     pub const MAX_DATA_CHUNK: usize = 1 << 20;
     pub const MAX_DAMAGE_RECTS: usize = 64;
     pub const MAX_FAVICON_SIDE: u32 = 256;

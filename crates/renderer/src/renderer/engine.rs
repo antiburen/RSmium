@@ -92,7 +92,7 @@ pub struct FetchRequest {
     pub url: String,
     pub method: String,
     pub headers: Vec<(String, String)>,
-    pub body: Option<Vec<u8>>,
+    pub body: Option<Arc<[u8]>>,
     pub destination: Destination,
     pub mode: RequestMode,
     pub credentials: Credentials,
@@ -109,6 +109,8 @@ pub struct FetchRequest {
     pub paced: bool,
     /// Lo que la pagina dice de su urgencia (ver `ToBrowser::Fetch`).
     pub priority: FetchPriority,
+    /// Se avisara de lo enviado del cuerpo (ver `ToBrowser::Fetch`).
+    pub progress: bool,
 }
 
 impl FetchRequest {
@@ -129,6 +131,7 @@ impl FetchRequest {
             worker: 0,
             paced: false,
             priority: FetchPriority::Auto,
+            progress: false,
         }
     }
 }
@@ -380,6 +383,8 @@ pub trait PageEngine {
     fn document_end(&mut self, host: &mut dyn EngineHost, error: Option<NetErrorCode>);
     fn fetch_response(&mut self, host: &mut dyn EngineHost, id: RequestId, head: &ResponseHead) {}
     fn fetch_data(&mut self, host: &mut dyn EngineHost, id: RequestId, data: &[u8]) {}
+    /// Van enviados `sent` bytes del cuerpo de la peticion `id`, pedida con `progress`.
+    fn upload_sent(&mut self, host: &mut dyn EngineHost, id: RequestId, sent: u64) {}
     fn fetch_end(&mut self, host: &mut dyn EngineHost, id: RequestId, error: Option<NetErrorCode>) {}
     /// Tiempos de Resource Timing de una respuesta (antes de `fetch_response`) o el fin de su
     /// cuerpo (antes de `fetch_end`).

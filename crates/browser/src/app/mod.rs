@@ -1154,6 +1154,9 @@ impl App {
     // --------------------------------------------------------------------------------------
 
     pub(crate) fn cancel_nav(&mut self, w: usize, t: usize) {
+        if let Some(page) = self.windows[w].tabs[t].page {
+            self.s.procs.drop_navigation_uploads(page);
+        }
         if let Some(n) = self.windows[w].tabs[t].nav.take() {
             if let Some(c) = n.cancel {
                 c.cancel();

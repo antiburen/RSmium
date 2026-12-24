@@ -7,6 +7,7 @@ use crate::connect::Stream;
 use crate::error::{NetError, TimeoutPhase};
 use crate::h1::Ctx;
 use crate::headers::{Headers, is_token, isomorphic_decode};
+use crate::request::{Body, UploadProgress};
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -36,6 +37,8 @@ const MAX_CONTROL_PER_SEC: u32 = 1000;
 const MAX_INFORMATIONAL: u32 = 16;
 /// Bytes pendientes de escribir antes de abandonar (el servidor no lee lo que pide).
 const MAX_WRITE_BACKLOG: usize = 1024 * 1024;
+/// Tandas seguidas de envio antes de volver a leer.
+const UPLOAD_ROUNDS: usize = 8;
 /// Flujos concurrentes que suponemos hasta recibir SETTINGS.
 const DEFAULT_MAX_CONCURRENT: usize = 100;
 /// Espera de lectura en cada vuelta del bucle.
@@ -69,7 +72,8 @@ enum Cmd {
     Open {
         key: u64,
         headers: Vec<(Vec<u8>, Vec<u8>)>,
-        body: Arc<[u8]>,
+        body: Body,
+        progress: Option<UploadProgress>,
         events: Sender<StreamEvent>,
         /// Lo marca el hilo al escribir sus cabeceras.
         sent: Arc<AtomicBool>,
@@ -121,7 +125,7 @@ impl H2Conn {
     }
 
     /// Abre un flujo. `headers` debe incluir las pseudo-cabeceras en primer lugar.
-    pub(crate) fn open(&self, headers: Vec<(Vec<u8>, Vec<u8>)>, body: Arc<[u8]>) -> Result<H2Stream, NetError> {
+    pub(crate) fn open(&self, headers: Vec<(Vec<u8>, Vec<u8>)>, body: Body, progress: Option<UploadProgress>) -> Result<H2Stream, NetError> {
         if !self.is_usable() {
             return Err(NetError::ConnectionClosed);
         }
@@ -129,7 +133,7 @@ impl H2Conn {
         let (etx, erx) = mpsc::channel();
         let tx = self.tx.lock().map_err(|_| NetError::ConnectionClosed)?.clone();
         let sent = Arc::new(AtomicBool::new(false));
-        tx.send(Cmd::Open { key, headers, body, events: etx, sent: sent.clone() }).map_err(|_| NetError::ConnectionClosed)?;
+        tx.send(Cmd::Open { key, headers, body, progress, events: etx, sent: sent.clone() }).map_err(|_| NetError::ConnectionClosed)?;
         Ok(H2Stream { key, rx: erx, tx, sent, finished: false, trailers: Headers::new() })
     }
 }
@@ -215,8 +219,12 @@ impl Drop for H2Stream {
 struct StreamState {
     key: u64,
     events: Sender<StreamEvent>,
-    body: Arc<[u8]>,
+    /// Se suelta en cuanto sale entero.
+    body: Body,
     body_sent: usize,
+    progress: Option<UploadProgress>,
+    /// Lo ya avisado a `progress`.
+    reported: usize,
     send_window: i64,
     /// Ventana de recepcion restante que el servidor puede usar.
     recv_window: i64,
@@ -393,6 +401,18 @@ impl Worker {
             if !self.flush()? {
                 return Ok(());
             }
+            self.after_upload();
+            // Un cuerpo grande con ventana no espera a la lectura entre tanda y tanda.
+            for _ in 0..UPLOAD_ROUNDS {
+                if !self.can_send() {
+                    break;
+                }
+                self.send_bodies();
+                if !self.flush()? {
+                    return Ok(());
+                }
+                self.after_upload();
+            }
             if self.streams.is_empty() && self.pending.is_empty() {
                 let idle = self.idle_since.elapsed() >= self.idle_timeout;
                 if idle || self.cmds_closed || self.goaway_last.is_some() || !self.shared.usable.load(Ordering::Acquire) {
@@ -517,7 +537,7 @@ impl Worker {
 
     fn open_pending(&mut self) -> Result<(), ConnError> {
         while self.streams.len() < self.peer_max_concurrent && self.goaway_last.is_none() {
-            let Some(Cmd::Open { key, headers, body, events, sent }) = self.pending.pop_front() else { break };
+            let Some(Cmd::Open { key, headers, body, progress, events, sent }) = self.pending.pop_front() else { break };
             if self.next_id > 0x7fff_ffff - 2 {
                 self.shared.usable.store(false, Ordering::Release);
                 let _ = events.send(StreamEvent::Error { error: NetError::ConnectionClosed, retryable: true });
@@ -542,6 +562,8 @@ impl Worker {
                     events,
                     body,
                     body_sent: 0,
+                    progress,
+                    reported: 0,
                     send_window: self.peer_initial_window,
                     recv_window: STREAM_WINDOW as i64,
                     unacked: 0,
@@ -596,12 +618,39 @@ impl Worker {
                     break;
                 }
                 let n = (s.body.len() - s.body_sent).min(window as usize).min(self.peer_max_frame);
+                if self.wbuf.len() > MAX_WRITE_BACKLOG / 2 {
+                    break;
+                }
                 let end = s.body_sent + n;
                 let flags = if end == s.body.len() { frame::FLAG_END_STREAM } else { 0 };
-                frame::write_frame(&mut self.wbuf, frame::DATA, flags, id, &s.body[s.body_sent..end]);
+                frame::write_frame(&mut self.wbuf, frame::DATA, flags, id, &s.body.bytes()[s.body_sent..end]);
+                // Quien recibe devuelve ventana (de la conexion y del flujo) por lo que va
+                // llegando: eso no es una inundacion.
+                self.flood_count = self.flood_count.saturating_sub(2);
                 s.body_sent = end;
                 s.send_window -= n as i64;
                 self.conn_send_window -= n as i64;
+            }
+        }
+    }
+
+    /// Algun cuerpo tiene bytes y ventana para salir ya.
+    fn can_send(&self) -> bool {
+        self.conn_send_window > 0 && self.streams.values().any(|s| s.body_sent < s.body.len() && s.send_window > 0)
+    }
+
+    /// Tras escribir: avisa de lo que salio y suelta los cuerpos enviados enteros.
+    fn after_upload(&mut self) {
+        for s in self.streams.values_mut() {
+            if s.body_sent > s.reported {
+                s.reported = s.body_sent;
+                if let Some(p) = &s.progress {
+                    (p.0)(s.body_sent as u64);
+                }
+            }
+            if !s.body.is_empty() && s.body_sent >= s.body.len() {
+                s.body = Body::Empty;
+                (s.body_sent, s.reported) = (0, 0);
             }
         }
     }
@@ -1207,8 +1256,8 @@ pub(crate) mod tests {
             hasta_que_cierre(s);
         });
         let c = client(addr);
-        let mut s1 = c.open(req(), Arc::from(&b""[..])).unwrap();
-        let mut s2 = c.open(req(), Arc::from(&b""[..])).unwrap();
+        let mut s1 = c.open(req(), Body::Empty, None).unwrap();
+        let mut s2 = c.open(req(), Body::Empty, None).unwrap();
         let ctx = ctx();
         let (st1, _) = s1.wait_head(&ctx, Duration::from_secs(5)).ok().unwrap();
         let (st2, _) = s2.wait_head(&ctx, Duration::from_secs(5)).ok().unwrap();
@@ -1231,7 +1280,7 @@ pub(crate) mod tests {
     /// la prueba cuelgue.
     fn exchange(c: &H2Conn) -> Result<u16, (NetError, bool)> {
         let ctx = Ctx { cancel: Arc::new(AtomicBool::new(false)), idle: Duration::from_secs(60), deadline: Instant::now() + Duration::from_secs(60) };
-        let mut st = c.open(req(), Arc::from(&b""[..])).map_err(|e| (e, true))?;
+        let mut st = c.open(req(), Body::Empty, None).map_err(|e| (e, true))?;
         st.wait_head(&ctx, Duration::from_secs(60)).map(|r| r.0).map_err(|e| (e.error, e.retryable))
     }
 
@@ -1306,7 +1355,7 @@ pub(crate) mod tests {
             }
         });
         let c = client(addr);
-        let mut st = c.open(req(), Arc::from(&b""[..])).unwrap();
+        let mut st = c.open(req(), Body::Empty, None).unwrap();
         let r = st.wait_head(&ctx(), Duration::from_secs(5));
         assert!(r.is_err());
         // Se espera a que la conexion quede marcada; el plazo solo evita que la prueba cuelgue.
@@ -1363,7 +1412,7 @@ pub(crate) mod tests {
                 }
             });
             let c = client(addr);
-            let mut st = c.open(req(), Arc::from(&b""[..])).unwrap();
+            let mut st = c.open(req(), Body::Empty, None).unwrap();
             assert!(st.wait_head(&ctx(), Duration::from_secs(5)).is_err());
         }
     }
@@ -1385,7 +1434,7 @@ pub(crate) mod tests {
             }
         });
         let c = client(addr);
-        let mut st = c.open(req(), Arc::from(&b""[..])).unwrap();
+        let mut st = c.open(req(), Body::Empty, None).unwrap();
         assert!(st.wait_head(&ctx(), Duration::from_secs(5)).is_err());
     }
 
@@ -1412,7 +1461,7 @@ pub(crate) mod tests {
             hasta_que_cierre(s);
         });
         let c = client(addr);
-        let mut st = c.open(req(), Arc::from(&b""[..])).unwrap();
+        let mut st = c.open(req(), Body::Empty, None).unwrap();
         let ctx = ctx();
         assert!(st.wait_head(&ctx, Duration::from_secs(5)).is_ok());
         // Antes de consumir nada: consumir amplia la ventana, y lo que aun no hubiera llegado
@@ -1514,7 +1563,7 @@ pub(crate) mod tests {
         let c = client(addr);
         // El plazo solo evita que la prueba se cuelgue.
         let ctx = Ctx { deadline: Instant::now() + Duration::from_secs(120), idle: Duration::from_secs(60), ..ctx() };
-        let mut streams: Vec<_> = (0..=unread).map(|_| c.open(req(), Arc::from(&b""[..])).unwrap()).collect();
+        let mut streams: Vec<_> = (0..=unread).map(|_| c.open(req(), Body::Empty, None).unwrap()).collect();
         let mut last = streams.pop().unwrap();
         assert!(last.wait_head(&ctx, Duration::from_secs(60)).is_ok());
         let total = reported.recv_timeout(Duration::from_secs(60)).unwrap();
@@ -1573,10 +1622,64 @@ pub(crate) mod tests {
         let body: Arc<[u8]> = vec![7u8; 200_000].into();
         let mut h = req();
         h[0].1 = b"POST".to_vec();
-        let mut st = c.open(h, body).unwrap();
+        let mut st = c.open(h, Body::Bytes(body), None).unwrap();
         let ctx = ctx();
         assert!(st.wait_head(&ctx, Duration::from_secs(5)).is_ok());
         assert_eq!(st.next_chunk(&ctx).unwrap().unwrap(), b"200000");
+    }
+
+    fn checksum(mut h: u64, data: &[u8]) -> u64 {
+        for &b in data {
+            h = (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
+        }
+        h
+    }
+
+    /// Cuerpos grandes: con la ventana del servidor llegan enteros, y se avisa de lo que sale.
+    #[test]
+    fn large_bodies_arrive_whole_over_http2() {
+        for len in [5usize << 20, 50 << 20, 200 << 20] {
+            let addr = h2_server(move |s, r| {
+                let id = r.request(s).unwrap();
+                let (mut got, mut sum) = (0, 0);
+                while let Some((h, p)) = r.frame(s) {
+                    if h.kind != frame::DATA {
+                        continue;
+                    }
+                    got += p.len();
+                    sum = checksum(sum, &p);
+                    let mut out = Vec::new();
+                    if !p.is_empty() {
+                        frame::write_window_update(&mut out, 0, p.len() as u32);
+                        frame::write_window_update(&mut out, id, p.len() as u32);
+                    }
+                    if h.flags & frame::FLAG_END_STREAM != 0 {
+                        frame::write_frame(&mut out, frame::HEADERS, frame::FLAG_END_HEADERS, id, &resp_headers("200", &[]));
+                        frame::write_frame(&mut out, frame::DATA, frame::FLAG_END_STREAM, id, format!("{got} {sum}").as_bytes());
+                        let _ = s.write_all(&out);
+                        break;
+                    }
+                    if s.write_all(&out).is_err() {
+                        break;
+                    }
+                }
+                hasta_que_cierre(s);
+            });
+            let c = client(addr);
+            let body: Vec<u8> = (0..len).map(|i| (i.wrapping_mul(31) % 251) as u8).collect();
+            let want = format!("{len} {}", checksum(0, &body));
+            let sent = Arc::new(Mutex::new(Vec::new()));
+            let log = sent.clone();
+            let progress = UploadProgress(Arc::new(move |n| log.lock().unwrap().push(n)));
+            let mut h = req();
+            h[0].1 = b"POST".to_vec();
+            let mut st = c.open(h, Body::from(body), Some(progress)).unwrap();
+            let ctx = Ctx { cancel: Arc::new(AtomicBool::new(false)), idle: Duration::from_secs(60), deadline: Instant::now() + Duration::from_secs(120) };
+            assert!(st.wait_head(&ctx, Duration::from_secs(120)).is_ok(), "{len}");
+            assert_eq!(st.next_chunk(&ctx).unwrap().unwrap(), want.as_bytes(), "{len}");
+            let sent = sent.lock().unwrap();
+            assert!(sent.len() > 1 && sent.is_sorted() && sent.last() == Some(&(len as u64)), "{len}: {:?}", sent.last());
+        }
     }
 
     #[test]

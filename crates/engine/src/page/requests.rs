@@ -39,6 +39,7 @@ impl Doc {
             worker: 0,
             paced: false,
             priority: Priority::Auto,
+            progress: false,
         }
     }
 

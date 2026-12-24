@@ -611,6 +611,7 @@ impl Processes {
                 None
             }
             B::CancelFetch { .. }
+            | B::UploadChunk { .. }
             | B::NetRead { .. }
             | B::Idb { .. }
             | B::Cache { .. }

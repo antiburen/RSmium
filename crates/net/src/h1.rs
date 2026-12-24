@@ -117,6 +117,32 @@ impl Conn {
     pub(crate) fn write_all(&mut self, data: &[u8]) -> Result<(), NetError> {
         self.stream.write_all(data).and_then(|_| self.stream.flush()).map_err(|e| NetError::from_io(&e, TimeoutPhase::Response))
     }
+
+    /// El servidor ya contesto (un 413, un 401) o cerro, sin esperar a que acabe el envio: no tiene
+    /// sentido seguir. Las respuestas 1xx se descartan aqui, porque el servidor aun espera el cuerpo.
+    pub(crate) fn answered(&mut self, ctx: &Ctx) -> bool {
+        if self.available().is_empty() {
+            if !self.stream.has_input() {
+                return false;
+            }
+            let brief = Ctx { idle: Duration::ZERO, ..ctx.clone() };
+            match self.fill(&brief, TimeoutPhase::Response) {
+                Ok(true) => {}
+                Err(NetError::Timeout(_)) => return false,
+                Ok(false) | Err(_) => return true,
+            }
+        }
+        loop {
+            let head = self.available();
+            // `HTTP/1.1 1xx`: sin entera, se mirara en la siguiente vuelta.
+            if head.len() < 12 || head[9] == b'1' {
+                let Some(end) = find_head_end(head).filter(|_| head.len() >= 12) else { return false };
+                self.consume(end);
+                continue;
+            }
+            return true;
+        }
+    }
 }
 
 /// Serializa una peticion HTTP/1.1. `target` es la ruta (o la URL absoluta via proxy).

@@ -777,6 +777,15 @@ impl Window {
             let _ = rsm_webapi_perf::resource::finished(cx, rt, key, ok);
         });
     }
+    /// Bytes enviados del cuerpo de una peticion pedida con `progress`.
+    pub fn upload_sent(&mut self, id: crate::RequestId, sent: u64) {
+        if crate::worker::route_upload(&self.cx, id, sent) {
+            return;
+        }
+        self.run(move |cx, rt| {
+            let _ = rsm_webapi_net::on_upload(cx, rt, id, sent);
+        });
+    }
     /// Datos del cuerpo de una respuesta.
     pub fn fetch_data(&mut self, id: crate::RequestId, data: &[u8]) {
         if crate::worker::route_data(&self.cx, id, data) {

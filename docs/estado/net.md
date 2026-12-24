@@ -134,7 +134,9 @@ No soportado o pendiente:
 - HTTP/3 y autenticación HTTP. Las respuestas 206 no se guardan en caché.
 - Prioridades: se envía la cabecera `priority` (RFC 9218) como Chrome, solo en HTTP/2 (documento, hojas y fuentes
   antes que scripts, y estos antes que imágenes), pero el cliente no reordena sus propias peticiones.
-- Cuerpos de subida en streaming y progreso de subida.
+- Cuerpos de subida en streaming: el cuerpo se tiene entero antes de pedir (`Body`; `upload_progress` avisa de lo
+  escrito). Por HTTP/1.1, con el servidor sin leer, abandonar la petición no suelta el cuerpo hasta que la escritura
+  vence; una respuesta que llega a media subida corta el envío y se entrega.
 - Lista de precarga HSTS.
 - Cookies particionadas (CHIPS): la clave es solo el sitio de nivel superior, sin el bit de antecesor de otro sitio que
   añadió Chrome. Tope de 180 cookies y 10 KiB por sitio en cada partición.

@@ -4,8 +4,9 @@
 pub const MAX_FIELD: usize = 2 << 20;
 /// Pasos de deshacer por campo.
 pub const MAX_UNDO: usize = 200;
-/// Bytes del cuerpo de un formulario.
-pub const MAX_FORM_BODY: usize = 4 << 20;
+/// Bytes del cuerpo de una peticion (formulario, `fetch`, XHR): el de un `Blob`. Lo que no cabe en
+/// un mensaje llega al navegador en trozos (`rsm_protocol::limits::MAX_UPLOAD_BODY`).
+pub const MAX_FORM_BODY: usize = 256 << 20;
 /// Coincidencias de busqueda.
 pub const MAX_MATCHES: usize = 10_000;
 /// Bytes de texto que se copian.
