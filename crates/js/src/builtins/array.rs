@@ -67,7 +67,7 @@ impl Runtime {
     }
     /// Como [`Runtime::elem`] sin sujetar lo leido por la via rapida: solo para pasarlo enseguida a
     /// quien lo sujeta (los argumentos de una llamada), sin ejecutar nada antes ni usarlo despues.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn elem_unkept(&mut self, o: ObjId, i: usize) -> Res<Value> {
         let ob = self.heap.obj(o);
         if matches!(ob.kind, Kind::Array(_))
@@ -323,8 +323,11 @@ fn each(rt: &mut Runtime, a: Args) -> Res<Value> {
             }
             v = rt.elem(o, i)?;
         }
-        if which == 4 {
-            rt.tmp[held] = v;
+        debug_assert!(which != 4 || held < rt.tmp.len(), "nadie sujeta el elemento");
+        if which == 4
+            && let Some(slot) = rt.tmp.get_mut(held)
+        {
+            *slot = v;
         }
         let r = rt.call_cb(&mut cb, this_arg, &[v, Value::number(i as f64), Value::obj(o)])?;
         match which {
@@ -470,7 +473,21 @@ fn index_of(rt: &mut Runtime, a: Args) -> Res<Value> {
         return Ok(miss);
     }
     let start = rt.rel_index(rt.arg(&a, 1), len, 0)?;
-    for i in start..len {
+    // Mientras la lectura sea directa (array denso, typed array) comparar no ejecuta codigo de la
+    // pagina: ni prototipos que mirar ni nada que sujetar.
+    let mut next = start;
+    while next < len {
+        let v = rt.heap.elem(o, next);
+        if v.is_empty() {
+            break;
+        }
+        if if which == 0 { rt.same_value_zero(v, target) } else { rt.strict_eq(v, target) } {
+            return Ok(hit(next));
+        }
+        rt.work(32)?;
+        next += 1;
+    }
+    for i in next..len {
         if which == 0 {
             let v = rt.elem_unkept(o, i)?;
             if rt.same_value_zero(v, target) {
