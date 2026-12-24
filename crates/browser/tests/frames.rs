@@ -1700,13 +1700,14 @@ fn workers_in_frames_count_for_their_page() {
     let make = "const u = URL.createObjectURL(new Blob(['postMessage(1)']));
         const pon = () => new Promise(r => { const w = new Worker(u); w.onmessage = () => r(1); w.onerror = () => r(0); });
         const cuantos = async n => (await Promise.all(Array.from({ length: n }, pon))).reduce((x, y) => x + y, 0);";
-    a.page("/m", &format!("<!DOCTYPE html><script>{make} cuantos(10).then(n => parent.postMessage(n, '*'))</script>"));
-    a.page("/", &format!("<!DOCTYPE html><title>espera</title><script>{make} cuantos(10).then(n => {{ onmessage = e => document.title = 'total ' + n + '+' + e.data; const f = document.createElement('iframe'); f.src = '/m'; document.body.append(f); }})</script><body>"));
+    a.page("/m", &format!("<!DOCTYPE html><script>{make} cuantos(40).then(n => parent.postMessage(n, '*'))</script>"));
+    a.page("/", &format!("<!DOCTYPE html><title>espera</title><script>{make} cuantos(40).then(n => {{ onmessage = e => document.title = 'total ' + n + '+' + e.data; const f = document.createElement('iframe'); f.src = '/m'; document.body.append(f); }})</script><body>"));
     let mut p = processes("engine_child_entry", vec![]);
     let mut seen = Seen::default();
     load(&mut p, &net(), &a.url("/"));
     wait_title(&mut p, &mut seen, "total");
-    assert_eq!(seen.title(), "total 10+6");
+    // El limite es de 64 por pagina.
+    assert_eq!(seen.title(), "total 40+24");
 }
 
 /// COOP + COEP: la pestana es `crossOriginIsolated` (con relojes de 5 us), va en un proceso aparte
