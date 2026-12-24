@@ -38,8 +38,8 @@ pub use declaration::{CssWide, DeclId, Declaration, DeclarationBlock, ParseOptio
 pub use device::{Contrast, Device, MediaType};
 pub use engine::implicit_scope_root;
 pub use engine::{PriorPseudos, RestyleStats, SheetId, StyleEngine, VisitedColors, interpolate, ua_stylesheets};
-pub use hints::source_admitted;
 pub use hints::{FrameTrack, frameset_template, frameset_tracks};
+pub use hints::{picks_by_media, source_admitted};
 pub use matching::{ElementState, MatchContext, NoState, StateFlags, VisitedMode, closest, matches, query_selector, query_selector_all};
 pub use media::{Cmp, Condition, ContainerCondition, FeatureValue, MediaFeature, MediaList, MediaQuery};
 pub use properties::*;

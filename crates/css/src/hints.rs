@@ -223,10 +223,21 @@ pub fn source_admitted(source: &Element, device: &Device) -> bool {
     source.attr("srcset").is_some() && source.attr("media").is_none_or(|m| MediaList::parse_str(m).matches(device)) && source.attr("type").is_none_or(known)
 }
 
+/// El `<picture>` del que es hijo `img`.
+pub(crate) fn picture_of(doc: &Document, img: NodeId) -> Option<NodeId> {
+    doc.get(img)?.parent().filter(|p| doc.element(*p).is_some_and(|p| p.is_html("picture")))
+}
+
+/// Algun `<source>` del `<picture>` de `img` depende de `media`.
+#[doc(hidden)]
+pub fn picks_by_media(doc: &Document, img: NodeId) -> bool {
+    picture_of(doc, img).is_some_and(|p| doc.children(p).filter_map(|c| doc.element(c)).any(|s| s.is_html("source") && s.attr("media").is_some()))
+}
+
 /// El `<source>` del que un `<img>` toma ancho y alto: el que le toca de su `<picture>`, si trae
 /// alguno de los dos.
 fn sizing_source<'a>(doc: &'a Document, img: NodeId, device: &Device) -> Option<&'a Element> {
-    let parent = doc.get(img)?.parent().filter(|p| doc.element(*p).is_some_and(|p| p.is_html("picture")))?;
+    let parent = picture_of(doc, img)?;
     let chosen = doc
         .children(parent)
         .take_while(|c| *c != img)

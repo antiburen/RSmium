@@ -7,7 +7,7 @@ use crate::context::ElementCx;
 use crate::custom::CustomMap;
 use crate::declaration::{DeclarationBlock, ParseOptions};
 use crate::device::Device;
-use crate::hints::presentational_hints;
+use crate::hints::{picks_by_media, picture_of, presentational_hints};
 use crate::limits::*;
 use crate::matching::{ElementState, MatchContext, Names, SIB_ADJACENT, SIB_BACKWARD, SIB_FORWARD, StateFlags, VisitedMode};
 use crate::media::ContainerCondition;
@@ -260,6 +260,9 @@ pub struct StyleEngine {
     registry: Rc<Registry>,
     registered: Vec<Rc<Registration>>,
     url_resolver: Option<UrlResolver>,
+    /// Cambio el dispositivo: el `media` de los `<source>` puede dar otra cosa y no esta entre
+    /// las consultas de las hojas.
+    sources_stale: bool,
 }
 
 /// Numeracion de las pasadas, comun a todos los motores para que no se confundan.
@@ -710,8 +713,8 @@ impl<'a> Pass<'a> {
         // celdas van aparte: dependen de los de su tabla.
         let plain = |a: &Attribute| [names.class, names.id, names.style, names.href].contains(&a.name);
         let cell = e.name == names.td || e.name == names.th;
-        // Un `<img>` puede tomar sus medidas de un `<source>`.
-        let bare = !cell && !e.is_html("img") && e.attributes.iter().all(plain);
+        // Un `<img>` de un `<picture>` puede tomar sus medidas de un `<source>`.
+        let bare = !cell && e.attributes.iter().all(plain) && !(e.is_html("img") && picture_of(self.doc, node).is_some());
         let mut hints = if bare { String::new() } else { presentational_hints(self.doc, node, e, self.env.device, self.urls) };
         for (prop, value) in self.extra_hints.get(&node).into_iter().flatten() {
             let _ = write!(hints, "{prop}:{value};");
@@ -982,6 +985,7 @@ impl StyleEngine {
             registry: Rc::default(),
             registered: Vec::new(),
             url_resolver: None,
+            sources_stale: false,
             device,
             sheets: Vec::new(),
             owners: FastMap::default(),
@@ -1083,6 +1087,7 @@ impl StyleEngine {
     pub fn set_device(&mut self, device: Device) {
         let old = std::mem::replace(&mut self.device, device);
         self.loose.styles.clear();
+        self.sources_stale = true;
         let d = &self.device;
         let only_size = old.media == d.media
             && old.dppx == d.dppx
@@ -1929,7 +1934,18 @@ impl StyleEngine {
         self.prior_pseudos.take()
     }
 
+    /// Marca los `<img>` cuyo `<picture>` elige por `media`: pueden tocarles otro ancho y alto.
+    fn mark_pictured(&mut self, doc: &Document) {
+        let images: Vec<NodeId> = self.data.keys().copied().filter(|n| doc.element(*n).is_some_and(|e| e.is_html("img")) && picks_by_media(doc, *n)).collect();
+        for img in images {
+            self.mark(img, false);
+        }
+    }
+
     fn restyle_pass(&mut self, doc: &Document, state: &dyn ElementState) -> RestyleStats {
+        if std::mem::take(&mut self.sources_stale) {
+            self.mark_pictured(doc);
+        }
         let stylist = self.ensure_stylist(doc);
         self.scoped.ensure(doc, &self.device);
         let scoped = self.scoped.built.clone();

@@ -111,3 +111,33 @@ fn the_background_attribute_reaches_the_parts_of_a_table_as_an_absolute_url() {
     }
     assert_eq!(t.js("image('caption') + image('tbody')"), "nonenone");
 }
+
+#[test]
+fn a_new_viewport_picks_the_source_again_and_its_dimensions_with_it() {
+    let mut t = Test::scripted();
+    for name in ["narrow", "wide"] {
+        let body = "<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'/>";
+        t.resource(&format!("https://example.test/dir/{name}.svg"), "image/svg+xml", body);
+    }
+    // Sin ninguna regla `@media` ni unidades de ventana: nada mas depende del ancho.
+    t.load(
+        "<!DOCTYPE html><body><div id=box></div><div id=host></div><script>
+         var picture = '<picture><source media=\"(max-width: 500px)\" srcset=narrow.svg width=100 height=50>'
+           + '<source media=\"(min-width: 501px)\" srcset=wide.svg width=200 height=80><img></picture>';
+         box.innerHTML = picture;
+         host.attachShadow({ mode: 'open' }).innerHTML = picture;
+         var state = () => [box, host.shadowRoot].map(root => {
+           const img = root.querySelector('img'), style = getComputedStyle(img), r = img.getBoundingClientRect();
+           return [style.width, style.height, r.width, r.height, img.currentSrc.split('/').pop()].join(' ');
+         }).join(' | ');</script>",
+    );
+    assert!(t.errors().is_empty(), "{:?}", t.errors());
+    let both = |one: &str| format!("{one} | {one}");
+    assert_eq!(t.js("state()"), both("200px 80px 200 80 wide.svg"));
+    t.page.resize(&mut t.host, 400, 600, 1.0);
+    t.settle();
+    assert_eq!(t.js("state()"), both("100px 50px 100 50 narrow.svg"));
+    t.page.resize(&mut t.host, 800, 600, 1.0);
+    t.settle();
+    assert_eq!(t.js("state()"), both("200px 80px 200 80 wide.svg"));
+}

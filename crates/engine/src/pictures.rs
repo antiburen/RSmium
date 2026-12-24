@@ -197,7 +197,38 @@ pub(crate) fn object_image(e: &rsm_dom::Element) -> Option<&str> {
     matches!(ext, "png" | "apng" | "jpg" | "jpeg" | "gif" | "webp" | "avif" | "bmp" | "ico" | "svg").then_some(data)
 }
 
+impl View {
+    /// La imagen que toca ahora a `n` ya no es la que tiene.
+    fn picks_another(&mut self, doc: &Document, n: NodeId, base: &Url) -> bool {
+        // Con atributos recien cambiados ya esta en la cola.
+        if self.shared.dirty_images.borrow().contains(&n) {
+            return false;
+        }
+        let picked = self.choose(doc, n, base);
+        match (picked, self.shared.nodes.borrow().get(&n)) {
+            (Ok((key, density)), Some(o)) => o.next.as_ref().map_or((&o.key, o.density), |x| (&x.0, x.1)) != (&key, density),
+            (Ok(_), None) => true,
+            (Err(_), old) => old.is_some(),
+        }
+    }
+}
+
 impl Doc {
+    /// Cambio el entorno: el `media` de los `<source>` puede elegir ya otra imagen.
+    pub(crate) fn repick_pictures(&mut self, host: &mut dyn Host) {
+        let doc = self.dom.doc();
+        let images: Vec<NodeId> = std::iter::once(doc.root())
+            .chain(doc.shadow_roots())
+            .flat_map(|r| doc.descendants(r))
+            .filter(|n| doc.element(*n).is_some_and(|e| e.is_html("img")) && rsm_css::picks_by_media(doc, *n))
+            .collect();
+        for n in images {
+            if self.view.picks_another(self.dom.doc(), n, &self.base) {
+                self.picture(host, n, false);
+            }
+        }
+    }
+
     /// Revisa la imagen de un elemento. `forced`: un script cambio los atributos que la eligen.
     pub(crate) fn picture(&mut self, host: &mut dyn Host, n: NodeId, forced: bool) {
         let doc = self.dom.doc();

@@ -327,7 +327,8 @@ fn presentational_attributes() {
     assert_eq!(v("li", "list-style-type"), "lower-alpha");
     assert_eq!(v("ol", "list-style-type"), "upper-roman");
     assert_eq!(v("br", "clear"), "both");
-    assert_eq!((v("ifr", "width"), v("ifr", "border-top-style")), ("300px".into(), "none".into()));
+    // Como Chrome, `frameborder=0` deja el borde sin ancho, no sin estilo.
+    assert_eq!((v("ifr", "width"), v("ifr", "border-top-style"), v("ifr", "border-top-width")), ("300px".into(), "inset".into(), "0px".into()));
     assert_eq!(v("cv", "aspect-ratio"), "auto 300 / 150");
     // Los atributos solo valen en los elementos que los definen.
     assert_eq!(v("notable", "width"), "auto");

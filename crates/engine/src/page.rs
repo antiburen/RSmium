@@ -948,6 +948,7 @@ impl Page {
             let env = Env { scripting: d.view.env.scripting, ..self.env.clone() };
             d.view.environment_changed(env);
             d.view.canvas.forget();
+            d.repick_pictures(host);
             d.js(|w| w.media_changed());
         }
         host.invalidate(None);
