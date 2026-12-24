@@ -632,21 +632,49 @@ fn loops(u: &User32, name: Option<&str>) -> impl Iterator<Item = (HWND, u32)> {
 
 /// Las ventanas hijas de `parent` de una clase (y, si se da, con ese titulo), con su proceso.
 fn top_windows(u: &User32, parent: HWND, cls: Vec<u16>, title: Option<Vec<u16>>) -> impl Iterator<Item = (HWND, u32)> {
-    let mut after = std::ptr::null_mut();
-    std::iter::from_fn(move || {
+    let next = move |after| {
         let title = title.as_ref().map_or(std::ptr::null(), Vec::as_ptr);
-        // SAFETY: cadenas terminadas en NUL; `after` es nulo o una ventana devuelta antes.
-        after = unsafe { (u.FindWindowExW)(parent, after, cls.as_ptr(), title) };
-        if after.is_null() {
-            return None;
-        }
+        // SAFETY: cadenas terminadas en NUL; `after` es nulo o una ventana devuelta antes (si ya no
+        // existe, la busqueda falla).
+        unsafe { (u.FindWindowExW)(parent, after, cls.as_ptr(), title) }
+    };
+    // SAFETY: solo consulta; admite cualquier valor.
+    let alive = |h| unsafe { (u.IsWindow)(h) } != 0;
+    walk(next, alive).map(move |h| {
         let mut pid = 0;
         // SAFETY: `pid` es escribible; con una ventana que ya no existe falla sin efecto.
-        unsafe { (u.GetWindowThreadProcessId)(after, &mut pid) };
-        Some((after, pid))
+        unsafe { (u.GetWindowThreadProcessId)(h, &mut pid) };
+        (h, pid)
     })
-    // Por si el sistema devolviera un ciclo.
-    .take(4096)
+}
+
+/// Recorre las ventanas que da `next` (la que sigue a `after`, o nula al acabar). Si la de `after`
+/// se destruye entre dos pasos, Windows no sabe por donde seguir y no daria ninguna mas, y faltarian
+/// las mas antiguas: se empieza de nuevo y se saltan las ya dadas.
+fn walk(mut next: impl FnMut(HWND) -> HWND, mut alive: impl FnMut(HWND) -> bool) -> impl Iterator<Item = HWND> {
+    let mut after: HWND = std::ptr::null_mut();
+    let mut seen: Vec<HWND> = Vec::new();
+    // Tope por si el sistema devolviera un ciclo o no dejaran de desaparecer ventanas.
+    let mut steps = 0;
+    std::iter::from_fn(move || {
+        while steps < 8192 {
+            steps += 1;
+            let h = next(after);
+            if h.is_null() {
+                if after.is_null() || alive(after) {
+                    return None;
+                }
+                after = h;
+                continue;
+            }
+            after = h;
+            if !seen.contains(&h) {
+                seen.push(h);
+                return Some(h);
+            }
+        }
+        None
+    })
 }
 
 /// Envia `data` al bucle de otro proceso que escucha con ese `name` (ver [`EventLoop::listen`]) y
@@ -706,15 +734,21 @@ pub fn end_loop_owner(name: &str, exe: &Path) -> io::Result<()> {
 /// version que no se anunciaba.
 pub fn silent_browser_running(exes: &[&str]) -> bool {
     let Ok(u) = User32::get() else { return false };
+    let me = crate::process::current_pid();
+    // SAFETY: solo consulta.
+    let visible = |h| unsafe { (u.IsWindowVisible)(h) } != 0;
+    // Primero las ventanas y despues los que escuchan: un navegador se anuncia antes de abrir
+    // ninguna, asi que el de cada ventana vista ya esta entre ellos. Al reves, uno que arrancara
+    // entre las dos consultas pareceria una version anterior.
+    let windows: Vec<(HWND, u32)> = top_windows(u, std::ptr::null_mut(), class_name(CLASS_MAIN), None).filter(|&(h, pid)| pid != me && visible(h)).collect();
     let listening: Vec<u32> = loops(u, None)
         // SAFETY: solo consulta.
         .filter(|&(h, _)| unsafe { (u.GetWindowTextLengthW)(h) } > 0)
         .map(|(_, pid)| pid)
         .collect();
-    let me = crate::process::current_pid();
-    top_windows(u, std::ptr::null_mut(), class_name(CLASS_MAIN), None).any(|(h, pid)| {
-        // SAFETY: solo consulta.
-        if pid == me || listening.contains(&pid) || unsafe { (u.IsWindowVisible)(h) } == 0 {
+    windows.into_iter().any(|(h, pid)| {
+        // Y sigue a la vista: el que se cerrara entretanto ya no cuenta.
+        if listening.contains(&pid) || !visible(h) {
             return false;
         }
         let image = Process::open(pid, ProcessAccess::QueryLimited).and_then(|p| p.image_path());
@@ -2206,6 +2240,45 @@ mod tests {
         // SAFETY: ventana valida, estructura rellena.
         unsafe { (win.u().SetWindowPlacement)(win.hwnd(), &wp) };
         assert_eq!(win.normal_placement(), (normal, true));
+    }
+
+    /// La lista no se corta si desaparece la ventana por la que iba: las que quedan salen todas, una
+    /// vez cada una. Antes, un navegador abierto podia faltar en ella porque otro se cerraba.
+    #[test]
+    fn a_window_that_goes_away_does_not_cut_the_list_short() {
+        use std::sync::mpsc;
+        let owners: Vec<_> = (0..3)
+            .map(|_| {
+                let (ready_tx, ready_rx) = mpsc::channel();
+                let (close_tx, close_rx) = mpsc::channel::<()>();
+                let thread = std::thread::spawn(move || {
+                    let el = EventLoop::new().unwrap();
+                    ready_tx.send(el.shared.msg_hwnd.get() as usize).unwrap();
+                    let _ = close_rx.recv();
+                });
+                (ready_rx.recv().unwrap(), close_tx, thread)
+            })
+            .collect();
+        let u = User32::get().unwrap();
+        let mut owners = owners;
+        let mut found = Vec::new();
+        for (h, _) in loops(u, None) {
+            found.push(h as usize);
+            // Al llegar a la primera de las propias, desaparece: es la del `after` siguiente.
+            if owners.len() == 3
+                && let Some(i) = owners.iter().position(|o| o.0 == h as usize)
+            {
+                let (_, close, thread) = owners.remove(i);
+                drop(close);
+                thread.join().unwrap();
+            }
+        }
+        assert_eq!(owners.len(), 2, "{found:?}");
+        for (h, close, thread) in owners {
+            assert_eq!(found.iter().filter(|f| **f == h).count(), 1, "{found:?}");
+            drop(close);
+            thread.join().unwrap();
+        }
     }
 
     /// Ventana real oculta: eventos de cola, temporizador, despertador, presentacion y captura.
