@@ -3695,6 +3695,9 @@ mod tests {
             llena";
         for pooled in [false, true] {
             let mut rt = Runtime::new(Limits::default());
+            // Se mide lo que se cuenta al asignar: con el recolector en estres, cada recoleccion
+            // volveria a contar y taparia un error.
+            rt.set_gc_stress(false);
             let llena = rt.eval(codigo, "t.js").unwrap();
             rt.tmp.push(llena);
             full(&mut rt);

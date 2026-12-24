@@ -950,21 +950,23 @@ mod tests {
     use super::*;
 
     /// El cache de prototipos sin `toJSON` no sobrevive a una recoleccion completa: el
-    /// identificador de un prototipo liberado se reutiliza y el objeto nuevo puede tener `toJSON`.
+    /// identificador de un prototipo liberado puede ser despues el de otro objeto, con `toJSON`.
     #[test]
     fn cache_de_tojson_tras_recoleccion() {
         let mut rt = Runtime::new(crate::Limits::default());
         let p = rt.new_object();
         let a = rt.new_object();
+        let con = rt.new_object();
+        let _vivos = [rt.root(Value::obj(p)), rt.root(Value::obj(a)), rt.root(Value::obj(con))];
         rt.heap.obj_mut(a).proto = Value::obj(p).into();
+        rt.heap.add_prop(con, atom::TO_JSON, A_WEC, Value::TRUE);
         let mut ser = Ser::new(&rt);
         assert!(ser.lacks_to_json(&mut rt, a));
-        // Nada mas alcanza a `p` ni a `a`: se liberan y sus identificadores vuelven a usarse.
+        // Otra cadena tras el mismo identificador sin pasar por quien cambia las versiones, como
+        // si otro objeto ocupara el sitio de `p`: solo la recoleccion obliga a mirarla de nuevo.
+        rt.heap.obj_mut(p).proto = Value::obj(con).into();
+        assert!(ser.lacks_to_json(&mut rt, a), "sin recoleccion vale lo recordado");
         rt.collect_garbage();
-        let q = (0..100_000).map(|_| rt.new_object()).find(|&q| q == p).expect("identificador reutilizado");
-        rt.heap.add_prop(q, atom::TO_JSON, A_WEC, Value::TRUE);
-        let b = rt.new_object();
-        rt.heap.obj_mut(b).proto = Value::obj(q).into();
-        assert!(!ser.lacks_to_json(&mut rt, b));
+        assert!(!ser.lacks_to_json(&mut rt, a));
     }
 }
