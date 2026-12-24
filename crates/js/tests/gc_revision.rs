@@ -214,10 +214,40 @@ fn locales_de_nativas() {
             "var t = []; for (var i = 0; i < 10; i++) t.push(Symbol('d' + i)); var o = {}; t.forEach(s => o[s] = 1); t = null; for (var j = 0; j < 100; j++) ({ j }); Object.getOwnPropertySymbols(o).map(s => s.description).join('')",
             "d0d1d2d3d4d5d6d7d8d9",
         ),
+        (
+            "var root = { a: { b: { toJSON() { delete root.a; completa(); return 2 } }, ['c' + 'c']: { d: 3 } } }; JSON.stringify(root)",
+            "{\"a\":{\"b\":2,\"cc\":{\"d\":3}}}",
+        ),
+        // Las claves de estos casos se calculan: un nombre escrito en el codigo ya las sujetaria.
+        (
+            "var z = 'z'; var o = {}; o[z + 1] = 1; o[z + 2] = 2; o[z + 3] = 3; JSON.stringify(o, function (key, v) { if (v === 1) { delete this[z + 2]; delete this[z + 3]; completa() } key.length; return v })",
+            "{\"z1\":1}",
+        ),
+        (
+            "var s = 'y'; var h = {}; h[s + 'a'] = 1; var rep = [s + 'a']; var o = { toJSON() { h = null; rep.length = 0; completa(); var r = {}; r[s + 'a'] = 1; return r } }; JSON.stringify(o, rep)",
+            "{\"ya\":1}",
+        ),
+        (
+            "var z = 'z'; var seen = []; JSON.parse('{\"a\":1,\"b\":2}', function (k, v) { if (v === 1) { this.b = (function () { var t = {}; t[z + 1] = 10; t[z + 2] = 20; return t })() } if (v === 10) { delete this[z + 2]; completa() } seen.push(k.length); return v }); seen.join()",
+            "1,2,2,1,0",
+        ),
+        (
+            "var p = 'w'; var src = (function () { var src = {}; src[p + 1] = { value: { n: 1 } }; Object.defineProperty(src, p + 2, { enumerable: true, configurable: true, get() { delete src[p + 1]; delete src[p + 3]; completa(); return { value: 2 } } }); src[p + 3] = { value: 3 }; return src })(); var o = Object.defineProperties({}, src); completa(); [o[p + 1].n, o[p + 2], Object.keys(src).length].join()",
+            "1,2,1",
+        ),
+        (
+            "var r = 'v'; var o = Object.create(new Proxy({}, { ownKeys() { delete o[r + 1]; delete o[r + 2]; completa(); return [] }, getPrototypeOf() { return null } })); o[r + 1] = 1; o[r + 2] = 2; o.w = 3; var ks = []; for (var k in o) { completa(); ks.push(k) } ks.join()",
+            "w",
+        ),
     ];
     for (src, want) in cases {
         let mut rt = runtime();
         rt.set_gc_stress(true);
+        // Las formas y las claves que ya nadie usa solo se sueltan en una completa.
+        rt.register_function("completa", 0, |rt, _| {
+            rt.collect_garbage();
+            Ok(rsm_js::Value::UNDEFINED)
+        });
         let r = ev_in(&mut rt, src);
         rt.run_microtasks().unwrap();
         assert_eq!(r, *want, "{src}");

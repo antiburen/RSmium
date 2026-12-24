@@ -2474,6 +2474,10 @@ impl Runtime {
                         }
                     }
                 } else {
+                    // Sus trampas pueden borrar lo que ya se anoto de objetos anteriores.
+                    for &k in &keys {
+                        self.keep_key(k);
+                    }
                     for k in self.own_keys(c)? {
                         if matches!(k, PropKey::Sym(_)) || !seen.insert(k) {
                             continue;

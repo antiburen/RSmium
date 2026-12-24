@@ -67,14 +67,31 @@ pub(crate) struct Arena<T> {
     old: Vec<u64>,
     /// Modificado desde la ultima recoleccion (barrera de escritura de objetos y celdas).
     dirty: Vec<u64>,
+    /// En estres los huecos barridos no se vuelven a ocupar: quien guarde uno lo encuentra
+    /// muerto, no con otro valor.
+    #[cfg(debug_assertions)]
+    quarantine: bool,
 }
 
 impl<T: Default> Arena<T> {
     fn new() -> Arena<T> {
-        Arena { items: Vec::new(), free: Vec::new(), live: Vec::new(), marks: Vec::new(), old: Vec::new(), dirty: Vec::new() }
+        Arena {
+            items: Vec::new(),
+            free: Vec::new(),
+            live: Vec::new(),
+            marks: Vec::new(),
+            old: Vec::new(),
+            dirty: Vec::new(),
+            #[cfg(debug_assertions)]
+            quarantine: false,
+        }
     }
     fn alloc(&mut self, v: T) -> u32 {
-        let i = match self.free.pop() {
+        #[cfg(debug_assertions)]
+        let free = if self.quarantine { None } else { self.free.pop() };
+        #[cfg(not(debug_assertions))]
+        let free = self.free.pop();
+        let i = match free {
             Some(i) => {
                 // Un hueco libre guarda `T::default()`, que no tiene nada que soltar: se
                 // sobrescribe sin pasar por su destructor.
@@ -194,6 +211,10 @@ impl<T: Default> Arena<T> {
     /// Devuelve lo que sobra de la tabla. Solo en reposo: cuesta recorrerla, y hacerlo en
     /// cada recoleccion obligaria a volver a crecer enseguida.
     fn trim(&mut self) {
+        #[cfg(debug_assertions)]
+        if self.quarantine {
+            return;
+        }
         let used = self.live.iter().rposition(|w| *w != 0).map_or(0, |w| w * 64 + 64 - self.live[w].leading_zeros() as usize);
         self.items.truncate(used);
         self.live.truncate(used.div_ceil(64));
@@ -1408,6 +1429,10 @@ struct Marks<'a> {
     bytes: &'a mut usize,
     /// Realms con algun objeto marcado (bit por realm).
     realms: &'a mut [u64],
+    /// En estres, lo vivo de cada tabla (objetos, cadenas, celdas, simbolos, BigInt): marcar algo
+    /// barrido falla.
+    #[cfg(debug_assertions)]
+    live: Option<[&'a [u64]; 5]>,
 }
 /// Marca `i`; true si no lo estaba.
 #[inline(always)]
@@ -1477,6 +1502,18 @@ impl Marks<'_> {
         if !v.is_heap() {
             return;
         }
+        #[cfg(debug_assertions)]
+        if let Some([objs, strs, cells, syms, bigs]) = self.live {
+            let dead = match v.v() {
+                V::Obj(o) => !bit(objs, o.0),
+                V::Str(s) => !bit(strs, s.0),
+                V::Cell(c) => !bit(cells, c.0),
+                V::Sym(s) => !bit(syms, s.0),
+                V::Big(b) => !bit(bigs, b.0),
+                _ => false,
+            };
+            assert!(!dead, "se marca un valor ya barrido: {:?}", v.v());
+        }
         match v.v() {
             V::Obj(o) => {
                 if self.mark_obj(o.0) {
@@ -1510,6 +1547,10 @@ impl Marks<'_> {
         }
     }
     fn key(&mut self, k: PropKey) {
+        #[cfg(debug_assertions)]
+        if let (Some([_, strs, ..]), PropKey::Str(s)) = (self.live, k) {
+            assert!(bit(strs, s.0), "se marca una clave ya barrida: {}", s.0);
+        }
         match k {
             PropKey::Str(s) => {
                 self.mark_str(s.0);
@@ -1801,6 +1842,27 @@ impl Heap {
         self.bytes > self.after_full
     }
 
+    /// El recolector en estres (ver `Runtime::set_gc_stress`): cada recoleccion menor se
+    /// comprueba con un marcado completo y, en las pruebas, usar un valor ya barrido falla.
+    pub fn set_stress(&mut self, on: bool) {
+        self.stress = on;
+        self.verify = on;
+        #[cfg(debug_assertions)]
+        {
+            self.objs.quarantine = on;
+            self.strs.quarantine = on;
+            self.cells.quarantine = on;
+            self.syms.quarantine = on;
+            self.bigs.quarantine = on;
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[inline]
+    fn check_live<T: Default>(&self, arena: &Arena<T>, i: u32, what: &str) {
+        assert!(!self.stress || arena.is_live(i), "{what} {i} usado despues de barrerlo");
+    }
+
     /// Anota memoria usada. Devuelve false si se supera el limite.
     #[inline]
     pub fn charge(&mut self, n: usize) -> bool {
@@ -1922,10 +1984,14 @@ impl Heap {
         self.str_flags.get(s.0 as usize).is_some_and(|f| f & 1 != 0)
     }
     pub fn str_len(&self, s: StrId) -> usize {
+        #[cfg(debug_assertions)]
+        self.check_live(&self.strs, s.0, "cadena");
         self.strs.items[s.0 as usize].len()
     }
     /// Contenido plano de la cadena (aplana los ropes).
     pub fn str(&mut self, id: StrId) -> Str {
+        #[cfg(debug_assertions)]
+        self.check_live(&self.strs, id.0, "cadena");
         if let Str::Rope(..) = self.strs.items[id.0 as usize] {
             self.flatten(id);
         }
@@ -1933,6 +1999,8 @@ impl Heap {
     }
     /// Contenido si ya es plano.
     pub fn str_flat(&self, id: StrId) -> Option<&Str> {
+        #[cfg(debug_assertions)]
+        self.check_live(&self.strs, id.0, "cadena");
         match &self.strs.items[id.0 as usize] {
             Str::Rope(..) => None,
             s => Some(s),
@@ -2739,6 +2807,8 @@ impl Heap {
     }
     #[inline]
     pub fn obj(&self, o: ObjId) -> &Object {
+        #[cfg(debug_assertions)]
+        self.check_live(&self.objs, o.0, "objeto");
         &self.objs.items[o.0 as usize]
     }
     #[inline]
@@ -2772,6 +2842,8 @@ impl Heap {
     }
     #[inline]
     pub fn obj_mut(&mut self, o: ObjId) -> &mut Object {
+        #[cfg(debug_assertions)]
+        self.check_live(&self.objs, o.0, "objeto");
         self.objs.set_dirty(o.0);
         &mut self.objs.items[o.0 as usize]
     }
@@ -2819,6 +2891,8 @@ impl Heap {
             old_cells: &self.cells.old,
             bytes: &mut self.marked_bytes,
             realms: &mut self.seen_realms,
+            #[cfg(debug_assertions)]
+            live: self.stress.then(|| [&self.objs.live[..], &self.strs.live, &self.cells.live, &self.syms.live, &self.bigs.live]),
         }
     }
     pub fn mark(&mut self, v: Value) {
@@ -2850,6 +2924,8 @@ impl Heap {
             old_cells: &self.cells.old,
             bytes: &mut self.marked_bytes,
             realms: &mut self.seen_realms,
+            #[cfg(debug_assertions)]
+            live: self.stress.then(|| [&self.objs.live[..], &self.strs.live, &self.cells.live, &self.syms.live, &self.bigs.live]),
         };
         while let Some(g) = m.gray.pop() {
             match g {

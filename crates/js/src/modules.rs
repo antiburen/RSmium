@@ -766,9 +766,13 @@ impl Runtime {
         }
         let Some(a) = attrs.as_obj() else { return Err(self.type_err("The 'with' option of import() must be an object")) };
         let mut pairs = Vec::new();
-        for k in self.enum_keys(a)? {
+        let keys = self.enum_keys(a)?;
+        for &k in &keys {
             self.keep_key(k);
+        }
+        for k in keys {
             let v = self.get_o(a, k)?;
+            self.keep(v);
             pairs.push((k, v));
         }
         let (mut kind, mut unknown) = (None, None);

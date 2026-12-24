@@ -75,12 +75,19 @@ impl Runtime {
     fn define_properties(&mut self, o: ObjId, props: Value) -> Res<()> {
         let p = self.to_object(props)?;
         let keys = self.own_keys(p)?;
+        // Los getters de una propiedad pueden borrar las siguientes y lo ya leido.
+        for &k in &keys {
+            self.keep_key(k);
+        }
         let mut descs = Vec::new();
         for k in keys {
-            self.keep_key(k);
             if self.own_enumerable(p, k)? == Some(true) {
                 let v = self.get_o(p, k)?;
-                descs.push((k, self.to_desc(v)?));
+                let d = self.to_desc(v)?;
+                for x in [d.value, d.get, d.set] {
+                    self.keep(x);
+                }
+                descs.push((k, d));
             }
         }
         for (k, d) in descs {
@@ -260,6 +267,7 @@ fn from_entries(rt: &mut Runtime, a: Args) -> Res<Value> {
         let r: Res<()> = (|| {
             let Some(eo) = e.as_obj() else { return Err(rt.type_err("Iterator value is not an entry object")) };
             let k = rt.get_o(eo, PropKey::Index(0))?;
+            rt.keep(k);
             let v = rt.get_o(eo, PropKey::Index(1))?;
             let k = rt.to_key(k)?;
             rt.create_data(o, k, v)

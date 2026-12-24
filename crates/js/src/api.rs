@@ -820,6 +820,12 @@ impl Runtime {
     /// Antes de una reserva de la API de `n` bytes dictados por los datos: si con ella el heap
     /// pasa del limite y recolectar (con freno) no deja sitio, error de memoria en vez de crecer.
     fn api_room(&mut self, n: usize) -> Result<(), JsError> {
+        // En estres se recoge siempre que hay codigo en marcha, quepa o no: un valor que el
+        // anfitrion tenga sin sujetar cae aqui, y su uso despues falla (ver `Heap::set_stress`).
+        if self.heap.stress && !self.may_drop_values() {
+            self.heap.want_full = true;
+            self.gc();
+        }
         // Las pequenas (nombres, tipos, constantes) no fallan: su crecimiento lo acota el tope de
         // temporales.
         if n <= API_SMALL || self.heap.fits(n) {
@@ -2568,9 +2574,7 @@ impl Runtime {
     }
     /// Modo de estres: recolecta en cada punto seguro (para pruebas).
     pub fn set_gc_stress(&mut self, on: bool) {
-        self.heap.stress = on;
-        // En estres cada menor se comprueba con un marcado completo.
-        self.heap.verify = on;
+        self.heap.set_stress(on);
         self.heap.gc_pending = on;
     }
 }

@@ -479,8 +479,10 @@ impl Reviver<'_> {
             } else {
                 rt.enum_keys(o)?
             };
-            for (i, k) in keys.into_iter().enumerate() {
+            for &k in &keys {
                 rt.keep_key(k);
+            }
+            for (i, k) in keys.into_iter().enumerate() {
                 let child = source.and_then(|s| if array { s.elems.get(i) } else { s.props.get(&k) });
                 let mark = rt.tmp.len();
                 let nv = self.revive(rt, o, k, child, depth + 1)?;
@@ -618,6 +620,10 @@ impl Ser {
         if !keys.iter().all(|(k, a)| matches!(k, PropKey::Str(_)) && a & (A_E | A_ACC) == A_E) {
             return None;
         }
+        // El codigo que corre al serializar puede borrarlas y la lista se sigue usando.
+        for &(k, _) in &keys {
+            rt.keep_key(k);
+        }
         let quoted = keys.into_iter().map(|(k, _)| {
             let mut b = StrBuf::new();
             quote(&mut b, rt.s(sk(k)).view());
@@ -741,7 +747,7 @@ impl Ser {
                     return Err(rt.range_err("JSON nesting is too deep"));
                 }
                 self.stack.push(o);
-                let r = if rt.is_array(v)? { self.array(rt, o) } else { self.object(rt, o) };
+                let r = rt.with_pinned([v], |rt| if rt.is_array(v)? { self.array(rt, o) } else { self.object(rt, o) });
                 self.stack.pop();
                 r?;
             }
@@ -777,7 +783,7 @@ impl Ser {
     }
     fn object(&mut self, rt: &mut Runtime, o: ObjId) -> Res<()> {
         if let Some(keys) = self.shape_keys(rt, o) {
-            let shape = rt.heap.obj(o).shape;
+            let (shape, gc) = (rt.heap.obj(o).shape, rt.heap.gc_count);
             self.out.push(123);
             let mut any = false;
             for (i, (k, text)) in keys.iter().enumerate() {
@@ -793,7 +799,7 @@ impl Ser {
                 }
                 // Serializar un valor puede ejecutar codigo que altere el objeto.
                 let ob = rt.heap.obj(o);
-                let some = if ob.shape == shape {
+                let some = if ob.shape == shape && rt.heap.gc_count == gc {
                     let v = ob.slots[i];
                     self.emit(rt, o, *k, v)?
                 } else {
@@ -897,6 +903,7 @@ fn stringify(rt: &mut Runtime, a: Args) -> Res<Value> {
                 let s = rt.to_string(v)?;
                 let k = rt.to_key(s)?;
                 if !list.contains(&k) {
+                    rt.keep_key(k);
                     list.push(k);
                 }
             }
@@ -919,6 +926,7 @@ fn stringify(rt: &mut Runtime, a: Args) -> Res<Value> {
         ser.gap = st.sub(0, st.len().min(10));
     }
     let holder = rt.new_object();
+    rt.keep(Value::obj(holder));
     rt.def(holder, atom::EMPTY, value, A_WEC);
     if !ser.prop(rt, holder, atom::EMPTY)? {
         return Ok(Value::UNDEFINED);
