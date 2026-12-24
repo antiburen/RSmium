@@ -284,3 +284,68 @@ fn lo_que_cierra_el_navegador_acaba_las_pistas() {
     event(&mut w, opened(999, 9));
     assert_eq!(take(&sh), [CaptureOp::Stop { stream: 9 }]);
 }
+
+#[test]
+fn get_constraints_devuelve_una_copia_de_lo_que_se_entiende() {
+    let (mut w, sh) = with_streams();
+    js(
+        &mut w,
+        "self.asked = {deviceId: {ideal: ['abc', 'x']}, echoCancellation: true};
+         self.log = [];
+         navigator.mediaDevices.getUserMedia({audio: asked}).then(s => {
+             self.t = s.getTracks()[0];
+             log.push(JSON.stringify(t.getConstraints()));
+             log.push(t.getConstraints() !== t.getConstraints());
+             asked.deviceId.ideal[0] = 'otro';
+             log.push(JSON.stringify(s.clone().getTracks()[0].getConstraints()));
+             return t.applyConstraints({deviceId: 'abc', track: t});
+         }).then(() => {
+             log.push(JSON.stringify(t.getConstraints()));
+             return t.applyConstraints({deviceId: {exact: 'otro'}});
+         }).catch(e => log.push(e.name + ' ' + e.constraint + ' ' + JSON.stringify(t.getConstraints())));",
+    );
+    let request = asked(&sh)[0].0;
+    event(&mut w, opened(request, 1));
+    w.run_tasks(10);
+    let kept = r#"{"deviceId":{"ideal":["abc","x"]}}"#;
+    let applied = r#"{"deviceId":"abc"}"#;
+    assert_eq!(js(&mut w, "log.join(';')"), format!("{kept};true;{kept};{applied};OverconstrainedError deviceId {applied}"));
+}
+
+#[test]
+fn mil_flujos_parados_y_soltados_no_dejan_nada() {
+    let (mut w, sh) = with_streams();
+    js(
+        &mut w,
+        "self.refs = [];
+         self.open = () => navigator.mediaDevices.getUserMedia({audio: {deviceId: 'abc'}}).then(s => {
+             const t = s.getTracks()[0];
+             // Ciclos por todas partes: la pista, su flujo, sus clones y sus manejadores.
+             t.stream = s;
+             t.onended = () => s;
+             const c = s.clone(), twin = c.getTracks()[0];
+             twin.stream = c;
+             const both = new MediaStream([t, twin]);
+             t.both = both;
+             both.onaddtrack = () => t;
+             refs.push(new WeakRef(s), new WeakRef(t), new WeakRef(c), new WeakRef(twin), new WeakRef(both));
+             t.stop();
+             twin.stop();
+         });",
+    );
+    let feed: std::sync::Arc<dyn AudioFeed> = std::sync::Arc::new(Quiet);
+    for stream in 1..=1000 {
+        js(&mut w, "open();");
+        let request = asked(&sh)[0].0;
+        let device = entry(DeviceKind::AudioInput, "abc", "Micro", "def");
+        event(&mut w, CaptureEvent::Opened { request, stream, device, feed: feed.clone() });
+        assert_eq!(take(&sh), [CaptureOp::Stop { stream }]);
+    }
+    w.run_tasks(10);
+    assert_eq!(js(&mut w, "refs.length"), "5000");
+    w.collect_garbage();
+    w.collect_garbage();
+    assert_eq!(js(&mut w, "refs.filter(r => r.deref()).length"), "0");
+    // Ni una pista viva de Rust sujeta el anillo.
+    assert_eq!(std::sync::Arc::strong_count(&feed), 1);
+}

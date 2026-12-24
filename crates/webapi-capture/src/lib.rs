@@ -35,7 +35,7 @@ struct State {
     /// `enumerateDevices` sin contestar.
     pending: Vec<(u32, Rooted)>,
     /// `getUserMedia` sin contestar: (peticion, promesa, restricciones de audio).
-    opening: Vec<(u32, Rooted, Option<Rooted>)>,
+    opening: Vec<(u32, Rooted, Option<stream::DeviceId>)>,
     /// Los flujos abiertos que aun tienen alguna pista viva.
     sources: Vec<Rc<Source>>,
 }

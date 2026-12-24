@@ -21,6 +21,9 @@ const MAX_OPENING: usize = 16;
 const MAX_TRACKS: usize = 64;
 /// Un `deviceId` mas largo no es ninguno de los nuestros.
 const MAX_ID: usize = 64;
+/// De lo que se guarda para `getConstraints`: caracteres de un texto y textos de una lista.
+const MAX_KEPT: usize = 256;
+const MAX_LIST: u32 = 16;
 
 /// Un flujo abierto por el navegador: lo comparten una pista y sus clones.
 pub(crate) struct Source {
@@ -45,12 +48,13 @@ pub(crate) struct Track {
     /// Parada por el script, o acabada por el navegador.
     ended: Cell<bool>,
     /// Lo pedido en `getUserMedia` o `applyConstraints`, para `getConstraints`.
-    constraints: RefCell<Option<Rooted>>,
+    constraints: RefCell<Option<DeviceId>>,
 }
 
+/// Sus pistas van en la ranura privada `tracks` del objeto: una pista que apunte a su flujo forma
+/// un ciclo de JS corriente.
 struct Stream {
     id: String,
-    tracks: RefCell<Vec<(Rc<Track>, Rooted)>>,
 }
 
 fn new_id(cx: &Cx) -> String {
@@ -61,37 +65,120 @@ fn new_id(cx: &Cx) -> String {
 
 // ---- getUserMedia ----
 
-/// El `deviceId` de unas restricciones: (`exact`, `ideal`). `None` si pide uno que no puede
-/// existir.
-fn device_id(cx: &Cx, rt: &mut Runtime, constraints: Value) -> Res<Option<(String, String)>> {
+/// Un texto o una lista de textos.
+#[derive(Clone)]
+pub(crate) enum Ids {
+    One(String),
+    Many(Vec<String>),
+}
+
+/// Lo que se entiende de unas restricciones de audio: `deviceId`, con la forma en que se pidio.
+#[derive(Clone)]
+pub(crate) enum DeviceId {
+    /// Un valor suelto: vale como `ideal`.
+    Bare(Ids),
+    Parts {
+        exact: Option<Ids>,
+        ideal: Option<Ids>,
+    },
+}
+
+impl Ids {
+    fn first(&self) -> Option<&str> {
+        match self {
+            Ids::One(s) => Some(s),
+            Ids::Many(list) => list.first().map(String::as_str),
+        }
+    }
+}
+
+fn is_list(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<bool> {
+    Ok(v.is_object() && !get(cx, rt, v, "length")?.is_nullish())
+}
+
+fn text(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<String> {
+    let mut s = to_str(cx, rt, v)?;
+    s.truncate(s.floor_char_boundary(MAX_KEPT));
+    Ok(s)
+}
+
+fn ids(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Ids> {
+    if !is_list(cx, rt, v)? {
+        return text(cx, rt, v).map(Ids::One);
+    }
+    let len = get(cx, rt, v, "length")?;
+    let len = (to_num(cx, rt, len)? as u32).min(MAX_LIST);
+    let mut list = Vec::new();
+    for i in 0..len {
+        let item = get(cx, rt, v, &i.to_string())?;
+        list.push(text(cx, rt, item)?);
+    }
+    Ok(Ids::Many(list))
+}
+
+fn read_constraints(cx: &Cx, rt: &mut Runtime, constraints: Value) -> Res<Option<DeviceId>> {
     let wanted = dict_get(cx, rt, constraints, "deviceId")?;
     if wanted.is_nullish() {
-        return Ok(Some(Default::default()));
-    }
-    // Un valor suelto (o una lista) es `ideal`; de una lista se mira el primero.
-    let first = |cx: &Cx, rt: &mut Runtime, v: Value| -> Res<Option<String>> {
-        if v.is_nullish() {
-            Ok(None)
-        } else if v.is_object() {
-            let item = get(cx, rt, v, "0")?;
-            if item.is_nullish() { Ok(None) } else { to_str(cx, rt, item).map(Some) }
-        } else {
-            to_str(cx, rt, v).map(Some)
-        }
-    };
-    let list = wanted.is_object() && !get(cx, rt, wanted, "length")?.is_nullish();
-    let (exact, ideal) = if wanted.is_object() && !list {
-        let v = get(cx, rt, wanted, "exact")?;
-        let exact = first(cx, rt, v)?;
-        let v = get(cx, rt, wanted, "ideal")?;
-        (exact, first(cx, rt, v)?)
-    } else {
-        (None, first(cx, rt, wanted)?)
-    };
-    if exact.as_deref().is_some_and(|e| e.is_empty() || e.len() > MAX_ID) {
         return Ok(None);
     }
-    Ok(Some((exact.unwrap_or_default(), ideal.filter(|i| i.len() <= MAX_ID).unwrap_or_default())))
+    if !wanted.is_object() || is_list(cx, rt, wanted)? {
+        return Ok(Some(DeviceId::Bare(ids(cx, rt, wanted)?)));
+    }
+    let part = |cx: &Cx, rt: &mut Runtime, name| -> Res<Option<Ids>> {
+        let v = get(cx, rt, wanted, name)?;
+        if v.is_nullish() { Ok(None) } else { ids(cx, rt, v).map(Some) }
+    };
+    let exact = part(cx, rt, "exact")?;
+    let ideal = part(cx, rt, "ideal")?;
+    Ok(Some(DeviceId::Parts { exact, ideal }))
+}
+
+/// Con que se elige el dispositivo: (`exact`, `ideal`). `None` si pide uno que no puede existir.
+fn selection(wanted: Option<&DeviceId>) -> Option<(String, String)> {
+    let (exact, ideal) = match wanted {
+        None => (None, None),
+        Some(DeviceId::Bare(ids)) => (None, ids.first()),
+        Some(DeviceId::Parts { exact, ideal }) => (exact.as_ref().and_then(Ids::first), ideal.as_ref().and_then(Ids::first)),
+    };
+    if exact.is_some_and(|e| e.is_empty() || e.len() > MAX_ID) {
+        return None;
+    }
+    let ideal = ideal.filter(|i| i.len() <= MAX_ID);
+    Some((exact.unwrap_or_default().to_string(), ideal.unwrap_or_default().to_string()))
+}
+
+fn ids_value(rt: &mut Runtime, ids: &Ids) -> HostResult {
+    match ids {
+        Ids::One(s) => sv(rt, s),
+        Ids::Many(list) => {
+            let mut items = Vec::new();
+            for s in list {
+                items.push(sv(rt, s)?);
+            }
+            array(rt, &items)
+        }
+    }
+}
+
+/// Una copia para `getConstraints`.
+fn constraints_value(cx: &Cx, rt: &mut Runtime, kept: Option<&DeviceId>) -> HostResult {
+    let out = rt.object();
+    let value = match kept {
+        None => return Ok(out),
+        Some(DeviceId::Bare(ids)) => ids_value(rt, ids)?,
+        Some(DeviceId::Parts { exact, ideal }) => {
+            let parts = rt.object();
+            for (name, ids) in [("exact", exact), ("ideal", ideal)] {
+                if let Some(ids) = ids {
+                    let v = ids_value(rt, ids)?;
+                    define(cx, rt, parts, name, v)?;
+                }
+            }
+            parts
+        }
+    };
+    define(cx, rt, out, "deviceId", value)?;
+    Ok(out)
 }
 
 /// El error de `getUserMedia` que corresponde.
@@ -136,9 +223,8 @@ fn request(cx: &Cx, rt: &mut Runtime, call: &CallInfo, promise: Rooted) -> Res<(
     if asked(rt, video) {
         return Err(dom_err(cx, rt, "NotReadableError", "Could not start video source"));
     }
-    let kept = audio.is_object().then(|| rt.root(audio));
-    let wanted = if audio.is_object() { device_id(cx, rt, audio)? } else { Some(Default::default()) };
-    let Some((exact, ideal)) = wanted else {
+    let kept = if audio.is_object() { read_constraints(cx, rt, audio)? } else { None };
+    let Some((exact, ideal)) = selection(kept.as_ref()) else {
         return Err(error(cx, rt, CaptureError::Overconstrained));
     };
     if state(cx, |s| s.opening.len()) >= MAX_OPENING {
@@ -153,7 +239,7 @@ fn request(cx: &Cx, rt: &mut Runtime, call: &CallInfo, promise: Rooted) -> Res<(
     Ok(())
 }
 
-fn pending(s: &mut State, request: u32) -> Option<(Rooted, Option<Rooted>)> {
+fn pending(s: &mut State, request: u32) -> Option<(Rooted, Option<DeviceId>)> {
     let at = s.opening.iter().position(|p| p.0 == request)?;
     let (_, promise, constraints) = s.opening.remove(at);
     Some((promise, constraints))
@@ -168,7 +254,8 @@ pub(crate) fn opened(cx: &Cx, rt: &mut Runtime, request: u32, stream: u32, devic
     let source = Rc::new(Source { stream, device, feed, live: RefCell::default() });
     state(cx, |s| s.sources.push(source.clone()));
     let track = new_track(cx, rt, &source, true, constraints)?;
-    let media = new_stream(cx, rt, None, vec![track])?;
+    let list = array(rt, &[track.1])?;
+    let media = new_stream(cx, rt, None, list)?;
     let promise = promise.get(rt);
     rt.fulfill_promise(promise, media).map_err(|e| cx.jerr(e))
 }
@@ -201,7 +288,7 @@ pub(crate) fn ended(cx: &Cx, rt: &mut Runtime, stream: u32) -> Res<()> {
 // ---- pistas ----
 
 /// Una pista de `source`. `live`: nace viva (si no, es el clon de una acabada).
-fn new_track(cx: &Cx, rt: &mut Runtime, source: &Rc<Source>, live: bool, constraints: Option<Rooted>) -> Res<(Rc<Track>, Value)> {
+fn new_track(cx: &Cx, rt: &mut Runtime, source: &Rc<Source>, live: bool, constraints: Option<DeviceId>) -> Res<(Rc<Track>, Value)> {
     let track =
         Rc::new(Track { source: source.clone(), id: new_id(cx), enabled: Cell::new(true), ended: Cell::new(!live), constraints: RefCell::new(constraints) });
     let c = cx.c().get("MediaStreamTrack");
@@ -213,8 +300,7 @@ fn new_track(cx: &Cx, rt: &mut Runtime, source: &Rc<Source>, live: bool, constra
 }
 
 fn clone_of(cx: &Cx, rt: &mut Runtime, track: &Track) -> Res<(Rc<Track>, Value)> {
-    let kept = track.constraints.borrow().as_ref().map(|r| r.get(rt));
-    let kept = kept.map(|v| rt.root(v));
+    let kept = track.constraints.borrow().clone();
     let (copy, object) = new_track(cx, rt, &track.source, !track.ended.get(), kept)?;
     copy.enabled.set(track.enabled.get());
     Ok((copy, object))
@@ -267,67 +353,81 @@ fn apply_constraints(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let track = track_of(cx, rt, call.this)?;
     let promise = rt.create_promise();
     let constraints = call.arg(0);
-    let wanted = if constraints.is_object() { device_id(cx, rt, constraints) } else { Ok(Some(Default::default())) };
+    let wanted = if constraints.is_object() { read_constraints(cx, rt, constraints) } else { Ok(None) };
     let refused = match wanted {
-        Ok(Some((exact, _))) if exact.is_empty() || exact == track.source.device.id => None,
-        Ok(_) => Some(overconstrained(cx, rt, "deviceId", "")),
+        Ok(kept) => match selection(kept.as_ref()) {
+            Some((exact, _)) if exact.is_empty() || exact == track.source.device.id => {
+                *track.constraints.borrow_mut() = kept;
+                None
+            }
+            _ => Some(overconstrained(cx, rt, "deviceId", "")),
+        },
         Err(e) if cx.is_term(e) => return Err(e),
         Err(e) => Some(e),
     };
     match refused {
         Some(e) => rt.reject_promise_with(promise, e).map_err(|e| cx.jerr(e))?,
-        None => {
-            let kept = constraints.is_object().then(|| rt.root(constraints));
-            *track.constraints.borrow_mut() = kept;
-            rt.fulfill_promise(promise, Value::UNDEFINED).map_err(|e| cx.jerr(e))?;
-        }
+        None => rt.fulfill_promise(promise, Value::UNDEFINED).map_err(|e| cx.jerr(e))?,
     }
     Ok(promise)
 }
 
 // ---- MediaStream ----
 
-fn new_stream(cx: &Cx, rt: &mut Runtime, call: Option<&CallInfo>, tracks: Vec<(Rc<Track>, Value)>) -> Res<Value> {
-    let tracks = tracks.into_iter().map(|(t, v)| (t, rt.root(v))).collect();
-    let data = ObjData::area_new(Rc::new(Stream { id: new_id(cx), tracks: RefCell::new(tracks) }));
+/// Un `MediaStream` con las pistas del array `list`, que hizo el navegador.
+fn new_stream(cx: &Cx, rt: &mut Runtime, call: Option<&CallInfo>, list: Value) -> Res<Value> {
+    // Crear el objeto de una subclase puede correr codigo de la pagina: la lista, sujeta.
+    let keep = rt.root(list);
+    let data = ObjData::area_new(Rc::new(Stream { id: new_id(cx) }));
     let c = cx.c().get("MediaStream");
-    match call {
-        Some(call) => cx.new_obj_for(rt, call, c, data),
-        None => cx.new_obj(rt, c, data),
-    }
+    let stream = match call {
+        Some(call) => cx.new_obj_for(rt, call, c, data)?,
+        None => cx.new_obj(rt, c, data)?,
+    };
+    let list = keep.get(rt);
+    cx.slot_set(rt, stream, "tracks", list)?;
+    Ok(stream)
 }
 
 fn stream_of(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Rc<Stream>> {
     area::<Rc<Stream>>(cx, rt, v, "MediaStream").ok_or_else(|| cx.type_error(rt, "Illegal invocation"))
 }
 
-fn tracks_of(rt: &mut Runtime, stream: &Stream) -> Vec<(Rc<Track>, Value)> {
-    stream.tracks.borrow().iter().map(|(t, r)| (t.clone(), r.get(rt))).collect()
+/// Las pistas del flujo `stream`, ya comprobado.
+fn tracks_of(cx: &Cx, rt: &mut Runtime, stream: Value) -> Res<Vec<Value>> {
+    let list = cx.slot_get(rt, stream, "tracks")?;
+    own_list(cx, rt, list)
+}
+
+fn set_tracks(cx: &Cx, rt: &mut Runtime, stream: Value, tracks: &[Value]) -> Res<()> {
+    let list = array(rt, tracks)?;
+    cx.slot_set(rt, stream, "tracks", list)
 }
 
 /// `new MediaStream()`, `new MediaStream(stream)` y `new MediaStream(tracks)`.
 fn construct(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let from = call.arg(0);
-    let mut tracks: Vec<(Rc<Track>, Value)> = Vec::new();
+    let mut tracks: Vec<Value> = Vec::new();
     if !call.args.is_empty() {
         let items = match area::<Rc<Stream>>(cx, rt, from, "MediaStream") {
-            Some(stream) => tracks_of(rt, &stream).into_iter().map(|t| t.1).collect(),
+            Some(_) => tracks_of(cx, rt, from)?,
             None => list_from(cx, rt, from, MAX_TRACKS)?,
         };
         for item in items {
-            let track = track_of(cx, rt, item)?;
-            if !tracks.iter().any(|(t, _)| Rc::ptr_eq(t, &track)) {
-                tracks.push((track, item));
+            track_of(cx, rt, item)?;
+            if !tracks.contains(&item) {
+                tracks.push(item);
             }
         }
     }
-    new_stream(cx, rt, Some(call), tracks)
+    let list = array(rt, &tracks)?;
+    new_stream(cx, rt, Some(call), list)
 }
 
 fn kind_tracks(cx: &Cx, rt: &mut Runtime, call: &CallInfo, audio: bool) -> HostResult {
-    let stream = stream_of(cx, rt, call.this)?;
+    stream_of(cx, rt, call.this)?;
     // Todas las pistas son de audio.
-    let list: Vec<Value> = tracks_of(rt, &stream).into_iter().filter(|_| audio).map(|t| t.1).collect();
+    let list = if audio { tracks_of(cx, rt, call.this)? } else { Vec::new() };
     array(rt, &list)
 }
 
@@ -419,8 +519,8 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         })
         .method("getConstraints", 0, |cx, rt, call| {
             let t = track_of(cx, rt, call.this)?;
-            let kept = t.constraints.borrow().as_ref().map(|r| r.get(rt));
-            Ok(kept.unwrap_or_else(|| rt.object()))
+            let kept = t.constraints.borrow().clone();
+            constraints_value(cx, rt, kept.as_ref())
         })
         .method("applyConstraints", 0, apply_constraints)
         .obj(rt, reg);
@@ -431,43 +531,57 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             sv(rt, &s.id)
         })
         .getter("active", |cx, rt, call| {
-            let s = stream_of(cx, rt, call.this)?;
-            let live = s.tracks.borrow().iter().any(|(t, _)| !t.ended.get());
-            boolean(live)
+            stream_of(cx, rt, call.this)?;
+            for v in tracks_of(cx, rt, call.this)? {
+                if !track_of(cx, rt, v)?.ended.get() {
+                    return boolean(true);
+                }
+            }
+            boolean(false)
         })
         .method("getTracks", 0, |cx, rt, call| kind_tracks(cx, rt, call, true))
         .method("getAudioTracks", 0, |cx, rt, call| kind_tracks(cx, rt, call, true))
         .method("getVideoTracks", 0, |cx, rt, call| kind_tracks(cx, rt, call, false))
         .method("getTrackById", 1, |cx, rt, call| {
-            let s = stream_of(cx, rt, call.this)?;
+            stream_of(cx, rt, call.this)?;
             need(cx, rt, call, 1, "Failed to execute 'getTrackById' on 'MediaStream'")?;
             let id = arg_str(cx, rt, call, 0)?;
-            let found = s.tracks.borrow().iter().find(|(t, _)| t.id == id).map(|(_, r)| r.get(rt));
-            Ok(found.unwrap_or(Value::NULL))
+            for v in tracks_of(cx, rt, call.this)? {
+                if track_of(cx, rt, v)?.id == id {
+                    return Ok(v);
+                }
+            }
+            Ok(Value::NULL)
         })
         .method("addTrack", 1, |cx, rt, call| {
-            let s = stream_of(cx, rt, call.this)?;
-            let track = track_of(cx, rt, call.arg(0))?;
-            let has = s.tracks.borrow().iter().any(|(t, _)| Rc::ptr_eq(t, &track));
-            if !has && s.tracks.borrow().len() < MAX_TRACKS {
-                let object = rt.root(call.arg(0));
-                s.tracks.borrow_mut().push((track, object));
+            stream_of(cx, rt, call.this)?;
+            let track = call.arg(0);
+            track_of(cx, rt, track)?;
+            let mut list = tracks_of(cx, rt, call.this)?;
+            if !list.contains(&track) && list.len() < MAX_TRACKS {
+                list.push(track);
+                set_tracks(cx, rt, call.this, &list)?;
             }
             Ok(Value::UNDEFINED)
         })
         .method("removeTrack", 1, |cx, rt, call| {
-            let s = stream_of(cx, rt, call.this)?;
-            let track = track_of(cx, rt, call.arg(0))?;
-            s.tracks.borrow_mut().retain(|(t, _)| !Rc::ptr_eq(t, &track));
+            stream_of(cx, rt, call.this)?;
+            let track = call.arg(0);
+            track_of(cx, rt, track)?;
+            let mut list = tracks_of(cx, rt, call.this)?;
+            list.retain(|&t| t != track);
+            set_tracks(cx, rt, call.this, &list)?;
             Ok(Value::UNDEFINED)
         })
         .method("clone", 0, |cx, rt, call| {
-            let s = stream_of(cx, rt, call.this)?;
+            stream_of(cx, rt, call.this)?;
             let mut copies = Vec::new();
-            for (track, _) in tracks_of(rt, &s) {
-                copies.push(clone_of(cx, rt, &track)?);
+            for v in tracks_of(cx, rt, call.this)? {
+                let track = track_of(cx, rt, v)?;
+                copies.push(clone_of(cx, rt, &track)?.1);
             }
-            new_stream(cx, rt, None, copies)
+            let list = array(rt, &copies)?;
+            new_stream(cx, rt, None, list)
         })
         .obj(rt, reg);
     Ok(())
