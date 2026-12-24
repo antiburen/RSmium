@@ -28,7 +28,7 @@ Forms:: fn mirror(&mut self, doc: &Document, n: NodeId, value: &str, checked: bo
 Forms:: fn problem(&self, doc: &Document, n: NodeId) -> Option<String>
 Forms:: fn prune(&mut self, doc: &Document)
 Forms:: fn range_value(&self, doc: &Document, n: NodeId) -> f64
-Forms:: fn refresh(&mut self, doc: &Document, n: NodeId)
+Forms:: fn refresh(&mut self, doc: &Document, n: NodeId) -> bool
 Forms:: fn register(&mut self, doc: &Document, n: NodeId)
 Forms:: fn reset(&mut self, doc: &Document, form: NodeId) -> Vec<NodeId>
 Forms:: fn restore(&mut self, doc: &Document, n: NodeId, what: &crate::form_memory::Restore)
@@ -36,10 +36,12 @@ Forms:: fn revision(&self) -> u64
 Forms:: fn scrollable(&self) -> Vec<NodeId>
 Forms:: fn selected(&self, doc: &Document, n: NodeId, list: &[Choice]) -> Vec<usize>
 Forms:: fn set_range(&mut self, doc: &Document, n: NodeId, v: f64) -> bool
+Forms:: fn set_script_state(&mut self, n: NodeId, flags: StateFlags) -> bool
 Forms:: fn submission(&self, doc: &Document, base: &Url, form: NodeId, submitter: Option<NodeId>, boundary: &str) -> Option<Submission>
 Forms:: fn submission_encoded(&self, doc: &Document, base: &Url, form: NodeId, submitter: Option<NodeId>, boundary: &str, doc_encoding: Encoding) -> Option<Submission>
 Forms:: fn value(&self, doc: &Document, n: NodeId) -> String
 Forms:: fn was_password(&self, n: NodeId) -> bool
+Forms:: fn with_pattern_test(test: fn(&str, &str) -> bool) -> Forms
 Kind:: fn is_button(self) -> bool
 Kind:: fn is_text(self) -> bool
 Kind:: fn of(doc: &Document, n: NodeId) -> Option<Kind>

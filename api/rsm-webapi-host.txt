@@ -411,6 +411,11 @@ host: ConsoleLevel::Error
 host: ConsoleLevel::Info
 host: ConsoleLevel::Log
 host: ConsoleLevel::Warn
+host: ControlState.checked: bool
+host: ControlState.flags: u32
+host: ControlState.selected: Vec<NodeId>
+host: ControlState.selection: Option<(u32, u32, bool)>
+host: ControlState.value: String
 host: CoordEvent::Failed(u32)
 host: CoordEvent::Granted(u32)
 host: CoordEvent::Message { channels: Vec<u32>, data: Vec<u8> }
@@ -503,6 +508,7 @@ host: FrameView: fn attribute_changed(&mut self, doc: &Document, node: NodeId, n
 host: FrameView: fn box_sizes(&mut self, doc: &Document, node: NodeId) -> Option<BoxSizes>
 host: FrameView: fn client_rects(&mut self, doc: &Document, node: NodeId) -> Vec<Rect>
 host: FrameView: fn computed_style(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>) -> Option<Rc<rsm_css::ComputedStyle>>
+host: FrameView: fn control_synced(&mut self, doc: &Document, node: NodeId, state: &ControlState)
 host: FrameView: fn csp_added(&mut self, doc: &Document, header: &str)
 host: FrameView: fn cssom_style(&mut self, node: NodeId, text: &str)
 host: FrameView: fn element_from_point(&mut self, doc: &Document, x: f64, y: f64) -> Option<NodeId>
@@ -575,6 +581,7 @@ host: Host: fn close_frame_view(&mut self, chain: &[FrameStep], step: FrameStep)
 host: Host: fn computed_style(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>) -> Option<Rc<rsm_css::ComputedStyle>>
 host: Host: fn confirm(&mut self, message: &str) -> bool
 host: Host: fn console(&mut self, level: ConsoleLevel, message: &str, source: &str, line: u32)
+host: Host: fn control_synced(&mut self, doc: &Document, node: NodeId, state: &ControlState)
 host: Host: fn cookie_get(&mut self) -> String
 host: Host: fn cookie_set(&mut self, cookie: &str)
 host: Host: fn coord_send(&mut self, ctx: u32, op: CoordOp)
@@ -965,6 +972,7 @@ host: struct BlankSandbox
 host: struct BodyTiming
 host: struct BoxSizes
 host: struct ClipboardData
+host: struct ControlState
 host: struct CssAnimation
 host: struct CssKeyframe
 host: struct FetchRequest

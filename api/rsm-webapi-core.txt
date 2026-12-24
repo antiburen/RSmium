@@ -161,6 +161,7 @@ areas: Areas.fullscreen_element: fn(Cls) -> Cls
 areas: Areas.fullscreen_run_events: fn(&Cx, &mut Runtime) -> Res<()>
 areas: Areas.fullscreen_shadow_element: fn(&Cx, &mut Runtime, NodeId) -> HostResult
 areas: Areas.fullscreen_video: fn(Cls) -> Cls
+areas: Areas.hide_unsupported: fn(&Cx, &mut Runtime) -> Res<()>
 areas: Areas.idl_apply: fn(&Cx, &mut Runtime, Value) -> Res<()>
 areas: Areas.inner_frame: fn(&Cx, &mut Runtime, Option<rsm_dom::NodeId>) -> Res<()>
 areas: Areas.is_media_source: fn(&ObjData) -> bool
@@ -554,6 +555,7 @@ cx: Cx.s: RefCell<State>
 cx: Cx.sh: crate::shadow::ShadowState
 cx: Cx.sw: std::cell::OnceCell<Box<dyn std::any::Any>>
 cx: Cx.terminated: Cell<bool>
+cx: Cx.unsynced: RefCell<std::collections::BTreeSet<NodeId>>
 cx: Cx.wk: crate::worker::Workers
 cx: DocSlot::Owned(Box<Document>)
 cx: DocSlot::Parsing(Box<Parser>)
@@ -642,6 +644,7 @@ data: struct FormDataData
 data: struct ParamsData
 data: struct ReaderData
 data: struct UrlData
+deferred: fn completers(cx: &Rc<Cx>, rt: &mut Runtime) -> [Value; 4]
 deferred: fn helpers(cx: &Rc<Cx>, rt: &mut Runtime) -> [Value; 2]
 deferred: fn ran(cx: &Cx) -> Vec<String>
 document: fn body_of(d: &Document, doc: NodeId) -> Option<NodeId>
@@ -792,10 +795,6 @@ fetchobj: fn response_parts(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Option<R
 fetchobj: struct ResponseParts
 fetchobj: type RequestParts = (String, String, Vec<(String, String)>)
 focus: fn set_focus(cx: &Cx, rt: &mut Runtime, new: Option<NodeId>, trusted: bool) -> Res<()>
-forms: ControlState.checked: bool
-forms: ControlState.selected: Vec<NodeId>
-forms: ControlState.selection: Option<(u32, u32, bool)>
-forms: ControlState.value: String
 forms: Entry::EmptyFile
 forms: Entry::Str(String)
 forms: enum Entry
@@ -806,7 +805,7 @@ forms: fn restore_state(cx: &Cx, rt: &mut Runtime, n: NodeId, value: Option<&str
 forms: fn set_selection_from_user(cx: &Cx, rt: &mut Runtime, n: NodeId, start: u32, end: u32, backward: bool) -> Res<()>
 forms: fn set_value_from_user(cx: &Cx, rt: &mut Runtime, n: NodeId, v: &str) -> Res<()>
 forms: fn toggle_details(cx: &Cx, rt: &mut Runtime, details: NodeId) -> Res<()>
-forms: struct ControlState
+forms: use crate::host::ControlState
 frames: FrameState.ancestor_origins: Vec<String>
 frames: FrameState.base: Option<rsm_url::Url>
 frames: FrameState.depth: u8
