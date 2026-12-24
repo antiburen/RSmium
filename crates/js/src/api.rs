@@ -2154,6 +2154,17 @@ impl Runtime {
         }
         Ok(v)
     }
+    /// Como [`Runtime::host_data`] para una referencia debil, cuyo objeto puede haberse recogido (y
+    /// su sitio, ocupado por otro). **Solo** vale para tablas que guardan el objeto junto a un
+    /// numero unico, puesto como su dato, y lo comparan con el que se devuelve: sin esa
+    /// comparacion se puede estar usando otro objeto. En los demas sitios, un objeto que ya no
+    /// existe es un fallo de raices, y [`Runtime::host_data`] deja que el modo estres lo diga.
+    pub fn weak_host_data(&self, v: Value) -> Option<(ClassId, u64)> {
+        if !self.heap.objs.is_live(v.as_obj()?.0) {
+            return None;
+        }
+        self.host_data(v)
+    }
     /// Clase y dato opaco de un objeto del anfitrion.
     pub fn host_data(&self, v: Value) -> Option<(ClassId, u64)> {
         match self.heap.obj(v.as_obj()?).kind {

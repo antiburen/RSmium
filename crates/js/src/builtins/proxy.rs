@@ -21,6 +21,11 @@ impl Runtime {
         if let Kind::Proxy(t, h) = self.heap.obj(o).kind
             && let (Some(t), Some(h)) = (t.as_obj(), h.as_obj())
         {
+            // La propia operacion puede revocarlo (o leer la trampa) antes de usarlos.
+            let both = [Value::obj(t), Value::obj(h)];
+            if !self.tmp.ends_with(&both) {
+                self.tmp.extend(both);
+            }
             return Ok((t, h));
         }
         Err(self.type_err("Cannot perform operation on a revoked proxy"))
@@ -277,10 +282,12 @@ impl Runtime {
         }
         let ext = self.is_extensible(t)?;
         let target_keys = self.own_keys(t)?;
+        for &k in &target_keys {
+            self.keep_key(k);
+        }
         let mut missing_ok = true;
         let mut nonconfig = 0;
         for &k in &target_keys {
-            self.keep_key(k);
             let nc = self.get_own(t, k)?.is_some_and(|d| d.attrs & A_C == 0);
             if nc {
                 nonconfig += 1;

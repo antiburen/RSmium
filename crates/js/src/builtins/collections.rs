@@ -478,8 +478,11 @@ fn fin_job(rt: &mut Runtime, a: Args) -> Res<Value> {
         _ => return Ok(Value::UNDEFINED),
     };
     pending.reverse();
-    while let Some(held) = pending.pop() {
+    // Fuera del registro nadie mas los sujeta mientras corren las limpiezas anteriores.
+    for &held in &pending {
         rt.keep(held);
+    }
+    while let Some(held) = pending.pop() {
         if let Err(e) = rt.call(cleanup, Value::UNDEFINED, &[held]) {
             // Lo que queda se limpia en otra vuelta; el error llega al anfitrion.
             if !pending.is_empty() {

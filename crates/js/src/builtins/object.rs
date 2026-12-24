@@ -75,7 +75,7 @@ impl Runtime {
     fn define_properties(&mut self, o: ObjId, props: Value) -> Res<()> {
         let p = self.to_object(props)?;
         let keys = self.own_keys(p)?;
-        // Los getters de una propiedad pueden borrar las siguientes y lo ya leido.
+        // Los getters de una propiedad pueden borrar las siguientes.
         for &k in &keys {
             self.keep_key(k);
         }
@@ -346,6 +346,8 @@ pub(crate) fn group_by(rt: &mut Runtime, a: Args) -> Res<Value> {
     let (iter, next) = rt.get_iterator(items)?;
     let mut i = 0.0;
     while let Some(v) = rt.iter_step(iter, next)? {
+        // Se guarda despues de llamar.
+        rt.keep(v);
         let r: Res<()> = (|| {
             let k = rt.call(f, Value::UNDEFINED, &[v, Value::number(i)])?;
             let group = if which == 0 {

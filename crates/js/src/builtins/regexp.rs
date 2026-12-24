@@ -268,6 +268,9 @@ fn regexp_ctor(rt: &mut Runtime, a: Args) -> Res<Value> {
         && let Kind::RegExp(d) = &rt.heap.obj(o).kind
     {
         let (src, fl) = (Value::str(d.source), Value::str(d.flags));
+        // `compile` puede cambiar los del original mientras se convierten.
+        rt.keep(src);
+        rt.keep(fl);
         (src, if flags.is_undefined() { fl } else { flags })
     } else if pattern_is_regexp && let Some(o) = pattern.as_obj() {
         let src = rt.get_o(o, atom::SOURCE)?;

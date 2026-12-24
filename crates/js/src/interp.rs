@@ -174,7 +174,7 @@ impl Runtime {
             {
                 let p = self.heap.obj(nt).slots[slot as usize];
                 if p.is_object() {
-                    return Ok(p);
+                    return Ok(self.keep(p));
                 }
             }
             let p = self.get_o(nt, atom::PROTOTYPE)?;
@@ -1550,6 +1550,7 @@ impl Runtime {
                         }
                         let next = reg!(it + 1);
                         reg!(it) = Value::UNDEFINED;
+                        self.keep(iter);
                         while let Some(v) = tri!(self.iter_step(iter, next)) {
                             tri!(self.array_push(arr, v));
                         }
@@ -1561,6 +1562,7 @@ impl Runtime {
                         }
                         sync!();
                         reg!(it) = Value::UNDEFINED;
+                        self.keep(iter);
                         let r = self.iter_close(iter);
                         if let Err(e) = r
                             && (matches!(op, Op::IterClose(_)) || e == Value::TERMINATE)
@@ -2474,7 +2476,9 @@ impl Runtime {
                         }
                     }
                 } else {
-                    // Sus trampas pueden borrar lo que ya se anoto de objetos anteriores.
+                    // Sus trampas pueden borrar lo que ya se anoto de objetos anteriores, y
+                    // sacarlo de la cadena.
+                    self.keep(Value::obj(c));
                     for &k in &keys {
                         self.keep_key(k);
                     }

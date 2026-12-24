@@ -38,6 +38,18 @@ pub(crate) const TAG_NODE: u64 = 1;
 pub(crate) const TAG_KEEPER: u64 = 2;
 pub(crate) const TAG_OBJ: u64 = 3;
 
+/// Numero de serie de los datos de objetos, uno para todas las ventanas del hilo: las de un mismo
+/// origen comparten runtime, y si cada una contara lo suyo dos objetos de ventanas distintas podrian
+/// llevar el mismo dato (ver `Runtime::weak_host_data`).
+fn next_serial() -> u32 {
+    thread_local!(static SERIAL: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+    SERIAL.with(|s| {
+        let n = s.get().wrapping_add(1) & 0x00FF_FFFF;
+        s.set(n);
+        n
+    })
+}
+
 pub(crate) fn pack(tag: u64, serial: u32, index: u32) -> u64 {
     (tag << 56) | (((serial & 0x00FF_FFFF) as u64) << 32) | index as u64
 }
@@ -104,7 +116,6 @@ pub struct Wrap {
 pub struct Slab {
     pub items: Vec<Option<(u32, ObjData)>>,
     free: Vec<u32>,
-    serial: u32,
     /// Solo en depuracion: eventos soltados a mitad de tarea. Buscar uno es haber guardado su id
     /// sin enraizar el objeto.
     #[cfg(debug_assertions)]
@@ -115,14 +126,12 @@ impl Slab {
         Slab {
             items: Vec::new(),
             free: Vec::new(),
-            serial: 0,
             #[cfg(debug_assertions)]
             early_events: Default::default(),
         }
     }
     pub fn insert(&mut self, d: ObjData) -> u64 {
-        self.serial = self.serial.wrapping_add(1) & 0x00FF_FFFF;
-        let s = self.serial;
+        let s = next_serial();
         let i = match self.free.pop() {
             Some(i) => {
                 self.items[i as usize] = Some((s, d));
@@ -588,7 +597,7 @@ impl Cx {
         if w.node != Some(n) {
             return None;
         }
-        match rt.host_data(w.val) {
+        match rt.weak_host_data(w.val) {
             Some((_, d)) if d == w.data => Some(w.val),
             _ => None,
         }
@@ -612,7 +621,7 @@ impl Cx {
         };
         let data = {
             let mut s = self.s.borrow_mut();
-            s.wrap_serial = s.wrap_serial.wrapping_add(1) & 0x00FF_FFFF;
+            s.wrap_serial = next_serial();
             let data = pack(TAG_NODE, s.wrap_serial, n.index() as u32);
             if s.wraps.len() <= n.index() {
                 let len = n.index() + 1;
@@ -644,7 +653,7 @@ impl Cx {
         };
         let data = {
             let mut s = self.s.borrow_mut();
-            s.wrap_serial = s.wrap_serial.wrapping_add(1) & 0x00FF_FFFF;
+            s.wrap_serial = next_serial();
             pack(TAG_NODE, s.wrap_serial, n.index() as u32)
         };
         if !rt.rehome_host_object(v, class, data, realm) {
@@ -824,7 +833,7 @@ impl Cx {
         self.doc().any_in_subtree(top, |n| {
             if let Some(w) = s.wraps.get(n.index())
                 && w.node == Some(n)
-                && rt.host_data(w.val).is_some_and(|x| x.1 == w.data)
+                && rt.weak_host_data(w.val).is_some_and(|x| x.1 == w.data)
             {
                 out.push(w.val);
             }
@@ -1097,5 +1106,18 @@ pub fn node_type(doc: &Document, n: NodeId) -> u16 {
         Some(NodeData::Doctype { .. }) => 10,
         Some(NodeData::DocumentFragment) => 11,
         None => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Dos ventanas, que pueden compartir runtime, no ponen el mismo numero a dos objetos.
+    #[test]
+    fn dos_ventanas_no_repiten_numero() {
+        let data = || ObjData::DomException { name: "Error".into(), message: String::new(), quota: None };
+        let (mut a, mut b) = (Slab::new(), Slab::new());
+        assert_ne!(a.insert(data()), b.insert(data()));
     }
 }

@@ -1953,7 +1953,7 @@ fn live_object(cx: &Cx, rt: &Runtime, id: u32) -> Option<Value> {
         return Some(r.get(rt));
     }
     // Sin raiz: vale si sigue siendo el mismo objeto.
-    (!h.shared.closing.load(Ordering::SeqCst) && rt.host_data(h.val).is_some_and(|x| x.1 == h.data)).then_some(h.val)
+    (!h.shared.closing.load(Ordering::SeqCst) && rt.weak_host_data(h.val).is_some_and(|x| x.1 == h.data)).then_some(h.val)
 }
 
 /// Tras cada tarea: el objeto `Worker` con oyentes se mantiene vivo; sin ellos, solo mientras
@@ -1969,7 +1969,7 @@ pub fn retain(cx: &Cx, rt: &mut Runtime) {
         }
         let listening = s.listeners.get(&h.data).is_some_and(|l| !l.is_empty());
         if listening && h.obj.is_none() {
-            if rt.host_data(h.val).is_some_and(|x| x.1 == h.data) {
+            if rt.weak_host_data(h.val).is_some_and(|x| x.1 == h.data) {
                 h.obj = Some(rt.root(h.val));
             }
         } else if !listening && h.obj.is_some() {

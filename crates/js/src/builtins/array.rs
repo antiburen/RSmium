@@ -58,9 +58,17 @@ impl Runtime {
         let r = self.construct(c, &[Value::number(len as f64)], c)?;
         r.as_obj().ok_or_else(|| self.type_err("species constructor did not return an object"))
     }
-    /// Lee `o[i]` con acceso directo si es un array denso.
+    /// Lee `o[i]` con acceso directo si es un array denso. Como `get`, lo leido sigue valido
+    /// aunque el codigo que corra despues lo suelte.
     #[inline]
     pub(crate) fn elem(&mut self, o: ObjId, i: usize) -> Res<Value> {
+        let v = self.elem_unkept(o, i)?;
+        Ok(self.keep(v))
+    }
+    /// Como [`Runtime::elem`] sin sujetar lo leido por la via rapida: solo para pasarlo enseguida a
+    /// quien lo sujeta (los argumentos de una llamada), sin ejecutar nada antes ni usarlo despues.
+    #[inline(always)]
+    pub(crate) fn elem_unkept(&mut self, o: ObjId, i: usize) -> Res<Value> {
         let ob = self.heap.obj(o);
         if matches!(ob.kind, Kind::Array(_))
             && let Some(&v) = ob.elems().get(i)
@@ -300,6 +308,9 @@ fn each(rt: &mut Runtime, a: Args) -> Res<Value> {
         _ => None,
     };
     let mut kept = 0usize;
+    // `filter` sujeta aqui el elemento en curso, que guarda despues de llamar.
+    let held = rt.tmp.len();
+    rt.tmp.push(Value::UNDEFINED);
     let mark = rt.tmp.len();
     let mut cb = rt.callback(f);
     for i in 0..len {
@@ -311,6 +322,9 @@ fn each(rt: &mut Runtime, a: Args) -> Res<Value> {
                 continue;
             }
             v = rt.elem(o, i)?;
+        }
+        if which == 4 {
+            rt.tmp[held] = v;
         }
         let r = rt.call_cb(&mut cb, this_arg, &[v, Value::number(i as f64), Value::obj(o)])?;
         match which {
@@ -348,12 +362,16 @@ fn find(rt: &mut Runtime, a: Args) -> Res<Value> {
     let len = rt.length_of(o)?;
     let f = callback(rt, &a)?;
     let this_arg = rt.arg(&a, 1);
+    // El elemento en curso, que se devuelve despues de llamar.
+    let held = rt.tmp.len();
+    rt.tmp.push(Value::UNDEFINED);
     let mark = rt.tmp.len();
     let mut cb = rt.callback(f);
     for n in 0..len {
         rt.tmp.truncate(mark);
         let i = if which >= 2 { len - 1 - n } else { n };
-        let v = rt.elem(o, i)?;
+        let v = rt.elem_unkept(o, i)?;
+        rt.tmp[held] = v;
         let r = rt.call_cb(&mut cb, this_arg, &[v, Value::number(i as f64), Value::obj(o)])?;
         if rt.truthy(r) {
             return Ok(if which & 1 == 0 { v } else { Value::number(i as f64) });
@@ -442,7 +460,7 @@ fn index_of(rt: &mut Runtime, a: Args) -> Res<Value> {
         }
         for i in (0..=from as usize).rev() {
             if rt.has_elem(o, i)? {
-                let v = rt.elem(o, i)?;
+                let v = rt.elem_unkept(o, i)?;
                 if rt.strict_eq(v, target) {
                     return Ok(hit(i));
                 }
@@ -454,12 +472,12 @@ fn index_of(rt: &mut Runtime, a: Args) -> Res<Value> {
     let start = rt.rel_index(rt.arg(&a, 1), len, 0)?;
     for i in start..len {
         if which == 0 {
-            let v = rt.elem(o, i)?;
+            let v = rt.elem_unkept(o, i)?;
             if rt.same_value_zero(v, target) {
                 return Ok(hit(i));
             }
         } else if rt.has_elem(o, i)? {
-            let v = rt.elem(o, i)?;
+            let v = rt.elem_unkept(o, i)?;
             if rt.strict_eq(v, target) {
                 return Ok(hit(i));
             }
@@ -579,9 +597,10 @@ fn reduce(rt: &mut Runtime, a: Args) -> Res<Value> {
             rt.work(32)?;
             continue;
         }
-        let v = rt.elem(o, i)?;
+        let v = rt.elem_unkept(o, i)?;
         acc = Some(match acc {
-            None => v,
+            // Se usa en la vuelta siguiente, despues de leer otro elemento (un getter).
+            None => rt.keep(v),
             Some(x) => {
                 let r = rt.call_cb(&mut cb, Value::UNDEFINED, &[x, v, Value::number(i as f64), Value::obj(o)])?;
                 rt.tmp.truncate(mark);

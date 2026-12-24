@@ -61,7 +61,7 @@ impl Holds {
 
 /// El objeto de dato `d`, si el recolector no se lo ha llevado.
 fn alive(rt: &Runtime, v: Option<Value>, d: u64) -> Option<Value> {
-    v.filter(|&v| rt.host_data(v).is_some_and(|x| x.1 == d))
+    v.filter(|&v| rt.weak_host_data(v).is_some_and(|x| x.1 == d))
 }
 
 impl Cx {

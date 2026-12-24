@@ -111,9 +111,13 @@ impl Runtime {
                 return Ok(());
             }
             let Some(&(mode, v, p)) = d.queue.front() else { return Ok(()) };
-            if d.state == GenState::Done || (d.state == GenState::Start && mode != 0) {
+            let done = d.state == GenState::Done || (d.state == GenState::Start && mode != 0);
+            if done {
                 d.state = GenState::Done;
                 d.queue.pop_front();
+                // Fuera de la cola solo los sujeta esta funcion, y resolver ejecuta codigo.
+                self.keep(v);
+                self.keep(p);
                 let Some(po) = p.as_obj() else { continue };
                 match mode {
                     0 => {

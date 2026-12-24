@@ -481,7 +481,7 @@ fn typed_ctor(rt: &mut Runtime, a: Args) -> Res<Value> {
         let next = rt.get_o(io, atom::NEXT)?;
         let mut v = Vec::new();
         while let Some(x) = rt.iter_step(it, next)? {
-            v.push(x);
+            v.push(rt.keep(x));
             if v.len() & 0xFFF == 0 {
                 rt.charge(0x1000 * 8)?;
                 rt.work(0x10000)?;
@@ -747,7 +747,7 @@ fn typed_from(rt: &mut Runtime, a: Args) -> Res<Value> {
         let next = rt.get_o(io, atom::NEXT)?;
         let mut v = Vec::new();
         while let Some(x) = rt.iter_step(it, next)? {
-            v.push(x);
+            v.push(rt.keep(x));
             rt.work(64)?;
         }
         v

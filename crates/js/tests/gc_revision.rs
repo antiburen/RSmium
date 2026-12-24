@@ -254,6 +254,155 @@ fn locales_de_nativas() {
     }
 }
 
+/// Valores leidos de un objeto que el codigo que corre despues puede soltar antes de que la
+/// funcion nativa termine con ellos. Cada caso guarda al final lo obtenido donde el recolector lo
+/// ve: en estres, marcar o usar algo ya barrido hace fallar la prueba.
+#[test]
+fn leidos_y_soltados_a_mitad() {
+    // (codigo, comprobacion tras las microtareas, resultado)
+    let cases: &[(&str, &str, &str)] = &[
+        // Array.prototype
+        ("var a = [{ toString() { a.length = 0; completa(); return 'b' } }, { toString() { return 'a' } }]; a.sort(); completa()", "'ok'", "ok"),
+        (
+            "var a = [{ n: 1 }]; a.length = 3; Object.defineProperty(Array.prototype, 1, { configurable: true, get() { a[0] = null; completa() } }); a.sort((x, y) => 0); delete Array.prototype[1]; completa()",
+            "a[0].n",
+            "1",
+        ),
+        (
+            "var a = [{ n: 1 }]; a.length = 2; Object.defineProperty(Array.prototype, 1, { configurable: true, get() { a[0] = null; completa() } }); var r = a.toSpliced(0, 0); completa()",
+            "r[0].n",
+            "1",
+        ),
+        ("var r = [{ n: 1 }].find(function (x, i, a) { a[0] = 0; x = null; completa(); return true }); completa()", "r.n", "1"),
+        ("var r = [{ n: 1 }].findLast(function (x, i, a) { a[0] = 0; x = null; completa(); return true }); completa()", "r.n", "1"),
+        ("var r = [{ n: 1 }].filter(function (x, i, a) { a[0] = 0; x = null; completa(); return true }); completa()", "r[0].n", "1"),
+        (
+            "var a = [{ n: 1 }, ,]; Object.defineProperty(Array.prototype, 1, { configurable: true, get() { a[0] = null; completa() } }); var r = a.reduce((x, y) => x.n)",
+            "r",
+            "1",
+        ),
+        (
+            "var a = [, { n: 1 }]; Object.defineProperty(Array.prototype, 0, { configurable: true, get() { a[1] = null; completa() } }); var r = a.reduceRight((x, y) => x.n)",
+            "r",
+            "1",
+        ),
+        (
+            "var a = [{ n: 1 }]; a.length = 2; Object.defineProperty(Array.prototype, 1, { configurable: true, get() { a[0] = null; completa() } }); var r = a.shift(); completa()",
+            "r.n",
+            "1",
+        ),
+        (
+            "var a = [{ n: 1 }]; a.length = 2; var got; Object.defineProperty(Array.prototype, 1, { configurable: true, get() { a[0] = null; completa() }, set(v) { got = v } }); a.reverse(); completa()",
+            "got.n",
+            "1",
+        ),
+        (
+            "var inner = [0]; var a = [[inner, 2]]; Object.defineProperty(inner, 0, { get() { a[0] = null; inner = null; completa(); return 1 } }); var r = a.flat(2); completa()",
+            "r.join()",
+            "1,2",
+        ),
+        (
+            "var a = [new Proxy({}, { get(t, k, r) { if (k === Symbol.toPrimitive) { a[0] = null; r = null; completa(); return } return () => 'x' } })]; var s = a.join()",
+            "s",
+            "x",
+        ),
+        (
+            "var a = [{ n: 1 }]; var p = new Proxy([], { get defineProperty() { a[0] = null; completa(); return undefined } }); a.constructor = { [Symbol.species]: function () { return p } }; a.slice(); completa()",
+            "p[0].n",
+            "1",
+        ),
+        ("var a = [{ n: 1 }]; var g = Object.groupBy(a, function (x) { a[0] = null; x = null; completa(); return 'k' }); completa()", "g.k[0].n", "1"),
+        // Colecciones
+        (
+            "var e = [{ n: 1 }]; e.length = 2; Object.defineProperty(Array.prototype, 1, { configurable: true, get() { e[0] = null; completa() } }); var m = new Map([e]); completa()",
+            "m.keys().next().value.n",
+            "1",
+        ),
+        (
+            "var log = []; var fr = new FinalizationRegistry(h => { completa(); log.push(h.n) }); (() => { fr.register({}, { n: 1 }); fr.register({}, { n: 2 }) })(); completa()",
+            "completa(); log.join()",
+            "1,2",
+        ),
+        // Arrays con tipo
+        ("var s = [{ valueOf() { s[1] = null; completa(); return 1 } }, { valueOf() { return 2 } }]; var t = new Int32Array(s)", "t.join()", "1,2"),
+        ("var a = [{ n: 1 }, { n: 2 }]; var got = []; Uint8Array.from(a, x => { a[1] = null; completa(); got.push(x.n); return 1 })", "got.join()", "1,2"),
+        // Prototipo leido de `newTarget` antes de ejecutar mas codigo
+        (
+            "function F() {} (function () { F.prototype = {} })(); var s = { [Symbol.iterator]() { F.prototype = null; completa(); return [][Symbol.iterator]() } }; var t = Reflect.construct(Int8Array, [s], F); completa()",
+            "typeof Object.getPrototypeOf(t)",
+            "object",
+        ),
+        (
+            "function F() {} (function () { F.prototype = {} })(); var t = Reflect.construct(Intl.ListFormat, ['en', { get type() { F.prototype = null; completa(); return 'unit' } }], F); completa()",
+            "typeof Object.getPrototypeOf(t)",
+            "object",
+        ),
+        // Proxies
+        (
+            "var r = (function () { return Proxy.revocable({ n: 1 }, { get get() { r.revoke(); completa(); return t => t.n } }) })(); var got = r.proxy.x",
+            "got",
+            "1",
+        ),
+        (
+            "var z = 'z'; var base = {}; base[z + 1] = 1; base[z + 2] = 2; var inner = new Proxy(base, { getOwnPropertyDescriptor(t, k) { delete base[z + 2]; completa(); k.length; return Reflect.getOwnPropertyDescriptor(t, k) } }); var n = Reflect.ownKeys(new Proxy(inner, { ownKeys() { return [] } })).length",
+            "n",
+            "0",
+        ),
+        (
+            "var o = (function () { return Object.create(new Proxy({}, { ownKeys() { Object.setPrototypeOf(o, null); completa(); return ['q'] }, getOwnPropertyDescriptor() { return { value: 1, enumerable: true, configurable: true } } })) })(); var ks = []; for (var k in o) ks.push(k)",
+            "ks.join()",
+            "",
+        ),
+        // Generadores asincronos, iteradores, RegExp
+        (
+            "var log = []; async function* g() { await 0 } var it = g(); it.next(); var q = Promise.resolve(1); Object.defineProperty(q, 'constructor', { get() { completa(); return Promise } }); it.return(q).then(v => log.push(v.value + ',' + v.done))",
+            "completa(); log.join()",
+            "1,true",
+        ),
+        (
+            "var a, r, n = 0; [a = String(1), ...r] = { [Symbol.iterator]: function () { return { next: function () { n++; if (n == 1) return { value: undefined, done: false }; return { get done() { completa(); return n > 3 }, value: n } } } } }; completa()",
+            "a + '|' + r.join()",
+            "1|2,3",
+        ),
+        (
+            "var p = 'cap'; var re = /x/, x = ['x', p + 15, { toString() { x[1] = 0; completa(); return 'y' } }]; re.exec = function () { return x }; var out = re[Symbol.replace]('x', (m, a, b) => a + b)",
+            "out",
+            "cap15y",
+        ),
+        (
+            "var k = 'a'; var re = new RegExp(k + 'b'); var n = new RegExp(re, { toString() { re.compile('c'); completa(); return 'g' } }); completa()",
+            "n.source + ' ' + n.flags",
+            "ab g",
+        ),
+        // `for-in` con `await` dentro: las claves viven en el iterador de una vuelta a otra.
+        (
+            "var r = 'v'; var asked = []; var o = Object.create(new Proxy({}, { ownKeys() { delete o[r + 1]; delete o[r + 2]; completa(); return [] }, getPrototypeOf() { return null }, has(t, k) { asked.push(k); return false } })); o[r + 1] = 1; o[r + 2] = 2; o.w = 3; var out = []; (async () => { for (var k in o) { await 0; completa(); var fill = []; for (var i = 0; i < 100; i++) fill.push('x' + i); out.push(k) } out.push('fin') })()",
+            "completa(); out.join() + ' ' + asked.join()",
+            "w,fin v1,v2",
+        ),
+    ];
+    let mut failed = Vec::new();
+    for (src, check, want) in cases {
+        let r = std::panic::catch_unwind(|| {
+            let mut rt = runtime();
+            rt.set_gc_stress(true);
+            rt.register_function("completa", 0, |rt, _| {
+                rt.collect_garbage();
+                Ok(rsm_js::Value::UNDEFINED)
+            });
+            let first = ev_in(&mut rt, src);
+            rt.run_microtasks().unwrap();
+            let r = ev_in(&mut rt, check);
+            (first, r)
+        });
+        match r {
+            Ok((_, r)) if r == *want => {}
+            r => failed.push(format!("{:?}: {}", r.ok(), &src[..src.len().min(100)])),
+        }
+    }
+    assert!(failed.is_empty(), "{} fallan:\n{}", failed.len(), failed.join("\n"));
+}
+
 /// Un anfitrion que solo hace llamadas sin codigo no retiene todo lo que crea ni se queda
 /// recolectando sin fin.
 #[test]
