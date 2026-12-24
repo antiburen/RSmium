@@ -23,6 +23,7 @@ pub(crate) mod promise;
 mod proxy;
 mod reflect;
 mod regexp;
+pub use regexp::pattern_matches;
 mod string;
 pub(crate) mod symbol;
 

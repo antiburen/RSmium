@@ -337,8 +337,10 @@ pub(crate) fn set_checked(cx: &Cx, rt: &mut Runtime, n: NodeId, v: bool) -> Res<
 
 fn state_changed(cx: &Cx, _rt: &mut Runtime, n: NodeId) {
     // El estilo depende de :checked y compania: se avisa como cambio de atributo vacio.
-    cx.with_host(|h, d| h.attribute_changed(d, n, "", None));
+    // Sin `with_host`, que pondria al dia lo pendiente: escribir solo lo apunta.
+    cx.host.borrow_mut().attribute_changed(&cx.doc(), n, "", None);
     cx.doc().note_state_change();
+    cx.unsynced.borrow_mut().insert(n);
 }
 
 // ---- select y option ----
@@ -1390,8 +1392,8 @@ fn legacy_pre_activation(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<Option<Pre
     let ind = cx.s.borrow().node_extra.get(&n).is_some_and(|x| x.indeterminate);
     match t.as_str() {
         "checkbox" => {
-            set_checked(cx, rt, n, !old)?;
             cx.s.borrow_mut().node_extra.entry(n).or_default().indeterminate = false;
+            set_checked(cx, rt, n, !old)?;
             Ok(Some((old, ind, None)))
         }
         "radio" => {
@@ -1409,8 +1411,8 @@ fn restore_pre_activation(cx: &Cx, rt: &mut Runtime, n: NodeId, prev: PreState) 
     let (old, ind, radio_prev) = prev;
     let t = input_type(&cx.doc(), n);
     if t == "checkbox" {
-        set_checked(cx, rt, n, old)?;
         cx.s.borrow_mut().node_extra.entry(n).or_default().indeterminate = ind;
+        set_checked(cx, rt, n, old)?;
     } else if t == "radio" {
         match radio_prev {
             Some(p) if p != n => set_checked(cx, rt, p, true)?,
@@ -1811,17 +1813,7 @@ fn set_value(cx: &Cx, rt: &mut Runtime, n: NodeId, v: &str) -> Res<()> {
     Ok(())
 }
 
-/// Estado de un control de formulario.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ControlState {
-    pub value: String,
-    pub checked: bool,
-    /// `<option>` elegidas de un `<select>`, en orden de documento.
-    pub selected: Vec<NodeId>,
-    /// Seleccion de un campo de texto (inicio, fin, hacia atras) si la acaba de cambiar un
-    /// script, en unidades UTF-16.
-    pub selection: Option<(u32, u32, bool)>,
-}
+pub use crate::host::ControlState;
 
 /// El integrador cambia el valor por una accion del usuario (ya validada).
 /// Estado de un control tal como lo ven los scripts, para que el integrador lo pinte.
@@ -1839,7 +1831,50 @@ pub fn control_state(cx: &Cx, n: NodeId) -> Option<crate::ControlState> {
     let selection =
         cx.s.borrow_mut().node_extra.get_mut(&n).and_then(|x| std::mem::take(&mut x.sel_script).then_some((x.sel_start, x.sel_end, x.sel_backward)));
     let s = cx.s.borrow();
-    Some(crate::ControlState { value, checked: name == "input" && checked_in(&d, &s, n), selected, selection })
+    let flags = script_flags(&d, &s, n);
+    Some(crate::ControlState { value, checked: name == "input" && checked_in(&d, &s, n), selected, selection, flags })
+}
+
+/// Los estados de `n` que solo se saben aqui (ver [`ControlState::flags`]).
+fn script_flags(d: &Document, s: &State, n: NodeId) -> u32 {
+    let Some(x) = s.node_extra.get(&n) else { return 0 };
+    let mut f = 0;
+    if x.indeterminate && html_is(d, n, "input") && input_type(d, n) == "checkbox" {
+        f |= StateFlags::INDETERMINATE.0;
+    }
+    if !x.custom_validity.is_empty() && will_validate(d, n) {
+        f |= StateFlags::INVALID.0;
+    }
+    f
+}
+
+/// Pasa al integrador el estado de los controles escritos desde la ultima consulta. Sin
+/// prestamos ajenos a medias: si los hay, queda para la siguiente.
+pub(crate) fn sync_controls(cx: &Cx) {
+    if cx.s.try_borrow_mut().is_err() {
+        return;
+    }
+    let pending = std::mem::take(&mut *cx.unsynced.borrow_mut());
+    for n in pending {
+        let state = {
+            let d = cx.doc();
+            let Some(e) = d.element(n).filter(|e| e.namespace == rsm_dom::Namespace::Html) else { continue };
+            let s = cx.s.borrow();
+            match &*e.name.as_str() {
+                name @ ("input" | "textarea" | "select" | "button") => ControlState {
+                    value: if name == "button" { String::new() } else { control_value_in(&d, &s, n) },
+                    checked: name == "input" && checked_in(&d, &s, n),
+                    selected: if name == "select" { selected_options(&d, &s, n) } else { Vec::new() },
+                    // El cursor lo lleva la cola de cambios al acabar el script.
+                    selection: None,
+                    flags: script_flags(&d, &s, n),
+                },
+                _ => continue,
+            }
+        };
+        let d = cx.doc();
+        cx.host.borrow_mut().control_synced(&d, n, &state);
+    }
 }
 
 /// El usuario movio el cursor o la seleccion de un campo de texto: lo ven `selectionStart` y

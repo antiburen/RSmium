@@ -207,8 +207,13 @@ impl FrameView for FrameBridge<'_> {
     }
     fn attribute_changed(&mut self, doc: &Document, node: NodeId, name: &str, old: Option<&str>) {
         self.0.view((), |v, _| match name {
-            "" => v.control_changed(doc, node),
+            "" => v.control_noted(doc, node),
             _ => v.attribute_changed(doc, node, name, old),
+        });
+    }
+    fn control_synced(&mut self, doc: &Document, node: NodeId, state: &w::ControlState) {
+        self.0.view((), |v, _| {
+            v.mirror_control(doc, node, state);
         });
     }
     fn text_changed(&mut self, doc: &Document, parent: NodeId) {

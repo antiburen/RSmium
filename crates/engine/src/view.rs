@@ -510,7 +510,7 @@ impl View {
             images: RefCell::new(Images::new(env.fonts.clone(), env.waker.clone(), env.visible)),
             nodes: RefCell::default(),
             dirty_images: RefCell::default(),
-            forms: RefCell::default(),
+            forms: RefCell::new(Forms::with_pattern_test(rsm_js::pattern_matches)),
             cue_styles: Default::default(),
             media: {
                 let mut media = crate::media::Medias::new(env.formats.clone());
@@ -812,7 +812,17 @@ impl View {
         }
         let tag = doc.element(n).map(|e| e.name.as_str());
         if matches!(tag.as_deref(), Some("input" | "textarea" | "select" | "button")) {
-            self.shared.forms.borrow_mut().refresh(doc, n);
+            // `required`, `min`... cambian la validez, que ningun selector de atributo cuenta.
+            if self.shared.forms.borrow_mut().refresh(doc, n) {
+                self.control_changed(doc, n);
+            }
+        } else if name == "disabled" && tag.as_deref() == Some("fieldset") {
+            let inside: Vec<NodeId> = doc.descendants(n).filter(|c| self.shared.forms.borrow().kind(*c).is_some()).collect();
+            for c in inside {
+                if self.shared.forms.borrow_mut().refresh(doc, c) {
+                    self.control_changed(doc, c);
+                }
+            }
         }
         self.dirty = true;
     }
@@ -1104,9 +1114,56 @@ impl View {
         self.canvas.stale = true;
     }
 
+    /// Adopta lo que un script puso en un control. Devuelve los que cambiaron.
+    pub(crate) fn mirror_control(&mut self, doc: &Document, n: NodeId, st: &rsm_webapi::ControlState) -> Vec<NodeId> {
+        let changed = {
+            let mut forms = self.shared.forms.borrow_mut();
+            let mut changed = forms.mirror(doc, n, &st.value, st.checked, &st.selected);
+            if forms.set_script_state(n, rsm_css::StateFlags(st.flags)) && !changed.contains(&n) {
+                changed.push(n);
+            }
+            changed
+        };
+        for &c in &changed {
+            self.control_changed(doc, c);
+            self.content_resized(doc, c);
+        }
+        changed
+    }
+
+    /// El `<form>` y los `<fieldset>` de un control son `:invalid` segun el: se avisa de ellos.
+    fn owners_changed(&mut self, doc: &Document, n: NodeId) {
+        let form = rsm_editing::forms::owner(doc, n);
+        let groups = doc.ancestors(n).filter(|a| doc.element(*a).is_some_and(|e| e.is_html("fieldset") || e.is_html("form")));
+        for a in groups.chain(form) {
+            self.styles.state_changed(doc, a, StateFlags::INVALID);
+        }
+    }
+
+    /// El valor, la marca o la eleccion de un control cambiaron.
     pub fn control_changed(&mut self, doc: &Document, n: NodeId) {
+        self.control_noted(doc, n);
+        self.owners_changed(doc, n);
+        // Elegir en un `<select>` cambia `:checked` en sus opciones.
+        if doc.element(n).is_some_and(|e| e.is_html("select")) {
+            for o in doc.descendants(n).filter(|o| doc.element(*o).is_some_and(|e| e.is_html("option"))) {
+                self.styles.state_changed(doc, o, StateFlags::CHECKED);
+            }
+        }
+    }
+
+    /// El aviso de cada escritura de un script: solo marca el control. Lo que depende de su
+    /// estado nuevo llega con [`View::mirror_control`].
+    pub(crate) fn control_noted(&mut self, doc: &Document, n: NodeId) {
         // `:modal` tambien: `showModal` y `close` avisan por aqui.
-        let all = StateFlags::CHECKED | StateFlags::HAS_VALUE | StateFlags::INVALID | StateFlags::USER_INTERACTED | StateFlags::UNDEFINED | StateFlags::MODAL;
+        let all = StateFlags::CHECKED
+            | StateFlags::INDETERMINATE
+            | StateFlags::HAS_VALUE
+            | StateFlags::INVALID
+            | StateFlags::OUT_OF_RANGE
+            | StateFlags::USER_INTERACTED
+            | StateFlags::UNDEFINED
+            | StateFlags::MODAL;
         self.styles.state_changed(doc, n, all);
         self.dirty = true;
         self.canvas.stale = true;

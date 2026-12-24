@@ -22,6 +22,21 @@ pub struct Rect {
     pub height: f64,
 }
 
+/// Estado de un control de formulario.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ControlState {
+    pub value: String,
+    pub checked: bool,
+    /// `<option>` elegidas de un `<select>`, en orden de documento.
+    pub selected: Vec<NodeId>,
+    /// Seleccion de un campo de texto (inicio, fin, hacia atras) si la acaba de cambiar un
+    /// script, en unidades UTF-16.
+    pub selection: Option<(u32, u32, bool)>,
+    /// Los estados que solo saben los scripts, como [`rsm_css::StateFlags`]: `indeterminate` y el
+    /// error puesto con `setCustomValidity`.
+    pub flags: u32,
+}
+
 /// Cara de `@font-face` del documento, para `document.fonts`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FontFaceEntry {
@@ -1069,6 +1084,8 @@ pub trait FrameView {
     fn node_removed(&mut self, doc: &Document, parent: NodeId, node: NodeId, prev: Option<NodeId>, next: Option<NodeId>);
     fn attribute_changed(&mut self, doc: &Document, node: NodeId, name: &str, old: Option<&str>);
     fn text_changed(&mut self, doc: &Document, parent: NodeId);
+    /// Como [`Host::control_synced`].
+    fn control_synced(&mut self, doc: &Document, node: NodeId, state: &ControlState);
     fn cssom_style(&mut self, node: NodeId, text: &str);
     fn style_attr_applied(&mut self, doc: &Document, node: NodeId) -> bool;
     fn csp_added(&mut self, doc: &Document, header: &str);
@@ -1087,6 +1104,11 @@ pub struct SendBudget {
 }
 
 pub trait Host {
+    /// Un control que cambio un script (ya avisado con `attribute_changed` de nombre vacio), con
+    /// su estado de ahora: llega justo antes de la siguiente consulta, no en cada escritura.
+    fn control_synced(&mut self, doc: &Document, node: NodeId, state: &ControlState) {
+        let _ = (doc, node, state);
+    }
     /// El cupo de envios de los `MediaSource` (`None`: entero) y su hora en milisegundos. Es del
     /// proceso, como el del navegador: lo comparten sus documentos y sus workers, asi que no vale
     /// el reloj de cada uno (`now`). Las pruebas dan el suyo, con un reloj que ellas mueven.

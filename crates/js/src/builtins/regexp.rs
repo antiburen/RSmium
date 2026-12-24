@@ -10,6 +10,16 @@ use std::rc::Rc;
 const REGEX_CACHE: usize = 256;
 const REGEX_CACHE_ITEM: usize = 16 << 10;
 
+/// El `pattern` de un campo de formulario: si `value` entero casa, con la bandera `v`. Un
+/// patron que no compila lo admite todo (Chrome).
+#[doc(hidden)] // interno de rsm-engine
+pub fn pattern_matches(pattern: &str, value: &str) -> bool {
+    let units = |s: &str| s.encode_utf16().collect::<Vec<_>>();
+    let Ok(re) = crate::regexp::compile(&units(&format!("^(?:{pattern})$")), &units("v")) else { return true };
+    let value = units(value);
+    re.exec(crate::strings::View::U16(&value), 0, false, &mut crate::regexp::Scratch::default()).unwrap_or(true)
+}
+
 impl Runtime {
     fn compile_regex(&mut self, pattern: &Str, flags: &Str) -> Res<Rc<Regex>> {
         let key = (pattern.to_units(), flags.to_units());

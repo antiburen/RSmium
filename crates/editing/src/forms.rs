@@ -3,8 +3,8 @@
 //! Con scripts, el estado pasara a ser el de `rsm-webapi`; por eso nada fuera de este modulo
 //! guarda valores de controles.
 //!
-//! No soportado: `pattern` (exige el motor de expresiones regulares de los scripts), selectores
-//! de fecha, hora y archivo y `datalist`.
+//! `pattern` lo comprueba quien integra ([`Forms::with_pattern_test`]). No soportado: selectores de
+//! fecha, hora y archivo y `datalist`.
 
 use crate::edit::TextEdit;
 use crate::limits::*;
@@ -96,6 +96,10 @@ pub struct Control {
     /// El usuario lo uso o intento enviarlo: muestra su validez.
     interacted: bool,
     invalid: bool,
+    /// Numero por debajo de `min` o por encima de `max`.
+    out_of_range: bool,
+    /// Lo que solo saben los scripts: `indeterminate` y `setCustomValidity`.
+    script: StateFlags,
 }
 
 #[derive(Clone, Debug)]
@@ -119,6 +123,8 @@ pub struct Forms {
     passwords: HashSet<NodeId>,
     /// Sube cuando puede haber cambiado el valor, la marca o la eleccion de algun control.
     revision: u64,
+    /// Si un valor cumple un `pattern`.
+    pattern_test: Option<fn(&str, &str) -> bool>,
 }
 
 /// Valor de una entrada del envio.
@@ -206,6 +212,14 @@ pub fn disabled(doc: &Document, n: NodeId) -> bool {
     false
 }
 
+/// Un campo numerico con un valor fuera de `min` y `max`.
+fn outside_range(doc: &Document, n: NodeId, value: &str) -> bool {
+    let Some(e) = doc.element(n).filter(|e| e.attr("type").is_some_and(|t| t.eq_ignore_ascii_case("number"))) else { return false };
+    let Some(x) = number(value) else { return false };
+    let get = |a: &str| e.attr(a).and_then(number);
+    get("min").is_some_and(|m| x < m) || get("max").is_some_and(|m| x > m)
+}
+
 /// Formulario al que pertenece un control.
 #[doc(hidden)] // interno de rsm-engine
 pub fn owner(doc: &Document, n: NodeId) -> Option<NodeId> {
@@ -219,6 +233,11 @@ pub fn owner(doc: &Document, n: NodeId) -> Option<NodeId> {
 }
 
 impl Forms {
+    /// Con quien comprueba los `pattern`: es el motor, que tiene el de los scripts.
+    pub fn with_pattern_test(test: fn(&str, &str) -> bool) -> Forms {
+        Forms { pattern_test: Some(test), ..Forms::default() }
+    }
+
     /// Da de alta un control recien insertado.
     pub fn register(&mut self, doc: &Document, n: NodeId) {
         let Some(kind) = Kind::of(doc, n) else { return };
@@ -231,6 +250,8 @@ impl Forms {
             scroll: (0.0, 0.0),
             interacted: false,
             invalid: false,
+            out_of_range: false,
+            script: StateFlags::NONE,
         };
         self.controls.insert(n, c);
         if kind == Kind::Password {
@@ -247,20 +268,32 @@ impl Forms {
         self.controls.iter().filter(|(_, c)| matches!(c.kind, Kind::Area | Kind::Select)).map(|(n, _)| *n).collect()
     }
 
-    /// El contenido o un atributo del control cambio.
-    pub fn refresh(&mut self, doc: &Document, n: NodeId) {
-        let Some(c) = self.controls.get_mut(&n) else { return self.register(doc, n) };
+    /// El contenido o un atributo del control cambio. `true` si con ello cambio su validez.
+    pub fn refresh(&mut self, doc: &Document, n: NodeId) -> bool {
+        let Some(c) = self.controls.get_mut(&n) else {
+            self.register(doc, n);
+            return self.controls.get(&n).is_some_and(|c| c.invalid || c.out_of_range);
+        };
+        let was = (c.invalid, c.out_of_range);
         match Kind::of(doc, n) {
             Some(k) if k == c.kind => {}
             _ => {
                 self.controls.remove(&n);
-                return self.register(doc, n);
+                self.register(doc, n);
+                return true;
             }
         }
         if !c.dirty {
             c.edit.set(default_value(doc, n, c.kind));
         }
         self.validate(doc, n);
+        self.controls.get(&n).is_some_and(|c| (c.invalid, c.out_of_range) != was)
+    }
+
+    /// Lo que los scripts dicen de `n` ademas de su valor. `true` si cambio.
+    pub fn set_script_state(&mut self, n: NodeId, flags: StateFlags) -> bool {
+        let Some(c) = self.controls.get_mut(&n) else { return false };
+        std::mem::replace(&mut c.script, flags) != flags
     }
 
     /// Adopta el estado que un script dio a un control. Devuelve los que cambiaron: marcar un
@@ -327,9 +360,15 @@ impl Forms {
     /// Estado para las pseudoclases de formularios.
     pub fn flags(&self, doc: &Document, n: NodeId) -> StateFlags {
         let Some(c) = self.controls.get(&n) else {
-            return self.option_flags(doc, n);
+            return match doc.element(n) {
+                Some(e) if e.is_html("form") || e.is_html("fieldset") => self.group_flags(doc, n, e.is_html("form")),
+                _ => self.option_flags(doc, n),
+            };
         };
-        let mut f = StateFlags::NONE;
+        let mut f = c.script;
+        if c.out_of_range {
+            f = f | StateFlags::OUT_OF_RANGE;
+        }
         match c.kind {
             Kind::Check | Kind::Radio => {
                 f = f | StateFlags::CHECKED_DIRTY;
@@ -352,6 +391,14 @@ impl Forms {
             f = f | StateFlags::USER_INTERACTED;
         }
         f
+    }
+
+    /// Un `<form>` o `<fieldset>` es `:invalid` si lo es alguno de sus controles.
+    fn group_flags(&self, doc: &Document, n: NodeId, form: bool) -> StateFlags {
+        let bad = self.controls.iter().filter(|(_, c)| c.invalid || c.script.contains(StateFlags::INVALID));
+        let mut bad = bad.map(|(m, _)| *m);
+        let inside = |m: NodeId| if form { owner(doc, m) == Some(n) } else { doc.ancestors(m).any(|a| a == n) };
+        if bad.any(inside) { StateFlags::INVALID } else { StateFlags::NONE }
     }
 
     fn option_flags(&self, doc: &Document, n: NodeId) -> StateFlags {
@@ -392,7 +439,12 @@ impl Forms {
             c.checked = Some(on);
         }
         for o in self.group(doc, n) {
+            let was = self.controls.get(&o).map(|c| c.invalid);
             self.validate(doc, o);
+            // Uno que pasa a ser valido (o deja de serlo) sin cambiar de marca tambien se avisa.
+            if self.controls.get(&o).map(|c| c.invalid) != was && !out.contains(&o) {
+                out.push(o);
+            }
         }
         out
     }
@@ -517,8 +569,10 @@ impl Forms {
 
     fn validate(&mut self, doc: &Document, n: NodeId) {
         let bad = self.problem(doc, n).is_some();
+        let out = self.controls.get(&n).is_some_and(|c| c.kind == Kind::Text && outside_range(doc, n, c.edit.text()));
         if let Some(c) = self.controls.get_mut(&n) {
             c.invalid = bad;
+            c.out_of_range = out;
         }
     }
 
@@ -562,10 +616,20 @@ impl Forms {
                 return Some(rsm_strings::form_too_long(max, len));
             }
         }
+        let kind = e.attr("type").map(str::to_ascii_lowercase);
+        let pattern = || {
+            // Los tipos de texto, y el de contrasena; en un correo multiple, cada direccion.
+            let text = matches!(c.kind, Kind::Text | Kind::Password)
+                && !matches!(kind.as_deref(), Some("number" | "date" | "month" | "week" | "time" | "datetime-local"));
+            let (test, p) = (self.pattern_test.filter(|_| text)?, e.attr("pattern")?);
+            let many = kind.as_deref() == Some("email") && e.attr("multiple").is_some();
+            let ok = if many { v.split(',').all(|x| test(p, trim(x))) } else { test(p, v) };
+            (!ok).then(|| rsm_strings::FORM_PATTERN.into())
+        };
         if c.kind != Kind::Text {
-            return None;
+            return pattern();
         }
-        match e.attr("type").map(str::to_ascii_lowercase).as_deref() {
+        let by_type = match kind.as_deref() {
             Some("email") => {
                 let many = e.attr("multiple").is_some();
                 let ok = if many { v.split(',').all(|p| email(trim(p))) } else { email(trim(v)) };
@@ -587,7 +651,8 @@ impl Forms {
                 (!any && (k - k.round()).abs() > 1e-6).then(|| rsm_strings::FORM_INVALID.into())
             }
             _ => None,
-        }
+        };
+        by_type.or_else(pattern)
     }
 
     /// Primer control no valido de un formulario, con su motivo. Los marca todos como usados.

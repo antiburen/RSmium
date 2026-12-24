@@ -706,6 +706,11 @@ impl Bridge {
 }
 
 impl w::Host for Bridge {
+    fn control_synced(&mut self, doc: &Document, node: NodeId, state: &w::ControlState) {
+        self.view((), |v, _| {
+            v.mirror_control(doc, node, state);
+        });
+    }
     fn now(&mut self) -> f64 {
         self.clock.ms()
     }
@@ -1631,7 +1636,7 @@ impl w::Host for Bridge {
     fn attribute_changed(&mut self, doc: &Document, node: NodeId, name: &str, old: Option<&str>) {
         if name.is_empty() {
             // Cambio de estado de un control (valor, marca, opcion elegida).
-            self.view((), |v, _| v.control_changed(doc, node));
+            self.view((), |v, _| v.control_noted(doc, node));
             let mut q = self.q.borrow_mut();
             // Sin tope: el que se quedara fuera ensenaria (y mandaria al teclear) su valor viejo.
             if q.controls.last() != Some(&node) {

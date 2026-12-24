@@ -299,6 +299,8 @@ pub struct Helpers {
 pub struct Cx {
     pub doc: RefCell<DocSlot>,
     pub host: RefCell<Box<dyn Host>>,
+    /// Controles que cambiaron desde la ultima consulta al integrador.
+    pub unsynced: RefCell<std::collections::BTreeSet<NodeId>>,
     pub s: RefCell<State>,
     pub fin: Rc<RefCell<Finalized>>,
     pub classes: OnceCell<crate::classes::Classes>,
@@ -348,6 +350,7 @@ impl Cx {
         Cx {
             doc: RefCell::new(doc),
             host: RefCell::new(host),
+            unsynced: RefCell::default(),
             s: RefCell::new(State {
                 wraps: Vec::new(),
                 wrap_serial: 0,
@@ -413,6 +416,10 @@ impl Cx {
     }
     /// Llama al `Host` con el documento prestado.
     pub fn with_host<R>(&self, f: impl FnOnce(&mut dyn Host, &Document) -> R) -> R {
+        // Quien mira el estilo o la geometria ve los controles como los dejaron los scripts.
+        if self.unsynced.try_borrow().is_ok_and(|u| !u.is_empty()) {
+            crate::forms::sync_controls(self);
+        }
         let d = self.doc.borrow();
         let mut h = self.host.borrow_mut();
         f(&mut **h, d.get())

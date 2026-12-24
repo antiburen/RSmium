@@ -171,7 +171,7 @@ impl Doc {
             self.view.layer_changed(doc, n, flags, entry);
         }
         for (n, st) in states {
-            let changed = self.view.shared.forms.borrow_mut().mirror(doc, n, &st.value, st.checked, &st.selected);
+            self.view.mirror_control(doc, n, &st);
             if let Some((a, b, backward)) = st.selection {
                 if let Some(c) = self.view.shared.forms.borrow_mut().get_mut(n).filter(|c| c.kind.is_text()) {
                     let (a, b) = (byte_of(c.edit.text(), a), byte_of(c.edit.text(), b));
@@ -179,10 +179,6 @@ impl Doc {
                     self.input.field_synced = Some((n, c.edit.selection(), backward));
                 }
                 self.view.canvas.stale = true;
-            }
-            for c in changed {
-                self.view.control_changed(doc, c);
-                self.view.content_resized(doc, c);
             }
         }
     }

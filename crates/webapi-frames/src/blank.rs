@@ -33,9 +33,9 @@ use rsm_webapi_core::cx::{Cx, DocSlot, Res};
 use rsm_webapi_core::global::Install;
 use rsm_webapi_host::csp::Policy;
 use rsm_webapi_host::host::{
-    BlankNavigation, BlankSandbox, BoxSizes, Computed, ConsoleLevel, Destination, FetchRequest, FrameStep, FrameView, HistoryCommand, Host, ImageState,
-    NavigationRequest, OffsetBox, Rect, RequestId, ScreenInfo, ScrollBehavior, ScrollMetrics, SheetInfo, SheetRules, StorageError, StorageKind, Viewport,
-    WindowOp, WindowRef,
+    BlankNavigation, BlankSandbox, BoxSizes, Computed, ConsoleLevel, ControlState, Destination, FetchRequest, FrameStep, FrameView, HistoryCommand, Host,
+    ImageState, NavigationRequest, OffsetBox, Rect, RequestId, ScreenInfo, ScrollBehavior, ScrollMetrics, SheetInfo, SheetRules, StorageError, StorageKind,
+    Viewport, WindowOp, WindowRef,
 };
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -475,6 +475,9 @@ impl Host for BlankHost {
     }
     fn text_changed(&mut self, doc: &Document, parent: NodeId) {
         self.changed(|v| v.text_changed(doc, parent));
+    }
+    fn control_synced(&mut self, doc: &Document, node: NodeId, state: &ControlState) {
+        self.changed(|v| v.control_synced(doc, node, state));
     }
     fn cssom_style(&mut self, node: NodeId, text: &str) {
         self.changed(|v| v.cssom_style(node, text));
