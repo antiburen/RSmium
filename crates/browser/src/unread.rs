@@ -17,6 +17,19 @@ pub(crate) fn open_stored(profile: &mut Profile, normal: &NetContext) {
 }
 
 impl App {
+    /// La sesion de antes de la que se restaura, si ya se lee: sus pestanas, en las cerradas desde
+    /// el principio.
+    pub(crate) fn close_older_session(&mut self) {
+        let older = self.s.profile.take_older();
+        self.keep_as_closed(&older);
+    }
+
+    fn keep_as_closed(&mut self, windows: &[profile::SessionWindow]) {
+        for tab in windows.iter().flat_map(|w| &w.tabs) {
+            self.s.closed.push(ClosedTab { incognito: false, url: tab.url.clone(), post: false });
+        }
+    }
+
     /// Vuelve a intentar lo que falte del perfil (`now`: aunque aun no toque).
     pub(crate) fn reread_profile(&mut self, now: bool) {
         let unknown = self.s.profile.settings_unread();
@@ -31,9 +44,7 @@ impl App {
         let goes = |origin: &str| Url::parse(origin).ok().and_then(|u| u.host_str().map(|h| cookies.clears_on_exit(h))) == Some(true);
         self.s.profile.reread_storage(&self.s.normal.storage, now, goes);
         // La sesion anterior ya no se restaura sola: sus pestanas quedan en las cerradas.
-        for tab in got.session.iter().flat_map(|w| &w.tabs) {
-            self.s.closed.push(ClosedTab { incognito: false, url: tab.url.clone(), post: false });
-        }
+        self.keep_as_closed(&got.session);
         if !got.downloads.is_empty() {
             self.adopt_downloads(got.downloads);
         }

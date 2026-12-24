@@ -1420,3 +1420,40 @@ fn text_typed_inside_a_shadow_tree_comes_back_with_the_session() {
     b.run("esperar_titulo s_Ana 180\nsalir\n");
     b.remove();
 }
+
+/// Un perfil copiado de otra cuenta: la sesion de antes no se descifra. La de ahora se restaura
+/// desde lo guardado al lado y, cuando la de antes vuelve a leerse, sus pestanas quedan en las
+/// cerradas.
+#[test]
+fn a_session_kept_beside_an_unreadable_one_comes_back_with_its_windows() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let b = Browser::new("al-lado");
+    b.run(&[b.tabs(&["vieja"]), "cerrar_ventana\n".into()].concat());
+    // Como copiada: todo lo de la sesion esta y no se descifra.
+    let perfil = b.dir.join("perfil");
+    let sealed: Vec<(PathBuf, Vec<u8>)> = ["sesion.bin", "sesion-historial.bin"]
+        .iter()
+        .map(|name| {
+            let path = perfil.join(name);
+            let own = std::fs::read(&path).unwrap();
+            let mut other = own.clone();
+            *other.last_mut().unwrap() ^= 1;
+            std::fs::write(&path, other).unwrap();
+            (path, own)
+        })
+        .collect();
+    let script = [b.tabs(&["a", "b"]), "orden nueva_ventana\nventana 1\nesperar 300\n".into(), b.go("c"), "orden salir_navegador\n".into()];
+    b.run(&script.concat());
+    assert!(perfil.join("sesion.bin.entretanto").exists());
+    assert_eq!(b.restored("a b* | c*"), "a b* | c*");
+
+    for (path, own) in &sealed {
+        std::fs::write(path, own).unwrap();
+    }
+    let script = ["esperar_pestanas 180 a b* | c*\nventana 0\nenfocar\ntecla ctrl+shift+t\n".to_string(), seen("a b vieja* | c*")];
+    assert_eq!(b.run(&script.concat()), ["a b vieja* | c*"]);
+    assert!(!perfil.join("sesion.bin.entretanto").exists(), "ya esta en su sitio");
+    b.remove();
+}

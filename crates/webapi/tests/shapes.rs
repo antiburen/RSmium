@@ -13,7 +13,7 @@ fn console_keeps_its_methods_on_the_object_itself() {
     check(
         &mut w,
         r#"
-        eq(Object.keys(console).join(), 'debug,error,info,log,warn,dir,dirxml,table,trace,group,groupCollapsed,groupEnd,clear,count,countReset,assert,time,timeLog,timeEnd,context,createTask');
+        eq(Object.keys(console).join(), 'debug,error,info,log,warn,dir,dirxml,table,trace,group,groupCollapsed,groupEnd,clear,count,countReset,assert,profile,profileEnd,time,timeLog,timeEnd,timeStamp,context,createTask');
         const p = Object.getPrototypeOf(console);
         eq(Object.getOwnPropertyNames(p).length, 0); eq(Object.getOwnPropertySymbols(p).length, 0);
         eq(Object.getPrototypeOf(p), Object.prototype);
@@ -21,8 +21,15 @@ fn console_keeps_its_methods_on_the_object_itself() {
         eq(String(console.log), 'function log() { [native code] }'); eq(console.log.length, 0);
         const d = Object.getOwnPropertyDescriptor(console, 'log');
         assert(d.writable && d.enumerable && d.configurable);
+        const g = Object.getOwnPropertyDescriptor(window, 'console');
+        assert(g.value === console && g.writable && !g.enumerable && g.configurable);
+        const tag = Object.getOwnPropertyDescriptor(console, Symbol.toStringTag);
+        assert(tag.value === 'console' && !tag.writable && !tag.enumerable && tag.configurable);
         const ctx = console.context('parte');
-        eq(Object.keys(ctx).length, 19); eq(ctx.createTask, undefined); eq(console.context.length, 1);
+        eq(Object.keys(ctx).join(), 'dir,dirxml,table,groupEnd,clear,count,countReset,profile,profileEnd,debug,error,info,log,warn,trace,group,groupCollapsed,time,timeLog,timeEnd,timeStamp,assert');
+        eq(console.context.length, 1);
+        // Sin herramientas de desarrollo no hacen nada, pero se pueden llamar.
+        for (const n of ['profile', 'profileEnd', 'timeStamp']) { eq(console[n]('marca'), undefined, n); eq(console[n].name, n); eq(console[n].length, 0); eq(ctx[n](), undefined); }
         ctx.log('desde el contexto');
         "#,
     );
@@ -47,6 +54,57 @@ fn a_console_task_runs_what_it_is_given() {
         let m = ''; try { t.run(); } catch (e) { m = e.message; }
         eq(m, 'First argument must be a function.');
         throws(() => t.run.call({}, () => 1), 'TypeError');
+        eq(t.run.call(console.createTask('otra'), () => 5), 5);
+        eq(Object.keys(t).join(), 'run');
+        "#,
+    );
+}
+
+/// Dar forma a lo que hay no puede costarle memoria a quien no lo usa: abrir una ventana no
+/// construye estas interfaces.
+#[test]
+fn shaping_builds_no_interface_when_a_window_opens() {
+    let (mut w, _) = window();
+    let rt = w.runtime();
+    let global = rt.global_object();
+    for name in ["HTMLFormElement", "HTMLSelectElement", "HTMLAllCollection", "CSSKeyframesRule", "SourceBufferList", "TouchList", "DocumentType"] {
+        assert!(rt.unbuilt_class(global, name).is_some(), "{name}");
+    }
+    // Ni `console`: es una propiedad de datos que nadie ha leido todavia.
+    assert!(rt.own_data_property(global, "console").is_none());
+    js(&mut w, "console");
+    assert!(w.runtime().own_data_property(global, "console").is_some());
+}
+
+/// Y en un marco en blanco cada cosa es la de su realm.
+#[test]
+fn a_blank_frame_takes_the_same_shape() {
+    let (mut w, shared) = window();
+    check(
+        &mut w,
+        r#"
+        const f = document.body.appendChild(document.createElement('iframe')), v = f.contentWindow;
+        assert(v.console !== console); assert(v.console === v.console);
+        eq(Object.keys(v.console).length, 24);
+        const values = v.Array.prototype.values;
+        assert(v.HTMLFormElement.prototype[Symbol.iterator] === values && values !== [].values);
+        eq(Object.keys(v.Element.prototype[Symbol.unscopables]).length, 8);
+        v.console.log('desde el marco');
+        "#,
+    );
+    assert!(shared.console.borrow().iter().any(|c| c.1 == "desde el marco"));
+}
+
+#[test]
+fn console_is_made_whole_under_gc_stress() {
+    let (mut w, _) = window();
+    w.runtime().set_gc_stress(true);
+    check(
+        &mut w,
+        r#"
+        eq(console.createTask('a').run(() => 1), 1);
+        eq(Object.keys(console.context()).length, 22);
+        for (const k of Object.keys(console)) eq(typeof console[k], 'function', k);
         "#,
     );
 }

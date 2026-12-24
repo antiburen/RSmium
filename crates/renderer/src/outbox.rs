@@ -185,6 +185,8 @@ fn keeps_order(m: &ToBrowser) -> bool {
             | B::MetaPolicy { .. }
             | B::FrameNavigate { .. }
             | B::FrameDetach { .. }
+            // Detras de la carga que se pidio antes del cambio, que se rige por el de entonces.
+            | B::FrameSandbox { .. }
             | B::Reload { .. }
             | B::HistoryGo { .. }
             | B::BeforeUnloadReply { .. }

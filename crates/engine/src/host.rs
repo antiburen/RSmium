@@ -587,6 +587,11 @@ pub trait Host {
     fn meta_policy(&mut self, policy: &str) {
         let _ = policy;
     }
+    /// El `sandbox` del elemento del marco `key` cambio sin pedir otro documento: rige desde la
+    /// siguiente carga del marco.
+    fn frame_sandbox(&mut self, key: u32, sandbox: Option<&str>) {
+        let _ = (key, sandbox);
+    }
     /// El elemento del marco `key` salio del documento.
     fn frame_detach(&mut self, key: u32) {
         let _ = key;

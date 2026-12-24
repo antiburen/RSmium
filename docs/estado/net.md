@@ -135,8 +135,9 @@ No soportado o pendiente:
 - Prioridades: se envía la cabecera `priority` (RFC 9218) como Chrome, solo en HTTP/2 (documento, hojas y fuentes
   antes que scripts, y estos antes que imágenes), pero el cliente no reordena sus propias peticiones.
 - Cuerpos de subida en streaming: el cuerpo se tiene entero antes de pedir (`Body`; `upload_progress` avisa de lo
-  escrito). Por HTTP/1.1, con el servidor sin leer, abandonar la petición no suelta el cuerpo hasta que la escritura
-  vence; una respuesta que llega a media subida corta el envío y se entrega.
+  escrito). Por HTTP/1.1, abandonar la petición cierra la conexión y suelta el cuerpo aunque el servidor no lea; por
+  HTTP/2, si el servidor deja de leer la conexión entera, no se suelta hasta que la escritura vence (60 s). Una
+  respuesta que llega a media subida corta el envío y se entrega.
 - Lista de precarga HSTS.
 - Cookies particionadas (CHIPS): la clave es solo el sitio de nivel superior, sin el bit de antecesor de otro sitio que
   añadió Chrome. Tope de 180 cookies y 10 KiB por sitio en cada partición.

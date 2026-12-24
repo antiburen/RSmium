@@ -1,5 +1,6 @@
 //! Respuesta por eventos y datos de seguridad de la conexion.
 
+use crate::client::Abort;
 use crate::error::NetError;
 use crate::fed::Source;
 use crate::headers::Headers;
@@ -146,6 +147,8 @@ pub struct Fetch {
     pub(crate) finished: bool,
     /// Solo en las que alimenta otro (ver `Fetch::fed`).
     pub(crate) source: Option<Arc<Source>>,
+    /// Solo en las que salen a la red: con que cerrar su conexion si se abandonan a medio enviar.
+    pub(crate) abort: Option<Arc<Abort>>,
 }
 
 impl Fetch {
@@ -160,7 +163,7 @@ impl Fetch {
             let _ = tx.send(Event::Data(chunk.to_vec()));
         }
         let _ = tx.send(Event::Done { trailers: Headers::new(), timing });
-        Fetch { rx, cancel: Arc::default(), finished: false, source: None }
+        Fetch { rx, cancel: Arc::default(), finished: false, source: None, abort: None }
     }
 
     /// Siguiente evento, bloqueando. `None` cuando ya no hay mas.
@@ -225,7 +228,7 @@ impl Fetch {
 
     /// Manejador para cancelar desde otro hilo.
     pub fn canceller(&self) -> Canceller {
-        Canceller(self.cancel.clone(), self.source.clone())
+        Canceller(self.cancel.clone(), self.source.clone(), self.abort.clone())
     }
 
     /// Consume todos los eventos y devuelve la respuesta completa (comodidad para pruebas).
@@ -262,11 +265,14 @@ impl Iterator for Fetch {
 
 /// Permite cancelar una peticion desde otro hilo.
 #[derive(Clone)]
-pub struct Canceller(Arc<AtomicBool>, Option<Arc<Source>>);
+pub struct Canceller(Arc<AtomicBool>, Option<Arc<Source>>, Option<Arc<Abort>>);
 
 impl Canceller {
     pub fn cancel(&self) {
         self.0.store(true, Ordering::Relaxed);
+        if let Some(abort) = &self.2 {
+            abort.cancel();
+        }
         if let Some(source) = &self.1 {
             source.close();
         }

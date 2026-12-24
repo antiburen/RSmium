@@ -88,7 +88,7 @@ impl Processes {
     }
 
     fn sw_intercept(&mut self, (incognito, version, who): (bool, VerId, Client), group: u64, net: &rsm_net::Client, request: Request) -> Fetch {
-        let item = request_item(&request);
+        let Some(item) = request_item(&request) else { return net.fetch_for(group, request) };
         let Some(reg) = self.sw.registry(incognito) else { return net.fetch_for(group, request) };
         let event = reg.dispatch_fetch(version, &who, item);
         let key = key_of(incognito, event);
@@ -267,12 +267,20 @@ fn redirect(r: Redirect) -> &'static str {
     }
 }
 
-/// La peticion como la recibe el hilo (ver [`op`]).
-fn request_item(r: &Request) -> Item {
+/// La peticion como la recibe el hilo (ver [`op`]); `None` si no hay memoria para su cuerpo. Las
+/// copias que vienen despues (al despachar, codificar y repartir en mensajes) no pueden fallar sin
+/// acabar con el proceso: solo se intentan si al pedirlo habia sitio para todas.
+fn request_item(r: &Request) -> Option<Item> {
     let headers = r.headers.iter().map(|(n, v)| Item::List(vec![Item::str(n), Item::str(v)])).collect();
     let body = match &r.body {
         Body::Empty => Item::Null,
-        b => Item::Bytes(b.bytes().to_vec()),
+        b => {
+            Vec::<u8>::new().try_reserve_exact(b.len().checked_mul(4)?).ok()?;
+            let mut copy = Vec::new();
+            copy.try_reserve_exact(b.len()).ok()?;
+            copy.extend_from_slice(b.bytes());
+            Item::Bytes(copy)
+        }
     };
     let destination = match r.destination {
         Dest::Empty => "",
@@ -302,7 +310,7 @@ fn request_item(r: &Request) -> Item {
         Referrer::UnsafeUrl => "unsafe-url",
     });
     let referrer = rsm_net::compute_referrer(r.referrer.as_ref(), &r.url, r.referrer_policy).unwrap_or_default();
-    Item::List(vec![
+    Some(Item::List(vec![
         Item::str(r.url.as_str()),
         Item::str(r.method.as_str()),
         Item::List(headers),
@@ -314,7 +322,7 @@ fn request_item(r: &Request) -> Item {
         Item::str(redirect(r.redirect)),
         Item::str(&referrer),
         Item::str(policy),
-    ])
+    ]))
 }
 
 /// La cabecera de una respuesta que da el hilo, ya admitida como de `url`.

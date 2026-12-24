@@ -2,6 +2,7 @@
 //!
 //! Las firmas no tienen nada propio de Windows: en Linux son las mismas opciones con otros numeros.
 
+use crate::w32::k32::CancelIoEx;
 use std::io;
 use std::net::TcpStream;
 use std::os::windows::io::AsRawSocket;
@@ -42,6 +43,15 @@ pub fn keepalive(stream: &TcpStream) -> io::Result<Option<(Duration, Duration)>>
     }
     let seconds = |name| get(stream, IPPROTO_TCP, name).map(|s| Duration::from_secs(u64::from(s)));
     Ok(Some((seconds(TCP_KEEPIDLE)?, seconds(TCP_KEEPINTVL)?)))
+}
+
+/// Corta `stream` y lo que otro hilo tenga a la espera en el: en Windows, `shutdown` no saca de
+/// una escritura que aguarda sitio porque el otro extremo no lee.
+pub fn abort(stream: &TcpStream) {
+    let _ = stream.shutdown(std::net::Shutdown::Both);
+    // SAFETY: el socket sigue abierto mientras dura el prestamo de `stream`; sin estructura, se
+    // cancelan todas sus operaciones pendientes en este proceso, que acaban con error.
+    unsafe { CancelIoEx(stream.as_raw_socket() as _, std::ptr::null_mut()) };
 }
 
 /// Si `error` es el de una conexion que el keepalive dio por muerta (la biblioteca estandar no le

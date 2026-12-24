@@ -376,8 +376,9 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   formulario lo avisa en la consola). El que pasa de 1 MiB llega al navegador en trozos, que lo guarda entero antes de
   pedir nada: entre todos los renderers 512 MiB, un sitio como mucho la mitad, y lo que no cabe espera su turno (a quien
   aparta sitio y pasa 30 s sin mandar mientras otro espera, se le corta). Un envío de formulario que aún sube lo
-  sustituye otra navegación posterior. Un service worker no recibe los cuerpos que no caben en su mensaje (64 MiB):
-  esas peticiones van a la red.
+  sustituye otra navegación posterior. Una subida para la que el sistema no da memoria falla como una rechazada, sin
+  afectar a las demás. Un service worker no recibe los cuerpos que no caben en su mensaje (64 MiB), ni aquellos para
+  cuyas copias no hay memoria: esas peticiones van a la red.
 - `XMLHttpRequest.upload`: `loadstart`, `progress` (lo que se va escribiendo en la red), `load`, `abort`, `error`,
   `timeout` y `loadend`, también en workers; con oyentes puestos antes de `send`, hacia otro origen pide permiso antes
   (preflight). Con la respuesta la subida se da por terminada, también si el servidor la cortó. `fetch` no tiene
@@ -465,9 +466,11 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   la ventana (`webapi/src/idl.rs`), con los `length` de la IDL. Faltan los setters de `FontFace`, `NodeRange` y que
   `Screen` sea un `EventTarget`.
 - `console`, los iteradores de las colecciones, `@@unscopables` y lo que solo hay en contexto seguro se ponen en
-  `webapi/src/compat/shape.js`. `console.context()` comparte contadores y relojes con `console`; no están `timeStamp`,
-  `profile`, `profileEnd` ni `memory` (en Chrome solo sirven a sus herramientas de desarrollo). En un contexto no
-  seguro siguen de más `AudioWorklet`, `audioWorklet`, `sinkId`, `setSinkId` y `onsinkchange`.
+  `webapi/src/compat/shape.rs`, sin construir nada al abrir la ventana: cada cosa al construirse su interfaz
+  (`Runtime::when_built`) y `console` al leerse. `console.context()` comparte contadores y relojes con `console`;
+  `timeStamp`, `profile` y `profileEnd` no hacen nada (como en Chrome sin herramientas de desarrollo) y no está
+  `memory`. En un contexto no seguro siguen de más `AudioWorklet`, `audioWorklet`, `sinkId`, `setSinkId` y
+  `onsinkchange`.
 - La CSP no restringe `eval`. `innerText` sigue los estilos computados (no el layout): no corta por dónde caen las
   líneas ni conoce el orden visual de `thead` y `tfoot`.
 - Límites: 2 millones de nodos por ventana y 4 096 niveles de profundidad al insertar desde scripts.

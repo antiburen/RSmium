@@ -512,8 +512,6 @@ const WINDOW_MEMBERS: &str = r#"(function (g, P) {
   for (const k of ('cancelAnimationFrame cancelIdleCallback clearInterval clearTimeout createImageBitmap fetch postMessage ' +
       'queueMicrotask requestAnimationFrame requestIdleCallback setInterval setTimeout structuredClone').split(' '))
     flags(k, d => { d.enumerable = true; });
-  const con = gopd(g, 'console');
-  if (con !== undefined && con.get !== undefined) dp(g, 'console', { value: con.get.call(g), writable: true, enumerable: false, configurable: true });
   const ce = gopd(g, 'customElements');
   if (ce !== undefined && ce.get === undefined) {
     const v = ce.value;

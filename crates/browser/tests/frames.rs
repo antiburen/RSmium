@@ -2044,7 +2044,7 @@ fn hostile_main() -> ! {
             // Dos marcos del mismo sitio que la pestana: van en este mismo proceso.
             let origin = std::env::var("RSM_ARRIBA").unwrap_or_default();
             send(&navigate_child(page, doc, 8, format!("{origin}/hermano"), None));
-            send(&navigate_child(page, doc, 9, format!("{origin}/otro"), None));
+            send(&navigate_child(page, doc, 9, format!("{origin}/retenido-otro"), None));
         }
         if scenario == "blob_ajeno" {
             // Un `blob:` de otro origen (el del marco) con el contenido que quiera.
@@ -2574,8 +2574,14 @@ fn hostile_renderers_learn_only_same_origin_window_addresses() {
 fn hostile_renderers_cannot_plant_text_in_other_frames() {
     let (mut p, page, a, _b) = hostile("formulario");
     a.page("/hermano", "hermano");
-    a.page("/otro", "otro");
+    a.page("/retenido-otro", "otro");
     let mut seen = Seen::default();
+    // Tras el segundo marco suyo, el proceso de la pestana se hace expulsar y se lleva a los demas:
+    // no lo recibe hasta que el de otro sitio, en su proceso, ha hecho su intento.
+    let tried = |p: &Processes, _: &Seen| !p.violations.is_empty();
+    assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(30), tried), "el de otro sitio no lo intento");
+    assert!(!p.violations[0].contains("formularios"), "{:?}", p.violations);
+    a.release("/retenido-otro");
     let done = |p: &Processes, _: &Seen| p.violations.len() >= 2;
     assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(30), done), "{:?}", p.violations);
     assert!(p.violations.iter().any(|v| v.contains("formularios")), "{:?}", p.violations);
@@ -2593,7 +2599,7 @@ fn hostile_renderers_cannot_plant_text_in_other_frames() {
     }
     kept.sort();
     // El marco de otro sitio (el primero) no aparece; cada uno de los otros, con su camino y su URL.
-    assert_eq!(kept, [(vec![1], a.url("/hermano"), "de /hermano".to_string()), (vec![2], a.url("/otro"), "de /otro".to_string())]);
+    assert_eq!(kept, [(vec![1], a.url("/hermano"), "de /hermano".to_string()), (vec![2], a.url("/retenido-otro"), "de /retenido-otro".to_string())]);
 }
 
 /// Un renderer no elige el origen con el que llegan sus mensajes, no escribe a ventanas que
@@ -5073,6 +5079,121 @@ fn documents_without_their_origin_get_a_process_apart_from_their_site() {
     p.test_eval(page, "document.querySelector('iframe').src = '/csp?otra'");
     let moved = frames_at(&mut p, &mut seen, page, &[a.url("/csp?otra")]);
     assert_eq!(pid(&p, moved[0]), apart);
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// El atributo `sandbox` puesto, cambiado o quitado en un marco vivo vale desde la siguiente
+/// navegacion (tambien la que el marco pide el solo), no para el documento que ya tiene, y con ella
+/// cambia de proceso. Con el marco en blanco inicial, uno del mismo sitio y uno de otro.
+#[test]
+fn a_sandbox_changed_on_a_live_frame_rules_from_the_next_navigation_on() {
+    let (a, b) = (Site::start("127.0.0.1"), Site::start("127.0.0.2"));
+    const HIJO: &str = "<!DOCTYPE html><script>
+        const soy = () => location.pathname + (self.origin === 'null' ? ' nulo' : ' propio');
+        parent.postMessage(soy(), '*');
+        onmessage = e => e.data === 'quien' ? parent.postMessage(soy() + ' sigue', '*') : location.href = e.data;
+    </script>";
+    a.page(
+        "/anidado",
+        "<!DOCTYPE html><iframe id=n src=/nieto></iframe><script>let veces = 0; onmessage = e => {
+            parent.postMessage('anidado ' + e.data, '*');
+            if (!veces++) { n.setAttribute('sandbox', 'allow-scripts allow-same-origin'); n.contentWindow.postMessage('/nieto2', '*'); }
+        };</script>",
+    );
+    for path in ["/b2", "/b3", "/m1", "/m2", "/m3", "/retenido-m4", "/m5", "/m6", "/nieto", "/nieto2"] {
+        a.page(path, HIJO);
+    }
+    for path in ["/c", "/o1", "/o2", "/o3", "/o4", "/o5", "/o6", "/o7"] {
+        b.page(path, HIJO);
+    }
+    a.page(
+        "/",
+        &format!(
+            "<!DOCTYPE html><title>:</title><script>onmessage = e => document.title += e.data + ';';</script><body>
+            <iframe id=b></iframe><iframe id=m src=/m1></iframe><iframe id=o src='{}'></iframe><iframe id=c src='{}'></iframe>",
+            b.url("/o1"),
+            b.url("/c"),
+        ),
+    );
+    let net = net();
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    let page = load_in_tab(&mut p, &net, &a.url("/"), 1);
+    let said = |p: &mut Processes, seen: &mut Seen, what: &[&str]| {
+        for entry in what {
+            wait_title(p, seen, &format!("{entry};"));
+        }
+    };
+    let pid = |p: &mut Processes, seen: &mut Seen, url: String| {
+        let frame = frames_at(p, seen, page, &[url])[0];
+        p.page_pid(frame).unwrap()
+    };
+    said(&mut p, &mut seen, &["/m1 propio", "/o1 propio", "/c propio"]);
+    let top = p.page_pid(page).unwrap();
+    let theirs = pid(&mut p, &mut seen, b.url("/c"));
+    assert_ne!(top, theirs);
+    // Puesto el atributo, los documentos que hay siguen como estaban, en su proceso.
+    p.test_eval(
+        page,
+        "for (const id of ['b', 'm', 'o']) document.getElementById(id).setAttribute('sandbox', 'allow-scripts');
+        document.title += 'blanco ' + (b.contentWindow.origin === 'null' ? 'nulo' : 'propio') + ' ' + !!b.contentDocument + ';';
+        m.contentWindow.postMessage('quien', '*'); o.contentWindow.postMessage('quien', '*');",
+    );
+    said(&mut p, &mut seen, &["blanco propio true", "/m1 propio sigue", "/o1 propio sigue"]);
+    assert_eq!([pid(&mut p, &mut seen, a.url("/m1")), pid(&mut p, &mut seen, b.url("/o1"))], [top, theirs]);
+    // Lo que cada marco navega despues, el solo, ya va sin su origen y en otro proceso.
+    p.test_eval(
+        page,
+        &format!(
+            "b.contentWindow.eval(\"location.href = '/b2'\"); m.contentWindow.postMessage('/m2', '*'); o.contentWindow.postMessage('{}', '*');",
+            b.url("/o2")
+        ),
+    );
+    said(&mut p, &mut seen, &["/b2 nulo", "/m2 nulo", "/o2 nulo"]);
+    let (blank, same, other) = (pid(&mut p, &mut seen, a.url("/b2")), pid(&mut p, &mut seen, a.url("/m2")), pid(&mut p, &mut seen, b.url("/o2")));
+    assert_eq!(blank, same, "los aislados de un sitio comparten proceso");
+    assert!(same != top && other != theirs && other != top, "{top} {theirs} {same} {other}");
+    // Quitarlo tampoco cambia lo cargado.
+    p.test_eval(
+        page,
+        "for (const id of ['b', 'm', 'o']) document.getElementById(id).removeAttribute('sandbox');
+        for (const f of [b, m, o]) f.contentWindow.postMessage('quien', '*');",
+    );
+    said(&mut p, &mut seen, &["/b2 nulo sigue", "/m2 nulo sigue", "/o2 nulo sigue"]);
+    // Y la siguiente, la pida el marco o quien lo contiene, recupera origen y proceso.
+    p.test_eval(
+        page,
+        &format!("b.contentWindow.postMessage('/b3', '*'); m.contentWindow.postMessage('/m3', '*'); o.contentWindow.location.replace('{}');", b.url("/o3")),
+    );
+    said(&mut p, &mut seen, &["/b3 propio", "/m3 propio", "/o3 propio"]);
+    assert_eq!([pid(&mut p, &mut seen, a.url("/b3")), pid(&mut p, &mut seen, a.url("/m3")), pid(&mut p, &mut seen, b.url("/o3"))], [top, top, theirs]);
+    // La carga que ya iba en camino se rige por el que habia al pedirla. El titulo se mira en otra
+    // orden: cuando llega, el navegador ya sabe del atributo.
+    p.test_eval(page, "m.src = '/retenido-m4';");
+    assert!(pump(&mut p, &mut seen, Duration::from_secs(60), |_, _| !a.requests("/retenido-m4").is_empty()));
+    p.test_eval(page, "m.setAttribute('sandbox', 'allow-scripts');");
+    p.test_eval(page, "document.title += 'puesto;';");
+    said(&mut p, &mut seen, &["puesto"]);
+    a.release("/retenido-m4");
+    said(&mut p, &mut seen, &["/retenido-m4 propio"]);
+    assert_eq!(pid(&mut p, &mut seen, a.url("/retenido-m4")), top);
+    p.test_eval(page, "m.contentWindow.postMessage('/m5', '*');");
+    said(&mut p, &mut seen, &["/m5 nulo"]);
+    assert_ne!(pid(&mut p, &mut seen, a.url("/m5")), top);
+    // En la misma tarea cuenta el orden: el `src` puesto antes que el atributo carga sin el.
+    p.test_eval(page, &format!("o.src = '{}'; o.setAttribute('sandbox', 'allow-scripts'); m.removeAttribute('sandbox'); m.src = '/m6';", b.url("/o4")));
+    said(&mut p, &mut seen, &["/o4 propio", "/m6 propio"]);
+    p.test_eval(page, &format!("o.contentWindow.postMessage('{}', '*');", b.url("/o5")));
+    said(&mut p, &mut seen, &["/o5 nulo"]);
+    // Y `location` puesta despues del atributo, en la misma tarea, ya va con el.
+    p.test_eval(page, &format!("o.removeAttribute('sandbox'); o.contentWindow.location.replace('{}');", b.url("/o6")));
+    said(&mut p, &mut seen, &["/o6 propio"]);
+    p.test_eval(page, &format!("o.setAttribute('sandbox', 'allow-scripts'); o.contentWindow.location.replace('{}');", b.url("/o7")));
+    said(&mut p, &mut seen, &["/o7 nulo"]);
+    // Lo heredado no se quita cambiando el atributo: dentro de un documento aislado, pedir
+    // `allow-same-origin` para un marco suyo no le da su origen.
+    p.test_eval(page, "document.body.insertAdjacentHTML('beforeend', '<iframe sandbox=allow-scripts src=/anidado></iframe>');");
+    said(&mut p, &mut seen, &["anidado /nieto nulo", "anidado /nieto2 nulo"]);
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
 

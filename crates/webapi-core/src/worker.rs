@@ -2569,7 +2569,6 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .getter("navigator", crate::window_api::win_obj("WorkerNavigator", "navigator"))
         .getter("performance", crate::window_api::win_obj("Performance", "performance"))
         .getter("crypto", crate::window_api::win_obj("Crypto", "crypto"))
-        .getter("console", crate::window_api::win_obj("Console", "console"))
         .getter("isSecureContext", |cx, _, _| boolean(crate::page::secure_context(cx)))
         .getter("crossOriginIsolated", |cx, _, _| boolean(cx.page.borrow().cross_origin_isolated))
         .getter("origin", |cx, rt, _| {

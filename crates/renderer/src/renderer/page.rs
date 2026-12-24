@@ -897,6 +897,9 @@ impl e::Host for Bridge<'_> {
             },
         );
     }
+    fn frame_sandbox(&mut self, key: u32, sandbox: Option<&str>) {
+        self.after_writes().frame_sandbox(key, p::sandbox::parse(sandbox));
+    }
     fn frame_detach(&mut self, key: u32) {
         self.0.frame_detach(key);
     }

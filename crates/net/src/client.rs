@@ -176,8 +176,9 @@ impl Drop for Preconnect {
     }
 }
 
-/// Como cortar un `preconnect` desde fuera: la marca que miran la resolucion y la conexion, y el
-/// socket, que hay que cerrar para que una negociacion a la espera termine.
+/// Como cortar desde fuera un `preconnect` o el envio de un cuerpo grande: la marca que se mira
+/// entre pasos, y el socket, que hay que cerrar para que una negociacion o una escritura a la
+/// espera termine.
 #[derive(Default)]
 pub(crate) struct Abort {
     pub cancel: Arc<AtomicBool>,
@@ -195,7 +196,7 @@ impl Abort {
     pub(crate) fn cancel(&self) {
         self.cancel.store(true, Ordering::SeqCst);
         if let Some(s) = self.socket().take() {
-            let _ = s.shutdown(std::net::Shutdown::Both);
+            rsm_sys::net::abort(&s);
         }
     }
 
@@ -528,16 +529,17 @@ impl Client {
 
     fn submit(&self, group: Option<u64>, request: Request) -> Fetch {
         let (tx, rx) = mpsc::sync_channel(EVENT_QUEUE);
-        let cancel = Arc::new(AtomicBool::new(false));
+        let abort = Arc::new(Abort::default());
+        let cancel = abort.cancel.clone();
         let inner = self.inner.clone();
-        let c2 = cancel.clone();
+        let (c2, a2) = (cancel.clone(), abort.clone());
         let tx2 = tx.clone();
         let rank = (request.urgency(), self.inner.order.fetch_add(1, Ordering::Relaxed));
-        let job: Job = Box::new(move || crate::fetch::run(inner, request, rank, tx2, c2));
+        let job: Job = Box::new(move || crate::fetch::run(inner, request, rank, tx2, c2, a2));
         if self.inner.exec.submit(Queued { rank, group, cancel: cancel.clone(), job }).is_err() {
             let _ = tx.try_send(Event::Error(NetError::TooLarge("cola de peticiones")));
         }
-        Fetch { rx, cancel, finished: false, source: None }
+        Fetch { rx, cancel, finished: false, source: None, abort: Some(abort) }
     }
 
     /// Deja lista la conexion que usaria `request` (resuelve, conecta y negocia TLS) sin enviar

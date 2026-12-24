@@ -28,6 +28,7 @@ pub mod inbox;
 mod keepalive;
 pub mod netlog;
 mod network;
+pub mod page_events;
 mod playback;
 mod service_workers;
 mod shared_workers;

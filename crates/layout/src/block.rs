@@ -374,8 +374,9 @@ impl Engine<'_> {
         let Some(l) = first else { return };
         let st = self.st(l);
         let m = margins(&st, area.w).used();
-        let w = self.used_width(l, (area.w - m.hor()).max(0.0), true, (area.w, None));
-        let f = self.layout(l, &Constraint::new(w, area.w, None));
+        // Los porcentajes de la leyenda salen del alto del `<fieldset>`, como en Chrome.
+        let w = self.used_width(l, (area.w - m.hor()).max(0.0), true, (area.w, area.cb_h));
+        let f = self.layout(l, &Constraint::new(w, area.w, area.cb_h));
         let h = self.f.get(f).h;
         let bt = self.border(b).t;
         let free = area.w - w - m.hor();
@@ -387,7 +388,10 @@ impl Engine<'_> {
         };
         let y = ((bt - h) / 2.0).max(0.0);
         flow.out.kids.push(Link { frag: f, x: area.x + m.l + x, y });
-        area.y += (h + m.b - bt).max(0.0);
+        // Lo que la leyenda sobresale del borde se lo quita al contenido.
+        let over = (h + m.b - bt).max(0.0);
+        area.y += over;
+        area.cb_h = area.cb_h.map(|h| (h - over).max(0.0));
     }
 
     fn place_marker(&mut self, m: u32, st: &ComputedStyle, a: &Area, f: &mut Frag) -> Link {

@@ -434,6 +434,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
             allowfullscreen: true,
         },
         ToBrowser::MetaPolicy { page: 1, doc: 2, policy: "frame-src 'none'".into() },
+        ToBrowser::FrameSandbox { page: 1, doc: 2, frame: 3, sandbox: sandbox::parse(Some("allow-scripts")) },
         ToBrowser::Fullscreen { page: 1, doc: 2, request: 3, on: true },
         ToBrowser::PointerLock { page: 1, doc: 2, request: 3, on: true, unadjusted: false },
         ToBrowser::ZoomWheel { page: 1, zoom_in: true },
@@ -803,6 +804,9 @@ fn frame_messages_are_bounded() {
     assert!(nav(&"n".repeat(limits::MAX_WINDOW_NAME), 0).validate().is_ok());
     assert!(nav(&"n".repeat(limits::MAX_WINDOW_NAME + 1), 0).validate().is_err());
     assert!(nav("ok", sandbox::ALL + 1).validate().is_err());
+    let changed = |sandbox: u32| ToBrowser::FrameSandbox { page: 1, doc: 1, frame: 1, sandbox };
+    assert!(changed(sandbox::ALL).validate().is_ok());
+    assert!(changed(sandbox::ALL + 1).validate().is_err());
     let margin = |m: Option<u32>| ToBrowser::FrameNavigate {
         page: 1,
         doc: 1,

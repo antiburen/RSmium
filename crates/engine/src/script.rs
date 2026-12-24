@@ -121,6 +121,8 @@ pub(crate) struct Queue {
     pub clipboard: Vec<ClipboardOp>,
     /// Elementos a los que un script puso `src` o `srcdoc` (ver `Doc::frame_source_set`).
     pub sources_set: Vec<(NodeId, bool)>,
+    /// `<iframe>` a los que un script cambio o quito el `sandbox` (ver `Doc::frame_sandbox_set`).
+    pub sandboxes_set: Vec<NodeId>,
     /// `<img>` cuya imagen puede ser otra, y si la cambiaron sus atributos.
     pub images: Vec<(NodeId, bool)>,
     /// Contenido nuevo de `<canvas>` (el ultimo de cada uno).
@@ -1074,6 +1076,17 @@ impl w::Host for Bridge {
         if pseudo.is_some() {
             return None;
         }
+        // Las logicas que no dependen del sentido del texto, con el modo de escritura horizontal
+        // que usa la maqueta.
+        let property = match property {
+            "block-size" => "height",
+            "inline-size" => "width",
+            "min-block-size" => "min-height",
+            "min-inline-size" => "min-width",
+            "margin-block-start" => "margin-top",
+            "margin-block-end" => "margin-bottom",
+            p => p,
+        };
         if matches!(property, "transform" | "min-width" | "min-height") {
             // Lo que no tiene estilo guardado (dentro de `display: none`) queda con lo computado.
             let st = self.computed_style(doc, node, None)?;
@@ -1659,6 +1672,12 @@ impl w::Host for Bridge {
             let e = (node, name == "srcdoc");
             if q.sources_set.last() != Some(&e) && doc.element(node).is_some_and(crate::frames::is_frame) {
                 q.sources_set.push(e);
+            }
+        }
+        if name == "sandbox" {
+            let mut q = self.q.borrow_mut();
+            if q.sandboxes_set.last() != Some(&node) && doc.element(node).is_some_and(|e| e.is_html("iframe")) {
+                q.sandboxes_set.push(node);
             }
         }
         if name == "style" {

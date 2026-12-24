@@ -5,7 +5,7 @@ use rsm_net::*;
 use rsm_url::{Site, Url};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -1834,4 +1834,69 @@ fn cancelling_an_upload_closes_the_connection_with_the_body_unfinished() {
     drop(fetch);
     drop(go);
     assert!(server.join().unwrap() < 128 << 20);
+}
+
+/// Un cuerpo que dice cuando lo sueltan.
+#[derive(Debug)]
+struct Watched(Vec<u8>, Arc<AtomicBool>);
+
+impl BodyStore for Watched {
+    fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl Drop for Watched {
+    fn drop(&mut self) {
+        self.1.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Con un servidor que no lee, abandonar la peticion suelta el cuerpo sin esperar a que la escritura
+/// venza.
+#[test]
+fn cancelling_an_upload_the_server_does_not_read_releases_the_body() {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    let (done, wait) = std::sync::mpsc::channel::<()>();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        read_request_head(&mut s);
+        let _ = wait.recv_timeout(Duration::from_secs(600));
+    });
+    // El plazo de escritura, tan largo que solo cancelar puede soltarlo antes de que la prueba acabe.
+    let c = Client::new(Config { connect_timeout: Duration::from_secs(600), ..Config::default() }).unwrap();
+    c.allow_http("127.0.0.1");
+    let (dropped, sent) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU64::new(0)));
+    let mut r = Request::navigate(Url::parse(&format!("http://127.0.0.1:{}/subida", addr.port())).unwrap());
+    r.method = Method::Post;
+    r.body = Body::Stored(Arc::new(Watched(vec![7; 64 << 20], dropped.clone())));
+    let count = sent.clone();
+    r.upload_progress = Some(UploadProgress(Arc::new(move |n| count.store(n, Ordering::SeqCst))));
+    let fetch = c.fetch(r);
+    let cancel = fetch.canceller();
+    let reader = std::thread::spawn(move || {
+        let mut fetch = fetch;
+        while fetch.recv().is_some() {}
+    });
+    // Parada: lo enviado deja de crecer al llenarse los buferes.
+    let end = Instant::now() + Duration::from_secs(60);
+    let mut last = 0;
+    loop {
+        std::thread::sleep(Duration::from_millis(500));
+        let now = sent.load(Ordering::SeqCst);
+        if (now > 0 && now == last) || Instant::now() >= end {
+            break;
+        }
+        last = now;
+    }
+    cancel.cancel();
+    let end = Instant::now() + Duration::from_secs(120);
+    while !dropped.load(Ordering::SeqCst) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(dropped.load(Ordering::SeqCst), "el cuerpo sigue en memoria: {} bytes enviados", sent.load(Ordering::SeqCst));
+    reader.join().unwrap();
+    let _ = done.send(());
+    server.join().unwrap();
 }

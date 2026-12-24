@@ -105,6 +105,10 @@ impl Processes {
                 self.arrived = None;
                 self.uploads_admit();
             }
+            Chunk::NoMemory(Waiting { message, .. }) => {
+                self.upload_refused(host, (page, request), &message, "sin memoria");
+                self.uploads_admit();
+            }
             Chunk::Late => {}
             Chunk::Refused => self.violation(host, format!("trozo de una subida que no se pidio, fuera de orden o de mas ({request})"), out),
         }

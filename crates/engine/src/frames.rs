@@ -234,6 +234,14 @@ impl Doc {
         self.frame_changed(host, n, true);
     }
 
+    /// Un script cambio o quito el `sandbox` de un marco que ya habia: el documento que tiene
+    /// sigue igual y el navegador lo usa desde su siguiente carga.
+    pub(crate) fn frame_sandbox_set(&mut self, host: &mut dyn Host, n: NodeId) {
+        if self.frames.live.contains_key(&n) {
+            host.frame_sandbox(key(n), self.dom.doc().attr(n, "sandbox"));
+        }
+    }
+
     /// Si la ventana que abra `element` con ese destino tiene `opener`: con nombre, salvo
     /// `rel=noopener` o `noreferrer`; `_blank`, solo con `rel=opener`.
     pub(crate) fn keeps_opener(&self, element: Option<NodeId>, target: &str) -> bool {

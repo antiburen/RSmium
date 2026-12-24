@@ -1057,7 +1057,6 @@ fn register_window(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
         .getter("performance", win_obj("Performance", "performance"))
         .getter("crypto", win_obj("Crypto", "crypto"))
         .getter("trustedTypes", |cx, rt, call| (crate::areas::areas().trusted_types)(cx, rt, call))
-        .getter("console", win_obj("Console", "console"))
         .getter("locationbar", win_obj("BarProp", "locationbar"))
         .getter("menubar", win_obj("BarProp", "menubar"))
         .getter("personalbar", win_obj("BarProp", "personalbar"))

@@ -422,6 +422,9 @@ wire_enum! {
         /// La `Content-Security-Policy` de un `<meta>` del documento, para lo que decide el navegador
         /// (que entra en sus marcos y que heredan los que no vienen de la red). Solo restringe.
         MetaPolicy = 82 { page: PageId, doc: DocumentId, policy: String },
+        /// El `sandbox` del elemento del marco `frame` cambio sin pedir otro documento: rige desde
+        /// la siguiente carga del marco, no en el documento que tiene.
+        FrameSandbox = 83 { page: PageId, doc: DocumentId, frame: u32, sandbox: u32 },
         /// Carga `url` (o `srcdoc`) en el marco `frame` del documento, creandolo si no existia.
         FrameNavigate = 60 {
             page: PageId, doc: DocumentId, frame: u32, url: String, srcdoc: Option<String>, name: String,
@@ -943,6 +946,7 @@ impl ToBrowser {
             MediaMse { op, .. } => check(op.is_valid(), "MediaSource"),
             AudioOpen { sample_rate, .. } => check((MIN_AUDIO_RATE..=MAX_AUDIO_RATE).contains(sample_rate), "frecuencia de audio"),
             MetaPolicy { policy, .. } => max_len(policy, limits::MAX_META_CSP, "politica"),
+            FrameSandbox { sandbox, .. } => check(*sandbox <= crate::sandbox::ALL, "sandbox"),
             FrameNavigate { url, srcdoc, name, sandbox, look, allow, .. } => {
                 check_url(url)?;
                 check(srcdoc.as_ref().is_none_or(|s| s.len() <= limits::MAX_SRCDOC), "srcdoc")?;

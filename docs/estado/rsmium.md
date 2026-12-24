@@ -160,8 +160,9 @@ No soportado o pendiente:
 - Lo nuevo de mientras tanto se guarda al lado, en `<archivo>.entretanto` (también contraseñas, direcciones, cookies,
   HSTS y `localStorage`), se carga en los arranques siguientes (la sesión guardada ahí es la que se restaura) y pasa a ser
   el archivo cuando lo de antes se junta o se aparta: en un perfil copiado a otro equipo, que no se descifrará nunca, no
-  se olvida lo hecho allí. «Borrar datos» alcanza a los dos. IndexedDB, Cache Storage y los service workers no tienen
-  esto: el sitio con datos de antes ilegibles recibe un error hasta que se apartan. Límites: sin haber leído los ajustes ni su copia, un cambio de vuelta al valor de fábrica no
+  se olvida lo hecho allí. «Borrar datos» alcanza a los dos. IndexedDB y Cache Storage no tienen
+  esto: el sitio con datos de antes ilegibles recibe un error hasta que se apartan (los service workers escriben lo
+  nuevo en otro archivo). Límites: sin haber leído los ajustes ni su copia, un cambio de vuelta al valor de fábrica no
   se conserva, y un permiso o un zoom quitados sin «borrar datos» ni el panel del sitio vuelven; borrar el historial
   por periodo descarta entera la sesión anterior sin leer. Lo dañado se aparta (se guardan el primero y el último); «borrar datos»
   quita lo apartado y los temporales `.*.tmp` de lo que borra.

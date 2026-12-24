@@ -176,6 +176,12 @@ impl Profile {
         written
     }
 
+    /// La sesion de antes, ya leida al abrir cuando habia otra mas nueva al lado: la restaurada es
+    /// esta otra.
+    pub fn take_older(&mut self) -> Vec<SessionWindow> {
+        std::mem::take(&mut self.unread.older)
+    }
+
     /// Hay algo que solo esta al lado, porque lo de antes sigue sin leer.
     pub(super) fn only_beside(&self) -> bool {
         let u = &self.unread;
@@ -361,14 +367,12 @@ impl Profile {
     /// Vuelve a intentar lo que no se pudo leer, si ya toca (`now`: aunque no toque). Las descargas
     /// recuperadas las pone quien llama, con sus numeros.
     pub fn reread(&mut self, now: bool) -> Recovered {
-        let older = std::mem::take(&mut self.unread.older);
         if !self.unread.any() || (!self.unread.retry.ready() && !now) {
-            return Recovered { session: older, ..Recovered::default() };
+            return Recovered::default();
         }
         let had_session = self.unread.session.is_some();
         self.unread.patient = now;
-        let mut got = self.read_pending();
-        got.session.splice(0..0, older);
+        let got = self.read_pending();
         // La sesion de ahora ya se puede escribir.
         if had_session && self.unread.session.is_none() {
             self.session_unsaved = !self.session.is_empty();
