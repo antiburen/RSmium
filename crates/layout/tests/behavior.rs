@@ -378,6 +378,25 @@ fn collapsed_through_box_is_placed_without_its_bottom_margin() {
     assert_eq!(p.rect("a").y, 24.0);
 }
 
+/// Se atraviesa lo que acaba midiendo cero, tambien si es `max-height` quien lo deja asi. Como
+/// Chrome (margin-collapse-through-for-various-height-values de WPT).
+#[test]
+fn a_box_that_max_height_leaves_at_zero_is_collapsed_through() {
+    for (height, between) in [
+        ("max-height:0", 50.0),
+        ("max-height:0%", 101.0),
+        ("max-height:calc(0px + 0%)", 50.0),
+        ("max-height:1px", 101.0),
+        ("max-height:0;min-height:1px", 101.0),
+    ] {
+        let p = standards_page(&format!(
+            "<div style=\"display:flow-root\"><div id=a style=\"height:10px;margin-bottom:50px\"></div>\
+             <div style=\"height:1px;margin:50px 0;{height}\"></div><div id=b style=\"height:10px;margin-top:50px\"></div></div>",
+        ));
+        assert_eq!(p.rect("b").y - 10.0, between, "{height}");
+    }
+}
+
 /// Regresion (aviso de cookies de CNN): una linea con un `inline-block` alto esquiva los flotados
 /// que alcanza con toda su altura, no solo los de su primer pixel. Valores de Chrome.
 #[test]

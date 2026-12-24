@@ -691,13 +691,14 @@ impl Engine<'_> {
         }
     }
 
-    /// Una caja marcada vacia sigue siendolo con este bloque contenedor: su `height` o
-    /// `min-height` con porcentaje no resultan en un alto distinto de cero (10.5: con alto del
-    /// contenedor sin definir, cuentan como `auto` y `0`).
+    /// Una caja marcada vacia sigue siendolo con este bloque contenedor: el alto usado que dan su
+    /// `height`, `max-height` y `min-height` es cero (10.5: un porcentaje de un alto sin definir
+    /// cuenta como `auto`, `none` o `0`).
     fn collapses_now(&self, b: u32, cb_w: f32, cb_h: Option<f32>) -> bool {
         let l = &self.t.b(b).style.layout;
-        let zero = |s: &Size| self.height_value(b, s, cb_w, cb_h).is_none_or(|h| h <= 0.0);
-        zero(&l.height) && zero(&l.min_height) && !self.fills_html(b)
+        let value = |s: &Size| self.height_value(b, s, cb_w, cb_h);
+        let capped = value(&l.height).map(|h| value(&l.max_height).map_or(h, |max| h.min(max)));
+        capped.is_none_or(|h| h <= 0.0) && value(&l.min_height).is_none_or(|h| h <= 0.0) && !self.fills_html(b)
     }
 
     /// Todos los margenes de una caja que se atraviesa.
