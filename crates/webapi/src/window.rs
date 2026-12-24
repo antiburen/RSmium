@@ -1830,6 +1830,8 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     permissions_register: crate::permissions::register,
     credentials_register: rsm_webapi_credentials::register,
     capture_register: rsm_webapi_capture::register,
+    stream_audio: rsm_webapi_capture::audio_of,
+    stream_from_audio: rsm_webapi_capture::from_audio,
     trusted_register: crate::trusted::register,
     trusted_value: crate::trusted::value,
     trusted_types: crate::trusted::trusted_types,

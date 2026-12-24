@@ -9,6 +9,7 @@ rsm:adopted | crates/engine/tests/internal.rs | las_hojas_adoptadas_no_usan_nada
 rsm:animations | crates/engine/tests/internal.rs | las_animaciones_no_usan_nada_de_la_pagina
 rsm:audio | crates/browser/tests/internal.rs | nothing_loaded_late_goes_through_the_page
 rsm:audio-boot | crates/browser/tests/internal.rs | nothing_loaded_late_goes_through_the_page
+rsm:audio-stream | crates/webapi/tests/media_devices.rs | los_nodos_de_flujo_no_usan_nada_de_la_pagina
 rsm:cache | crates/browser/tests/internal.rs | nothing_loaded_late_goes_through_the_page
 rsm:cache-boot | crates/browser/tests/internal.rs | nothing_loaded_late_goes_through_the_page
 rsm:canvas | crates/engine/tests/internal.rs | lienzo_elementos_propios_y_sombras_no_usan_nada_de_la_pagina

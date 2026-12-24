@@ -20,6 +20,7 @@ mod param;
 mod resample;
 mod script;
 mod source;
+mod stream;
 pub mod wav;
 mod wave;
 
@@ -30,6 +31,7 @@ pub use filter::MAX_IIR_COEFS;
 pub use param::MAX_EVENTS;
 pub use resample::{MAX_RESAMPLED_SAMPLES, Resampler, resample};
 pub use script::{MAX_SCRIPT_BLOCKS, ScriptBlock};
+pub use stream::{StreamInput, StreamOutput};
 pub use wave::MAX_COEFFICIENTS;
 
 /// Tabla de un oscilador ya calculada, para otro grafo con la misma frecuencia.
@@ -552,7 +554,11 @@ impl Graph {
                 DEFAULT_CFG,
             ),
         };
-        if !self.take(node.own_bytes()) {
+        self.add(node)
+    }
+
+    fn add(&mut self, node: Node) -> Option<NodeId> {
+        if self.nodes.len() >= MAX_NODES || !self.take(node.own_bytes()) {
             return None;
         }
         let id = self.nodes.len() as NodeId;

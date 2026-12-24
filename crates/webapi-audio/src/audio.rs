@@ -49,6 +49,8 @@ pub const NAMES: &[&str] = &[
     "GainNode",
     "IIRFilterNode",
     "MediaElementAudioSourceNode",
+    "MediaStreamAudioDestinationNode",
+    "MediaStreamAudioSourceNode",
     "OfflineAudioCompletionEvent",
     "OfflineAudioContext",
     "OscillatorNode",
@@ -295,7 +297,7 @@ impl State {
     }
 }
 
-fn no_memory(cx: &Cx, rt: &mut Runtime) -> rsm_js::Value {
+pub(crate) fn no_memory(cx: &Cx, rt: &mut Runtime) -> rsm_js::Value {
     dom_err(cx, rt, "NotSupportedError", "Not enough memory for the audio data.")
 }
 
@@ -339,7 +341,8 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime, primordials: Value) -> Res<()> {
         });
         rt.define_property(n, name, v, false).map_err(|e| cx.jerr(e))?;
     }
-    call(cx, rt, init, Value::UNDEFINED, &[n, primordials])?;
+    let streams = rt.eval_internal(include_str!("stream.js"), "rsm:audio-stream").map_err(|e| cx.jerr(e))?;
+    call(cx, rt, init, Value::UNDEFINED, &[n, primordials, streams])?;
     drop((keep, keep_p));
     Ok(())
 }
@@ -349,7 +352,7 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime, primordials: Value) -> Res<()> {
 fn num(v: Value) -> f64 {
     v.as_number().unwrap_or(f64::NAN)
 }
-fn u(v: Value) -> u32 {
+pub(crate) fn u(v: Value) -> u32 {
     let n = num(v);
     if n.is_finite() && n >= 0.0 { n.min(f64::from(u32::MAX)) as u32 } else { 0 }
 }
@@ -548,7 +551,7 @@ pub fn running(cx: &Cx) -> bool {
 }
 
 /// `f` con el contexto `id` y, solo mientras dura, margen para crecer hasta `MAX_NATIVE_BYTES`.
-fn with_room<R>(st: &RefCell<State>, id: Value, f: impl FnOnce(&mut Ctx) -> R) -> Option<R> {
+pub(crate) fn with_room<R>(st: &RefCell<State>, id: Value, f: impl FnOnce(&mut Ctx) -> R) -> Option<R> {
     let id = u(id);
     let mut s = st.borrow_mut();
     let room = MAX_NATIVE_BYTES.saturating_sub(s.native());
@@ -627,6 +630,9 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
             "node",
             5,
             Box::new(|cx, rt, c, st| {
+                if u(c.arg(1)) >= crate::stream::FIRST_KIND {
+                    return crate::stream::node(cx, rt, c, st);
+                }
                 let Some(k) = kind_of(cx, rt, c)? else { return Ok(Value::number(-1.0)) };
                 // -1: demasiados nodos; sin memoria, NotSupportedError aqui.
                 match with_room(st, c.arg(0), |x| {
@@ -1425,6 +1431,7 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
         ),
     ];
     list.extend(crate::script::prims());
+    list.extend(crate::stream::prims());
     list
 }
 

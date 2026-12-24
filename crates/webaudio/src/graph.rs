@@ -9,6 +9,7 @@ use crate::mix::{Bus, add_mono, mix_into};
 use crate::param::{Conn, Param};
 use crate::script::Script;
 use crate::source::{BufferSource, Constant, Oscillator};
+use crate::stream::{Sink, Source};
 use crate::{ChannelConfig, CountMode, Interpretation, NodeId, PannerSettings, QUANTUM};
 
 /// Estado propio de cada tipo de nodo.
@@ -31,6 +32,8 @@ pub(crate) enum State {
     Panner(Box<PannerSettings>),
     Convolver(Box<Convolver>),
     Script(Box<Script>),
+    StreamSource(Box<Source>),
+    StreamSink(Box<Sink>),
     Silent { channels: u32 },
 }
 
@@ -75,6 +78,8 @@ impl Node {
             State::Buffer(_) => size_of::<BufferSource>(),
             State::Oscillator(_) => size_of::<Oscillator>(),
             State::Script(s) => s.own_bytes(),
+            State::StreamSource(s) => s.own_bytes(),
+            State::StreamSink(s) => s.own_bytes(),
             _ => 0,
         };
         size_of::<Node>() + conns + buses + params + state
@@ -242,8 +247,9 @@ pub(crate) fn mark_pulled(nodes: &mut [Node]) {
         }
     }
     let mut reached = vec![false; n];
-    let mut next: Vec<usize> =
-        (0..n).filter(|&i| matches!(nodes[i].state, State::Destination) || (matches!(nodes[i].state, State::Analyser(_)) && !used[i])).collect();
+    let mut next: Vec<usize> = (0..n)
+        .filter(|&i| matches!(nodes[i].state, State::Destination | State::StreamSink(_)) || (matches!(nodes[i].state, State::Analyser(_)) && !used[i]))
+        .collect();
     for &i in &next {
         reached[i] = true;
     }
@@ -401,6 +407,8 @@ pub(crate) fn process_node(nodes: &mut [Node], id: usize, muted: bool, q: &mut Q
             q.work += (c.work - before) as u64;
         }
         State::Script(s) => s.process(frame, &ins[0], &mut outs[0]),
+        State::StreamSource(s) => s.process(rate, &mut outs[0]),
+        State::StreamSink(s) => s.process(&ins[0]),
         State::Silent { channels } => {
             for o in outs.iter_mut() {
                 o.silence(*channels as usize);

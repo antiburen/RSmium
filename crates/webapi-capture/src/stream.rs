@@ -10,10 +10,11 @@ use rsm_webapi_core::bind::*;
 use rsm_webapi_core::cx::{Cx, Res};
 use rsm_webapi_core::exc::dom_err;
 use rsm_webapi_core::obj::ObjData;
-use rsm_webapi_host::capture::{AudioFeed, CaptureError, CaptureOp, MediaDevice};
+use rsm_webapi_host::capture::{AudioFeed, CaptureError, CaptureOp, DeviceKind, MediaDevice, StreamAudio};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// `getUserMedia` sin contestar a la vez.
 const MAX_OPENING: usize = 16;
@@ -27,7 +28,8 @@ const MAX_LIST: u32 = 16;
 
 /// Un flujo abierto por el navegador: lo comparten una pista y sus clones.
 pub(crate) struct Source {
-    stream: u32,
+    /// El flujo del navegador; `None` si el sonido es del propio documento.
+    stream: Option<u32>,
     device: MediaDevice,
     feed: Arc<dyn AudioFeed>,
     /// Las pistas vivas.
@@ -47,8 +49,17 @@ pub(crate) struct Track {
     enabled: Cell<bool>,
     /// Parada por el script, o acabada por el navegador.
     ended: Cell<bool>,
+    /// Viva y encendida, para quien saca su sonido (ver [`audio_of`]).
+    audible: Arc<AtomicBool>,
     /// Lo pedido en `getUserMedia` o `applyConstraints`, para `getConstraints`.
     constraints: RefCell<Option<DeviceId>>,
+}
+
+impl Track {
+    fn enable(&self, on: bool) {
+        self.enabled.set(on);
+        self.audible.store(on && !self.ended.get(), Ordering::Relaxed);
+    }
 }
 
 /// Sus pistas van en la ranura privada `tracks` del objeto: una pista que apunte a su flujo forma
@@ -251,7 +262,7 @@ pub(crate) fn opened(cx: &Cx, rt: &mut Runtime, request: u32, stream: u32, devic
         cx.host().capture_send(CaptureOp::Stop { stream });
         return Ok(());
     };
-    let source = Rc::new(Source { stream, device, feed, live: RefCell::default() });
+    let source = Rc::new(Source { stream: Some(stream), device, feed, live: RefCell::default() });
     state(cx, |s| s.sources.push(source.clone()));
     let track = new_track(cx, rt, &source, true, constraints)?;
     let list = array(rt, &[track.1])?;
@@ -270,13 +281,14 @@ pub(crate) fn failed(cx: &Cx, rt: &mut Runtime, request: u32, why: CaptureError)
 /// El navegador cerro el flujo: sus pistas acaban y se les avisa.
 pub(crate) fn ended(cx: &Cx, rt: &mut Runtime, stream: u32) -> Res<()> {
     let found = state(cx, |s| {
-        let at = s.sources.iter().position(|x| x.stream == stream)?;
+        let at = s.sources.iter().position(|x| x.stream == Some(stream))?;
         Some(s.sources.remove(at))
     });
     let Some(source) = found else { return Ok(()) };
     let live = std::mem::take(&mut *source.live.borrow_mut());
     for (track, _) in &live {
         track.ended.set(true);
+        track.audible.store(false, Ordering::Relaxed);
     }
     for (_, object) in live {
         let target = object.get(rt);
@@ -289,11 +301,18 @@ pub(crate) fn ended(cx: &Cx, rt: &mut Runtime, stream: u32) -> Res<()> {
 
 /// Una pista de `source`. `live`: nace viva (si no, es el clon de una acabada).
 fn new_track(cx: &Cx, rt: &mut Runtime, source: &Rc<Source>, live: bool, constraints: Option<DeviceId>) -> Res<(Rc<Track>, Value)> {
-    let track =
-        Rc::new(Track { source: source.clone(), id: new_id(cx), enabled: Cell::new(true), ended: Cell::new(!live), constraints: RefCell::new(constraints) });
+    let track = Rc::new(Track {
+        source: source.clone(),
+        id: new_id(cx),
+        enabled: Cell::new(true),
+        ended: Cell::new(!live),
+        audible: Arc::new(AtomicBool::new(live)),
+        constraints: RefCell::new(constraints),
+    });
     let c = cx.c().get("MediaStreamTrack");
     let object = cx.new_obj(rt, c, ObjData::area_new(track.clone()))?;
-    if live {
+    // Solo el navegador acaba pistas: las de aqui no hace falta sujetarlas para avisarlas.
+    if live && source.stream.is_some() {
         source.live.borrow_mut().push((track.clone(), rt.root(object)));
     }
     Ok((track, object))
@@ -302,7 +321,7 @@ fn new_track(cx: &Cx, rt: &mut Runtime, source: &Rc<Source>, live: bool, constra
 fn clone_of(cx: &Cx, rt: &mut Runtime, track: &Track) -> Res<(Rc<Track>, Value)> {
     let kept = track.constraints.borrow().clone();
     let (copy, object) = new_track(cx, rt, &track.source, !track.ended.get(), kept)?;
-    copy.enabled.set(track.enabled.get());
+    copy.enable(track.enabled.get());
     Ok((copy, object))
 }
 
@@ -311,7 +330,9 @@ fn stop(cx: &Cx, track: &Rc<Track>) {
     if track.ended.replace(true) {
         return;
     }
+    track.audible.store(false, Ordering::Relaxed);
     let source = &track.source;
+    let Some(stream) = source.stream else { return };
     let empty = {
         let mut live = source.live.borrow_mut();
         live.retain(|(t, _)| !Rc::ptr_eq(t, track));
@@ -319,7 +340,7 @@ fn stop(cx: &Cx, track: &Rc<Track>) {
     };
     if empty {
         state(cx, |s| s.sources.retain(|x| x.stream != source.stream));
-        cx.host().capture_send(CaptureOp::Stop { stream: source.stream });
+        cx.host().capture_send(CaptureOp::Stop { stream });
     }
 }
 
@@ -450,6 +471,35 @@ fn overconstrained(cx: &Cx, rt: &mut Runtime, constraint: &str, message: &str) -
     made.unwrap_or_else(|e| e)
 }
 
+// ---- el sonido, para otras areas ----
+
+fn has_streams(cx: &Cx) -> bool {
+    rsm_webapi_core::page::secure_context(cx) && cx.host().capture_streams()
+}
+
+/// La primera pista de audio de `v`, si es un `MediaStream`.
+pub fn audio_of(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<StreamAudio> {
+    if !has_streams(cx) || area::<Rc<Stream>>(cx, rt, v, "MediaStream").is_none() {
+        return Ok(StreamAudio::NotAStream);
+    }
+    let Some(&first) = tracks_of(cx, rt, v)?.first() else { return Ok(StreamAudio::NoAudioTrack) };
+    let track = track_of(cx, rt, first)?;
+    let feed = (!track.ended.get()).then(|| track.source.feed.clone());
+    Ok(StreamAudio::Track { feed, audible: track.audible.clone() })
+}
+
+/// Un `MediaStream` con una pista cuyo sonido es `feed`.
+pub fn from_audio(cx: &Cx, rt: &mut Runtime, feed: Arc<dyn AudioFeed>, label: &str) -> Res<Option<Value>> {
+    if !has_streams(cx) {
+        return Ok(None);
+    }
+    let device = MediaDevice { id: new_id(cx), kind: DeviceKind::AudioInput, label: label.to_owned(), group: new_id(cx) };
+    let source = Rc::new(Source { stream: None, device, feed, live: RefCell::default() });
+    let track = new_track(cx, rt, &source, true, None)?;
+    let list = array(rt, &[track.1])?;
+    new_stream(cx, rt, None, list).map(Some)
+}
+
 pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
     Cls::new(cx, "OverconstrainedError")
         .parent(reg.get("DOMException"))
@@ -487,7 +537,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             },
             |cx, rt, call| {
                 let t = track_of(cx, rt, call.this)?;
-                t.enabled.set(to_bool(rt, call.arg(0)));
+                t.enable(to_bool(rt, call.arg(0)));
                 Ok(Value::UNDEFINED)
             },
         )

@@ -17,6 +17,7 @@ pub mod audio;
 mod decode;
 mod live;
 mod script;
+mod stream;
 
 #[doc(hidden)] // interno de rsm-webapi
 pub use audio::{install, running};

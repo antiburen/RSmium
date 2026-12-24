@@ -30,6 +30,19 @@ pub trait AudioFeed: std::fmt::Debug + Send + Sync {
     fn reader(&self) -> std::sync::Arc<dyn AudioFeed>;
 }
 
+/// La primera pista de audio de un `MediaStream`, para quien usa su sonido.
+#[derive(Debug)]
+pub enum StreamAudio {
+    NotAStream,
+    NoAudioTrack,
+    Track {
+        /// De donde sale; `None` si la pista ya acabo.
+        feed: Option<std::sync::Arc<dyn AudioFeed>>,
+        /// Si ahora suena: viva y encendida.
+        audible: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    },
+}
+
 /// Por que no se abrio un dispositivo: el nombre de la excepcion.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CaptureError {

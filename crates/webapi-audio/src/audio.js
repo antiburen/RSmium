@@ -2,7 +2,7 @@
 // grafo y su proceso estan en Rust (`rsm-webaudio`); aqui, las comprobaciones del estandar, los
 // estados de los contextos, las promesas y los eventos. Lo que existe sin procesar (worklets,
 // elementos multimedia, flujos) esta en `docs/estado/webaudio.md`.
-(function (N, P) {
+(function (N, P, streams) {
   'use strict';
   // Primordiales capturados al crear la ventana (`audio_boot.js`), antes que cualquier script de
   // la pagina: lo que esta cambie despues en los globales no llega aqui.
@@ -1291,12 +1291,11 @@
     }
     createMediaStreamSource(mediaStream) {
       own(this, 'ctx');
-      need(1, arguments.length, 'createMediaStreamSource', 'AudioContext');
-      throw new TE("Failed to execute 'createMediaStreamSource' on 'AudioContext': parameter 1 is not of type 'MediaStream'.");
+      return Stream.createSource(this, arguments);
     }
     createMediaStreamDestination() {
       own(this, 'ctx');
-      throw ex('NotSupportedError', "Failed to execute 'createMediaStreamDestination' on 'AudioContext': MediaStream is not supported.");
+      return new Stream.MediaStreamAudioDestinationNode(this);
     }
   }
   handlers(AudioContext, ['error', 'sinkchange']);
@@ -1473,6 +1472,8 @@
     get outputBuffer() { return own(this, 'apevent').o; }
   }
 
+  const Stream = streams(N, P, { __proto__: null, AudioNode, KEY, node, ctxOf, own, ex, dict, needC, need, bare, STD });
+
   // Los `readonly` de Chrome que son objetos y la forma de sus clases.
   const classes = [
     [AudioParam, 'AudioParam'], [AudioNode, 'AudioNode'], [AudioScheduledSourceNode, 'AudioScheduledSourceNode'],
@@ -1481,7 +1482,8 @@
     [StereoPannerNode, 'StereoPannerNode'], [BiquadFilterNode, 'BiquadFilterNode'], [IIRFilterNode, 'IIRFilterNode'],
     [WaveShaperNode, 'WaveShaperNode'], [ChannelSplitterNode, 'ChannelSplitterNode'], [ChannelMergerNode, 'ChannelMergerNode'],
     [DynamicsCompressorNode, 'DynamicsCompressorNode'], [PannerNode, 'PannerNode'], [ConvolverNode, 'ConvolverNode'],
-    [MediaElementAudioSourceNode, 'MediaElementAudioSourceNode'], [ScriptProcessorNode, 'ScriptProcessorNode'],
+    [MediaElementAudioSourceNode, 'MediaElementAudioSourceNode'], [Stream.MediaStreamAudioSourceNode, 'MediaStreamAudioSourceNode'],
+    [Stream.MediaStreamAudioDestinationNode, 'MediaStreamAudioDestinationNode'], [ScriptProcessorNode, 'ScriptProcessorNode'],
     [AudioWorkletNode, 'AudioWorkletNode'], [AudioParamMap, 'AudioParamMap'], [AudioWorklet, 'AudioWorklet'],
     [AudioDestinationNode, 'AudioDestinationNode'], [AudioListener, 'AudioListener'], [AudioBuffer, 'AudioBuffer'],
     [PeriodicWave, 'PeriodicWave'], [BaseAudioContext, 'BaseAudioContext'], [AudioContext, 'AudioContext'],

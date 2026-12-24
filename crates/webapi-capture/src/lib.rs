@@ -25,6 +25,7 @@ use rsm_webapi_core::obj::ObjData;
 use rsm_webapi_host::capture::{CaptureEvent, CaptureOp, DeviceKind, MediaDevice};
 use std::rc::Rc;
 use stream::Source;
+pub use stream::{audio_of, from_audio};
 
 /// Listas pedidas sin contestar a la vez.
 const MAX_PENDING: usize = 64;

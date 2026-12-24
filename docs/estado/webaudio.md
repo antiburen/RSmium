@@ -333,7 +333,10 @@
   sonando por su cuenta y el nodo da silencio.
 - `AudioWorklet.addModule` rechaza con `AbortError` y `AudioWorkletNode` falla como con un procesador
   sin registrar. (Chrome ejecuta el JavaScript del procesador en el hilo de audio; aqui no se ejecuta.)
-- `createMediaStreamSource` y `createMediaStreamDestination`: sin `MediaStream`, fallan.
+- `createMediaStreamSource` y `createMediaStreamDestination` solo valen donde hay `MediaStream` (por
+  ahora, con el microfono de mentira del modo de prueba); sin el, la primera da `TypeError` y la segunda
+  `NotSupportedError`. La fuente toma la primera pista de audio al crearse (lo que se anada o quite
+  despues no cuenta) y junta 20 ms antes de sonar.
 - `DynamicsCompressorNode` no da las muestras de Chrome (y por eso tampoco su huella de audio). La
   especificacion fija la estructura (pre-retardo de 6 ms, `[[detector average]]`, `[[compressor gain]]`,
   makeup `(1/curva(1))^0.6`) y deja al navegador la forma de la rodilla, la curva del detector y la de
