@@ -121,6 +121,8 @@ pub(crate) struct ElementInput<'a> {
     pub animated_custom: Option<&'a [AnimatedCustom]>,
     /// Es un pseudoelemento: no se le aplican los ajustes propios de elementos.
     pub pseudo: bool,
+    /// Con `display: contents` no tiene caja: se computa `none` (campos, imagenes...).
+    pub no_contents: bool,
 }
 
 /// Nombre y valor computado de una propiedad personalizada animada.
@@ -544,8 +546,12 @@ impl Computer<'_> {
                 && self.parent.misc.line_clamp != crate::values::AutoInteger::Auto;
             let blockify = out_of_flow || l.float != Float::None || is_root || (input.parent.is_some() && parent_display.is_flex_or_grid() && !clamped_parent);
             let mut display = if blockify { l.display.blockified() } else { l.display };
-            if is_root && display == Display::Contents {
-                display = Display::Block;
+            if display == Display::Contents {
+                if input.no_contents {
+                    display = Display::None;
+                } else if is_root {
+                    display = Display::Block;
+                }
             }
             s.set(PropertyValue::display(display));
         }

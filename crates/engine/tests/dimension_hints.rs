@@ -23,3 +23,16 @@ fn a_dimension_starts_with_a_digit_and_margins_belong_to_images() {
     assert_eq!(t.js("cs('<input type=image id=x hspace=7 border=5>', 'margin-left', 'border-left-width')"), "7px|5px");
     assert_eq!(t.js("cs('<div style=display:none><table><tr id=x height=0></table></div>', 'height')"), "0px");
 }
+
+#[test]
+fn display_contents_computes_to_none_where_there_is_no_box_to_drop() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><style>.c { display: contents }</style><body><div id=box></div>
+         <script>var display = tags => tags.split(' ').map(tag => { const e = document.createElement(tag); e.className = 'c';
+         document.getElementById('box').append(e); const d = getComputedStyle(e).display; e.remove(); return d }).join(' ');</script>",
+    );
+    assert!(t.errors().is_empty(), "{:?}", t.errors());
+    assert_eq!(t.js("display('input select textarea img canvas br wbr meter progress iframe video audio embed object')"), ["none"; 14].join(" "));
+    assert_eq!(t.js("display('div button fieldset legend details summary option')"), ["contents"; 7].join(" "));
+}

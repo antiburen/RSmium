@@ -19,7 +19,7 @@ use crate::stylesheet::{FontFaceRule, KeyframesRule, StyleSheet};
 use crate::stylist::*;
 use crate::util::{FastHasher, FastMap};
 use crate::values::*;
-use rsm_dom::{Attribute, Document, Element, NodeId, QuirksMode};
+use rsm_dom::{Attribute, Document, Element, Namespace, NodeId, QuirksMode};
 use std::cell::{Cell, RefCell};
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -110,6 +110,15 @@ struct StyleCache {
 
 /// Estilos recientes con los que se comparan los grupos de cada estilo nuevo.
 const RECENT_STYLES: usize = 16;
+
+/// Los elementos HTML cuyo `display: contents` se computa como `none`, como en Chrome.
+fn no_contents(e: &Element) -> bool {
+    e.namespace == Namespace::Html
+        && matches!(
+            &*e.name.as_str(),
+            "audio" | "br" | "canvas" | "embed" | "iframe" | "img" | "input" | "meter" | "object" | "progress" | "select" | "textarea" | "video" | "wbr"
+        )
+}
 
 #[derive(Default)]
 struct InlineCache {
@@ -735,6 +744,7 @@ impl<'a> Pass<'a> {
             animated: animated.as_deref(),
             animated_custom: animated_custom.as_deref(),
             pseudo: false,
+            no_contents: no_contents(e),
         };
         // Capa superior: su posicion pasa a absoluta si no es absoluta o fija.
         let flags = self.state.state(node);
@@ -809,6 +819,7 @@ impl<'a> Pass<'a> {
                     animated: running.as_ref().and_then(|a| a.values.as_deref()),
                     animated_custom: running.as_ref().and_then(|a| a.custom.as_deref()),
                     pseudo: true,
+                    no_contents: false,
                 };
                 let mut ps = self.style_from(&applied, &input, false);
                 // El telon se pinta justo debajo de su elemento, en la capa superior.
@@ -854,6 +865,7 @@ impl<'a> Pass<'a> {
                 animated: animated.as_deref(),
                 animated_custom: animated_custom.as_deref(),
                 pseudo: false,
+                no_contents: no_contents(e),
             };
             let v = self.style_from(&applied, &input, true);
             var_refs = var_refs.union(&self.scratch.var_refs);
@@ -2609,7 +2621,7 @@ impl StyleEngine {
         }
         Applied::sort(&mut list);
         let input =
-            ElementInput { parent: Some(parent), root_font: root_font.as_ref(), container: (None, None), animated: None, animated_custom: None, pseudo: true };
+            ElementInput { parent: Some(parent), root_font: root_font.as_ref(), container: (None, None), animated: None, animated_custom: None, pseudo: true, no_contents: false };
         let style = pass.style_from(&list, &input, false);
         if !timed {
             return style;
