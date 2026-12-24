@@ -40,7 +40,16 @@ mod question_keys;
 mod repost;
 pub use rsm_host::idb;
 pub use rsm_host::inbox;
-pub use rsm_mediaproc::media;
+/// El proceso de medios, y por su misma puerta el de captura: los dos son hijos sin ventana.
+pub mod media {
+    pub use rsm_mediaproc::media::*;
+
+    /// Si este proceso aislado se lanzo para capturar o para medios, lo ejecuta y no vuelve.
+    pub fn child_entry() {
+        rsm_captureproc::child_entry();
+        rsm_mediaproc::media::child_entry();
+    }
+}
 pub use rsm_profile::locale;
 pub use rsm_profile::passwords;
 pub use rsm_profile::profile;

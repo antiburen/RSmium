@@ -117,6 +117,17 @@ pub fn media_config(profile: MediaProfile) -> SandboxConfig {
     SandboxConfig { app_container: app_container.into(), less_privileged: profile == MediaProfile::Strict, relax, ..SandboxConfig::default() }
 }
 
+/// Configuracion del proceso de captura: el perfil de medios estricto sin
+/// [`LPAC_APP_EXPERIENCE`], en su propio AppContainer. No lleva las capacidades de microfono ni
+/// de camara: con ellas todavia no se ha comprobado que un aparato se abra ni que enumerarlos
+/// funcione. Se comprueba con [`verify_current_media`]`(MediaProfile::Strict)`.
+pub fn capture_config() -> SandboxConfig {
+    let mut c = media_config(MediaProfile::Strict);
+    c.app_container = "RSmium.Captura".into();
+    c.relax.capabilities.retain(|k| k != LPAC_APP_EXPERIENCE);
+    c
+}
+
 /// Como [`verify_current`], para un proceso de medios del perfil dado.
 pub fn verify_current_media(profile: MediaProfile) -> io::Result<SandboxStatus> {
     let s = current_status()?;

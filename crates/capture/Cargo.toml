@@ -6,13 +6,12 @@ edition.workspace = true
 publish.workspace = true
 license.workspace = true
 
-[features]
-# Proveedor de mentira para las pruebas (lo activa `rsm-host/pruebas`); nunca en el binario.
-pruebas = []
-
 [dependencies]
 rsm-protocol.workspace = true
 rsm-sys.workspace = true
+
+[dev-dependencies]
+rsm-captureproc = { workspace = true, features = ["pruebas"] }
 
 [lints]
 workspace = true

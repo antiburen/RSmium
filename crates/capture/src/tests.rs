@@ -1,5 +1,15 @@
-use super::fake::Fake;
 use super::*;
+
+/// Un microfono, `cameras` camaras y una salida.
+fn devices(cameras: u32) -> Vec<Device> {
+    let device = |kind, id: &str, label: &str, default| Device { kind, system_id: id.into(), label: label.into(), group: String::new(), default };
+    let mut out = vec![device(DeviceKind::AudioInput, "micro-1", "Microfono de prueba", true)];
+    for i in 1..=cameras {
+        out.push(device(DeviceKind::VideoInput, &format!("camara-{i}"), &format!("Camara de prueba {i}"), i == 1));
+    }
+    out.push(device(DeviceKind::AudioOutput, "altavoz-1", "Altavoces de prueba", true));
+    out
+}
 
 fn key(n: u8) -> IdKey {
     IdKey::new([n; 32])
@@ -13,20 +23,16 @@ const SITE: &str = "https://a.example";
 
 #[test]
 fn without_permission_one_blank_entry_per_class() {
-    let fake = Fake::default();
-    fake.simulate_cameras(3);
-    let v = view(&fake.devices(), false, false, &key(1), SITE);
+    let v = view(&devices(3), false, false, &key(1), SITE);
     assert_eq!(shown(&v), [(DeviceKind::AudioInput, ""), (DeviceKind::VideoInput, ""), (DeviceKind::AudioOutput, "")]);
     assert!(v.iter().all(|d| d.id.is_empty() && d.group.is_empty()));
-    fake.simulate_cameras(0);
-    let v = view(&fake.devices(), false, false, &key(1), SITE);
+    let v = view(&devices(0), false, false, &key(1), SITE);
     assert_eq!(shown(&v), [(DeviceKind::AudioInput, ""), (DeviceKind::AudioOutput, "")]);
 }
 
 #[test]
 fn each_permission_exposes_only_its_classes() {
-    let fake = Fake::default();
-    let v = view(&fake.devices(), true, false, &key(1), SITE);
+    let v = view(&devices(1), true, false, &key(1), SITE);
     assert_eq!(
         shown(&v),
         [
@@ -38,8 +44,7 @@ fn each_permission_exposes_only_its_classes() {
         ]
     );
     assert_eq!((v[0].id.as_str(), v[1].id.len(), &v[0].group), ("default", 64, &v[1].group));
-    fake.simulate_cameras(2);
-    let v = view(&fake.devices(), false, true, &key(1), SITE);
+    let v = view(&devices(2), false, true, &key(1), SITE);
     assert_eq!(
         shown(&v),
         [
@@ -53,9 +58,8 @@ fn each_permission_exposes_only_its_classes() {
 
 #[test]
 fn identifiers_depend_on_site_and_key() {
-    let fake = Fake::default();
     let id = |k: u8, origin: &str| {
-        let v = view(&fake.devices(), false, true, &key(k), origin);
+        let v = view(&devices(1), false, true, &key(k), origin);
         v.into_iter().find(|d| d.kind == DeviceKind::VideoInput).map(|d| (d.id, d.group)).unwrap_or_default()
     };
     let (first, group) = id(1, SITE);

@@ -11,6 +11,7 @@
 
 pub mod autofill;
 pub mod capture;
+pub mod captureproc;
 pub mod credentials;
 pub mod gpu;
 pub mod media;

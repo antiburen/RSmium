@@ -82,8 +82,9 @@ own origin's decisions and a frame only the ones the permissions policy can dele
 `ScriptContext::permissions` and, when they change, `PermissionStates` (`permissions.query` and its `change`). The device
 list is filtered in the browser (`rsm-host`, `host/capture.rs`, with `rsm-capture`): a renderer never receives the name or
 identifier of a device its document may not show. Without permission there is one blank entry per class that is present.
-The system enumeration (`rsm_sys::capture`) is written but not offered to pages yet: only the test mode offers capture,
-with fake devices.
+The list itself is read by the capture process (`rsm-captureproc`), asked without waiting on the browser thread, one read
+at a time; a driver that crashes or hangs costs that process. Reading real devices from inside its sandbox is not checked
+yet: only the test mode offers capture, with a made-up list.
 
 ## Clipboard
 The browser owns the clipboard. `navigator.clipboard` (`rsm-webapi/clipboard.js`) checks what the page can check for itself
@@ -254,7 +255,7 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | coord | sys, url, protocol | `BroadcastChannel` and Web Locks, browser side, without I/O: channels, locks, queues and per-process limits |
 | sw | idb, url | service workers, browser side, without I/O: registrations, job queues, life cycle, clients and messages |
 | cache | sys, idb, cache-wire, protocol | the browser's Cache Storage: caches per partition, queries, batches, quotas and filling, and the thread that serves the renderers (`hub`) |
-| capture | sys, protocol | camera and microphone, browser side: the device provider (and a fake one for tests), per-site identifiers and what each document may see |
+| capture | sys, protocol | camera and microphone, browser side: the broker of the capture process, per-site identifiers and what each document may see |
 | text | codec | TrueType/CFF, shaping, glyph rasterization |
 | gfx | text | display list and rasterizer |
 | media | - | `HTMLMediaElement` state, formats, fragmented MP4, YUV to BGRA, compositing, shared memory |
@@ -300,6 +301,7 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | renderer | sys, url, image, text, gfx, protocol, engine, media, webapi, webgl, strings | sandboxed renderer process: page engines, compositor, fonts, identity read from the environment; never network, broker, profile or other processes (`prohibido`) |
 | gpuproc | sys, media, protocol, webgl, webgl-gpu | isolated GPU process: window compositing, video with DXVA, WebGL on Direct3D 11 |
 | mediaproc | sys, media, protocol | isolated media process: Media Foundation on hostile data, talks only to the browser |
+| captureproc | sys, protocol | isolated capture process: the only one that talks to camera and microphone drivers; today it lists devices |
 | strings | - | user interface strings (no broker types); used by renderer, broker and application |
 | rsmium | all | application, user interface and process orchestration |
 | xtask | - | project tools (`cargo x`): checks, test levels and suite minimums |

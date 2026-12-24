@@ -1,5 +1,6 @@
-//! Camara y microfono del lado del navegador: quien da la lista de dispositivos, con que
-//! identificadores los ve cada sitio y que parte de la lista ve cada documento.
+//! Camara y microfono del lado del navegador: el proceso de captura que da la lista de
+//! dispositivos ([`broker`]), con que identificadores los ve cada sitio y que parte de la lista
+//! ve cada documento.
 //!
 //! Lo que ve un documento sin permiso, medido en Chrome: de cada clase presente, una sola entrada
 //! sin nombre ni identificadores (tambien la salida de audio). El permiso del microfono ensena las
@@ -8,69 +9,13 @@
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
 
-#[cfg(any(test, feature = "pruebas"))]
-pub mod fake;
+pub mod broker;
+pub mod listing;
 
 pub use rsm_protocol::capture::{DeviceKind, MediaDevice};
 use rsm_protocol::capture::{MAX_DEVICES, MAX_LABEL};
+pub use rsm_protocol::captureproc::Device;
 use rsm_sys::crypto::{HashAlg, keys::hmac};
-use std::sync::Arc;
-
-/// Un dispositivo presente, con lo que solo sabe el navegador.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Device {
-    pub kind: DeviceKind,
-    /// Identificador del sistema: no sale del navegador.
-    pub system_id: String,
-    pub label: String,
-    /// El mismo en los de un mismo aparato; vacio si no se sabe.
-    pub group: String,
-    /// El predeterminado de su clase.
-    pub default: bool,
-}
-
-/// Quien sabe que dispositivos hay. Enumerar nunca abre ninguno.
-pub trait Provider: Send + Sync {
-    fn devices(&self) -> Vec<Device>;
-    /// Cambia cuando puede haber cambiado la lista.
-    fn generation(&self) -> u64;
-    /// Para las pruebas del navegador entero: cambia las camaras del proveedor de mentira.
-    #[cfg(any(test, feature = "pruebas"))]
-    fn simulate_cameras(&self, count: u32) {
-        let _ = count;
-    }
-}
-
-struct System;
-
-impl Provider for System {
-    fn devices(&self) -> Vec<Device> {
-        let found = rsm_sys::capture::enumerate().unwrap_or_default();
-        found
-            .into_iter()
-            .map(|d| Device {
-                kind: match d.kind {
-                    rsm_sys::capture::Kind::AudioInput => DeviceKind::AudioInput,
-                    rsm_sys::capture::Kind::VideoInput => DeviceKind::VideoInput,
-                    rsm_sys::capture::Kind::AudioOutput => DeviceKind::AudioOutput,
-                },
-                system_id: d.id,
-                label: d.name,
-                group: d.container,
-                default: d.default,
-            })
-            .collect()
-    }
-
-    fn generation(&self) -> u64 {
-        rsm_sys::capture::changes()
-    }
-}
-
-/// Los dispositivos del equipo. No la usa ninguna prueba.
-pub fn system() -> Arc<dyn Provider> {
-    Arc::new(System)
-}
 
 /// La clave de los identificadores que ven los sitios. Cambiarla (al borrar las cookies, en
 /// incognito) los cambia todos.

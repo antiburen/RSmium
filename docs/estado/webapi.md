@@ -492,11 +492,14 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
 `navigator.mediaDevices` (`rsm-webapi-capture`) con `enumerateDevices()` y `devicechange`, `MediaDeviceInfo` e
 `InputDeviceInfo`; `Permissions-Policy` `camera` y `microphone`; `permissions.query` de cámara, micrófono,
 ubicación, notificaciones y portapapeles con el estado de ahora y `change`. La lista se filtra en el navegador
-(`rsm-capture`): sin permiso, una entrada en blanco por clase presente, como en Chrome.
+(`rsm-capture`): sin permiso, una entrada en blanco por clase presente, como en Chrome. La lee el proceso de
+captura (`rsm-captureproc`), sin que el navegador la espere y de una en una; si el proceso muere o no contesta, la
+respuesta es una lista vacía.
 
 Todavía no: `getUserMedia`, `getSupportedConstraints`, `getDisplayMedia` (compartir pantalla no está aprobado) ni
 flujos. Fuera del modo de prueba no se ofrece `navigator.mediaDevices`: la enumeración del sistema
-(`rsm_sys::capture`) está escrita y falta comprobarla en un equipo con el usuario delante. Por comprobar ahí: nombres
+(`rsm_sys::capture`, desde el proceso de captura) está escrita y falta comprobar, con el usuario delante, que su
+AppContainer la permita. Por comprobar ahí: nombres
 y entradas `default`/`communications` de Chrome en Windows, agrupación (`groupId`) de micrófono y cámara de un mismo
 aparato y el aviso de cambios. Con permiso, `getCapabilities()` solo dice `deviceId` y `groupId` (Chrome da además los
 márgenes de audio y vídeo).

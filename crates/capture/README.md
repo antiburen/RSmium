@@ -1,7 +1,8 @@
 # rsm-capture
 
-The browser side of camera and microphone: the device provider (the system one, and a fake one for tests), the
-per-site identifiers and what each document may see of the list.
+The browser side of camera and microphone: the broker of the capture process (`rsm-captureproc`), which is asked
+for the device list without waiting on the caller's thread, the per-site identifiers and what each document may
+see of the list.
 
 Without permission a document sees, for each class that is present, one entry with no name and no identifiers,
 as Chrome does (the audio output included). Permission for the microphone shows audio inputs and outputs;
@@ -13,12 +14,14 @@ two profiles, never see the same value, and system identifiers never leave the b
 `rsm-protocol`, `rsm-sys`.
 
 ## Public interface
-`Provider`, `system`, `Device`, `IdKey`, `view`; `fake` with the `pruebas` feature.
+`broker` (`Broker`, `Source`, `Reading`), `listing` (`Listing`: what is known of the list, who is waiting for it and
+who is told of `devicechange`), `Device`, `IdKey`, `view`.
 
 ## Security invariants
 - Names and identifiers are only produced for a class the caller says is granted and allowed.
-- Enumerating never opens or activates a device.
+- Drivers are only touched by the capture process: one that crashes or hangs costs that process, which is killed.
+- One read at a time; a process that fails is not relaunched for a few seconds.
 - Lists are bounded (`rsm_protocol::capture::MAX_DEVICES`) and names are cut to `MAX_LABEL` bytes.
 
 ## How to test
-`cargo test -p rsm-capture` (with the fake provider; the real enumeration is not run by any test).
+`cargo test -p rsm-capture` (launches the sandboxed process with its made-up list; no test reads real devices).

@@ -52,6 +52,15 @@ dependencies = [
 name = "rsm-capture"
 version = "0.1.0"
 dependencies = [
+ "rsm-captureproc",
+ "rsm-protocol",
+ "rsm-sys",
+]
+
+[[package]]
+name = "rsm-captureproc"
+version = "0.1.0"
+dependencies = [
  "rsm-protocol",
  "rsm-sys",
 ]
@@ -778,6 +787,7 @@ version = "0.1.0"
 dependencies = [
  "rsm-cache-wire",
  "rsm-capture",
+ "rsm-captureproc",
  "rsm-codec",
  "rsm-engine",
  "rsm-gfx",

@@ -3,27 +3,28 @@
 //! El navegador guarda por origen superior lo que el usuario decidio
 //! ([`Processes::set_site_permissions`]) y a cada documento le manda solo lo que puede ver: en la
 //! pestana, todo; en un marco, lo que la politica de permisos puede delegar. La lista de
-//! dispositivos se filtra aqui: al renderer no le llega el nombre ni el identificador de nada que
-//! su documento no pueda ensenar.
+//! dispositivos la da el proceso de captura, sin que este hilo la espere, y se filtra aqui: al
+//! renderer no le llega el nombre ni el identificador de nada que su documento no pueda ensenar.
 
 use super::Processes;
-use rsm_capture::{Device, IdKey, Provider};
+use rsm_capture::broker::{Broker, Source};
+use rsm_capture::listing::{Exposure, Listing};
+use rsm_capture::{Device, IdKey};
 use rsm_net::permissions_policy::Feature;
 use rsm_protocol::capture::{CaptureEvent, CaptureOp, MediaDevice};
 use rsm_protocol::{DocumentId, PageId, PermissionKind, ToRenderer, decisions};
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
-/// Cuanto vale la lista leida mientras el proveedor no avise de cambios.
-const FRESH: Duration = Duration::from_secs(2);
-
-/// Quien da los dispositivos y con que clave se hacen los identificadores de los sitios.
+/// De donde salen los dispositivos y con que clave se hacen los identificadores de los sitios.
 #[derive(Clone)]
 pub struct Config {
-    pub provider: Arc<dyn Provider>,
+    pub source: Source,
     /// La del perfil: la guarda quien lo abre.
     pub key: IdKey,
+    /// Argumentos del proceso de captura si no es el ejecutable del navegador (pruebas).
+    pub launch_args: Option<Vec<OsString>>,
 }
 
 impl std::fmt::Debug for Config {
@@ -35,13 +36,8 @@ impl std::fmt::Debug for Config {
 
 #[derive(Default)]
 pub(crate) struct Captures {
-    /// Documentos con `navigator.mediaDevices`: se les avisa de `devicechange`.
-    watchers: HashMap<PageId, DocumentId>,
-    /// La ultima lista leida: (generacion, cuando, dispositivos).
-    list: Option<(u64, Instant, Vec<Device>)>,
-    /// Con la que se compara para `devicechange`, mientras alguien lo espere: (generacion,
-    /// dispositivos). Aparte de la anterior, que cualquier `enumerateDevices` renueva.
-    announced: Option<(u64, Vec<Device>)>,
+    /// La lista de dispositivos y quien la espera. Se crea al primer uso.
+    listing: Option<Listing<(PageId, DocumentId)>>,
     /// La clave de las ventanas de incognito. Dura lo que sus cookies.
     private_key: Option<IdKey>,
     /// Lo decidido, por (incognito, origen superior), de los sitios con documentos (y del que se
@@ -124,11 +120,11 @@ impl Processes {
         site
     }
 
-    /// Pruebas del navegador entero: cambia las camaras del proveedor de mentira.
+    /// Pruebas del navegador entero: cambia las camaras de la fuente inventada.
     #[cfg(feature = "pruebas")]
-    pub fn simulate_cameras(&self, count: u32) {
-        if let Some(c) = &self.cfg.capture {
-            c.provider.simulate_cameras(count);
+    pub fn simulate_cameras(&mut self, count: u32) {
+        if let Some(listing) = self.listing() {
+            listing.simulate_cameras(count);
         }
     }
 
@@ -140,49 +136,49 @@ impl Processes {
     }
 
     pub(super) fn on_capture(&mut self, page: PageId, doc: DocumentId, op: CaptureOp) {
-        if self.cfg.capture.is_none() || self.pages.get(&page).is_none_or(|p| p.doc != doc) {
+        if self.pages.get(&page).is_none_or(|p| p.doc != doc) {
             return;
         }
+        let Some(listing) = self.listing() else { return };
         match op {
-            CaptureOp::Watch {} => {
-                self.captures.watchers.insert(page, doc);
-                if self.captures.announced.is_none() {
-                    // La lista de ahora, para saber despues si cambia.
-                    let generation = self.cfg.capture.as_ref().map_or(0, |c| c.provider.generation());
-                    self.captures.announced = Some((generation, self.device_list()));
+            CaptureOp::Watch {} => listing.watch((page, doc)),
+            CaptureOp::Enumerate { request } => {
+                if let Some(devices) = listing.enumerate((page, doc), request) {
+                    self.answer_devices(page, doc, request, &devices);
                 }
             }
-            CaptureOp::Enumerate { request } => {
-                let devices = self.device_list();
-                let devices = self.device_view(page, &devices);
-                self.send_page(page, ToRenderer::Capture { page, doc, event: CaptureEvent::Devices { request, devices } });
-            }
         }
     }
 
-    /// La lista del proveedor, leida otra vez si cambio o es vieja.
-    fn device_list(&mut self) -> Vec<Device> {
-        let Some(config) = &self.cfg.capture else { return Vec::new() };
-        let generation = config.provider.generation();
-        match &self.captures.list {
-            Some((g, at, list)) if *g == generation && at.elapsed() < FRESH => list.clone(),
-            _ => {
-                let list = config.provider.devices();
-                self.captures.list = Some((generation, Instant::now(), list.clone()));
-                list
-            }
-        }
+    /// La lista de dispositivos, si las paginas pueden capturar.
+    fn listing(&mut self) -> Option<&mut Listing<(PageId, DocumentId)>> {
+        let config = self.cfg.capture.as_ref()?;
+        let inbox = self.inbox.clone();
+        let new = || Listing::new(Broker::new(config.source, config.launch_args.clone()), Arc::new(move || inbox.wake()));
+        Some(self.captures.listing.get_or_insert_with(new))
     }
 
-    /// Lo que el documento de `page` ve de `devices`.
-    fn device_view(&mut self, page: PageId, devices: &[Device]) -> Vec<MediaDevice> {
+    fn answer_devices(&mut self, page: PageId, doc: DocumentId, request: u32, devices: &[Device]) {
+        if self.pages.get(&page).is_none_or(|p| p.doc != doc) {
+            return;
+        }
+        let devices = self.device_view(page, self.exposure(page), devices);
+        self.send_page(page, ToRenderer::Capture { page, doc, event: CaptureEvent::Devices { request, devices } });
+    }
+
+    /// Las clases que el documento de `page` puede ver ahora.
+    fn exposure(&self, page: PageId) -> Exposure {
         let states = self.page_permissions(page);
-        let Some(p) = self.pages.get(&page) else { return Vec::new() };
-        let Some(c) = &p.ctx else { return Vec::new() };
+        let Some(c) = self.pages.get(&page).and_then(|p| p.ctx.as_ref()) else { return (false, false) };
         let secure = c.top_origin.is_potentially_trustworthy() && !c.origin.is_opaque() && c.origin.is_potentially_trustworthy();
         let shown = |kind, feature| secure && c.policy.enabled(feature) && decisions::get(states, kind) == Some(true);
-        let audio = shown(PermissionKind::Microphone, Feature::Microphone);
-        let video = shown(PermissionKind::Camera, Feature::Camera);
+        (shown(PermissionKind::Microphone, Feature::Microphone), shown(PermissionKind::Camera, Feature::Camera))
+    }
+
+    /// Lo que el documento de `page` ve de `devices` pudiendo ver esas clases.
+    fn device_view(&mut self, page: PageId, (audio, video): Exposure, devices: &[Device]) -> Vec<MediaDevice> {
+        let Some(p) = self.pages.get(&page) else { return Vec::new() };
+        let Some(c) = &p.ctx else { return Vec::new() };
         // Partidos por el sitio de la pestana: un marco no ve los mismos en dos sitios.
         let origin = format!("{} {}", c.top_origin.serialize(), c.origin.serialize());
         let key = if p.net.incognito {
@@ -199,24 +195,18 @@ impl Processes {
         }
     }
 
-    /// `devicechange`: a quien le cambie lo que puede ver.
+    /// Recoge lo que haya llegado del proceso de captura: contesta a quien lo esperaba y avisa de
+    /// `devicechange` a quien le cambie lo que ve.
     pub(super) fn tick_capture(&mut self) {
-        let pages = &self.pages;
-        self.captures.watchers.retain(|page, doc| pages.get(page).is_some_and(|p| p.doc == *doc));
-        if self.captures.watchers.is_empty() {
-            self.captures.announced = None;
-            return;
+        let Some(mut listing) = self.captures.listing.take() else { return };
+        listing.retain(|(page, doc)| self.pages.get(page).is_some_and(|p| p.doc == *doc));
+        let update = listing.poll(|(page, _)| self.exposure(page));
+        self.captures.listing = Some(listing);
+        for ((page, doc), request) in update.answers {
+            self.answer_devices(page, doc, request, &update.devices);
         }
-        let Some(config) = &self.cfg.capture else { return };
-        let generation = config.provider.generation();
-        if self.captures.announced.as_ref().is_none_or(|a| a.0 == generation) {
-            return;
-        }
-        let new = self.device_list();
-        let Some((_, old)) = self.captures.announced.replace((generation, new.clone())) else { return };
-        let watchers: Vec<(PageId, DocumentId)> = self.captures.watchers.iter().map(|(&p, &d)| (p, d)).collect();
-        for (page, doc) in watchers {
-            if self.device_view(page, &old) != self.device_view(page, &new) {
+        for ((page, doc), seen) in update.changed {
+            if self.device_view(page, seen, &update.before) != self.device_view(page, seen, &update.devices) {
                 self.send_page(page, ToRenderer::Capture { page, doc, event: CaptureEvent::Changed {} });
             }
         }

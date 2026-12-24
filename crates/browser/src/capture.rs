@@ -1,4 +1,4 @@
-//! Camara y microfono en el navegador: que proveedor de dispositivos se usa, la clave con la que
+//! Camara y microfono en el navegador: de donde salen los dispositivos, la clave con la que
 //! se hacen los identificadores que ven los sitios y lo decidido sobre los permisos que se manda
 //! a los documentos.
 
@@ -6,23 +6,25 @@ use crate::host::capture::Config;
 use crate::permission_policy::saved;
 use crate::profile::{self, Settings};
 use rsm_protocol::{PermissionKind, decisions};
+use std::ffi::OsString;
 use std::path::Path;
 
 /// La clave del perfil, en su directorio.
 const KEY_FILE: &str = "dispositivos.bin";
 
-/// Con que capturan las paginas. En modo de prueba, con `pruebas`, un proveedor de mentira: ahi
-/// nunca se enumeran los aparatos reales.
+/// Con que capturan las paginas. En modo de prueba, con `pruebas`, una lista inventada: ahi
+/// nunca se leen los aparatos reales. `launch_args`: los del proceso de captura si no es el
+/// ejecutable del navegador.
 ///
-/// Fuera del modo de prueba todavia no se ofrece: la enumeracion del sistema
-/// (`rsm_capture::system`) esta escrita pero falta comprobarla en un equipo con el usuario
-/// delante. Hasta entonces las paginas no ven `navigator.mediaDevices`.
-pub(crate) fn config(test: bool, dir: Option<&Path>) -> Option<Config> {
+/// Fuera del modo de prueba todavia no se ofrece: leer la lista del sistema desde el proceso de
+/// captura falta comprobarlo en un equipo con el usuario delante. Hasta entonces las paginas no
+/// ven `navigator.mediaDevices`.
+pub(crate) fn config(test: bool, dir: Option<&Path>, launch_args: Option<Vec<OsString>>) -> Option<Config> {
     #[cfg(feature = "pruebas")]
     if test {
-        return Some(Config { provider: std::sync::Arc::new(rsm_capture::fake::Fake::default()), key: key(dir)? });
+        return Some(Config { source: rsm_capture::broker::Source::Fake, key: key(dir)?, launch_args });
     }
-    let _ = (test, dir);
+    let _ = (test, dir, launch_args);
     None
 }
 

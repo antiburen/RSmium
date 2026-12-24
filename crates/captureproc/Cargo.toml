@@ -1,0 +1,18 @@
+[package]
+name = "rsm-captureproc"
+description = "Proceso de captura aislado: habla con los controladores de camaras y microfonos"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+# Fuente de prueba, sin aparatos (la activa `rsmium/pruebas`); nunca en el binario.
+pruebas = []
+
+[dependencies]
+rsm-protocol.workspace = true
+rsm-sys.workspace = true
+
+[lints]
+workspace = true

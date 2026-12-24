@@ -23,12 +23,13 @@ rsm-renderer.workspace = true
 rsm-profile.workspace = true
 rsm-host.workspace = true
 rsm-capture.workspace = true
+rsm-captureproc.workspace = true
 
 [features]
 # Solo para las pruebas de integracion (las activan con la dependencia de desarrollo de abajo):
 # compila ganchos de prueba, como la sonda de aislamiento de los videos, que el binario normal
 # no lleva.
-pruebas = ["rsm-renderer/pruebas", "rsm-host/pruebas"]
+pruebas = ["rsm-renderer/pruebas", "rsm-host/pruebas", "rsm-captureproc/pruebas"]
 
 [dev-dependencies]
 rsm-codec.workspace = true
