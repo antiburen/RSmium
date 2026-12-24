@@ -1,0 +1,25 @@
+//! Los atributos de tamano y margen de HTML: que valores valen y en que elementos. Como Chrome.
+#![forbid(unsafe_code)]
+
+mod common;
+use common::*;
+
+#[test]
+fn a_dimension_starts_with_a_digit_and_margins_belong_to_images() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><body><div id=box></div>
+         <script>var cs = (html, ...names) => { document.getElementById('box').innerHTML = html;
+         const s = getComputedStyle(document.getElementById('box').querySelector('[id=x]')); return names.map(n => s.getPropertyValue(n)).join('|') };</script>",
+    );
+    assert!(t.errors().is_empty(), "{:?}", t.errors());
+    assert_eq!(t.js("cs('<div style=display:none><img id=x width=200.%></div>', 'width')"), "200%");
+    assert_eq!(t.js("cs('<div style=display:none><img id=x width=.5 height=+20></div>', 'width', 'height')"), "auto|auto");
+    assert_eq!(t.js("cs('<img id=x hspace=7 vspace=+9>', 'margin-left', 'margin-top')"), "7px|0px");
+    assert_eq!(
+        t.js("cs('<iframe id=x hspace=7></iframe>', 'margin-left') + cs('<input id=x hspace=7 border=5 width=90>', 'margin-left', 'border-left-width')"),
+        "0px0px|2px"
+    );
+    assert_eq!(t.js("cs('<input type=image id=x hspace=7 border=5>', 'margin-left', 'border-left-width')"), "7px|5px");
+    assert_eq!(t.js("cs('<div style=display:none><table><tr id=x height=0></table></div>', 'height')"), "0px");
+}

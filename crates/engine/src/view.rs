@@ -16,8 +16,11 @@ use crate::paint::Canvas;
 use crate::selection::{Find, Selection};
 use crate::svg;
 use crate::util::{self, trim};
-use rsm_css::values::{Content, ContentItem, UrlRef};
-use rsm_css::{ComputedStyle, Device, ElementState, MediaList, ParseOptions, PseudoElement, StateFlags, StyleEngine, StyleSheet};
+use rsm_css::values::{Content, ContentItem, Size, Transform, UrlRef};
+use rsm_css::{
+    ComputedStyle, DeclarationBlock, Device, ElementState, LengthPercentage, MediaList, ParseOptions, PropertyValue, PseudoElement, StateFlags, StyleEngine,
+    StyleSheet,
+};
 use rsm_dom::{Document, Namespace, NodeId};
 use rsm_layout::{Anchor, DefaultText, Layout, NaturalSize, ReplacedContent, ShaperMetrics, StyleChange};
 use rsm_text::{FontDb, TextShaper};
@@ -28,6 +31,9 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+/// Estilos de elementos sin caja que se guardan como mucho.
+const MAX_UNRENDERED: usize = 8192;
 
 /// La clave de una imagen por pedir, con su `crossorigin`, su `referrerpolicy` y la prioridad que
 /// le da la pagina.
@@ -410,6 +416,9 @@ pub(crate) struct View {
     /// `<style>` cuyo texto cambio un script y aun no se ha vuelto a leer: se leen al hacer falta
     /// (estilos, layout, `document.styleSheets`), no en cada nodo de texto que se anade.
     pending_styles: Vec<NodeId>,
+    /// Estilos de elementos sin caja que pidio `getComputedStyle`, mientras no cambie nada:
+    /// (pasada de estilos, version del documento, estilos).
+    unrendered: (u64, u64, HashMap<NodeId, Rc<ComputedStyle>>),
     /// Clave opaca de cada cara que han visto los scripts (un contador, nunca una direccion).
     face_keys: Vec<(std::rc::Weak<rsm_css::FontFaceRule>, u32)>,
     next_face_key: u32,
@@ -550,6 +559,7 @@ impl View {
             check_fonts: true,
             script_faces: Vec::new(),
             pending_styles: Vec::new(),
+            unrendered: (0, 0, HashMap::new()),
             face_keys: Vec::new(),
             next_face_key: 0,
             script_flush: false,
@@ -622,6 +632,8 @@ impl View {
         self.env = env;
         let d = device(&self.env, &self.shared.shaper());
         self.styles.set_device(Device { font_metrics: self.styles.device().font_metrics.clone(), ..d });
+        // Las unidades de viewport de lo oculto no hacen recalcular nada: fuera.
+        self.unrendered.2 = HashMap::new();
         self.size_layout();
         self.dirty = true;
         if moved {
@@ -726,6 +738,7 @@ impl View {
         *self.shared.shaper.borrow_mut() = shaper.clone();
         let root = self.root_scroll(doc);
         self.styles.set_device(device(&self.env, &shaper));
+        self.unrendered.2 = HashMap::new();
         self.layout = Layout::new(shaper, self.shared.clone());
         self.size_layout();
         self.dirty = true;
@@ -1125,6 +1138,59 @@ impl View {
         }
     }
 
+    /// El estilo de un elemento sin caja (dentro de `display: none`, en `<head>`...): se calcula
+    /// al pedirlo, con el de los antepasados que tampoco lo tengan, y se guarda hasta el
+    /// siguiente cambio. `None` fuera del arbol que se pinta (suelto o sin ranura), como en
+    /// Chrome. Con los estilos ya al dia (ver [`View::flush_style`]).
+    pub(crate) fn unrendered_style(&mut self, doc: &Document, node: NodeId) -> Option<Rc<ComputedStyle>> {
+        let key = (self.styles.restyle_generation(), doc.version());
+        if (self.unrendered.0, self.unrendered.1) != key {
+            self.unrendered = (key.0, key.1, HashMap::new());
+        }
+        if let Some(s) = self.unrendered.2.get(&node) {
+            return Some(s.clone());
+        }
+        let mut top = node;
+        while let Some(p) = doc.flat_parent(top) {
+            // La sombra interna de `<audio>` y `<video>` no tiene ranuras: sus hijos quedan fuera.
+            if doc.element(p).is_some_and(|e| e.is_html("audio") || e.is_html("video")) {
+                return None;
+            }
+            top = p;
+        }
+        if top != doc.root() {
+            return None;
+        }
+        let st = state(&self.ui, &self.shared, doc);
+        let mut style = self.styles.computed_style(doc, &st, node, None)?;
+        // Sin caja no hay matriz, y el minimo automatico vale 0 (Chrome).
+        let zero = || Size::Length(LengthPercentage::Px(0.0));
+        let s = Rc::make_mut(&mut style);
+        s.set(PropertyValue::transform(Transform::none()));
+        if s.layout.min_width == Size::Auto {
+            s.set(PropertyValue::min_width(zero()));
+        }
+        if s.layout.min_height == Size::Auto {
+            s.set(PropertyValue::min_height(zero()));
+        }
+        if self.unrendered.2.len() >= MAX_UNRENDERED {
+            self.unrendered.2 = HashMap::new();
+        }
+        self.unrendered.2.insert(node, style.clone());
+        Some(style)
+    }
+
+    /// El de un pseudoelemento de lo que no tiene caja, si alguna regla lo selecciona.
+    pub(crate) fn unrendered_pseudo_style(&mut self, doc: &Document, node: NodeId, pseudo: PseudoElement) -> Option<Rc<ComputedStyle>> {
+        let st = state(&self.ui, &self.shared, doc);
+        let nothing = Rc::new(DeclarationBlock::parse("", &ParseOptions::default()));
+        let mut style = self.styles.computed_pseudo_style(doc, &st, node, pseudo, &nothing)?;
+        if matches!(pseudo, PseudoElement::Before | PseudoElement::After) && style.misc.content == Content::Normal {
+            Rc::make_mut(&mut style).set(PropertyValue::content(Content::None));
+        }
+        Some(style)
+    }
+
     /// Recalcula estilos y animaciones pendientes. Devuelve si cambio algo.
     fn restyle_step(&mut self, doc: &Document, now: Instant) -> StyleChange {
         let mut change = StyleChange::None;
@@ -1142,6 +1208,10 @@ impl View {
             self.restyled_elements += s.elements as u64;
             note_restyled(&self.styles, before, &mut self.images_due);
             let passed = self.styles.restyle_generation() != before;
+            if passed {
+                // Los estilos sueltos ya no valen: fuera, sin esperar a que se pidan otra vez.
+                self.unrendered.2 = HashMap::new();
+            }
             if s.elements > 0 {
                 change = StyleChange::Unknown;
             }

@@ -408,6 +408,13 @@ impl Layout {
         Some([m.a, m.b, m.c, m.d, m.e, m.f])
     }
 
+    /// Ancho y alto de la caja de borde de un nodo, sin transformaciones: los de todos sus
+    /// trozos si va partido. `None` si no tiene caja.
+    pub fn border_size(&self, node: NodeId) -> Option<(f32, f32)> {
+        let (_, rects) = self.local_rects(node)?;
+        rects.iter().map(|(_, r)| *r).reduce(Rect::union).map(|r| (r.w, r.h))
+    }
+
     /// `getBoundingClientRect()`. `None` si el nodo no tiene caja.
     pub fn bounding_client_rect(&self, node: NodeId) -> Option<Rect> {
         let v = self.client_rects(node);

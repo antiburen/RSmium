@@ -11,7 +11,7 @@
   delete g.RsmAnimHost;
   const hostList = H.list, hostGet = H.get, hostFrames = H.frames, hostControl = H.control, hostOnCss = H.onCss, hostPseudo = H.pseudo;
   const construct = Reflect.construct;
-  const hostSet = H.set, hostFrame = H.frameTime, hostTask = H.task, apply = Reflect.apply, TE = TypeError, P = Promise, DE = g.DOMException;
+  const hostSet = H.set, hostFrame = H.frameTime, hostTask = H.task, hostComputed = H.computed, apply = Reflect.apply, TE = TypeError, P = Promise, DE = g.DOMException;
   // Lo que se llama cuando ya ha corrido la pagina se toma antes de que corra: ni recibe las
   // funciones de aqui ni los estados de animaciones que no tiene (las de una sombra cerrada).
   const call = f => (o, ...a) => apply(f, o, a);
@@ -704,7 +704,7 @@
         // de `attributeChangedCallback`). Se compone en un elemento suelto.
         const done = styleOf(createElementNS(ownerDocument(target), 'http://www.w3.org/1999/xhtml', 'div')), style = styleOf(target);
         setText(done, getText(style));
-        setEach(props(e), p => setProp(done, p, getProp(cs, p)));
+        setEach(props(e), p => setProp(done, p, p === 'transform' ? hostComputed(target, p) : getProp(cs, p)));
         setText(style, getText(done));
       }
     }

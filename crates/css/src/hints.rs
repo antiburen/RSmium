@@ -7,10 +7,18 @@ use crate::color::named_color;
 use rsm_dom::{Document, Element, Namespace, NodeId};
 use std::fmt::Write;
 
-/// Dimension de HTML: entero o decimal no negativo, con `%` opcional.
+/// Dimension de HTML: entero o decimal no negativo, con `%` opcional. Empieza por una cifra: ni
+/// `+200` ni `.5`.
 fn dimension(v: &str, allow_zero: bool) -> Option<String> {
-    let v = v.trim_start();
-    let digits = v.bytes().take_while(|b| b.is_ascii_digit() || *b == b'.').count();
+    let v = v.trim_start_matches(|c: char| c.is_ascii_whitespace());
+    let run = |s: &str| s.bytes().take_while(u8::is_ascii_digit).count();
+    let mut digits = run(v);
+    if digits == 0 {
+        return None;
+    }
+    if let Some(fraction) = v[digits..].strip_prefix('.') {
+        digits += 1 + run(fraction);
+    }
     let n: f32 = v[..digits].parse().ok()?;
     if !n.is_finite() || (n == 0.0 && !allow_zero) {
         return None;
@@ -267,7 +275,8 @@ pub(crate) fn presentational_hints(doc: &Document, node: NodeId, e: &Element) ->
                 put("width", nonzero("width"));
             }
             if cell || name == "tr" {
-                put("height", nonzero("height"));
+                // La fila admite cero; la celda, no.
+                put("height", if name == "tr" { dim("height") } else { nonzero("height") });
                 put("background-image", attr("background").filter(|v| !v.trim().is_empty()).map(url));
             }
             put("background-color", color("bgcolor"));
@@ -290,19 +299,24 @@ pub(crate) fn presentational_hints(doc: &Document, node: NodeId, e: &Element) ->
             }
         }
         "img" | "object" | "embed" | "video" | "canvas" | "iframe" | "input" | "marquee" | "source" => {
-            if name != "input" || lower("type").as_deref() == Some("image") {
+            // De los campos, solo el de imagen tiene los atributos de una imagen.
+            let image = name != "input" || lower("type").as_deref() == Some("image");
+            if image {
                 put("width", dim("width"));
                 put("height", dim("height"));
             }
-            if matches!(name, "img" | "video" | "canvas" | "input") {
+            if image && matches!(name, "img" | "video" | "canvas" | "input") {
                 let ratio = |n: &str| attr(n).and_then(integer).filter(|v| *v > 0);
                 if let (Some(w), Some(h)) = (ratio("width"), ratio("height")) {
                     put("aspect-ratio", Some(format!("auto {w} / {h}")));
                 }
             }
-            put("margin-inline", px("hspace"));
-            put("margin-block", px("vspace"));
-            if matches!(name, "img" | "object" | "input")
+            if image && matches!(name, "img" | "object" | "embed" | "input" | "marquee") {
+                put("margin-inline", dim("hspace"));
+                put("margin-block", dim("vspace"));
+            }
+            if image
+                && matches!(name, "img" | "object" | "input")
                 && let Some(b) = attr("border").and_then(integer).filter(|v| *v > 0)
             {
                 put("border", Some(format!("{b}px solid")));

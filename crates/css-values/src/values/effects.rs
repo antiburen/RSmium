@@ -350,6 +350,20 @@ impl Transform {
         self.0.iter().fold(IDENTITY, |m, op| multiply(&m, &op.to_matrix(width, height)))
     }
 
+    /// Como lo da `getComputedStyle` en un elemento con caja de borde de ese tamano: `none`,
+    /// `matrix()` o `matrix3d()`.
+    pub fn resolved(&self, width: f32, height: f32) -> String {
+        if self.is_none() {
+            return "none".into();
+        }
+        let m = self.to_matrix(width, height);
+        // Con margen: el seno y el coseno de un angulo recto no salen exactos.
+        let near = |x: f32, v: f32| (x - v).abs() < 1e-6;
+        let flat = [2, 3, 6, 7, 8, 9, 11, 14].iter().all(|&i| near(m[i], 0.0)) && near(m[10], 1.0) && near(m[15], 1.0);
+        let list = |v: &[f32]| v.iter().map(|x| six_digits(*x)).collect::<Vec<_>>().join(", ");
+        if flat { format!("matrix({})", list(&[m[0], m[1], m[4], m[5], m[12], m[13]])) } else { format!("matrix3d({})", list(&m)) }
+    }
+
     /// `[a, b, c, d, e, f]` si la transformacion es afin en 2D y no depende de la caja.
     fn affine(&self) -> Option<[f32; 6]> {
         let fixed = |op: &TransformOp| match op {
@@ -361,6 +375,24 @@ impl Transform {
         }
         let m = self.to_matrix(0.0, 0.0);
         Some([m[0], m[1], m[4], m[5], m[12], m[13]])
+    }
+}
+
+/// Un numero como lo escribe Chrome en una matriz: seis cifras significativas, y con exponente
+/// los muy grandes o pequenos. El ruido de `cos(90deg)` es un cero.
+fn six_digits(v: f32) -> String {
+    let v = if v.abs() < 1e-6 { 0.0 } else { f64::from(v) };
+    if v == 0.0 {
+        return "0".into();
+    }
+    let trimmed = |s: &str| if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s.to_string() };
+    let scientific = format!("{v:.5e}");
+    let Some((mantissa, exponent)) = scientific.split_once('e') else { return scientific };
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    if (-4..6).contains(&exponent) {
+        trimmed(&format!("{v:.*}", usize::try_from(5 - exponent).unwrap_or(0)))
+    } else {
+        format!("{}e{}{:02}", trimmed(mantissa), if exponent < 0 { '-' } else { '+' }, exponent.abs())
     }
 }
 

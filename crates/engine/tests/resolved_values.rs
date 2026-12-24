@@ -1,0 +1,71 @@
+//! Los valores resueltos que dependen de la caja: `transform`, `width`, `height`, `min-width` y
+//! `min-height`, y los tamanos de `ResizeObserver`. Los valores esperados son los de Chrome.
+#![forbid(unsafe_code)]
+
+mod common;
+use common::*;
+
+fn page() -> Test {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><style>body { margin: 0; font: 16px Arial } .box { width: 100px; height: 40px }
+         .flex { display: flex; width: 300px } .grid { display: grid }
+         #double { transform: scale(2) } #turn { transform: rotate(90deg) } #deep { transform: translate3d(1px, 2px, 3px) }
+         #half { transform: translate(50%, 100%); border: 5px solid; padding: 3px }
+         #apart { translate: 5px; rotate: 10deg; scale: 2 }
+         @keyframes k { from { transform: translateX(0) } to { transform: translateX(100px) rotate(90deg) } }
+         #moving { animation: k 10s linear -5s paused }
+         #gone { display: none; transform: scale(2) }</style>
+         <body><div id=double class=box></div><div id=turn class=box></div><div id=deep class=box></div><div id=half class=box></div>
+         <div id=apart class=box></div><div id=moving class=box></div><div id=gone></div><div id=plain style='min-width: 5px'>p</div>
+         <div class=flex><div id=item>v</div><div style='display: contents'><div id=nested>n</div></div><div id=out style='position: absolute'>o</div></div>
+         <div class=grid><div id=cell>c</div></div>
+         <script>var $ = id => document.getElementById(id);
+         var cs = (id, ...names) => { const s = getComputedStyle($(id)); return names.map(n => s.getPropertyValue(n)).join('|') };</script>",
+    );
+    assert!(t.errors().is_empty(), "{:?}", t.errors());
+    t
+}
+
+#[test]
+fn transform_is_the_matrix_of_the_box() {
+    let mut t = page();
+    assert_eq!(t.js("cs('double', 'transform')"), "matrix(2, 0, 0, 2, 0, 0)");
+    assert_eq!(t.js("cs('turn', 'transform')"), "matrix(0, 1, -1, 0, 0, 0)");
+    assert_eq!(t.js("cs('deep', 'transform')"), "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 2, 3, 1)");
+    // Los porcentajes son de la caja de borde.
+    assert_eq!(t.js("cs('half', 'transform')"), "matrix(1, 0, 0, 1, 58, 56)");
+    assert_eq!(t.js("cs('apart', 'transform', 'translate', 'rotate', 'scale')"), "none|5px|10deg|2");
+    assert_eq!(t.js("cs('moving', 'transform')"), "matrix(0.707107, 0.707107, -0.707107, 0.707107, 50, 0)");
+    assert_eq!(t.js("cs('plain', 'transform') + ' ' + cs('gone', 'transform')"), "none none");
+}
+
+#[test]
+fn sizes_leave_transforms_out() {
+    let mut t = page();
+    assert_eq!(t.js("cs('double', 'width', 'height') + ' ' + cs('turn', 'width', 'height')"), "100px|40px 100px|40px");
+    assert_eq!(t.js("const r = $('double').getBoundingClientRect(); r.width + 'x' + r.height"), "200x80");
+    t.js("new ResizeObserver(es => { const e = es[0]; console.log([e.contentRect.width, e.borderBoxSize[0].inlineSize, e.contentBoxSize[0].blockSize, e.devicePixelContentBoxSize[0].inlineSize].join()) }).observe($('double'))");
+    t.tick(50);
+    assert_eq!(t.logs(), ["100,100,40,100"]);
+}
+
+#[test]
+fn min_size_auto_stays_auto_only_in_flex_and_grid_items() {
+    let mut t = page();
+    assert_eq!(t.js("cs('plain', 'min-width', 'min-height')"), "5px|0px");
+    assert_eq!(t.js("cs('item', 'min-width', 'min-height') + ' ' + cs('nested', 'min-width') + ' ' + cs('cell', 'min-height')"), "auto|auto auto auto");
+    assert_eq!(t.js("cs('out', 'min-width') + ' ' + cs('gone', 'min-width')"), "0px 0px");
+    // Con `aspect-ratio` sigue siendo `auto`, mientras haya caja.
+    assert_eq!(t.js("$('plain').style.cssText = 'aspect-ratio: 1'; cs('plain', 'min-width', 'min-height')"), "auto|auto");
+    assert_eq!(t.js("$('gone').style.aspectRatio = '2'; cs('gone', 'min-width')"), "0px");
+}
+
+#[test]
+fn commit_styles_writes_the_computed_transform_not_the_matrix() {
+    let mut t = page();
+    assert_eq!(
+        t.js("const a = $('plain').animate([{ transform: 'translateX(10px)' }, { transform: 'translateX(30px)' }], { duration: 1000, fill: 'both' }); a.pause(); a.currentTime = 500; a.commitStyles(); $('plain').style.transform"),
+        "translate(20px, 0px)"
+    );
+}

@@ -168,8 +168,22 @@ impl StyleGate {
     }
 }
 
+/// Estilos calculados de lo que no tiene caja que se guardan como mucho.
+const MAX_LOOSE: usize = 8192;
+
+/// Lo calculado al pedirlo de elementos sin caja (dentro de `display: none`): el estilo y el que
+/// tendria sin animaciones. Sirve para no repetir los antepasados en cada consulta, y se vacia
+/// con cualquier cambio de estilos o del documento.
+#[derive(Default)]
+struct Loose {
+    /// Version del documento con la que se calcularon.
+    version: u64,
+    styles: FastMap<NodeId, (Rc<ComputedStyle>, Option<Rc<ComputedStyle>>)>,
+}
+
 pub struct StyleEngine {
     device: Device,
+    loose: Loose,
     sheets: Vec<(SheetId, Rc<StyleSheet>, Origin)>,
     next_sheet: u32,
     /// El elemento que trae cada hoja: su padre es la raiz de sus `@scope` sin inicio.
@@ -979,6 +993,7 @@ impl StyleEngine {
             gate_sweep: false,
             stamp: 0,
             viewport_used: false,
+            loose: Loose::default(),
             unit_inset: (0.0, 0.0),
             needs_sweep: false,
             generation: 0,
@@ -1052,6 +1067,7 @@ impl StyleEngine {
     /// cambia de resultado o hay valores que dependen de lo que cambio.
     pub fn set_device(&mut self, device: Device) {
         let old = std::mem::replace(&mut self.device, device);
+        self.loose.styles.clear();
         let d = &self.device;
         let only_size = old.media == d.media
             && old.dppx == d.dppx
@@ -1193,6 +1209,7 @@ impl StyleEngine {
             }));
             self.stale = None;
             self.stylist_quirks = quirks;
+            self.loose.styles.clear();
             if let Some(built) = self.stylist.clone() {
                 self.update_registry(&built);
             }
@@ -1245,6 +1262,7 @@ impl StyleEngine {
     }
 
     pub fn invalidate_all(&mut self) {
+        self.loose.styles.clear();
         self.dirty.all = true;
         self.dirty.nodes.clear();
         self.dirty.parents.clear();
@@ -1906,6 +1924,7 @@ impl StyleEngine {
         if !self.dirty.all && self.dirty.nodes.is_empty() {
             return RestyleStats::default();
         }
+        self.loose.styles.clear();
         let mut roots = self.dirty_roots(doc);
         if self.needs_sweep || self.dirty.all {
             self.containers.retain(|n, _| doc.get(*n).is_some());
@@ -2391,13 +2410,25 @@ impl StyleEngine {
         self.scoped.ensure(doc, &self.device);
         let scoped = self.scoped.built.clone();
         self.resolve_implicit_roots(doc, &stylist);
+        // Lo ya calculado de lo que no tiene caja sirve mientras no cambie nada.
+        let keep = extra.is_none() && !starting && !self.dirty.all && self.dirty.nodes.is_empty();
+        if !keep || self.loose.version != doc.version() {
+            self.loose.styles.clear();
+            self.loose.version = doc.version();
+        }
+        if keep
+            && pseudo.is_none()
+            && let Some(s) = self.loose.styles.get(&node)
+        {
+            return Some(s.0.clone());
+        }
         // Ancestros sin estilo, del mas lejano al propio nodo (en el arbol aplanado).
         let mut chain = vec![node];
         // Sin animaciones: para un fotograma clave y para el estilo de partida.
         let plain = extra.is_some() || starting;
         let mut cur = doc.flat_parent(node);
         while let Some(a) = cur {
-            if doc.element(a).is_none() || self.data.contains_key(&a) {
+            if doc.element(a).is_none() || self.data.contains_key(&a) || self.loose.styles.contains_key(&a) {
                 break;
             }
             chain.push(a);
@@ -2441,7 +2472,7 @@ impl StyleEngine {
             extra_hints: &self.extra_hints,
             style_gate: &self.style_gate,
             filter: AncestorFilter::default(),
-            use_filter: false,
+            use_filter: true,
             scratch: Scratch::default(),
             candidates: Vec::new(),
             matched: Vec::new(),
@@ -2459,8 +2490,20 @@ impl StyleEngine {
         let mut parents = match doc.flat_parent(top).and_then(|p| self.data.get(&p)) {
             Some(d) if plain => ParentStyles { style: Some(d.base.as_ref().unwrap_or(&d.style).clone()), ..ParentStyles::default() },
             Some(d) => ParentStyles { style: Some(d.style.clone()), base: d.base.clone(), visited: None },
-            None => ParentStyles::default(),
+            None => match doc.flat_parent(top).and_then(|p| self.loose.styles.get(&p)) {
+                Some((style, base)) => ParentStyles { style: Some(style.clone()), base: base.clone(), visited: None },
+                None => ParentStyles::default(),
+            },
         };
+        // El filtro de antepasados descarta casi todas las reglas sin comprobarlas, como en
+        // `restyle`: sin el, lo que no tiene caja cuesta decenas de veces mas.
+        let mut up = doc.flat_parent(top);
+        while let Some(a) = up {
+            if let Some(e) = doc.element(a) {
+                pass.filter.push(e);
+            }
+            up = doc.flat_parent(a);
+        }
         let mut result = None;
         for n in chain.into_iter().rev() {
             let e = doc.element(n)?;
@@ -2469,7 +2512,11 @@ impl StyleEngine {
             pass.pseudo_extra = pseudo.zip(block).map(|(p, b)| (p, b.clone()));
             let d = pass.compute(&self.data, n, e, &parents, block.filter(|_| pseudo.is_none()));
             parents.style = Some(d.style.clone());
+            if keep && !self.data.contains_key(&n) && self.loose.styles.len() < MAX_LOOSE {
+                self.loose.styles.insert(n, (d.style.clone(), d.base.clone()));
+            }
             parents.base = d.base;
+            pass.filter.push(e);
             result = match pseudo.filter(|_| n == node) {
                 Some(p) => d.pseudos.into_iter().find(|x| x.0 == p).map(|x| x.1),
                 None => Some(d.style),

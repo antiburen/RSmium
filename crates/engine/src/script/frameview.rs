@@ -178,6 +178,9 @@ impl FrameView for FrameBridge<'_> {
     fn computed_style(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>) -> Option<w::Computed> {
         self.0.computed_style(doc, node, pseudo)
     }
+    fn resolved_style(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>) -> Option<w::Computed> {
+        self.0.resolved_style(doc, node, pseudo)
+    }
     fn used_value(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String> {
         self.0.used_value(doc, node, pseudo, property)
     }

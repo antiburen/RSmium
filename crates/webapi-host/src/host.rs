@@ -1059,6 +1059,7 @@ pub trait FrameView {
     fn element_from_point(&mut self, doc: &Document, x: f64, y: f64) -> Option<NodeId>;
     fn elements_from_point(&mut self, doc: &Document, x: f64, y: f64) -> Vec<NodeId>;
     fn computed_style(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>) -> Option<Rc<rsm_css::ComputedStyle>>;
+    fn resolved_style(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>) -> Option<Rc<rsm_css::ComputedStyle>>;
     fn used_value(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String>;
     fn media_matches(&mut self, query: &str) -> bool;
     fn style_sheets(&mut self, doc: &Document) -> Vec<SheetInfo>;
@@ -1391,10 +1392,14 @@ pub trait Host {
         false
     }
     /// Estilo computado (resolviendo `restyle` si hace falta). `pseudo` es
-    /// `before`, `after`, `marker`...
+    /// `before`, `after`, `marker`... `None` para lo que no tiene caja.
     fn computed_style(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>) -> Option<Rc<rsm_css::ComputedStyle>> {
         let _ = (doc, node, pseudo);
         None
+    }
+    /// El estilo que ve `getComputedStyle`: tambien el de lo que no tiene caja.
+    fn resolved_style(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>) -> Option<Rc<rsm_css::ComputedStyle>> {
+        self.computed_style(doc, node, pseudo)
     }
     /// Valor usado que solo conoce el layout (`width`, `margin-top`...). `None`
     /// deja el valor computado.

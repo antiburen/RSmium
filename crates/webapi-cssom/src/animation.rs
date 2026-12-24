@@ -20,6 +20,7 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
         .static_method("frameTime", 0, frame_time)
         .static_method("onFrame", 1, on_frame)
         .static_method("task", 0, task)
+        .static_method("computed", 2, computed)
         .static_method("list", 2, css_list)
         .static_method("get", 1, css_get)
         .static_method("frames", 1, css_frames)
@@ -57,6 +58,15 @@ pub fn bind_globals(cx: &Cx, rt: &mut Runtime) -> Res<()> {
 /// `RsmAnimHost.frameTime()`: instante del fotograma de animacion en curso, o `null` fuera de el.
 fn frame_time(cx: &Cx, _: &mut Runtime, _: &CallInfo) -> HostResult {
     Ok(cx.page.borrow().ev.frame_time.map_or(Value::NULL, Value::number))
+}
+
+/// `RsmAnimHost.computed(elemento, propiedad)`: el valor computado, sin resolver contra la caja
+/// como hace `getComputedStyle`; es lo que escribe `commitStyles`.
+fn computed(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    let Some(node) = cx.node_of(rt, call.arg(0)) else { return UNDEF };
+    let name = opt_str(cx, rt, call.arg(1))?.unwrap_or_default();
+    let value = cx.with_host(|h, d| h.computed_style(d, node, None)).map(|s| s.resolved_value(&name)).unwrap_or_default();
+    sv(rt, &value)
 }
 
 /// `RsmAnimHost.task()`: numero de la tarea en curso.

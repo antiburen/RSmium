@@ -22,7 +22,8 @@ use crate::dom::Loan;
 use crate::hooks::DomEvent;
 use crate::host::{self, ConsoleLevel, Key, ScriptOptions, ScriptServices, StorageOp, StorageReply};
 use crate::view::View;
-use rsm_css::{MediaList, PseudoElement, StateFlags};
+use rsm_css::values::{Content, Display};
+use rsm_css::{MediaList, PropertyValue, PseudoElement, StateFlags};
 use rsm_dom::{Document, NodeId};
 use rsm_html::Parser;
 use rsm_url::Url;
@@ -379,6 +380,29 @@ fn px(st: &rsm_css::ComputedStyle, property: &str) -> f32 {
     st.resolved_value(property).strip_suffix("px").and_then(|v| v.parse().ok()).unwrap_or(0.0)
 }
 
+/// El nombre de un pseudoelemento sin sus dos puntos: uno o dos, no mas.
+fn pseudo_name(p: &str) -> &str {
+    p.strip_prefix("::").or_else(|| p.strip_prefix(':')).unwrap_or(p)
+}
+
+/// Estilo de un pseudoelemento al que no alcanza ninguna regla: hereda del elemento, y `::before`
+/// y `::after` no generan contenido. `None` si el nombre no es de un pseudoelemento.
+fn empty_pseudo_style(element: &rsm_css::ComputedStyle, pseudo: &str) -> Option<Rc<rsm_css::ComputedStyle>> {
+    let (display, generated) = match pseudo_name(pseudo) {
+        "before" | "after" => (Display::Inline, true),
+        "first-line" | "first-letter" | "selection" => (Display::Inline, false),
+        "marker" => (Display::InlineBlock, false),
+        "backdrop" | "placeholder" => (Display::Block, false),
+        _ => return None,
+    };
+    let mut st = rsm_css::ComputedStyle::inheriting(element, &rsm_css::ComputedStyle::initial());
+    st.set(PropertyValue::display(display));
+    if generated {
+        st.set(PropertyValue::content(Content::None));
+    }
+    Some(Rc::new(st))
+}
+
 /// Posicion en bytes de un desplazamiento en unidades UTF-16.
 fn utf16_to_byte(s: &str, units: u32) -> usize {
     let mut left = units as usize;
@@ -513,13 +537,39 @@ impl Bridge {
     }
 
     /// Caja de contenido de un elemento: (ancho, alto), a partir de su caja de borde.
-    fn content_size(v: &View, node: NodeId) -> Option<(rsm_layout::Rect, f32, f32)> {
-        let b = v.layout.bounding_client_rect(node)?;
+    /// La caja de borde y la de contenido, sin transformaciones.
+    fn content_size(v: &View, node: NodeId) -> Option<((f32, f32), f32, f32)> {
+        let b = v.layout.border_size(node)?;
         let st = v.styles.style(node)?;
-        let w = b.w - px(&st, "border-left-width") - px(&st, "border-right-width") - px(&st, "padding-left") - px(&st, "padding-right");
-        let h = b.h - px(&st, "border-top-width") - px(&st, "border-bottom-width") - px(&st, "padding-top") - px(&st, "padding-bottom");
+        let w = b.0 - px(&st, "border-left-width") - px(&st, "border-right-width") - px(&st, "padding-left") - px(&st, "padding-right");
+        let h = b.1 - px(&st, "border-top-width") - px(&st, "border-bottom-width") - px(&st, "padding-top") - px(&st, "padding-bottom");
         Some((b, w.max(0.0), h.max(0.0)))
     }
+}
+
+/// `transform` de un elemento con transformacion: la matriz de su caja, o `none` sin ella, como
+/// en Chrome. `None` deja el valor computado.
+fn resolved_transform(v: &View, doc: &Document, node: NodeId, st: &rsm_css::ComputedStyle) -> Option<String> {
+    match v.layout.border_size(node) {
+        Some((w, h)) => Some(st.effects.transform.resolved(w, h)),
+        // Las formas de un `<svg>` no tienen caja CSS: queda lo computado.
+        None if doc.element(node).is_some_and(|e| e.namespace == rsm_dom::Namespace::Svg) => None,
+        None => Some("none".into()),
+    }
+}
+
+/// `min-width` y `min-height: auto` solo siguen siendo `auto` en un elemento flexible o de
+/// rejilla; en los demas son `0px`, como en Chrome.
+fn resolved_min_size(v: &View, doc: &Document, node: NodeId, st: &rsm_css::ComputedStyle) -> Option<String> {
+    use rsm_css::values::{Display, Position};
+    let boxed = !matches!(st.layout.display, Display::None | Display::Contents);
+    let in_flow = !matches!(st.layout.position, Position::Absolute | Position::Fixed);
+    let container = std::iter::successors(doc.flat_parent(node), |&n| doc.flat_parent(n))
+        .find_map(|n| v.styles.style(n).map(|s| s.layout.display).filter(|d| *d != Display::Contents));
+    let item = matches!(container, Some(Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid));
+    // Con `aspect-ratio` tambien se queda en `auto` el de cualquier caja.
+    let kept = boxed && (item && in_flow || st.layout.aspect_ratio.ratio.is_some());
+    (!kept).then(|| "0px".to_string())
 }
 
 /// El `<svg>` mas externo que contiene a un elemento y su caja de contenido.
@@ -862,7 +912,7 @@ impl w::Host for Bridge {
             let (cw, ch) = (f64::from(cw), f64::from(ch));
             Some(w::BoxSizes {
                 content: w::Rect { x: 0.0, y: 0.0, width: cw, height: ch },
-                border_box: (f64::from(b.w), f64::from(b.h)),
+                border_box: (f64::from(b.0), f64::from(b.1)),
                 content_box: (cw, ch),
                 device_pixel_content_box: ((cw * s).round(), (ch * s).round()),
             })
@@ -928,7 +978,7 @@ impl w::Host for Bridge {
             match pseudo {
                 None => v.styles.style(node),
                 Some(p) => {
-                    let p = match p.trim_start_matches(':') {
+                    let p = match pseudo_name(p) {
                         "before" => PseudoElement::Before,
                         "after" => PseudoElement::After,
                         "marker" => PseudoElement::Marker,
@@ -941,9 +991,53 @@ impl w::Host for Bridge {
             }
         })
     }
+    fn resolved_style(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>) -> Option<Rc<rsm_css::ComputedStyle>> {
+        if let Some(st) = self.computed_style(doc, node, pseudo) {
+            return Some(st);
+        }
+        // `computed_style` ya puso los estilos al dia.
+        self.view(None, |v, _| {
+            let element = v.styles.style(node);
+            let Some(p) = pseudo else { return element.or_else(|| v.unrendered_style(doc, node)) };
+            let pseudo = match pseudo_name(p) {
+                "before" => Some(PseudoElement::Before),
+                "after" => Some(PseudoElement::After),
+                "marker" => Some(PseudoElement::Marker),
+                "backdrop" => Some(PseudoElement::Backdrop),
+                "placeholder" => Some(PseudoElement::Placeholder),
+                "first-line" => Some(PseudoElement::FirstLine),
+                "first-letter" => Some(PseudoElement::FirstLetter),
+                _ => None,
+            };
+            let rendered = element.is_some();
+            let element = match element {
+                Some(e) => e,
+                None => v.unrendered_style(doc, node)?,
+            };
+            let own = pseudo.and_then(|pe| match rendered {
+                // Con caja solo llega aqui lo que `computed_style` no dio.
+                true => v.styles.matched_pseudo_style(node, pe),
+                false => v.unrendered_pseudo_style(doc, node, pe),
+            });
+            own.or_else(|| empty_pseudo_style(&element, p))
+        })
+    }
     fn used_value(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String> {
         if pseudo.is_some() {
             return None;
+        }
+        if matches!(property, "transform" | "min-width" | "min-height") {
+            // Lo que no tiene estilo guardado (dentro de `display: none`) queda con lo computado.
+            let st = self.computed_style(doc, node, None)?;
+            if property != "transform" {
+                let auto = st.resolved_value(property) == "auto";
+                return auto.then(|| self.view(None, |v, _| resolved_min_size(v, doc, node, &st))).flatten();
+            }
+            // Sin transformacion es `none` con caja o sin ella: no hace falta colocar.
+            if st.effects.transform.is_none() {
+                return None;
+            }
+            return self.fresh(doc, None, |v| resolved_transform(v, doc, node, &st));
         }
         if matches!(property, "grid-template-columns" | "grid-template-rows") {
             // Las pistas reales, incluidas las implicitas; los nombres de linea no se escriben.
@@ -966,9 +1060,9 @@ impl w::Host for Bridge {
             }
             let border = st.resolved_value("box-sizing") == "border-box";
             let x = match (property, border) {
-                ("width", true) => b.w,
+                ("width", true) => b.0,
                 ("width", false) => cw,
-                (_, true) => b.h,
+                (_, true) => b.1,
                 (_, false) => ch,
             };
             Some(format!("{}px", (f64::from(x) * 1000.0).round() / 1000.0))

@@ -446,6 +446,9 @@ impl Host for BlankHost {
     fn computed_style(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>) -> Option<Computed> {
         self.measure(doc, None, |v| v.computed_style(doc, node, pseudo))
     }
+    fn resolved_style(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>) -> Option<Computed> {
+        self.measure(doc, None, |v| v.resolved_style(doc, node, pseudo))
+    }
     fn used_value(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String> {
         self.measure(doc, None, |v| v.used_value(doc, node, pseudo, property))
     }

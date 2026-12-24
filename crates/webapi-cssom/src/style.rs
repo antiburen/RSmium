@@ -478,7 +478,7 @@ fn computed_value(cx: &Cx, node: NodeId, pseudo: Option<&str>, name: &str) -> St
     if let Some(v) = cx.with_host(|h, d| h.used_value(d, node, pseudo, name)) {
         return v;
     }
-    match cx.with_host(|h, d| h.computed_style(d, node, pseudo)) {
+    match cx.with_host(|h, d| h.resolved_style(d, node, pseudo)) {
         Some(st) => st.resolved_value(name),
         None => String::new(),
     }
@@ -486,7 +486,7 @@ fn computed_value(cx: &Cx, node: NodeId, pseudo: Option<&str>, name: &str) -> St
 
 /// El `d` calculado de un `<path>` que solo lo lleva en el atributo, que no pasa por la cascada.
 fn path_attribute(cx: &Cx, node: NodeId) -> Option<String> {
-    let st = cx.with_host(|h, d| h.computed_style(d, node, None))?;
+    let st = cx.with_host(|h, d| h.resolved_style(d, node, None))?;
     if st.declares(LonghandId::svg_d) {
         return None;
     }
@@ -578,14 +578,14 @@ pub fn get_computed_style(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostRes
         return Err(cx.type_error(rt, "Failed to execute 'getComputedStyle' on 'Window': parameter 1 is not of type 'Element'."));
     };
     let second = if call.arg(1).is_null() { None } else { opt_str(cx, rt, call.arg(1))? };
-    let pseudo = second.filter(|p| !p.is_empty()).map(|p| p.trim_start_matches(':').to_ascii_lowercase());
+    let pseudo = second.filter(|p| !p.is_empty()).map(|p| if p.starts_with(":::") { &p[..] } else { p.trim_start_matches(':') }.to_ascii_lowercase());
     style_object(cx, rt, StyleData::Computed { node: n, pseudo }, call.arg(0), None)
 }
 
 fn decl_len(cx: &Cx, s: &StyleData) -> usize {
     match s {
         StyleData::Computed { node, pseudo } => {
-            let style = cx.with_host(|h, d| h.computed_style(d, *node, pseudo.as_deref()));
+            let style = cx.with_host(|h, d| h.resolved_style(d, *node, pseudo.as_deref()));
             style.map_or(0, |st| computed_names().len() + st.custom.names().len())
         }
         StyleData::Descriptors(node) => descriptors(cx, node).len(),
@@ -600,7 +600,7 @@ fn decl_item(cx: &Cx, s: &StyleData, i: usize) -> Option<String> {
                 return Some((*name).to_string());
             }
             // Las variables van detras, ordenadas.
-            let style = cx.with_host(|h, d| h.computed_style(d, *node, pseudo.as_deref()))?;
+            let style = cx.with_host(|h, d| h.resolved_style(d, *node, pseudo.as_deref()))?;
             let mut custom: Vec<_> = style.custom.names().into_iter().collect();
             custom.sort_unstable();
             custom.get(i - known.len()).map(|n| n.to_string())
