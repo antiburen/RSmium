@@ -760,6 +760,7 @@ events: fn event_data(cx: &Cx, rt: &Runtime, v: Value) -> Option<u64>
 events: fn fire(cx: &Cx, rt: &mut Runtime, target: Tgt, ty: &str, bubbles: bool, cancelable: bool, trusted: bool) -> Res<bool>
 events: fn fire_at(cx: &Cx, rt: &mut Runtime, tv: Value, ty: &str, bubbles: bool, cancelable: bool) -> Res<bool>
 events: fn handler_props(mut c: Cls, types: &'static [&'static str]) -> Cls
+events: fn has_listeners(cx: &Cx, rt: &mut Runtime, v: Value) -> bool
 events: fn init_event(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult
 events: fn known_handler(suffix: &str) -> bool
 events: fn new_event(cx: &Cx, rt: &mut Runtime, class: &str, ty: &str, bubbles: bool, cancelable: bool) -> Res<(Value, u64)>
@@ -1125,6 +1126,7 @@ net: XhrData.status: u16
 net: XhrData.status_text: String
 net: XhrData.sync: bool
 net: XhrData.timeout: u32
+net: XhrData.upload: Option<(u64, u64)>
 net: XhrData.url: String
 net: XhrData.with_credentials: bool
 net: const CSP_FETCH_ERROR: &str
@@ -1466,6 +1468,7 @@ worker: Down::Port(u64, Vec<Item>)
 worker: Down::Sw(Vec<u8>)
 worker: Down::Terminate
 worker: Down::Timing(u64, crate::host::ResourceTiming)
+worker: Down::Upload(u64, u64)
 worker: Down::Wake
 worker: Down::Ws(u64, crate::host::WsNotice)
 worker: ExitGuard.budget: Arc<Budget>
@@ -1596,6 +1599,7 @@ worker: fn route_data(cx: &Cx, id: RequestId, data: &[u8]) -> bool
 worker: fn route_done(cx: &Cx, id: RequestId, ok: bool) -> bool
 worker: fn route_head(cx: &Cx, id: RequestId, head: &ResponseHead) -> bool
 worker: fn route_timing(cx: &Cx, id: RequestId, t: &crate::host::ResourceTiming) -> bool
+worker: fn route_upload(cx: &Cx, id: RequestId, sent: u64) -> bool
 worker: fn route_ws(cx: &Cx, id: crate::host::WsId, n: &crate::host::WsNotice) -> bool
 worker: fn serialize(cx: &Cx, rt: &mut Runtime, v: Value, transfer: Value) -> Res<Vec<Item>>
 worker: fn set_wasm_clone(h: WasmClone)

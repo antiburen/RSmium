@@ -162,6 +162,7 @@ Processes:: fn document_end(&mut self, page: PageId, doc: DocumentId, error: Opt
 Processes:: fn document_timing(&mut self, page: PageId, doc: DocumentId, body: &rsm_net::BodyTiming)
 Processes:: fn drawn(&self, page: PageId) -> bool
 Processes:: fn drop_frame_forms(&mut self, incognito: bool, goes: impl Fn(&Url) -> bool)
+Processes:: fn drop_navigation_uploads(&mut self, page: PageId)
 Processes:: fn edit(&mut self, page: PageId, command: EditCommand, contents: Option<Contents>)
 Processes:: fn exit_fullscreen(&mut self, top: PageId) -> bool
 Processes:: fn fetch_as(&mut self, asker: Asker, client: &rsm_net::Client, request: Request) -> Fetch
@@ -392,6 +393,8 @@ host: HostConfig.ping_interval: Duration
 host: HostConfig.popups_without_gesture: bool
 host: HostConfig.service_workers: Option<rsm_sw::Timeouts>
 host: HostConfig.soft_memory_limit: u64
+host: HostConfig.upload_budget: u64
+host: HostConfig.upload_stall: Duration
 host: HostConfig.user_activation: Duration
 host: NetContext.client: Client
 host: NetContext.incognito: bool
@@ -441,7 +444,7 @@ host: PageEvent::Unresponsive { page: PageId, hung: bool }
 host: PageEvent::VideoFrame { page: PageId }
 host: PageEvent::Window { page: PageId, window: u32, nav: Option<Box<PageNavigation>>, features: Option<rsm_protocol::PopupFeatures> }
 host: PageEvent::ZoomWheel { page: PageId, zoom_in: bool }
-host: PageNavigation.body: Option<Vec<u8>>
+host: PageNavigation.body: Option<rsm_net::Body>
 host: PageNavigation.content_type: Option<String>
 host: PageNavigation.disposition: Disposition
 host: PageNavigation.form_check: Option<rsm_net::RedirectCheck>
@@ -578,11 +581,11 @@ network::broker: const MAX_FETCH_THREADS_PER_RENDERER: usize
 network::broker: const UNREAD_PER_PROCESS: usize
 network::broker: const UNREAD_PER_REQUEST: usize
 network::broker: enum Reject
-network::broker: fn build_request(doc: &DocContext, url: &str, method: &str, headers: &[(String, String)], body: Option<Vec<u8>>, dest: p::Destination, mode: p::RequestMode, credentials: p::Credentials, cache: p::CacheMode, redirect: p::RedirectMode, referrer: p::ReferrerPolicy) -> Result<Request, Reject>
+network::broker: fn build_request(doc: &DocContext, url: &str, method: &str, headers: &[(String, String)], body: Option<Body>, dest: p::Destination, mode: p::RequestMode, credentials: p::Credentials, cache: p::CacheMode, redirect: p::RedirectMode, referrer: p::ReferrerPolicy) -> Result<Request, Reject>
 network::broker: fn destination(d: p::Destination) -> Destination
 network::broker: fn error_code(e: &NetError) -> p::NetErrorCode
 network::broker: fn filter_head(h: &rsm_net::ResponseHead) -> (p::ResponseHead, bool)
-network::broker: fn form_navigation(method: &str, content_type: Option<&str>, body: Option<Vec<u8>>) -> Option<(Method, Option<String>, Option<Vec<u8>>)>
+network::broker: fn form_navigation(method: &str, content_type: Option<&str>, body: Option<Body>) -> Option<(Method, Option<String>, Option<Body>)>
 network::broker: fn is_pdf_mime(content_type: &str) -> bool
 network::broker: fn mime_essence(content_type: &str) -> String
 network::broker: fn opaque_content_class(content_type: &str) -> String

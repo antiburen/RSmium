@@ -480,6 +480,7 @@ host: FetchRequest.method: String
 host: FetchRequest.mode: String
 host: FetchRequest.paced: bool
 host: FetchRequest.priority: Priority
+host: FetchRequest.progress: bool
 host: FetchRequest.redirect: String
 host: FetchRequest.referrer_policy: String
 host: FetchRequest.url: String

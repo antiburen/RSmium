@@ -157,7 +157,7 @@ renderer::engine: Environment.languages: Vec<String>
 renderer::engine: Environment.pdf_viewer: bool
 renderer::engine: Environment.reduced_motion: bool
 renderer::engine: Environment.time_zone: Vec<(i64, i32)>
-renderer::engine: FetchRequest.body: Option<Vec<u8>>
+renderer::engine: FetchRequest.body: Option<Arc<[u8]>>
 renderer::engine: FetchRequest.cache: CacheMode
 renderer::engine: FetchRequest.credentials: Credentials
 renderer::engine: FetchRequest.csp_src: Vec<Vec<String>>
@@ -168,6 +168,7 @@ renderer::engine: FetchRequest.method: String
 renderer::engine: FetchRequest.mode: RequestMode
 renderer::engine: FetchRequest.paced: bool
 renderer::engine: FetchRequest.priority: FetchPriority
+renderer::engine: FetchRequest.progress: bool
 renderer::engine: FetchRequest.redirect: RedirectMode
 renderer::engine: FetchRequest.referrer_policy: ReferrerPolicy
 renderer::engine: FetchRequest.url: String
@@ -274,6 +275,7 @@ renderer::engine: PageEngine: fn tick(&mut self, host: &mut dyn EngineHost, now:
 renderer::engine: PageEngine: fn timer_due(&self) -> Option<Instant>
 renderer::engine: PageEngine: fn traversal_leaving(&mut self, host: &mut dyn EngineHost, key: &str)
 renderer::engine: PageEngine: fn unload_document(&mut self, host: &mut dyn EngineHost)
+renderer::engine: PageEngine: fn upload_sent(&mut self, host: &mut dyn EngineHost, id: RequestId, sent: u64)
 renderer::engine: PageEngine: fn wheel_seen(&mut self, host: &mut dyn EngineHost, event: &InputEvent)
 renderer::engine: PageEngine: fn window_state(&mut self, host: &mut dyn EngineHost, doc: DocumentId, state: rsm_protocol::WindowState)
 renderer::engine: PageEngine: fn ws_notice(&mut self, host: &mut dyn EngineHost, socket: u32, notice: rsm_engine::host::WsNotice)

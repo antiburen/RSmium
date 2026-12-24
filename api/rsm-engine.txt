@@ -106,6 +106,7 @@ Page:: fn tick(&mut self, host: &mut dyn Host, now: Instant) -> Option<Instant>
 Page:: fn timer_due(&self) -> Option<Instant>
 Page:: fn traverse(&mut self, host: &mut dyn Host, url: &str, index: u32, list: Option<rsm_webapi::HistoryList>, user: bool, cancelable: bool)
 Page:: fn unload_document(&mut self, host: &mut dyn Host)
+Page:: fn upload_sent(&mut self, host: &mut dyn Host, id: RequestId, sent: u64)
 Page:: fn wheel_seen(&mut self, host: &mut dyn Host, event: &InputEvent)
 Page:: fn window_state(&mut self, host: &mut dyn Host, state: WindowState)
 Page:: fn workers_busy(&self) -> bool
@@ -241,7 +242,7 @@ host: EditFlags.paste: bool
 host: EditFlags.redo: bool
 host: EditFlags.select_all: bool
 host: EditFlags.undo: bool
-host: FetchRequest.body: Option<Vec<u8>>
+host: FetchRequest.body: Option<std::sync::Arc<[u8]>>
 host: FetchRequest.cache: CacheMode
 host: FetchRequest.credentials: Credentials
 host: FetchRequest.destination: Destination
@@ -251,6 +252,7 @@ host: FetchRequest.method: String
 host: FetchRequest.mode: RequestMode
 host: FetchRequest.paced: bool
 host: FetchRequest.priority: Priority
+host: FetchRequest.progress: bool
 host: FetchRequest.redirect: RedirectMode
 host: FetchRequest.referrer_policy: Option<ReferrerPolicy>
 host: FetchRequest.url: String
