@@ -17,10 +17,16 @@ pub fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
         }
         let page = (name.ends_with(".html") || name.ends_with(".htm")) && !name.contains("-ref") && !name.contains("_ref") && !name.contains("-manual");
         let js = name.ends_with(".window.js") || name.ends_with(".any.js") || name.ends_with(".worker.js");
-        if page || js {
+        // Una pagina sin testharness.js (un reftest) no da subpruebas: cargarla solo gasta su
+        // plazo sin resultados.
+        if js || (page && harnessed(&p)) {
             out.push(p);
         }
     }
+}
+
+fn harnessed(page: &Path) -> bool {
+    std::fs::read(page).is_ok_and(|b| b.windows(14).any(|w| w == b"testharness.js"))
 }
 
 /// Lineas `// META: clave=valor`.
