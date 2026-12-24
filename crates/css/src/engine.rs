@@ -709,7 +709,9 @@ impl<'a> Pass<'a> {
         // celdas van aparte: dependen de los de su tabla.
         let plain = |a: &Attribute| [names.class, names.id, names.style, names.href].contains(&a.name);
         let cell = e.name == names.td || e.name == names.th;
-        let mut hints = if !cell && e.attributes.iter().all(plain) { String::new() } else { presentational_hints(self.doc, node, e) };
+        // Un `<img>` puede tomar sus medidas de un `<source>`.
+        let bare = !cell && !e.is_html("img") && e.attributes.iter().all(plain);
+        let mut hints = if bare { String::new() } else { presentational_hints(self.doc, node, e, self.env.device) };
         for (prop, value) in self.extra_hints.get(&node).into_iter().flatten() {
             let _ = write!(hints, "{prop}:{value};");
         }
@@ -1445,6 +1447,7 @@ impl StyleEngine {
         let Some(stylist) = self.deps_stylist() else { return self.invalidate_all() };
         let deps = &stylist.deps;
         let new = doc.attr(node, name);
+        self.sources_changed(doc, node, doc.get(node).and_then(|n| n.parent()));
         // El propio elemento siempre: el atributo puede ser de presentacion o `style`.
         let lower = name.to_ascii_lowercase();
         let mut flags = DEP_SELF | deps.attr(&lower);
@@ -1673,12 +1676,25 @@ impl StyleEngine {
         }
     }
 
+    /// Un `<source>` de un `<picture>` da medidas a sus `<img>`: si es eso lo que cambio (o algo
+    /// que ya no existe), se recalculan.
+    fn sources_changed(&mut self, doc: &Document, source: NodeId, parent: Option<NodeId>) {
+        if doc.element(source).is_some_and(|e| !e.is_html("source")) {
+            return;
+        }
+        let Some(p) = parent.filter(|p| doc.element(*p).is_some_and(|e| e.is_html("picture"))) else { return };
+        for img in doc.children(p).filter(|c| doc.element(*c).is_some_and(|e| e.is_html("img"))) {
+            self.mark(img, false);
+        }
+    }
+
     /// Avisa de que un nodo (con su subarbol) se inserto en el arbol.
     pub fn node_inserted(&mut self, doc: &Document, node: NodeId) {
         let Some(n) = doc.get(node) else { return };
         if n.as_element().is_some() {
             self.mark(node, true);
         }
+        self.sources_changed(doc, node, n.parent());
         self.structure_changed(doc, node, n.parent(), n.prev_sibling(), n.next_sibling());
     }
 
@@ -1686,6 +1702,7 @@ impl StyleEngine {
     /// antiguos hermanos, si los tenia). Puede llamarse antes o despues de liberarlo.
     pub fn node_removed(&mut self, doc: &Document, parent: NodeId, node: NodeId, prev: Option<NodeId>, next: Option<NodeId>) {
         self.gate_sweep |= self.style_gate.is_some();
+        self.sources_changed(doc, node, Some(parent));
         if doc.get(node).is_some() {
             if self.data.remove(&node).is_some() {
                 note(&mut self.removed, node);

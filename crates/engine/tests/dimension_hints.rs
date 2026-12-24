@@ -61,3 +61,25 @@ fn width_and_height_give_the_aspect_ratio_even_with_zero_or_decimals() {
     assert_eq!(t.js("all('0.5', '1.5')"), "auto 0.5 / 1.5,auto 0.5 / 1.5,auto 0.5 / 1.5,auto 0 / 1,auto");
     assert_eq!(t.js("all('50%', '20')"), "auto,auto,auto,auto 50 / 20,auto");
 }
+
+#[test]
+fn an_img_takes_width_and_height_from_its_picture_source() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><body><div id=box></div>
+         <script>var box = document.getElementById('box'); var img = () => box.querySelector('img');
+         var size = () => { const s = getComputedStyle(img()); return [s.width, s.height, s.aspectRatio].join(' ') };
+         var put = html => { box.innerHTML = '<picture>' + html + '</picture>'; return size() };</script>",
+    );
+    assert!(t.errors().is_empty(), "{:?}", t.errors());
+    assert_eq!(t.js("put('<source srcset=a.png width=100 height=50><img width=1 height=2>')"), "100px 50px auto 100 / 50");
+    assert_eq!(t.js("put('<source srcset=a.png><img width=1 height=2>')"), "1px 2px auto 1 / 2");
+    assert_eq!(t.js("put('<source width=100 height=50><img width=1 height=2>')"), "1px 2px auto 1 / 2");
+    let two = "put('<source srcset=a.png media=\"(max-width:1px)\" width=100><source srcset=b.png width=7 height=7><img>')";
+    assert_eq!(t.js(two), "7px 7px auto 7 / 7");
+    // Cambiar, quitar o poner el `<source>` se ve en el mismo script.
+    t.js("put('<source srcset=a.png width=10 height=20><img width=1 height=2>')");
+    assert_eq!(t.js("box.querySelector('source').setAttribute('width', '30'); size()"), "30px 20px auto 30 / 20");
+    assert_eq!(t.js("var s = box.querySelector('source'); s.remove(); size()"), "1px 2px auto 1 / 2");
+    assert_eq!(t.js("img().before(s); size()"), "30px 20px auto 30 / 20");
+}

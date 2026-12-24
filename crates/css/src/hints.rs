@@ -4,6 +4,8 @@
 //! `style`. En la cascada cuentan como reglas de autor de especificidad cero.
 
 use crate::color::named_color;
+use crate::device::Device;
+use crate::media::MediaList;
 use rsm_dom::{Document, Element, Namespace, NodeId};
 use std::fmt::Write;
 
@@ -193,8 +195,48 @@ fn svg_size_hints(e: &Element, css: &mut String) {
     }
 }
 
+/// Si un `<source>` de un `<picture>` cuenta para su `<img>`: trae `srcset` y su medio y su tipo
+/// se admiten.
+#[doc(hidden)] // interno de rsm-engine
+pub fn source_admitted(source: &Element, device: &Device) -> bool {
+    // Como Chrome, el tipo cuenta sin parametros (`image/avif; foo=1`) y sin distinguir mayusculas.
+    let known = |t: &str| {
+        let t = t.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+        matches!(
+            &*t,
+            "" | "image/png"
+                | "image/x-png"
+                | "image/apng"
+                | "image/jpeg"
+                | "image/jpg"
+                | "image/pjpeg"
+                | "image/gif"
+                | "image/webp"
+                | "image/avif"
+                | "image/bmp"
+                | "image/x-icon"
+                | "image/vnd.microsoft.icon"
+                | "image/svg+xml"
+        )
+    };
+    source.attr("srcset").is_some() && source.attr("media").is_none_or(|m| MediaList::parse_str(m).matches(device)) && source.attr("type").is_none_or(known)
+}
+
+/// El `<source>` del que un `<img>` toma ancho y alto: el que le toca de su `<picture>`, si trae
+/// alguno de los dos.
+fn sizing_source<'a>(doc: &'a Document, img: NodeId, device: &Device) -> Option<&'a Element> {
+    let parent = doc.get(img)?.parent().filter(|p| doc.element(*p).is_some_and(|p| p.is_html("picture")))?;
+    let chosen = doc
+        .children(parent)
+        .take_while(|c| *c != img)
+        .filter_map(|c| doc.element(c))
+        .find(|s| s.is_html("source") && s.attr("srcset").is_some_and(|v| !v.trim().is_empty()) && source_admitted(s, device))?;
+    let given = |n: &str| chosen.attr(n).is_some_and(|v| !v.is_empty());
+    (given("width") || given("height")).then_some(chosen)
+}
+
 /// Declaraciones equivalentes a los atributos de presentacion del elemento, o cadena vacia.
-pub(crate) fn presentational_hints(doc: &Document, node: NodeId, e: &Element) -> String {
+pub(crate) fn presentational_hints(doc: &Document, node: NodeId, e: &Element, device: &Device) -> String {
     let mut css = String::new();
     // `lang` es el idioma de las fuentes del elemento y de lo que lo hereda; vacio, ninguno.
     if let Some(l) = e.attr("lang").map(str::trim) {
@@ -301,6 +343,8 @@ pub(crate) fn presentational_hints(doc: &Document, node: NodeId, e: &Element) ->
         "img" | "object" | "embed" | "video" | "canvas" | "iframe" | "input" | "marquee" | "source" => {
             // De los campos, solo el de imagen tiene los atributos de una imagen.
             let image = name != "input" || lower("type").as_deref() == Some("image");
+            let sized = if name == "img" { sizing_source(doc, node, device).unwrap_or(e) } else { e };
+            let dim = |n: &str| sized.attr(n).and_then(|v| dimension(v, true));
             if image {
                 put("width", dim("width"));
                 put("height", dim("height"));

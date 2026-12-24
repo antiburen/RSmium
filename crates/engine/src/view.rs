@@ -1986,29 +1986,7 @@ pub(crate) fn pick_source(doc: &Document, n: NodeId, styles: &mut StyleEngine) -
         for s in doc.children(parent).take_while(|c| *c != n) {
             let Some(src) = doc.element(s).filter(|x| x.is_html("source")) else { continue };
             let Some(set) = src.attr("srcset") else { continue };
-            let media = src.attr("media").is_none_or(|m| MediaList::parse_str(m).matches(styles.device()));
-            // Como Chrome, cuentan el tipo sin parametros (`image/avif; foo=1`) y sin distinguir mayusculas.
-            let known = src.attr("type").is_none_or(|t| {
-                let t = trim(t.split(';').next().unwrap_or("")).to_ascii_lowercase();
-                matches!(
-                    &*t,
-                    "" | "image/png"
-                        | "image/x-png"
-                        | "image/apng"
-                        | "image/jpeg"
-                        | "image/jpg"
-                        | "image/pjpeg"
-                        | "image/gif"
-                        | "image/webp"
-                        | "image/avif"
-                        | "image/bmp"
-                        | "image/x-icon"
-                        | "image/vnd.microsoft.icon"
-                        | "image/svg+xml"
-                )
-            });
-            if media
-                && known
+            if rsm_css::source_admitted(src, styles.device())
                 && let Some(p) = pick_candidate(set, src.attr("sizes"), n, doc, styles)
             {
                 return Some(p);
