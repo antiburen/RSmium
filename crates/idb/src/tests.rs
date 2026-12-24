@@ -552,7 +552,7 @@ fn names(t: &mut T) -> Item {
     t.recv(A)[0][2].clone()
 }
 
-/// El bueno tomado al arrancar: la web crea otro, y el bueno ni se borra ni se toca, hasta que se
+/// El que ya no se va a descifrar: la web crea otro, y aquel ni se borra ni se toca, hasta que se
 /// borra el origen (tambien tras reiniciar).
 #[cfg(windows)]
 #[test]
@@ -560,13 +560,13 @@ fn el_archivo_que_no_se_pudo_leer_queda_hasta_borrar_su_origen() {
     let (dir, good) = saved_dir("sombra");
     let original = std::fs::read(&good).unwrap();
     let open = || T::with(Backend::with_disk(extractor(), Disk::open(&dir, Some(Arc::new(Xor)))));
-    let held = hold_all(&good);
-    let mut t = open();
+    // Lo cifrado se estropea para uno de los dos cifrados, no para el otro.
+    let mut t = T::with(Backend::with_disk(extractor(), Disk::open(&dir, Some(Arc::new(Sealed(true))))));
     open_named(&mut t, A, "otra", 1, 1);
     t.b.flush();
     drop(t);
-    drop(held);
     assert_eq!(databases(&dir), 2);
+    // Lo escrito sin poder descifrar nada se sella como lo demas.
     for _ in 0..2 {
         let mut t = open();
         assert_eq!(names(&mut t), Item::List(vec![Item::List(vec![Item::str("otra"), n(1.0)])]));
@@ -591,7 +591,7 @@ fn borrar_el_sitio_alcanza_al_archivo_tomado() {
     let held = hold_all(&good);
     let open = || T::with(Backend::with_disk(extractor(), Disk::open(&dir, Some(Arc::new(Xor)))));
     let mut t = open();
-    open_named(&mut t, A, "otra", 1, 1);
+    unknown_errors(&mut t, 1);
     t.b.flush();
     t.b.clear(|_, origin, _| origin == "https://a.test");
     drop(t);
@@ -625,13 +625,15 @@ fn olvidar_el_origen_alcanza_a_lo_que_no_se_puede_leer() {
 #[test]
 fn borrar_la_base_vigente_no_resucita_la_anterior() {
     let (dir, good) = saved_dir("vaciada");
-    let held = hold_all(&good);
     let open = || T::with(Backend::with_disk(extractor(), Disk::open(&dir, Some(Arc::new(Xor)))));
+    // Dos archivos del origen, el segundo posterior.
+    let aside = dir.join("apartado");
+    std::fs::rename(&good, &aside).unwrap();
     let mut t = open();
     open_named(&mut t, A, "otra", 1, 1);
     t.b.flush();
     drop(t);
-    drop(held);
+    std::fs::rename(&aside, good.with_file_name(format!("{}-1.idb", good.file_stem().unwrap().to_str().unwrap()))).unwrap();
     let mut t = open();
     t.send(A, vec![n(DELETE_DB as f64), n(1.0), Item::str("otra")]);
     t.b.flush();
@@ -671,7 +673,7 @@ fn sin_descifrar_un_lote_no_se_recorta_ni_se_pisa() {
     // Abre la cabecera al arrancar y al cargar; el primer lote ya no.
     let flaky = Arc::new(Flaky(std::sync::atomic::AtomicUsize::new(2)));
     let mut t = T::with(Backend::with_disk(extractor(), Disk::open(&dir, Some(flaky))));
-    open_named(&mut t, A, "otra", 1, 1);
+    unknown_errors(&mut t, 1);
     t.b.flush();
     assert_eq!(std::fs::read(&good).unwrap(), original, "recortado o pisado");
     drop(t);
@@ -686,11 +688,88 @@ fn sin_poder_cargar_no_se_escribe_encima() {
     let original = std::fs::read(&good).unwrap();
     let mut t = T::with(Backend::with_disk(extractor(), Disk::open(&dir, Some(Arc::new(Xor)))));
     let held = hold_all(&good);
-    open_named(&mut t, A, "otra", 1, 1);
+    unknown_errors(&mut t, 1);
     drop(held);
     t.b.flush();
     drop(t);
     assert_eq!(std::fs::read(&good).unwrap(), original, "pisado");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Lo que pide la web de un origen cuyo archivo no se lee: abrir, listar y borrar.
+#[cfg(windows)]
+fn unknown_errors(t: &mut T, conn: u32) {
+    let asks = [
+        vec![n(OPEN as f64), n(1.0), Item::str("db"), n(1.0), n(f64::from(conn)), n(f64::from(conn))],
+        vec![n(DATABASES as f64), n(2.0)],
+        vec![n(DELETE_DB as f64), n(3.0), Item::str("db")],
+    ];
+    for ask in asks {
+        t.send(A, ask);
+        let r = t.recv(A);
+        assert_eq!(code(&r[0]), R_ERROR, "{r:?}");
+        assert_eq!(r[0][2], Item::str("UnknownError"));
+    }
+}
+
+/// Lo que esta y ahora no se lee no es una base vacia: da error, no se crea otro archivo y en
+/// cuanto se deja leer esta todo, sin reiniciar. Tomado al arrancar y tomado despues.
+#[cfg(windows)]
+#[test]
+fn lo_que_no_se_puede_leer_da_error_y_no_una_base_vacia() {
+    let (dir, good) = saved_dir("error");
+    let original = std::fs::read(&good).unwrap();
+    for at_start in [true, false] {
+        let early = at_start.then(|| hold_all(&good));
+        let mut t = T::with(Backend::with_disk(extractor(), Disk::open(&dir, Some(Arc::new(Xor)))));
+        let held = early.unwrap_or_else(|| hold_all(&good));
+        unknown_errors(&mut t, 1);
+        t.b.flush();
+        assert_eq!(databases(&dir), 1, "se ha creado otro");
+        drop(held);
+        assert_eq!(names(&mut t), Item::List(vec![Item::List(vec![Item::str("db"), n(1.0)])]), "{at_start}");
+        t.b.flush();
+        // Cargado y soltado: la vez siguiente puede estar otra vez tomado.
+        let held = hold_all(&good);
+        unknown_errors(&mut t, 2);
+        drop(held);
+        drop(t);
+        assert_eq!(std::fs::read(&good).unwrap(), original);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Cifrado que no abre nada; con `true`, ademas, ya se da lo cifrado por perdido.
+#[cfg(windows)]
+struct Sealed(bool);
+
+#[cfg(windows)]
+impl Cipher for Sealed {
+    fn seal(&self, p: &[u8]) -> Option<Vec<u8>> {
+        Xor.seal(p)
+    }
+    fn open(&self, _: &[u8]) -> Option<Vec<u8>> {
+        None
+    }
+    fn lost(&self, _: &std::path::Path, _: &[u8]) -> bool {
+        self.0
+    }
+}
+
+/// Sin descifrar da error; dado por perdido, el origen empieza de nuevo y el archivo no se toca.
+#[cfg(windows)]
+#[test]
+fn lo_que_ya_no_se_va_a_descifrar_no_deja_al_sitio_sin_bases() {
+    let (dir, good) = saved_dir("perdido");
+    let original = std::fs::read(&good).unwrap();
+    let open = |lost| T::with(Backend::with_disk(extractor(), Disk::open(&dir, Some(Arc::new(Sealed(lost))))));
+    let mut t = open(false);
+    unknown_errors(&mut t, 1);
+    drop(t);
+    let mut t = open(true);
+    assert_eq!(names(&mut t), Item::List(vec![]));
+    drop(t);
+    assert_eq!(std::fs::read(&good).unwrap(), original);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -21,10 +21,13 @@ borra antes de leer nada. Si la propia lista no se puede leer, no se lee nada de
 intervalo) lo borra igual. Lo mismo en Cache Storage, en la caché HTTP y en los registros de service workers
 (`rsm_idb::erase`).
 Un archivo que no se puede leer (tomado por otro programa, o que no se descifra) no se escribe encima ni se recorta (solo se
-recorta la cola que un corte dejó a medias): la web ve el origen vacío y lo que escriba va a otro archivo. De dos archivos de un
-origen vale el último que cambió; el otro se queda sin leer hasta que se borra el origen, que se lleva los dos. Límite: si no se
-puede leer ni su cabecera y la sesión no ha usado ese origen, no se sabe de quién es y solo lo alcanzan «borrar todo» y el
-borrado por intervalo.
+recorta la cola que un corte dejó a medias), y la web no ve un origen vacío: `open`, `databases` y `deleteDatabase` fallan con
+`UnknownError` y la petición siguiente lo vuelve a intentar, sin reiniciar. Lo que no se descifra en tres arranques y a lo
+largo de un día se da por perdido (la misma cuenta que los ajustes, en `<archivo>.fallos`): como lo estropeado, se deja donde
+está y el origen empieza en otro archivo. De dos archivos de un origen vale el último que cambió; el otro se queda sin leer
+hasta que se borra el origen, que se lleva los dos. Límite: si no se puede leer ni su cabecera y la sesión no ha pedido nada
+de ese origen, no se sabe de quién es y solo lo alcanzan «borrar este sitio» (por el nombre), «borrar todo» y el borrado por
+intervalo.
 Las respuestas esperan en una cola por renderer hasta que caben en su canal; con 32 MB sin entregar, sus lecturas quedan en
 la cola de su transacción (en orden) y siguen cuando se vacía. Solo mientras entre todas las transacciones en marcha de ese
 renderer haya menos de 64 MiB de operaciones retenidas: pasado eso se ejecutan, y con 512 MiB de respuestas sin recoger el renderer se expulsa.

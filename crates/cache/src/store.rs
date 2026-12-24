@@ -172,6 +172,20 @@ impl DiskStore {
         ok.is_ok()
     }
 
+    /// Descifra `raw`, el indice de la particion, llevando la cuenta de lo que no se puede: cuando
+    /// ya se da por perdido se aparta, y el sitio empieza de nuevo.
+    fn counted_index(&self, path: &Path, raw: &[u8]) -> Option<Vec<u8>> {
+        let plain = self.unseal(raw);
+        if let Some(c) = &self.cipher {
+            if plain.is_some() {
+                c.found(path);
+            } else if c.lost(path, &raw[..raw.len().min(rsm_idb::disk::MARKED)]) {
+                let _ = rsm_sys::replace::set_aside(path);
+            }
+        }
+        plain
+    }
+
     fn read_sealed(&self, path: &Path, max: u64, budget: usize) -> Option<Item> {
         let meta = std::fs::metadata(path).ok()?;
         if meta.len() > max {
@@ -207,7 +221,12 @@ impl Store for DiskStore {
         if self.erased(&DiskStore::folder(part), INDEX) {
             return None;
         }
-        let it = self.read_sealed(&self.dir(part).join(INDEX), MAX_INDEX, self.index_budget)?;
+        let path = self.dir(part).join(INDEX);
+        if std::fs::metadata(&path).ok()?.len() > MAX_INDEX {
+            return None;
+        }
+        let raw = std::fs::read(&path).ok()?;
+        let it = Item::decode_with_budget(&self.counted_index(&path, &raw)?, self.index_budget)?;
         (crate::persist::partition_of(&it).as_ref() == Some(part)).then_some(it)
     }
 
@@ -258,7 +277,8 @@ impl Store for DiskStore {
     }
 
     fn exists(&self, part: &OriginKey) -> bool {
-        !self.erased(&DiskStore::folder(part), INDEX) && self.dir(part).join(INDEX).exists()
+        // Con la lista de borrados tomada no se sabe si vale: esta, y no se escribe encima.
+        (self.erase.busy() || !self.erased(&DiskStore::folder(part), INDEX)) && self.dir(part).join(INDEX).exists()
     }
 
     fn modified(&self, part: &OriginKey) -> Option<i64> {

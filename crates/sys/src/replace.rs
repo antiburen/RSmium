@@ -172,18 +172,28 @@ fn failed_again(path: &Path, data: &[u8], now: u64, start: u64) -> bool {
     starts >= u64::from(STARTS) && now - first >= LOST_AFTER
 }
 
+/// Apunta que lo de `path` (`data`, o su principio) no se ha podido descifrar; `true` si ya se da
+/// por perdido (ver [`failed_again`]). Para quien lee sus archivos sin [`load`].
+pub fn lost(path: &Path, data: &[u8]) -> bool {
+    static START: OnceLock<u64> = OnceLock::new();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let start = *START.get_or_init(|| now.as_nanos() as u64);
+    failed_again(path, data, now.as_secs(), start)
+}
+
+/// Lo de `path` se ha descifrado, o se borra: se olvida la cuenta de [`lost`].
+pub fn found(path: &Path) {
+    let _ = gone(&with(path, ".fallos"));
+}
+
 /// Lo que dice `parse` de lo de `path`, llevando la cuenta de lo que no se descifra.
 fn understood<T>(path: &Path, data: &[u8], parse: &impl Fn(&[u8]) -> Result<T, Bad>) -> Result<T, Bad> {
-    static START: OnceLock<u64> = OnceLock::new();
     let value = parse(data);
     match value {
-        Err(Bad::Unread) => {
-            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-            let start = *START.get_or_init(|| now.as_nanos() as u64);
-            if failed_again(path, data, now.as_secs(), start) { Err(Bad::Damaged) } else { value }
-        }
+        Err(Bad::Unread) if lost(path, data) => Err(Bad::Damaged),
+        Err(Bad::Unread) => value,
         _ => {
-            let _ = gone(&with(path, ".fallos"));
+            found(path);
             value
         }
     }

@@ -78,6 +78,12 @@ impl Cipher for Dpapi {
     fn open(&self, sealed: &[u8]) -> Option<Vec<u8>> {
         rsm_sys::crypto::unprotect(sealed, E_CACHE).ok()
     }
+    fn lost(&self, path: &Path, data: &[u8]) -> bool {
+        rsm_sys::replace::lost(path, data)
+    }
+    fn found(&self, path: &Path) {
+        rsm_sys::replace::found(path);
+    }
 }
 
 /// Funcion que despierta al broker.

@@ -436,7 +436,7 @@ fn disco_hostil_y_cuerpos_huerfanos() {
     assert!(!da.join("b999").exists());
     std::fs::copy(db.join("index"), da.join("index")).unwrap();
     let mut t = disk(&d);
-    assert_eq!(t.call(cl(2), &a, Call::Names), Outcome::Names(vec![]));
+    assert_eq!(t.call(cl(2), &a, Call::Names), Outcome::Failed(Failure::Unknown));
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -522,10 +522,66 @@ fn indice_ilegible_no_se_sobrescribe() {
     let mut t = disk(&d);
     assert_eq!(t.call(cl(2), &a, Call::Open { name: name("c") }), Outcome::Failed(Failure::Unknown));
     assert_eq!(t.call(cl(2), &a, Call::Open { name: name("otra") }), Outcome::Failed(Failure::Unknown));
+    assert_eq!(t.call(cl(2), &a, Call::Names), Outcome::Failed(Failure::Unknown), "no es un sitio sin caches");
+    assert_eq!(t.call(cl(2), &a, Call::Has { name: name("c") }), Outcome::Failed(Failure::Unknown));
     t.e.flush();
     drop(t);
     assert_eq!(std::fs::read(da.join("index")).unwrap(), raw, "el indice sigue intacto");
     assert_eq!(files(&d), before, "y sus cuerpos tambien");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Tomado el indice, el sitio recibe un error (no una cache vacia) y en cuanto se deja leer
+/// esta todo, sin reiniciar.
+#[cfg(windows)]
+#[test]
+fn indice_tomado_da_error_y_se_reintenta() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let p = part("https://a.example");
+    let (d, index, _) = saved("reintento", &p);
+    let before = std::fs::read(&index).unwrap();
+    let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&index).unwrap();
+    let mut t = disk(&d);
+    let asks = [Call::Has { name: name("v1") }, Call::Names, Call::Delete { name: name("v1") }, Call::Open { name: name("v1") }];
+    for ask in asks {
+        assert_eq!(t.call(cl(2), &p, ask), Outcome::Failed(Failure::Unknown));
+    }
+    drop(held);
+    assert_eq!(t.call(cl(2), &p, Call::Names), Outcome::Names(vec![name("v1")]));
+    assert_eq!(std::fs::read(&index).unwrap(), before);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Un cifrado que no abre nada y ya lo da por perdido.
+struct Lost;
+impl rsm_idb::disk::Cipher for Lost {
+    fn seal(&self, plain: &[u8]) -> Option<Vec<u8>> {
+        Xor.seal(plain)
+    }
+    fn open(&self, _: &[u8]) -> Option<Vec<u8>> {
+        None
+    }
+    fn lost(&self, _: &std::path::Path, _: &[u8]) -> bool {
+        true
+    }
+}
+
+/// Lo que ya no se va a descifrar se aparta y el sitio empieza de nuevo.
+#[test]
+fn indice_dado_por_perdido_se_aparta() {
+    let d = dir("perdido");
+    let a = part("https://a.example");
+    {
+        let mut t = disk(&d);
+        let h = t.open(cl(1), &a, "c");
+        t.put(cl(1), &a, h, "https://a.example/1", b"uno");
+        t.e.flush();
+    }
+    let index = dir_of(&d, "https://a.example").join("index");
+    let before = std::fs::read(&index).unwrap();
+    let mut store = DiskStore::open(&d, Some(std::sync::Arc::new(Lost)));
+    assert!(store.load(&a).is_none() && !store.exists(&a), "sigue sin dejar al sitio");
+    assert_eq!(std::fs::read(index.with_file_name("index.apartado")).unwrap(), before);
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -1280,7 +1336,7 @@ fn borrar_todo_alcanza_a_lo_que_no_se_puede_leer() {
         std::fs::OpenOptions::new().read(true).share_mode(0).open(d.join("pendientes")).unwrap()
     };
     let mut t = disk(&d);
-    assert_eq!(t.call(cl(2), &p, Call::Names), Outcome::Names(vec![]));
+    assert_eq!(t.call(cl(2), &p, Call::Names), Outcome::Failed(Failure::Unknown));
     t.e.clear(|_, origin, _| origin == "https://otro.example");
     assert!(index.exists(), "un borrado de otro sitio no lo toca");
     t.e.clear(|_, _, _| true);

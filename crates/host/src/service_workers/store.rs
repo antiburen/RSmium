@@ -7,7 +7,7 @@
 //! Formato: firma, un byte de cifrado y dos registros (`u32` de longitud, `u32` de CRC-32 y
 //! contenido): de que particion y origen es, y sus registros (`rsm_sw`).
 
-use rsm_idb::disk::Cipher;
+use rsm_idb::disk::{Cipher, MARKED};
 use rsm_idb::erase::Erase;
 use rsm_idb::tlv::Item;
 use rsm_sw::Key;
@@ -37,6 +37,12 @@ impl Cipher for Dpapi {
     }
     fn open(&self, sealed: &[u8]) -> Option<Vec<u8>> {
         rsm_sys::crypto::unprotect(sealed, E_SW).ok()
+    }
+    fn lost(&self, path: &Path, data: &[u8]) -> bool {
+        rsm_sys::replace::lost(path, data)
+    }
+    fn found(&self, path: &Path) {
+        rsm_sys::replace::found(path);
     }
 }
 
@@ -126,6 +132,7 @@ impl Store {
                 Ok(key) => s.keep_newest(key, Entry { path, size: meta.len(), modified: mtime(&meta) }),
                 Err(Bad::Unread) => s.hidden.push(path),
                 Err(Bad::Damaged) => {
+                    s.found(&path);
                     let _ = std::fs::remove_file(&path);
                 }
             }
@@ -155,7 +162,23 @@ impl Store {
             .collect()
     }
 
+    fn found(&self, path: &Path) {
+        if let Some(c) = &self.cipher {
+            c.found(path);
+        }
+    }
+
+    /// `read`, contando lo que no se descifra: cuando ya se da por perdido es un archivo
+    /// estropeado.
+    fn counted<T>(&self, path: &Path, data: &[u8], read: Result<T, Bad>) -> Result<T, Bad> {
+        match (read, &self.cipher) {
+            (Err(Bad::Unread), Some(c)) if c.lost(path, &data[..data.len().min(MARKED)]) => Err(Bad::Damaged),
+            (read, _) => read,
+        }
+    }
+
     fn delete(&mut self, path: &Path) {
+        self.found(path);
         if let Some(name) = file_name(path) {
             self.erase.remove(name);
         }
@@ -214,7 +237,8 @@ impl Store {
         let mut data = head[9..].to_vec();
         data.resize(8 + len, 0);
         f.read_exact(&mut data[8..]).map_err(failed)?;
-        self.key_of(head[8], record(&data).ok_or(Bad::Damaged)?.0)
+        let key = self.key_of(head[8], record(&data).ok_or(Bad::Damaged)?.0);
+        self.counted(path, &data, key)
     }
 
     fn read(&self, key: &Key, path: &Path) -> Result<Vec<Item>, Bad> {
@@ -225,10 +249,12 @@ impl Store {
         let flag = *data.get(8).filter(|_| data.starts_with(MAGIC)).ok_or(Bad::Damaged)?;
         let (head, rest) = record(&data[9..]).ok_or(Bad::Damaged)?;
         let (body, _) = record(rest).ok_or(Bad::Damaged)?;
-        if self.key_of(flag, head)? != *key {
+        if self.counted(path, &data, self.key_of(flag, head))? != *key {
             return Err(Bad::Damaged);
         }
-        self.opened(flag, body)?.list().map(<[Item]>::to_vec).ok_or(Bad::Damaged)
+        let items = self.counted(path, &data, self.opened(flag, body))?.list().map(<[Item]>::to_vec).ok_or(Bad::Damaged)?;
+        self.found(path);
+        Ok(items)
     }
 
     /// Lo guardado de una clave; vacio si no hay nada, no se puede leer o esta estropeado (y
@@ -291,6 +317,9 @@ impl Store {
     /// Borra la clave: el archivo vigente y los demas que haya de ella.
     pub fn remove(&mut self, key: &Key) {
         let paths = self.files_of(key);
+        for path in &paths {
+            self.found(path);
+        }
         self.files.remove(key);
         self.failed.remove(key);
         self.hidden.retain(|p| !paths.contains(p));
@@ -371,6 +400,34 @@ mod tests {
         let mut v: Vec<PathBuf> = std::fs::read_dir(d).map(|r| r.flatten().map(|e| e.path()).collect()).unwrap_or_default();
         v.sort();
         v
+    }
+
+    /// No abre nada; con `true`, ademas, ya lo da por perdido.
+    struct Sealed(bool);
+    impl Cipher for Sealed {
+        fn seal(&self, plain: &[u8]) -> Option<Vec<u8>> {
+            Flip.seal(plain)
+        }
+        fn open(&self, _: &[u8]) -> Option<Vec<u8>> {
+            None
+        }
+        fn lost(&self, _: &Path, _: &[u8]) -> bool {
+            self.0
+        }
+    }
+
+    #[test]
+    fn lo_que_ya_no_se_va_a_descifrar_se_quita() {
+        let d = temp("perdido");
+        let k = key("https://a.example");
+        Store::open(&d, Some(Arc::new(Flip))).save(&k, &[Item::str("x")]);
+        let mut s = Store::open(&d, Some(Arc::new(Sealed(false))));
+        assert!(s.load(&k).is_empty());
+        assert_eq!(files(&d).len(), 1, "sin darlo por perdido no se toca");
+        drop(s);
+        drop(Store::open(&d, Some(Arc::new(Sealed(true)))));
+        assert!(files(&d).is_empty());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

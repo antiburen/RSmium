@@ -638,14 +638,20 @@ impl Backend {
         !self.out.is_empty()
     }
 
-    /// Carga el origen del disco si hace falta.
-    fn origin(&mut self, ok: &OriginKey) -> &mut Origin {
+    /// Carga el origen del disco si hace falta. `None`: lo suyo esta y ahora no se puede leer; la
+    /// vez siguiente se intenta otra vez.
+    fn origin(&mut self, ok: &OriginKey) -> Option<&mut Origin> {
         let need = self.origins.get(ok).is_none_or(|o| !o.loaded);
         if need {
             let mut o = Origin { loaded: true, ..Origin::default() };
             if let Some(d) = self.disk.as_mut() {
                 let ex = self.extract.clone();
-                if let Some(muts) = d.load(ok) {
+                let Ok(found) = d.load(ok) else {
+                    // La web lo ha pedido: que «borrar los datos del sitio» lo alcance.
+                    self.origins.entry(ok.clone()).or_default();
+                    return None;
+                };
+                if let Some(muts) = found {
                     for it in &muts {
                         apply_mutation(&mut o, it, &ex);
                     }
@@ -655,7 +661,13 @@ impl Backend {
             }
             self.origins.insert(ok.clone(), o);
         }
-        self.origins.get_mut(ok).expect("origen cargado")
+        self.origins.get_mut(ok)
+    }
+
+    /// El error de quien pide algo de un origen que ahora no se puede leer.
+    fn unreadable(&mut self, client: Client, req: u32) {
+        let why = Item::str("Internal error opening backing store.");
+        self.reply(client, op::R_ERROR, vec![Item::Num(f64::from(req)), Item::str("UnknownError"), why]);
     }
 
     fn total_bytes(&self) -> u64 {
@@ -664,7 +676,10 @@ impl Backend {
 
     /// Bytes de un origen (cargandolo si hace falta).
     pub fn usage(&mut self, ok: &OriginKey) -> u64 {
-        self.origin(ok).bytes
+        match self.origin(ok).map(|o| o.bytes) {
+            Some(bytes) => bytes,
+            None => self.known_usage(ok),
+        }
     }
 
     /// Atiende un mensaje del cliente. `origin` es el que el navegador sabe del documento.
@@ -690,7 +705,10 @@ impl Backend {
                 let txn = l.get(5).and_then(Item::u32).ok_or("transaccion")?;
                 self.claim_conn(client, conn)?;
                 self.claim_txn(client, txn)?;
-                self.origin(origin);
+                if self.origin(origin).is_none() {
+                    self.unreadable(client, req);
+                    return Ok(());
+                }
                 let org = self.origins.get_mut(origin).expect("origen");
                 if !org.dbs.contains_key(&name) && org.dbs.len() >= MAX_DATABASES_PER_ORIGIN {
                     self.reply(client, op::R_ERROR, vec![Item::Num(req as f64), Item::str("QuotaExceededError"), Item::str("Too many databases.")]);
@@ -702,12 +720,19 @@ impl Backend {
             op::DELETE_DB => {
                 let req = l.get(1).and_then(Item::u32).ok_or("peticion")?;
                 let name = str_item(l.get(2)).ok_or("nombre")?;
-                self.origin(origin).queues.entry(name.clone()).or_default().push_back(Pending { client, req, kind: PKind::Delete, state: PState::New });
+                let Some(org) = self.origin(origin) else {
+                    self.unreadable(client, req);
+                    return Ok(());
+                };
+                org.queues.entry(name.clone()).or_default().push_back(Pending { client, req, kind: PKind::Delete, state: PState::New });
                 self.pump_queue(origin, &name);
             }
             op::DATABASES => {
                 let req = l.get(1).and_then(Item::u32).ok_or("peticion")?;
-                self.origin(origin);
+                if self.origin(origin).is_none() {
+                    self.unreadable(client, req);
+                    return Ok(());
+                }
                 let org = self.origins.get(origin).expect("origen");
                 // Una base en plena actualizacion cuenta con su version anterior.
                 let committed = |d: &Db| -> u64 {

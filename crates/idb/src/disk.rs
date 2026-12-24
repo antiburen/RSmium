@@ -32,6 +32,28 @@ const MAX_RECORD: usize = 256 << 20;
 pub trait Cipher: Send + Sync {
     fn seal(&self, plain: &[u8]) -> Option<Vec<u8>>;
     fn open(&self, sealed: &[u8]) -> Option<Vec<u8>>;
+    /// Apunta que lo de `path` (`data`, su principio) no se ha descifrado; `true` si ya se da por
+    /// perdido y hay que tratarlo como estropeado. La usan los almacenes de los sitios.
+    fn lost(&self, _path: &Path, _data: &[u8]) -> bool {
+        false
+    }
+    /// Lo de `path` se ha leido, o se borra: se olvida la cuenta de [`Cipher::lost`].
+    fn found(&self, _path: &Path) {}
+}
+
+/// Cuanto del principio de un archivo se da a [`Cipher::lost`] para reconocerlo.
+pub const MARKED: usize = 64 << 10;
+
+/// Lo guardado de un origen esta y ahora no se puede leer: ni se usa ni se sustituye.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Unread;
+
+/// Por que no se lee un archivo.
+enum Bad {
+    /// No ahora: tomado, o el sistema no lo descifra.
+    Unread,
+    /// No es un archivo de estos entero, o ya no se va a descifrar.
+    Damaged,
 }
 
 struct FileInfo {
@@ -145,6 +167,7 @@ impl Disk {
             if !pred(&partition, &origin, f.modified) {
                 self.hidden.push(f);
             } else if let Some(name) = f.path.file_name().and_then(|n| n.to_str()) {
+                self.found(&f.path);
                 gone.push(name.to_string());
             }
         }
@@ -181,6 +204,12 @@ impl Disk {
         Item::decode(&plain)
     }
 
+    fn found(&self, path: &Path) {
+        if let Some(c) = &self.cipher {
+            c.found(path);
+        }
+    }
+
     fn flag(&self) -> u8 {
         u8::from(self.cipher.is_some())
     }
@@ -211,52 +240,92 @@ impl Disk {
         self.files.get(ok).map_or(0, |f| f.modified)
     }
 
-    /// Mutaciones guardadas de un origen. Un archivo que existe y no se puede leer se aparta de los
-    /// vigentes: lo que venga despues va a otro y no encima de el.
-    pub fn load(&mut self, ok: &OriginKey) -> Option<Vec<Item>> {
-        let read = self.read(ok);
-        if read.is_none()
-            && let Some(f) = self.files.remove(ok)
-        {
-            self.hidden.push(f);
+    /// Mutaciones guardadas de un origen, o `None` si no tiene: las del ultimo archivo que cambio,
+    /// tambien si es uno que al arrancar no se pudo leer. Si ese esta y ahora no se lee es
+    /// [`Unread`]: no vale uno anterior ni se empieza de nuevo. Uno estropeado se deja como esta y
+    /// no cuenta.
+    pub fn load(&mut self, ok: &OriginKey) -> Result<Option<Vec<Item>>, Unread> {
+        let base = base_name(ok);
+        let name_of = |p: &Path| p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+        let ours: Vec<PathBuf> = self.hidden.iter().map(|f| f.path.clone()).filter(|p| number(&name_of(p), &base).is_some()).collect();
+        // Con la lista de borrados tomada no se sabe cual vale.
+        if self.erase.busy() && !ours.is_empty() {
+            return Err(Unread);
         }
-        read
+        let current = self.files.get(ok).map(|f| f.path.clone());
+        let mut candidates: Vec<PathBuf> = current.iter().cloned().chain(ours.into_iter().filter(|p| !self.erase.hides(&name_of(p)))).collect();
+        candidates.sort_by_cached_key(|p| std::cmp::Reverse((std::fs::metadata(p).and_then(|m| m.modified()).ok(), number(&name_of(p), &base))));
+        for path in candidates {
+            match self.read(ok, &path) {
+                Ok(muts) => {
+                    self.found(&path);
+                    if current.as_ref() != Some(&path)
+                        && let Some(at) = self.hidden.iter().position(|f| f.path == path)
+                    {
+                        let file = self.hidden.remove(at);
+                        self.files.insert(ok.clone(), file);
+                    }
+                    return Ok(Some(muts));
+                }
+                Err(Bad::Unread) => return Err(Unread),
+                Err(Bad::Damaged) => {
+                    // Lo que venga despues va a otro archivo y no encima de este.
+                    if current.as_ref() == Some(&path)
+                        && let Some(f) = self.files.remove(ok)
+                        && path.exists()
+                    {
+                        self.hidden.push(f);
+                    }
+                }
+            }
+        }
+        Ok(None)
     }
 
-    /// `None`: no hay archivo o no se puede leer. Solo se recorta la cola que un corte dejo a
-    /// medias (longitud o CRC): lo que no se descifra o no se entiende no se toca.
-    fn read(&self, ok: &OriginKey) -> Option<Vec<Item>> {
-        let f = self.files.get(ok)?;
-        if std::fs::metadata(&f.path).ok()?.len() > MAX_FILE {
-            return None;
+    /// Solo se recorta la cola que un corte dejo a medias (longitud o CRC): lo que no se descifra o
+    /// no se entiende no se toca.
+    fn read(&self, ok: &OriginKey, path: &Path) -> Result<Vec<Item>, Bad> {
+        let failed = |e: std::io::Error| if e.kind() == std::io::ErrorKind::NotFound { Bad::Damaged } else { Bad::Unread };
+        if std::fs::metadata(path).map_err(failed)?.len() > MAX_FILE {
+            return Err(Bad::Damaged);
         }
-        let data = std::fs::read(&f.path).ok()?;
+        let data = std::fs::read(path).map_err(failed)?;
         if data.len() < 9 || &data[..8] != MAGIC {
-            return None;
+            return Err(Bad::Damaged);
         }
         let flag = data[8];
+        let le = |at: usize| u32::from_le_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]);
         let mut pos = 9;
         let mut out = Vec::new();
         let mut first = true;
         while pos + 8 <= data.len() {
-            let len = u32::from_le_bytes(data[pos..pos + 4].try_into().ok()?) as usize;
-            let crc = u32::from_le_bytes(data[pos + 4..pos + 8].try_into().ok()?);
+            let len = le(pos) as usize;
+            let crc = le(pos + 4);
             let Some(body) = data.get(pos + 8..pos + 8 + len) else { break };
             if len > MAX_RECORD || rsm_codec::crc32(body) != crc {
                 break;
             }
-            let it = self.unseal(flag, body)?;
+            let it = match (flag, &self.cipher) {
+                (1, Some(c)) => match c.open(body) {
+                    Some(plain) => Item::decode(&plain),
+                    None if c.lost(path, &data[..data.len().min(MARKED)]) => None,
+                    None => return Err(Bad::Unread),
+                },
+                (0, None) => Item::decode(body),
+                _ => None,
+            };
+            let it = it.ok_or(Bad::Damaged)?;
             pos += 8 + len;
             if first {
                 if parse_header(&it).as_ref() != Some(ok) {
-                    return None;
+                    return Err(Bad::Damaged);
                 }
                 first = false;
                 continue;
             }
-            let l = it.list()?;
+            let l = it.list().ok_or(Bad::Damaged)?;
             if l.first().and_then(Item::u32) != Some(BATCH) {
-                return None;
+                return Err(Bad::Damaged);
             }
             if let Some(m) = l.get(1).and_then(Item::list) {
                 out.extend(m.iter().cloned());
@@ -264,15 +333,15 @@ impl Disk {
         }
         // Sin cabecera entera no es un corte al final: no se recorta nada.
         if first {
-            return None;
+            return Err(Bad::Damaged);
         }
         if pos < data.len() {
             // Cola rota (corte de luz a mitad de un lote): se queda fuera.
-            if let Ok(fh) = OpenOptions::new().write(true).open(&f.path) {
+            if let Ok(fh) = OpenOptions::new().write(true).open(path) {
                 let _ = fh.set_len(pos as u64);
             }
         }
-        Some(out)
+        Ok(out)
     }
 
     fn new_path(&self, ok: &OriginKey) -> PathBuf {
@@ -349,6 +418,7 @@ impl Disk {
             // quitarlo haria volver a otro. Sin vigente no hay nada que tocar.
             let Some(current) = self.files.get(ok).and_then(|f| f.path.file_name()?.to_str()).map(str::to_string) else { return };
             if self.files_of(ok).iter().all(|n| *n == current || self.erase.lists(n)) {
+                self.found(&self.dir.join(&current));
                 self.files.remove(ok);
                 self.erase.remove(&current);
                 return;
@@ -375,6 +445,9 @@ impl Disk {
     /// Borra el origen: el archivo vigente y los demas que haya de el.
     pub fn remove(&mut self, ok: &OriginKey) {
         let names = self.files_of(ok);
+        for name in &names {
+            self.found(&self.dir.join(name));
+        }
         self.files.remove(ok);
         self.hidden.retain(|f| !f.path.file_name().and_then(|n| n.to_str()).is_some_and(|n| names.iter().any(|x| x == n)));
         self.erase.remove_all(names.iter().map(String::as_str));

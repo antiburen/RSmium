@@ -68,7 +68,9 @@ mas de 64 KiB que no cabe en ella se descarta segun llega y se contesta, en su o
 Escritura atomica; los cuerpos van a disco al guardarse y los indices cada segundo, tambien con llamadas sin parar, con
 tope (100.000 entradas, 64 MiB de indice y 192 MiB
 de memoria al leerlo por particion, la misma con la que se lee: por encima, `QuotaExceededError`); los cuerpos que ningun indice cita se borran al cargar. Un indice que no
-se puede leer no se pisa: esa particion no se usa en la sesion. Las particiones se cargan al usarse y, por encima de 64
+se puede leer no se pisa, y el sitio no ve una cache vacia: sus llamadas fallan con `UnknownError` y la siguiente lo
+vuelve a intentar. El que no se descifra en tres arranques y a lo largo de un dia se aparta (`index.apartado`) y la
+particion empieza de nuevo; el que se descifra y no se entiende la deja sin usar en la sesion. Las particiones se cargan al usarse y, por encima de 64
 MiB de indices en memoria, se descargan las que no tienen caches abiertas ni cambios pendientes; por encima del doble,
 tambien las abiertas que se pueden recargar sin perder nada. Cada entrada se busca por su URL (indices por cache, con y
 sin consulta), su `Vary` se lee una vez al guardarla (sin repetidos; mas de 64 nombres distintos se rechaza como `*`,

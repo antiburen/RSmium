@@ -430,6 +430,8 @@ pub struct Engine {
     cataloged: bool,
     /// Particiones cuyo indice existe pero no se puede leer: no se escriben (no se pisan).
     broken: HashSet<OriginKey>,
+    /// De las rotas, las que se leyeron y no se entienden: no se vuelven a intentar.
+    undecodable: HashSet<OriginKey>,
     dirty: HashSet<OriginKey>,
     clock: u64,
     budget: u64,
@@ -586,6 +588,7 @@ impl Engine {
             catalog: HashMap::new(),
             cataloged: true,
             broken: HashSet::new(),
+            undecodable: HashSet::new(),
             dirty: HashSet::new(),
             clock: 0,
             budget: MEMORY_BUDGET,
@@ -725,12 +728,14 @@ impl Engine {
             p.last_use = self.clock;
             return;
         }
-        if self.broken.contains(part) {
+        // Lo que no se dejo leer se intenta otra vez: puede que ya se deje.
+        if self.broken.contains(part) && self.undecodable.contains(part) {
             return;
         }
+        self.broken.remove(part);
         let Some(store) = self.store.as_mut() else { return };
         let Some(index) = store.load(part) else {
-            // Hay indice pero no se lee: no se toca (ni se pisa) en esta sesion.
+            // Hay indice pero no se lee: no se toca (ni se pisa) mientras siga asi.
             if store.exists(part) {
                 self.broken.insert(part.clone());
             }
@@ -738,8 +743,10 @@ impl Engine {
         };
         let Some(mut p) = crate::persist::decode(part, &index) else {
             self.broken.insert(part.clone());
+            self.undecodable.insert(part.clone());
             return;
         };
+        self.undecodable.remove(part);
         // Cuerpos que ningun indice cita (una escritura interrumpida): fuera.
         let keep: HashSet<u64> = p.caches.values().flat_map(|c| c.entries.values()).map(|e| e.body_id).filter(|b| *b != 0).collect();
         store.sweep(part, &keep);
@@ -876,6 +883,10 @@ impl Engine {
             return Err(Violation("particion de Cache Storage ocupada"));
         }
         self.ensure(part);
+        // De lo que esta y no se puede leer no se contesta como si no hubiera nada.
+        if self.broken.contains(part) && !matches!(call, Call::Release { .. } | Call::Gone | Call::Estimate) {
+            return Ok(Progress::Done(Some(Reply { id, outcome: Outcome::Failed(Failure::Unknown) }.encode())));
+        }
         let outcome = match call {
             Call::Open { name } => self.open(client, part, name)?,
             Call::Has { name } => Outcome::Bool(self.parts.get(part).is_some_and(|p| p.id_of(&name).is_some())),

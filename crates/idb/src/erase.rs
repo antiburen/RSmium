@@ -110,6 +110,11 @@ impl Erase {
         self.unread.is_some()
     }
 
+    /// La lista la tiene otro y puede que luego se lea; no es que no se descifre.
+    pub fn busy(&self) -> bool {
+        self.unread.is_some() && self.sealed_at.is_none()
+    }
+
     /// Lo que habia en `name` se ha sustituido entero: ya no hay nada viejo que borrar ahi.
     pub fn written(&mut self, name: &str) {
         self.stale |= self.pending.remove(name);
