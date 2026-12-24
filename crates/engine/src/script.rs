@@ -1074,6 +1074,17 @@ impl w::Host for Bridge {
         if pseudo.is_some() {
             return None;
         }
+        // Las logicas que no dependen del sentido del texto, con el modo de escritura horizontal
+        // que usa la maqueta.
+        let property = match property {
+            "block-size" => "height",
+            "inline-size" => "width",
+            "min-block-size" => "min-height",
+            "min-inline-size" => "min-width",
+            "margin-block-start" => "margin-top",
+            "margin-block-end" => "margin-bottom",
+            p => p,
+        };
         if matches!(property, "transform" | "min-width" | "min-height") {
             // Lo que no tiene estilo guardado (dentro de `display: none`) queda con lo computado.
             let st = self.computed_style(doc, node, None)?;

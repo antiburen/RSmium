@@ -288,4 +288,22 @@ fn a_fieldset_is_a_block_or_an_inline_block_whatever_its_table_display() {
     for display in ["inline", "inline-block", "inline-table"] {
         assert_eq!(t.js(&format!("box('{display}')")), "30px 58", "{display}");
     }
+    // Sin caja propia, como cualquier otro elemento.
+    for display in ["contents", "none"] {
+        assert_eq!(t.js(&format!("box('{display}')")), "auto 0", "{display}");
+    }
+}
+
+/// Los valores son los de Chrome (fieldset-percentage-block-size de WPT).
+#[test]
+fn percentages_in_a_fieldset_come_from_its_height_less_what_the_legend_sticks_out() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><style>fieldset { block-size: 100px; padding: 0; border: 10px solid } legend { block-size: 80%; padding: 0 }
+         fieldset > div { block-size: 100% }</style><body><fieldset><legend id=l>legend</legend><div id=d>div</div></fieldset>
+         <script>var size = id => { const s = getComputedStyle(document.getElementById(id)); return [s.blockSize, s.height, s.marginBlockStart].join(' ') };</script>",
+    );
+    assert!(t.errors().is_empty(), "{:?}", t.errors());
+    assert_eq!(t.js("size('l')"), "80px 80px 0px");
+    assert_eq!(t.js("size('d')"), "30px 30px 0px");
 }
