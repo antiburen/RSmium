@@ -34,6 +34,11 @@ impl Cls {
         self.add_ctor(Box::new(f));
         self
     }
+    pub fn legacy_caller(mut self, f: impl Hf) -> Self {
+        let cx = self.cx.clone();
+        self.b = self.b.legacy_caller(move |rt, call| f(&cx, rt, call));
+        self
+    }
     pub fn method(mut self, name: &str, arity: u32, f: impl Hf) -> Self {
         self.add_method(name, arity, Box::new(f));
         self

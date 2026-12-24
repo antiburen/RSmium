@@ -1057,6 +1057,9 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime) {
     reg(rt, "clearInterval", 0, clear_timer);
     reg(rt, "requestAnimationFrame", 1, request_frame);
     reg(rt, "cancelAnimationFrame", 1, cancel_frame);
+    // Los nombres de antes: mismas funciones, con su propio `name`.
+    reg(rt, "webkitRequestAnimationFrame", 1, request_frame);
+    reg(rt, "webkitCancelAnimationFrame", 1, cancel_frame);
     reg(rt, "requestIdleCallback", 1, request_idle);
     reg(rt, "cancelIdleCallback", 1, cancel_idle);
     reg(rt, "queueMicrotask", 1, queue_microtask);

@@ -4,6 +4,7 @@ DOM suelto para scripts, separado de `rsm-webapi-core` (que lo llama por la tabl
 
 | Modulo | Que |
 |---|---|
+| `all` | la clase de `document.all`, y `captureEvents`/`releaseEvents` |
 | `traversal` | `TreeWalker`, `NodeIterator`, `NodeFilter` y el ajuste de los iteradores al quitar nodos |
 | `aria` | reflejo de ARIA en `Element` y `ElementInternals` (cadenas y referencias a elementos) |
 | `pointer` | captura del puntero (`setPointerCapture`) |

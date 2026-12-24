@@ -39,7 +39,10 @@ Guiones del navegador (`Runtime::eval_internal`, solo fuentes estáticas): se an
 los runtimes comparten texto, instrucciones y posiciones; cada uno tiene sus constantes, objetos y estado. Todos los
 guiones de las ligaduras entran por ahí: una ventana más cuesta unos 14 ms de CPU y un marco en blanco 13 ms (antes 33).
 En ellos una `function` no construye ni tiene `prototype` (son los métodos y accesores de la plataforma), salvo que su
-texto mire `new.target`: así se escribe un constructor que no sea una `class`.
+texto mire `new.target`: así se escribe un constructor que no sea una `class`. Tampoco pasan por el iterador de la
+página: al desestructurar, con `...` o con `for of`, un array corriente se recorre con el de fábrica aunque la página
+haya cambiado `Array.prototype[Symbol.iterator]`. Lo que la página entrega como secuencia se recorre con su iterador
+(función `sequence` del guion que la recibe).
 
 Numeros a texto: los digitos minimos salen de una implementacion propia de Ryu (Adams, PLDI 2018) con las tablas de
 potencias de 5 calculadas al primer uso; se comprueba contra la biblioteca estandar con 200 millones de doubles al azar

@@ -345,6 +345,15 @@ impl Runtime {
                 let list = self.stack[args..args + argc].to_vec();
                 self.proxy_call(fo, this, &list, new_target)
             }
+            &Kind::Host(c, ..) => {
+                let Some(f) = self.class_ref(c).and_then(|c| c.caller.clone()) else { return Err(self.type_err("not a function")) };
+                let prev = self.enter_fn_realm(fo)?;
+                let r = self.run_host(f, fo, this, args, argc, new_target);
+                if let Some(p) = prev {
+                    self.restore_realm(p);
+                }
+                r
+            }
             _ => Err(self.type_err("not a function")),
         }
     }
@@ -2288,13 +2297,19 @@ impl Runtime {
     }
 
     // ---- iteracion ----
+    /// Lo que se esta ejecutando es un guion del navegador.
+    fn in_internal_script(&self) -> bool {
+        self.frames.last().and_then(|f| self.heap.func(f.func)).is_some_and(|d| d.code.consts.source.shared.is_some())
+    }
     pub(crate) fn get_iterator(&mut self, v: Value) -> Res<(Value, Value)> {
         if let Some(o) = v.as_obj()
             && let ob = self.heap.obj(o)
             && matches!(ob.kind, Kind::Array(_))
             && ob.shape == ROOT_SHAPE
             && ob.proto.as_obj() == Some(self.proto(P::Array))
-            && self.array_iter_pristine()
+            // En un guion del navegador, un array corriente se recorre como de fabrica aunque la
+            // pagina haya cambiado como se recorren.
+            && (self.array_iter_pristine() || self.in_internal_script())
         {
             let it = self.new_iter(P::ArrayIter, IT_VALUES, v, Value::UNDEFINED);
             return Ok((Value::obj(it), Value::obj(self.proto(P::ArrayIterNext))));

@@ -137,6 +137,27 @@ fn las_listas_internas_no_pasan_por_el_iterador_de_la_pagina() {
     assert_eq!(got, "true true 1|");
 }
 
+/// Las secuencias que la pagina entrega a lo escrito en guiones internos se recorren con su
+/// iterador, como en la plataforma, tambien si son arrays corrientes con el de fabrica cambiado.
+#[test]
+fn las_secuencias_de_la_pagina_se_recorren_con_su_iterador() {
+    let mut t = page("<div id=w></div>");
+    t.js("var it = Array.prototype[Symbol.iterator];
+        const given = [{ opacity: 0 }, { opacity: 0.5 }, { opacity: 1 }];
+        const curve = [1, 2, 3, 4];
+        Array.prototype[Symbol.iterator] = function* () {
+            if (this === given) { yield given[0]; yield given[2]; }
+            else if (this === curve) yield 7;
+            else yield* it.call(this);
+        };
+        var frames = w.animate(given, 1000).effect.getKeyframes().map(f => f.opacity).join();
+        var gain = new OfflineAudioContext(1, 128, 44100).createGain().gain, seen;
+        // Con un solo valor no hay curva.
+        try { gain.setValueCurveAtTime(curve, 0, 1); seen = 'curva'; } catch (e) { seen = e.name; }
+        Array.prototype[Symbol.iterator] = it; ''");
+    assert_eq!(t.js("frames + ' ' + seen"), "0,1 InvalidStateError");
+}
+
 /// Los eventos de confianza que piden los scripts internos solo van a sus objetos: aunque la pagina
 /// cambie de que hereda una clase, y con ello lo que devuelve `super()`, la ventana no los recibe.
 #[test]

@@ -43,6 +43,8 @@ pub enum CollKind {
     Name(Rc<str>),
     /// `control.labels`.
     Labels,
+    /// `document.all[name]` cuando hay varios.
+    AllNamed(Rc<str>),
     /// `document[name]` y `window[name]` cuando hay varios.
     DocumentNamed(Rc<str>),
     WindowNamed(Rc<str>),
@@ -100,7 +102,7 @@ impl CollData {
         let subtree = |top, deps| !d.subtree_changed_since(top, at) && !d.attrs_changed_since(deps, at);
         match self.kind {
             // Dependen de `id` y `name`, sin marca propia: cualquier cambio las recalcula.
-            K::DocumentNamed(_) | K::WindowNamed(_) => at == d.version(),
+            K::AllNamed(_) | K::DocumentNamed(_) | K::WindowNamed(_) => at == d.version(),
             K::Cells | K::Bodies => !changed(self.root),
             K::Rows => two_levels(&["thead", "tbody", "tfoot"]),
             K::Options => two_levels(&["optgroup"]),
@@ -159,10 +161,18 @@ fn matches(cx: &Cx, d: &Document, root: NodeId, kind: &CollKind, n: NodeId) -> b
         CollKind::DatalistOptions => html && *name == *"option",
         CollKind::FieldsetElements => crate::forms::is_listed(d, n),
         CollKind::Name(name) => html && e.attr("name") == Some(name),
+        CollKind::AllNamed(name) => all_names(e, name),
         CollKind::DocumentNamed(name) => rsm_dom::document_names(e, name),
         CollKind::WindowNamed(name) => rsm_dom::window_names(e, name),
         CollKind::ChildNodes | CollKind::Labels => false,
     }
+}
+
+/// En `document.all` (su clase, en `rsm-webapi-dom`) el `name` solo cuenta en algunos elementos.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn all_names(e: &rsm_dom::Element, name: &str) -> bool {
+    const NAMED: [&str; 14] = ["a", "button", "embed", "form", "frame", "frameset", "iframe", "img", "input", "map", "meta", "object", "select", "textarea"];
+    e.attr("id") == Some(name) || (e.namespace == Namespace::Html && NAMED.contains(&&*e.name.as_str()) && e.attr("name") == Some(name))
 }
 
 fn cx_is_html_doc(cx: &Cx, d: &Document, n: NodeId) -> bool {
@@ -192,7 +202,8 @@ fn compute(cx: &Cx, d: &Document, c: &CollData) -> Vec<NodeId> {
     out
 }
 
-fn with_items<R>(cx: &Cx, data: u64, f: impl FnOnce(&Document, &[NodeId]) -> R) -> Option<R> {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn with_items<R>(cx: &Cx, data: u64, f: impl FnOnce(&Document, &[NodeId]) -> R) -> Option<R> {
     let d = cx.doc();
     let s = cx.s.borrow();
     match s.objs.get(data)? {
@@ -226,7 +237,8 @@ pub(crate) fn items(cx: &Cx, rt: &Runtime, v: Value) -> Option<Vec<NodeId>> {
     with_items(cx, d, |_, it| it.to_vec())
 }
 
-fn length(cx: &Cx, data: u64) -> u32 {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn length(cx: &Cx, data: u64) -> u32 {
     if let Some(ObjData::Collection(c)) = cx.s.borrow().objs.get(data)
         && let Some(elements) = c.siblings()
     {
@@ -241,7 +253,8 @@ fn length(cx: &Cx, data: u64) -> u32 {
     }
     with_items(cx, data, |_, it| it.len() as u32).unwrap_or(0)
 }
-fn item(cx: &Cx, data: u64, i: u32) -> Option<NodeId> {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn item(cx: &Cx, data: u64, i: u32) -> Option<NodeId> {
     if let Some(ObjData::Collection(c)) = cx.s.borrow().objs.get(data)
         && let Some(elements) = c.siblings()
     {
@@ -271,7 +284,8 @@ fn named(cx: &Cx, data: u64, name: &str) -> Option<NodeId> {
     .flatten()
 }
 
-fn names(cx: &Cx, data: u64) -> Vec<String> {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn names(cx: &Cx, data: u64) -> Vec<String> {
     with_items(cx, data, |d, it| {
         let mut out: Vec<String> = Vec::new();
         for &n in it {
@@ -332,7 +346,8 @@ pub(crate) fn live_list(cx: &Cx, rt: &mut Runtime, owner: NodeId, kind: CollKind
     Ok(v)
 }
 /// `HTMLCollection` viva (o `HTMLFormControlsCollection`/`HTMLOptionsCollection`).
-pub(crate) fn collection(cx: &Cx, rt: &mut Runtime, root: NodeId, kind: CollKind) -> Res<Value> {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn collection(cx: &Cx, rt: &mut Runtime, root: NodeId, kind: CollKind) -> Res<Value> {
     let class = match kind {
         CollKind::FormElements => "HTMLFormControlsCollection",
         CollKind::Options => "HTMLOptionsCollection",
@@ -405,44 +420,6 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let d = this_data(cx, rt, call)?;
             let i = to_u32(cx, rt, call.arg(0))?;
             let n = item(cx, d, i);
-            cx.wrap_opt(rt, n)
-        })
-        .method("namedItem", 1, |cx, rt, call| {
-            let d = this_data(cx, rt, call)?;
-            let name = arg_str(cx, rt, call, 0)?;
-            let n = named(cx, d, &name);
-            cx.wrap_opt(rt, n)
-        })
-        .indexed(
-            |cx, rt, d, i| match item(cx, d, i) {
-                Some(n) => cx.wrap(rt, n).map(Some),
-                None => Ok(None),
-            },
-            |cx, _, d| length(cx, d),
-        )
-        .named_getter(|cx, rt, d, name| match named(cx, d, name) {
-            Some(n) => cx.wrap(rt, n).map(Some),
-            None => Ok(None),
-        })
-        .named_enum(|cx, _, d| names(cx, d))
-        .obj(rt, reg);
-    // Sin `[[Call]]`: `document.all(0)` no se admite.
-    Cls::new(cx, "HTMLAllCollection")
-        .getter("length", |cx, rt, call| {
-            let d = this_data(cx, rt, call)?;
-            Ok(Value::number(length(cx, d) as f64))
-        })
-        .method("item", 0, |cx, rt, call| {
-            let d = this_data(cx, rt, call)?;
-            let v = call.arg(0);
-            if v.is_undefined() {
-                return Ok(Value::NULL);
-            }
-            let s = crate::bind::to_str(cx, rt, v)?;
-            let n = match s.parse::<u32>() {
-                Ok(i) if i.to_string() == s => item(cx, d, i),
-                _ => named(cx, d, &s),
-            };
             cx.wrap_opt(rt, n)
         })
         .method("namedItem", 1, |cx, rt, call| {

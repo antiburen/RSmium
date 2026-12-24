@@ -1,12 +1,13 @@
 //! Partes del DOM que el nucleo llama por enganches (ver `rsm_webapi_core::areas`): el recorrido del
 //! arbol (`TreeWalker`, `NodeIterator`), el marcado (serializacion, XML, `DOMParser`), el reflejo de
-//! ARIA, la captura del puntero, lo antiguo y tactil de los eventos, XPath, `ResizeObserver`,
+//! ARIA, `document.all`, la captura del puntero, lo antiguo y tactil de los eventos, XPath, `ResizeObserver`,
 //! `IntersectionObserver` y `DataTransfer`.
 
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
 #![allow(clippy::type_complexity)]
 
+mod all;
 pub mod aria;
 pub mod datatransfer;
 mod loose;
@@ -37,6 +38,7 @@ pub fn dom_members(class: &str, c: Cls) -> Cls {
 /// Las interfaces propias de este crate.
 #[doc(hidden)] // interno de rsm-webapi
 pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
+    all::register(cx, rt, reg)?;
     loose::register(cx, rt, reg)?;
     uievents::register(cx, rt, reg)?;
     xpath::register(cx, rt, reg)

@@ -197,13 +197,16 @@
     }
     return self;
   }
+  // La secuencia que entrega la pagina se recorre con su iterador, como en la plataforma: en estos
+  // guiones un array corriente se recorre con el de fabrica.
+  const sequence = v => { const f = v[iterSym]; return { __proto__: null, [iterSym]: () => apply(f, v, []) }; };
   // sequence<float> a Float32Array propio (copia).
   function floatList(v, w) {
     if (v === null || (typeof v !== 'object' && typeof v !== 'function')) throw new TE(`${w}The provided value cannot be converted to a sequence.`);
     if (isF32(v)) return apply(f32Slice, v, []);
     if (typeof v[iterSym] !== 'function') throw new TE(`${w}The provided value cannot be converted to a sequence.`);
     const tmp = bare();
-    for (const x of v) {
+    for (const x of sequence(v)) {
       if (tmp.length >= 1 << 24) throw new RE(`${w}The sequence is too long.`);
       tmp[tmp.length] = float(x, w);
     }
@@ -212,7 +215,7 @@
   function doubleList(v, w) {
     if (v === null || (typeof v !== 'object' && typeof v !== 'function') || typeof v[iterSym] !== 'function') throw new TE(`${w}The provided value cannot be converted to a sequence.`);
     const out = bare();
-    for (const x of v) {
+    for (const x of sequence(v)) {
       if (out.length > 64) break;
       out[out.length] = dbl(x, w);
     }

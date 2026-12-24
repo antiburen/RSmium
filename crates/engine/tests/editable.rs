@@ -972,3 +972,205 @@ fn donde_los_espacios_se_guardan_tal_cual_no_se_convierten() {
     t.js("h.focus(); getSelection().collapse(h.firstChild.firstChild, 4); document.execCommand('delete'); ''");
     assert_eq!(t.js("h.firstChild.textContent.replace(/\\u00a0/g, '_')"), "a__");
 }
+
+/// Coloca el cursor (o la seleccion) en el nodo de `path` y ejecuta `ops`. Devuelve el HTML que
+/// queda, con `_` por espacio y `~` por espacio de no separacion, y donde queda el cursor. Lo que
+/// se espera en las tablas de abajo es lo que da Chrome 159.
+const CASE: &str = "<script>
+function run(html, path, a, b, ops) {
+  const at = p => { let n = h; for (const i of p) n = n.childNodes[i]; return n; };
+  h.innerHTML = html; h.focus();
+  getSelection().setBaseAndExtent(at(path), a, at(path), b === null ? a : b);
+  for (const [c, v] of ops) document.execCommand(c, false, v);
+  return shown();
+}
+function shown() {
+  const s = getSelection(), p = [];
+  for (let n = s.anchorNode; n && n !== h; n = n.parentNode) p.unshift([...n.parentNode.childNodes].indexOf(n));
+  return h.innerHTML.replace(/ /g, '_').replace(/&nbsp;/g, '~').replace(/\\t/g, '\\\\t') + ' [' + p + ']:' + s.anchorOffset;
+}
+</script>";
+
+/// Cada caso es `(argumentos de run, resultado)`.
+fn cases(list: &[(&str, &str)]) {
+    let mut t = page(&format!("{CASE}<div id=h contenteditable></div>"));
+    let mut wrong = Vec::new();
+    for (args, want) in list {
+        let got = t.js(&format!("run({args})"));
+        if got != *want {
+            wrong.push(format!("{args}\n   sale {got}\n   y es {want}"));
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}
+
+#[test]
+fn al_borde_de_un_elemento_se_escribe_donde_chrome() {
+    cases(&[
+        ("'ab<b>cd</b>', [1, 0], 0, null, [['insertText', 'z']]", "abz<b>cd</b> [0]:3"),
+        ("'<b>ab</b>cd', [1], 0, null, [['insertText', 'z']]", "<b>abz</b>cd [0,0]:3"),
+        ("'<b>ab</b><i>cd</i>', [1, 0], 0, null, [['insertText', ' ']]", "<b>ab~</b><i>cd</i> [0,0]:3"),
+        ("'ab <span>cd</span>', [1, 0], 0, null, [['insertText', ' ']]", "ab~~<span>cd</span> [0]:4"),
+        ("'ab<span style=\"white-space:pre\">  </span>cd', [2], 0, null, [['insertText', ' ']]", "ab<span_style=\"white-space:pre\">___</span>cd [1,0]:3"),
+        // Nunca al final de un enlace, ni dentro de lo que no se edita.
+        ("'<a href=\"h\">ab</a>cd', [0, 0], 2, null, [['insertText', 'z']]", "<a_href=\"h\">ab</a>zcd [1]:1"),
+        ("'ab<a href=\"h\">cd</a>', [1, 0], 0, null, [['insertText', 'z']]", "abz<a_href=\"h\">cd</a> [0]:3"),
+        ("'<div>ab</div><b>cd</b>', [1, 0], 0, null, [['insertText', 'z']]", "<div>ab</div><b>zcd</b> [1,0]:1"),
+        // Lo que sustituye a una seleccion se queda donde estaba.
+        ("'ab<b>cd</b>', [1, 0], 0, 1, [['insertText', 'z']]", "ab<b>zd</b> [1,0]:1"),
+    ]);
+}
+
+#[test]
+fn los_espacios_al_borde_de_un_texto_se_ven() {
+    cases(&[
+        ("'ab<img>', [0], 2, null, [['insertText', ' ']]", "ab~<img> [0]:3"),
+        ("'<img>cd', [1], 0, null, [['insertText', ' ']]", "<img>~cd [1]:1"),
+        // Al partir la linea, los de los dos lados del corte.
+        ("'ab  cd', [0], 2, null, [['insertLineBreak']]", "ab<br>~cd [2]:0"),
+        ("'ab cd', [0], 2, null, [['insertParagraph'], ['insertText', 'x']]", "ab<div>x_cd</div> [1,0]:1"),
+    ]);
+}
+
+#[test]
+fn el_tabulador_va_en_un_span_que_lo_conserva() {
+    let span = "<span_style=\"white-space:pre\">";
+    let tab = |args: &str, want: &str| cases(&[(args, &want.replace("<S>", span))]);
+    tab("'abcd', [0], 2, null, [['insertText', '\\t']]", "ab<S>\\t</span>cd [1,0]:1");
+    tab("'ab', [0], 2, null, [['insertText', '\\t'], ['insertText', '\\t']]", "ab<S>\\t\\t</span> [1,0]:2");
+    tab("'ab', [0], 2, null, [['insertText', '\\t'], ['insertText', 'c']]", "ab<S>\\t</span>c [2]:1");
+    tab("'ab', [0], 2, null, [['insertText', '\\t'], ['insertText', ' ']]", "ab<S>\\t</span>~ [2]:1");
+    tab("'<pre>ab</pre>', [0, 0], 2, null, [['insertText', '\\t']]", "<pre>ab<S>\\t</span></pre> [0,1,0]:1");
+}
+
+#[test]
+fn al_borrar_se_van_los_elementos_que_quedan_vacios() {
+    cases(&[
+        ("'ab<b>x</b>cd', [1, 0], 0, 1, [['delete']]", "abcd [0]:2"),
+        ("'ab <b>x</b> cd', [2], 0, null, [['delete']]", "ab_~cd [0]:3"),
+        ("'ab <b>x</b> cd', [0], 3, null, [['forwardDelete']]", "ab_~cd [0]:3"),
+        ("'a<span class=\"k\">x</span>b', [1, 0], 0, 1, [['delete']]", "ab [0]:1"),
+        ("'a<a href=\"h\">x</a>b', [1, 0], 0, 1, [['delete']]", "ab [0]:1"),
+        ("'ab <b>x</b> cd', [1, 0], 0, 1, [['delete'], ['delete']]", "ab~cd [0]:2"),
+        ("'ab <b>x</b> cd', [1, 0], 0, 1, [['delete'], ['insertText', 'z']]", "ab_<b>z</b>~cd [1,0]:1"),
+    ]);
+    // Borrando de un elemento a otro.
+    let mut t = page(&format!("{CASE}<div id=h contenteditable></div>"));
+    let mut over = |html: &str, from: &str, a: u8, to: &str, b: u8, op: &str| {
+        t.js(&format!(
+            "(() => {{ const at = p => p.reduce((n, i) => n.childNodes[i], h);
+            h.innerHTML = '{html}'; h.focus(); getSelection().setBaseAndExtent(at({from}), {a}, at({to}), {b});
+            document.execCommand({op}); return shown(); }})()"
+        ))
+    };
+    let delete = "'delete'";
+    assert_eq!(over("ab <b>cd</b> ef <i>gh</i> ij", "[1, 0]", 0, "[3, 0]", 2, delete), "ab_~ij [0]:3");
+    assert_eq!(over("ab <b>cd ef</b> gh", "[0]", 2, "[1, 0]", 2, delete), "ab<b>~ef</b>_gh [0]:2");
+    assert_eq!(over("<p>ab cd</p><p>ef gh</p>", "[0, 0]", 3, "[1, 0]", 3, delete), "<p>ab_gh</p> [0,0]:3");
+    assert_eq!(over("<p>ab </p><p> cd</p>", "[0, 0]", 2, "[1, 0]", 1, delete), "<p>abcd</p> [0,0]:2");
+    assert_eq!(over("<p>ab</p><p>cd</p>", "[0, 0]", 1, "[1, 0]", 1, "'insertText', false, 'z'"), "<p>azd</p> [0,0]:2");
+}
+
+#[test]
+fn juntar_bloques_como_chrome() {
+    let back = |html: &str, path: &str, a: u8, want: &str| cases(&[(&format!("'{html}', {path}, {a}, null, [['delete']]"), want)]);
+    let fwd = |html: &str, path: &str, a: u8, want: &str| cases(&[(&format!("'{html}', {path}, {a}, null, [['forwardDelete']]"), want)]);
+    back("<p>ab</p><p>cd</p>", "[1, 0]", 0, "<p>abcd</p> [0,0]:2");
+    // Los espacios de los extremos, que no se veian, se van.
+    back("<p>ab </p><p> cd</p>", "[1, 0]", 0, "<p>abcd</p> [0,0]:2");
+    back("ab<div>cd</div>", "[1, 0]", 0, "abcd [0]:2");
+    back("<div>ab</div>cd", "[1]", 0, "<div>abcd</div> [0,0]:2");
+    back("<p>ab<b>x</b></p><p><i>y</i>cd</p>", "[1, 0, 0]", 0, "<p>ab<b>x</b><i>y</i>cd</p> [0,1,0]:1");
+    back("<ul><li>ab</li></ul><p>cd</p>", "[1, 0]", 0, "<ul><li>abcd</li></ul> [0,0,0]:2");
+    back("<p>ab</p><p><br></p>", "[1]", 0, "<p>ab</p> [0,0]:2");
+    back("<p>ab</p><blockquote><p>cd</p></blockquote>", "[1, 0, 0]", 0, "<p>abcd</p> [0,0]:2");
+    back("ab<br><br>cd", "[3]", 0, "ab<br>cd [2]:0");
+    back("<p>ab</p><hr><p>cd</p>", "[2, 0]", 0, "<p>ab</p><p>cd</p> [1,0]:0");
+    back(
+        "<table><tbody><tr><td>ab</td><td>cd</td></tr></tbody></table>",
+        "[0, 0, 0, 1, 0]",
+        0,
+        "<table><tbody><tr><td>ab</td><td>cd</td></tr></tbody></table> [0,0,0,1,0]:0",
+    );
+    back("<p>ab</p> <p>cd</p>", "[2, 0]", 0, "<p>abcd</p> [0,0]:2");
+    back("<p>ab <b>x </b></p><p> <i> y</i></p>", "[1, 0]", 0, "<p>ab_<b>x</b><i>y</i></p> [0,1,0]:1");
+    back("<pre>ab </pre><pre> cd</pre>", "[1, 0]", 0, "<pre>ab__cd</pre> [0,0]:3");
+    back("<ul><li>ab</li><li><br></li></ul>", "[0, 1]", 0, "<ul><li>ab</li></ul> [0,0,0]:2");
+    fwd("<p>ab</p><p>cd</p>", "[0, 0]", 2, "<p>abcd</p> [0,0]:2");
+    fwd("ab<div>cd</div>", "[0]", 2, "abcd [0]:2");
+    fwd("<ul><li>ab</li><li>cd</li></ul>", "[0, 0, 0]", 2, "<ul><li>abcd</li></ul> [0,0,0]:2");
+}
+
+#[test]
+fn el_salto_de_linea_deja_el_cursor_en_el_texto_de_despues() {
+    cases(&[
+        ("'ab', [0], 0, null, [['insertLineBreak']]", "<br>ab [1]:0"),
+        ("'ab', [0], 1, null, [['insertLineBreak']]", "a<br>b [2]:0"),
+        ("'<pre>ab</pre>', [0, 0], 1, null, [['insertLineBreak']]", "<pre>a<br>b</pre> [0,2]:0"),
+        ("'ab', [0], 2, null, [['insertLineBreak'], ['insertText', 'c']]", "ab<br>c [2]:1"),
+    ]);
+}
+
+#[test]
+fn el_formato_pedido_o_borrado_sigue_donde_chrome() {
+    cases(&[
+        // Sigue al partir la linea; lo olvidan las demas ordenes.
+        ("'ab', [0], 2, null, [['bold'], ['insertParagraph'], ['insertText', 'x']]", "ab<div><b>x</b></div> [1,0,0]:1"),
+        ("'abc', [0], 1, null, [['bold'], ['forwardDelete'], ['insertText', 'x']]", "axc [0]:2"),
+        ("'ab', [0], 2, null, [['bold'], ['justifyCenter'], ['insertText', 'x']]", "<div_style=\"text-align:_center;\">abx</div> [0,0]:3"),
+        ("'ab', [0], 2, null, [['superscript'], ['subscript'], ['insertText', 'x']]", "ab<sub>x</sub> [1,0]:1"),
+        // Lo que se escribe tras borrar un texto lleva el estilo que tenia.
+        ("'a<sub>b</sub>c', [1, 0], 0, 1, [['delete'], ['insertText', 'x']]", "a<sub>x</sub>c [1,0]:1"),
+        (
+            "'a<span style=\"background-color: rgb(255, 0, 0);\">b</span>c', [1, 0], 0, 1, [['delete'], ['insertText', 'x']]",
+            "a<span_style=\"background-color:_rgb(255,_0,_0);\">x</span>c [1,0]:1",
+        ),
+    ]);
+}
+
+#[test]
+fn casos_de_borde_de_borrar_e_insertar_como_chrome() {
+    cases(&[
+        // Si de lo que daba el estilo a lo borrado queda algo, se escribe sin el.
+        ("'abc<b><i>def</i></b>ghi', [0], 3, null, [['forwardDelete'], ['forwardDelete'], ['insertText', 'x']]", "abcx<b><i>f</i></b>ghi [0]:4"),
+        // El cursor no se mete en lo que no se edita.
+        (
+            "'<b><span contenteditable=\"false\">abc</span>X</b>', [0, 1], 1, null, [['delete'], ['insertText', 'Y']]",
+            "<b><span_contenteditable=\"false\">abc</span>Y</b> [0,1]:1",
+        ),
+        // Un enlace sin `href` no es un enlace.
+        ("'<a>ab</a>cd', [1], 0, null, [['insertText', 'z']]", "<a>abz</a>cd [0,0]:3"),
+        // Al quitar una imagen, los espacios de detras se vuelven a escribir.
+        ("'a<img>&nbsp;&nbsp;&nbsp;b', [2], 0, null, [['delete']]", "a~_~b [0]:1"),
+        ("'a&nbsp;&nbsp;&nbsp;<img>b', [0], 4, null, [['forwardDelete']]", "a~~~b [0]:4"),
+        // Junto a un bloque sin nada.
+        ("'<p><br></p><p><br></p>', [1], 0, null, [['delete']]", "<p><br></p> [0]:0"),
+        ("'<p>x<br></p><p><br></p>', [1], 0, null, [['delete']]", "<p>x</p> [0,0]:1"),
+        ("'<p><br><br></p><p><br></p>', [1], 0, null, [['delete']]", "<p><br><br></p> [0]:1"),
+        ("'<ol><li>ab</li></ol><br>', [0, 0, 0], 2, null, [['forwardDelete']]", "<ol><li>ab</li></ol> [0,0,0]:2"),
+        // Partiendo al principio de la linea, lo que sigue no cambia.
+        ("'<div> ab</div>', [0, 0], 0, null, [['insertParagraph']]", "<div><br></div><div>_ab</div> [1,0]:0"),
+        ("'<div>a&nbsp;&nbsp;&nbsp;b</div>', [0, 0], 2, null, [['insertParagraph']]", "<div>a~</div><div>~~b</div> [1,0]:0"),
+    ]);
+    // Borrando de un elemento de lista a otro no se va la lista entera (antes lanzaba).
+    let mut t = page(&format!("{CASE}<div id=h contenteditable></div>"));
+    let got = t.js("(() => { h.innerHTML = '<ul><li>abc</li><li>def</li></ul>'; h.focus();
+        const ul = h.firstChild; getSelection().setBaseAndExtent(ul.firstChild.firstChild, 0, ul.lastChild.firstChild, 3);
+        return document.execCommand('delete') + ' ' + shown(); })()");
+    assert_eq!(got, "true <ul><li><br></li></ul> [0,0]:0");
+}
+
+/// Un editable en linea conserva su ultimo salto, y vacio no necesita ninguno.
+#[test]
+fn un_editable_en_linea_conserva_su_salto_final() {
+    let mut t = page("<span id=h contenteditable style=white-space:pre></span>");
+    for (html, want) in [("<br>", "abc<br>"), ("\\n", "abc\\n"), ("", "abc")] {
+        let got = t.js(&format!(
+            "h.innerHTML = '{html}'; h.focus(); getSelection().collapse(h, 0);
+            for (const c of 'abc') document.execCommand('insertText', false, c); h.innerHTML.replace(/\\n/g, '\\\\n')"
+        ));
+        assert_eq!(got, want, "{html:?}");
+    }
+    let got = t.js("h.innerHTML = 'ab'; getSelection().selectAllChildren(h); document.execCommand('delete'); '[' + h.innerHTML + ']'");
+    assert_eq!(got, "[]");
+}

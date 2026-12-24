@@ -34,7 +34,8 @@ fn which(e: &mut EventData) -> f64 {
     if has(e, "which") {
         e.num("which")
     } else if has(e, "keyCode") {
-        if e.num("charCode") != 0.0 { e.num("charCode") } else { e.num("keyCode") }
+        // En uno creado por la pagina, Chrome no mira `charCode`.
+        e.num("keyCode")
     } else if has(e, "button") {
         (e.num("button") + 1.0).max(0.0)
     } else {

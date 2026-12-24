@@ -1911,14 +1911,10 @@ pub(crate) fn create_event(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostRe
         "messageevent" => "MessageEvent",
         "hashchangeevent" => "HashChangeEvent",
         "storageevent" => "StorageEvent",
-        "errorevent" => "ErrorEvent",
         "compositionevent" => "CompositionEvent",
         "textevent" => "TextEvent",
         "dragevent" => "DragEvent",
         "beforeunloadevent" => "BeforeUnloadEvent",
-        "progressevent" => "ProgressEvent",
-        "popstateevent" => "PopStateEvent",
-        "pagetransitionevent" => "PageTransitionEvent",
         _ => return Err(dom_err(cx, rt, "NotSupportedError", &format!("The provided event type ('{name}') is invalid."))),
     };
     let c = cx.c().get(class);

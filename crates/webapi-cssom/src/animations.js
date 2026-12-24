@@ -146,12 +146,15 @@
     };
     const frameOf = (offset, easing, composite) => ({ __proto__: null, offset, easing, composite, props: new MapC(), at: undefined, computed: undefined });
     const push = (a, v) => { a[a.length] = v; };
+    // La secuencia que entrega la pagina se recorre con su iterador, como en la plataforma: en estos
+    // guiones un array corriente se recorre con el de fabrica.
+    const sequence = v => { const f = v[Sym.iterator]; return { __proto__: null, [Sym.iterator]: () => apply(f, v, []) }; };
     const parseFrames = kf => {
       const out = bare();
       if (kf === null || kf === undefined) return out;
       if (typeof kf !== 'object' && typeof kf !== 'function') throw new TE('Keyframes must be an object or null.');
       if (typeof kf[Sym.iterator] === 'function') {
-        for (const f of kf) {
+        for (const f of sequence(kf)) {
           if (f === null || f === undefined) { push(out, frameOf(null, 'linear', 'auto')); continue; }
           if (typeof f !== 'object') throw new TE('Keyframes must be objects.');
           const frame = frameOf(null, 'linear', 'auto'), keys = keysOf(f);

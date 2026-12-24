@@ -33,6 +33,9 @@
   // nada que la pagina pueda cambiar.
   const NONE = { __proto__: null, value: undefined }, THEN = { __proto__: null, value: then };
   const sealed = p => { dp(p, 'constructor', NONE); dp(p, 'then', THEN); return p; };
+  // La secuencia que entrega la pagina se recorre con su iterador, como en la plataforma: en estos
+  // guiones un array corriente se recorre con el de fabrica.
+  const sequence = v => { const f = v[Sym.iterator]; return { __proto__: null, [Sym.iterator]: () => apply(f, v, []) }; };
   const run = f => new P((resolve, reject) => { try { resolve(f()); } catch (e) { reject(e); } });
   const map = (p, f, r) => sealed(apply(then, sealed(p), [f, r]));
   const nil = () => setProto([], null);
@@ -219,7 +222,7 @@
           const prefix = "Failed to execute 'write' on 'Clipboard': ";
           if (argc < 1) throw new TE(prefix + '1 argument required, but only 0 present.');
           if (data === null || typeof data !== 'object' || typeof data[Sym.iterator] !== 'function') throw new TE(prefix + 'The provided value cannot be converted to a sequence.');
-          const items = [...data];
+          const items = [...sequence(data)];
           for (let i = 0; i < items.length; i++) {
             if (apply(wmGet, ITEMS, [items[i]]) === undefined) throw new TE(prefix + "Failed to convert value to 'ClipboardItem'.");
           }

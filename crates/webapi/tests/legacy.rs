@@ -113,6 +113,28 @@ fn text_event_and_its_init() {
     );
 }
 
+#[test]
+fn nombres_y_funciones_de_antes() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        eq(webkitRequestAnimationFrame.name, 'webkitRequestAnimationFrame');
+        eq(webkitRequestAnimationFrame.length, 1);
+        eq(webkitCancelAnimationFrame.name, 'webkitCancelAnimationFrame');
+        assert(webkitRequestAnimationFrame !== requestAnimationFrame);
+        eq(typeof webkitRequestAnimationFrame(() => {}), 'number');
+        throws(() => webkitRequestAnimationFrame(), 'TypeError');
+        eq(captureEvents(), undefined); eq(releaseEvents(), undefined);
+        eq(captureEvents.length, 0); eq(captureEvents.name, 'captureEvents');
+        // En un evento creado por la pagina, `which` es `keyCode`, sin mirar `charCode`.
+        eq(new KeyboardEvent('keypress', { keyCode: 13, charCode: 1 }).which, 13);
+        eq(new KeyboardEvent('keypress', { charCode: 97 }).which, 0);
+        for (const n of ['PopStateEvent', 'ErrorEvent', 'PageTransitionEvent', 'ProgressEvent']) throws(() => document.createEvent(n), 'NotSupportedError');
+        "#,
+    );
+}
+
 /// Los origenes los da el integrador; la lista es siempre la misma y es la `DOMStringList` de la
 /// plataforma. Un marco en blanco ve ademas el de quien lo contiene, y al quitarlo su `location`
 /// da una lista vacia.

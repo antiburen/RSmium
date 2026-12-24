@@ -672,6 +672,39 @@ fn document_all() {
     );
 }
 
+/// `document.all(x)` se puede llamar, como `item`: por posicion, `id` o `name` (este solo en los
+/// elementos que lo admiten); varios del mismo dan una coleccion.
+#[test]
+fn document_all_se_puede_llamar() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        document.body.innerHTML = '<div id=a></div><i name=b></i><a name=b></a><p id=c></p><p id=c></p>';
+        const all = document.all;
+        eq(all('a').id, 'a');
+        eq(all('b').localName, 'a');
+        eq(all.b.localName, 'a');
+        eq(all(0).localName, 'html');
+        eq(all('1').localName, 'head');
+        eq(all(), null);
+        eq(all('zz'), null);
+        eq(all('c').length, 2);
+        assert(all('c') instanceof HTMLCollection);
+        eq(all.namedItem('c').length, 2);
+        eq(all.c.length, 2);
+        eq(all.item('c').length, 2);
+        eq(Reflect.apply(all, null, ['a', 1]).id, 'a');
+        eq(all.call, undefined);
+        eq(typeof all, 'undefined');
+        throws(() => new all('a'), 'TypeError');
+        throws(() => all.namedItem(), 'TypeError');
+        document.body.insertAdjacentHTML('beforeend', '<div id=4294967295></div>');
+        eq(all(4294967295).id, '4294967295');
+        "#,
+    );
+}
+
 /// El acceso por nombre en la ventana sigue el orden del documento, da lo mismo tras muchas
 /// busquedas y se entera de cada cambio.
 #[test]

@@ -17,6 +17,10 @@ pub struct Shared {
     pub now: Cell<f64>,
     /// El integrador ofrece service workers.
     pub service_workers: Cell<bool>,
+    /// `getComputedStyle` da los estilos de la cascada (hoja del agente, `<style>` y atributos),
+    /// sin layout: el motor y las hojas con las que se hizo.
+    pub styles: Cell<bool>,
+    pub style_engine: RefCell<Option<(String, rsm_css::StyleEngine)>>,
     /// El cupo de envios de `MediaSource` de esta ventana (con el reloj de la prueba) y lo que
     /// mando a su reproductor.
     pub media_budget: Arc<Mutex<Option<SendBudget>>>,
@@ -273,6 +277,20 @@ impl Host for TestHost {
     }
     fn media_matches(&mut self, query: &str) -> bool {
         self.0.media.borrow().iter().any(|m| m == query)
+    }
+    fn computed_style(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>) -> Option<Rc<rsm_css::ComputedStyle>> {
+        if !self.0.styles.get() || pseudo.is_some() {
+            return None;
+        }
+        let elements = doc.descendants(doc.root()).filter(|&n| doc.element(n).is_some_and(|e| &*e.name.as_str() == "style"));
+        let sheets: String = elements.map(|n| doc.text_content(n) + "\n").collect();
+        let mut kept = self.0.style_engine.borrow_mut();
+        if kept.as_ref().is_none_or(|k| k.0 != sheets) {
+            let mut engine = rsm_css::StyleEngine::new(rsm_css::Device::default());
+            engine.add_sheet(Rc::new(rsm_css::StyleSheet::parse(&sheets, Default::default())), rsm_css::Origin::Author);
+            *kept = Some((sheets, engine));
+        }
+        kept.as_mut()?.1.computed_style(doc, &rsm_css::NoState, node, None)
     }
     fn fetch(&mut self, request: FetchRequest) -> Option<RequestId> {
         let id = self.0.next_id.get() + 1;

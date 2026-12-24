@@ -92,6 +92,11 @@ mismas interfaces), `styleMedia`, `window.external` (sus dos métodos tampoco ha
 oculte). `DOMStringList` es una sola, la de la plataforma, también para IndexedDB. Diferencias: `ancestorOrigins` está en
 `Location.prototype`, como los demás miembros de `location`.
 
+También `captureEvents` y `releaseEvents` (no hacen nada), `webkitRequestAnimationFrame` y
+`webkitCancelAnimationFrame`. No están `window.find`, `print`, `webkitRequestFileSystem`, `webkitMediaStream`,
+`navigator.getUserMedia`, `webkitGetUserMedia`, `webkitTemporaryStorage`, `DeviceMotionEvent` ni
+`DeviceOrientationEvent`.
+
 Lo que una colección da por índice o por nombre no lo puede cambiar el script (`rsm-js`, para toda clase con interceptor
 de lectura y sin escritor, y para las que llevan sus índices puestos): escribir se ignora (en estricto, `TypeError`),
 tampoco vale `defineProperty` ni `delete`, no se crean índices fuera de rango y no se pueden congelar, como en Chrome.
@@ -140,7 +145,7 @@ tamaño (64 KiB), profundidad, nodos y tiempo (cuenta contra el presupuesto del 
 suelto ni XSLT.
 
 `document.all` es un `HTMLAllCollection` vivo que emula `undefined` (`typeof` da `"undefined"`, es falso y `== null`), como en
-los navegadores; el saneador de plantillas de Polymer de YouTube lo usa de centinela. No se puede llamar (`document.all(0)`).
+los navegadores; el saneador de plantillas de Polymer de YouTube lo usa de centinela. Se puede llamar (`document.all('x')`).
 
 Módulos: se descargan en paralelo con CORS, cada uno pasa por la CSP y por `integrity` (atributo o mapa de importación), y
 los que fallan por la red se pueden reintentar. Límites por página: 10 000 módulos, 1 000 niveles, 32 MiB por módulo y
@@ -397,9 +402,11 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   todos los del conjunto `editing` de web-platform-tests. `undo` y `redo` deshacen en los `contenteditable` lo que hizo
   el usuario o `execCommand`, no lo que un script cambió en el DOM ni lo escrito con `execCommand` en un campo de texto.
   No está `paste` (devuelve `false`). Como en Chrome, no existen `heading`, `increaseFontSize`, `decreaseFontSize`,
-  `insertBrOnReturn`, `insertButton` y demás controles. Al borrar e insertar, los espacios seguidos se escriben
-  alternados con espacios de no separación para que se sigan viendo; quedan casos sin igualar cuando van repartidos
-  entre varios elementos o al juntar bloques.
+  `insertBrOnReturn`, `insertButton` y demás controles. Los espacios que dejarían de verse se escriben como espacios
+  de no separación, un tabulador va en un `<span style="white-space:pre">`, y al juntar bloques o borrar se van los
+  blancos de los extremos y los elementos que quedan vacíos, como en Chrome. Difiere: al juntar bloques con estilos
+  distintos no se envuelve lo movido en un `<span>` que conserve el suyo, e `insertHTML` no recorta los espacios del
+  fragmento como Chrome.
 - Los scripts internos (`editing.js`, portapapeles, `DataTransfer`, almacenamiento, bloqueos) no llaman a nada que la
   página pueda cambiar: toman las funciones de fábrica al crear la ventana, y las órdenes de edición corren en un realm
   propio. Las listas internas y las animaciones (también las de sombras cerradas) no pasan por los iteradores, `Set` ni

@@ -28,7 +28,7 @@
   class Css {
     constructor(style) { this.style = style; }
   }
-  for (const name of ['backgroundColor', 'color', 'fontFamily', 'fontSize', 'fontStyle', 'fontWeight', 'textAlign', 'textDecorationLine', 'verticalAlign', 'whiteSpace']) {
+  for (const name of ['backgroundColor', 'color', 'display', 'fontFamily', 'fontSize', 'fontStyle', 'fontWeight', 'textAlign', 'textDecorationLine', 'verticalAlign', 'whiteSpace']) {
     let css = '';
     for (const c of name) css += c >= 'A' && c <= 'Z' ? '-' + c.toLowerCase() : c;
     O.defineProperty(Css.prototype, name, { get() { return getProperty(this.style, css); }, set(value) { setProperty(this.style, css, value); } });
@@ -273,6 +273,7 @@
   const deleteSelection = (range, host) => {
     if (collapsed(range)) return;
     const a = blockOf(startC(range), host), b = blockOf(endC(range), host);
+    const sn = startC(range), so = startO(range);
     deleteContents(range);
     let node = startC(range), offset = startO(range);
     // Los movimientos cambian el numero de hijos: el punto se recuerda por el nodo que le sigue.
@@ -281,7 +282,8 @@
       // De un bloque sin nada no se arrastra el `<br>` que le daba altura.
       if (count(b) === 1 && nameOf(firstChild(b)) === 'br') remove(firstChild(b));
       moveChildren(b, a);
-      remove(b);
+      removeEmptied(b, host, a);
+      if (contains(a, sn)) { select(sn, Math.min(so, length(sn))); return; }
     } else if (a === null && b !== null && contains(host, b) && !isBlank(b) && nothingBefore(node, offset, host)) {
       // Si de la linea de antes no queda nada y el bloque de detras aun tiene algo, se queda
       // como esta.
@@ -327,7 +329,7 @@
         const t = createText(doc, text);
         insertBefore(node, t, at);
         // El `<br>` que solo daba altura a una linea vacia sobra.
-        if (nameOf(at) === 'br' && before === null && nextSibling(at) === null) remove(at);
+        if (nameOf(at) === 'br' && before === null && nextSibling(at) === null && !(computed(node).display === 'inline' && hostOf(node) === node)) remove(at);
         select(t, text.length);
         return;
       }
@@ -339,15 +341,32 @@
     const br = make('br');
     insertNodes([br]);
     const p = parentNode(br);
+    const next = nextSibling(br);
     // Al final de un bloque hace falta otro para que se vea la linea nueva.
-    if (nextSibling(br) === null || (isText(nextSibling(br)) && textData(nextSibling(br)) === '')) {
+    if (next === null || (isText(next) && textData(next) === '')) {
       appendChild(p, make('br'));
       select(p, indexOf(br) + 1);
+    } else if (isText(next)) {
+      lineStart(next);
+      select(next, 0);
     }
   };
   // Partir un texto por su final deja nodos vacios, que no se quedan.
   const dropEmptyTexts = el => { for (const c of list(el)) if (isText(c) && textData(c) === '') remove(c); };
   const paragraph = host => {
+    split(host);
+    // Como Chrome, los espacios de los dos lados del corte se escriben para que se vean.
+    const r = current();
+    if (r === null || isText(startC(r))) return;
+    const block = startC(r), before = previousSibling(block);
+    const first = edgeText(block, false), last = before === null ? null : edgeText(before, true);
+    // Partiendo al principio de la linea, lo que sigue no cambia.
+    if (first && before !== null && !isBlank(before) && !(count(before) === 1 && nameOf(firstChild(before)) === 'br')) lineStart(first);
+    if (last) lineEnd(last);
+    // El cursor, dentro del texto con el que empieza la linea nueva.
+    if (first) select(first, 0);
+  };
+  const split = host => {
     let range = current();
     let block = blockOf(startC(range), host);
     const node = startC(range), offset = startO(range);
@@ -434,6 +453,86 @@
     }
     return null;
   };
+  const CELL = set('caption table tbody td tfoot th thead tr');
+  const blockGap = n => {
+    const beside = s => s === null || isBlock(s);
+    return /^[ \t\r\n]*$/.test(textData(n)) && !preserves(n) && beside(previousSibling(n)) && beside(nextSibling(n));
+  };
+  // El primer (o, `back`, el ultimo) texto con algo de `n`; `false` si antes hay algo que se ve.
+  const edgeText = (n, back) => {
+    if (isText(n)) return textData(n) === '' ? null : n;
+    if (ATOMIC[nameOf(n)]) return false;
+    for (let c = back ? lastChild(n) : firstChild(n); c !== null; c = back ? previousSibling(c) : nextSibling(c)) {
+      const t = edgeText(c, back);
+      if (t !== null) return t;
+    }
+    return null;
+  };
+  // Los blancos que dejan de verse al quedar `n` en medio de una linea.
+  const trimEdge = (n, back) => {
+    for (let t = edgeText(n, back), k = 0; t && !preserves(t) && k < 64; t = edgeText(n, back), k++) {
+      const d = textData(t);
+      let i = 0;
+      while (i < d.length && ' \t\r\n'.indexOf(d[back ? d.length - 1 - i : i]) >= 0) i++;
+      if (i === 0) return;
+      deleteData(t, back ? d.length - i : 0, i);
+      if (i < d.length) return;
+      remove(t);
+    }
+  };
+  // Quita `el` y lo que solo lo contenia a el, sin llevarse a `keep`.
+  const removeEmptied = (el, host, keep) => {
+    let p = parentNode(el);
+    remove(el);
+    while (p !== null && p !== host && !contains(p, keep) && isBlank(p) && CELL[nameOf(p)] !== 1) {
+      const up = parentNode(p);
+      remove(p);
+      p = up;
+    }
+  };
+  // Junta el final de `first` con el principio de `second`; `null`, texto suelto junto al otro.
+  const join = (first, second, host) => {
+    if (first !== null && second !== null && count(second) === 1 && nameOf(firstChild(second)) === 'br') {
+      removeEmptied(second, host, first);
+      // El `<br>` que tras un texto no se ve se va; el que da una linea vacia se queda, con el
+      // cursor delante.
+      const br = lastChild(first), text = br !== null && nameOf(br) === 'br' ? previousSibling(br) : null;
+      if (text !== null && isText(text)) remove(br);
+      const t = edgeText(first, true);
+      if (t) select(t, textData(t).length);
+      else select(first, count(first) - (lastChild(first) !== null && nameOf(lastChild(first)) === 'br' ? 1 : 0));
+      return true;
+    }
+    if (first !== null) {
+      const br = lastChild(first);
+      if (br !== null && nameOf(br) === 'br') remove(br);
+      trimEdge(first, true);
+    }
+    if (second !== null) trimEdge(second, false);
+    // Lo ultimo de delante, donde queda el cursor.
+    let before = first !== null ? lastChild(first) : previousSibling(second);
+    while (before !== null && isElement(before) && !ATOMIC[nameOf(before)] && lastChild(before) !== null) before = lastChild(before);
+    let at = null;
+    if (first === null) {
+      at = previousSibling(second);
+      unwrap(second);
+    } else if (second !== null) {
+      at = count(first);
+      moveChildren(second, first);
+      removeEmptied(second, host, first);
+    } else {
+      at = count(first);
+      for (let x = nextSibling(first); x !== null && !isBlock(x); x = nextSibling(first)) {
+        appendChild(first, x);
+        if (nameOf(x) === 'br') { remove(x); break; }
+      }
+    }
+    const after = before === null && first !== null ? edgeText(first, false) : null;
+    if (before !== null && isText(before)) select(before, textData(before).length);
+    else if (after) select(after, 0);
+    else if (first !== null) select(first, Math.min(at, count(first)));
+    return true;
+  };
   // Borra un caracter o un elemento suelto antes (`back`) o despues del cursor.
   const deleteOne = (host, back) => {
     const range = current();
@@ -460,34 +559,29 @@
     } else {
       other = step(node, host, back);
     }
-    while (other !== null && isText(other) && textData(other) === '') other = step(other, host, back);
+    // Los blancos entre bloques, que no se ven, se saltan y se van al juntarlos.
+    const gaps = [];
+    while (other !== null && isText(other) && (textData(other) === '' || blockGap(other))) {
+      if (textData(other) !== '') gaps[gaps.length] = other;
+      other = step(other, host, back);
+    }
     if (other === null) return false;
     const here = blockOf(node, host), there = blockOf(other, host);
-    if (here !== there) {
-      // En el borde de un bloque se juntan los dos.
-      const first = back ? there : here, second = back ? here : there;
-      if (first !== null && second !== null) {
-        const end = count(first);
-        const br = lastChild(first);
-        if (br !== null && nameOf(br) === 'br') remove(br);
-        const at = Math.min(end, count(first));
-        moveChildren(second, first);
-        remove(second);
-        select(first, at);
-        return true;
-      }
-      if (first === null && second !== null) {
-        const at = lastChild(back ? other : node);
-        moveChildren(second, parentNode(second));
-        remove(second);
-        if (at !== null) select(at, length(at));
-        return true;
-      }
+    // Suprimiendo al final de un bloque, el salto suelto que le sigue se va solo.
+    if (!back && here !== null && there === null && nameOf(other) === 'br') { remove(other); return true; }
+    // Una regla se borra sola: los bloques de sus lados se quedan como estan.
+    if (here !== there && nameOf(other) !== 'hr') {
+      // Las celdas de una tabla no se juntan.
+      if (CELL[nameOf(here)] === 1 || CELL[nameOf(there)] === 1) return false;
+      for (let i = 0; i < gaps.length; i++) remove(gaps[i]);
+      return join(back ? there : here, back ? here : there, host);
     }
     if (ATOMIC[nameOf(other)]) {
-      const p = parentNode(other), i = indexOf(other);
+      const p = parentNode(other), i = indexOf(other), before = previousSibling(other);
       remove(other);
-      if (back && isText(node) && offset === 0) select(node, 0); else select(p, i);
+      if (before !== null && isText(before)) select(before, textData(before).length);
+      else if (back && isText(node) && offset === 0) select(node, 0);
+      else select(p, i);
       return true;
     }
     if (!isText(other)) return false;
@@ -860,6 +954,7 @@
     edit(c.field, '', a, b, back ? 'deleteContentBackward' : 'deleteContentForward');
     return true;
   };
+  const FORGETS = set('delete forwarddelete formatblock indent inserthorizontalrule inserthtml insertimage insertorderedlist insertunorderedlist justifycenter justifyfull justifyleft justifyright');
   const inDocument = (command, value, c) => {
     const { host, range } = c;
     if (command === 'selectall') {
@@ -870,6 +965,7 @@
     if (command === 'unselect') { removeAllRanges(selection()); return true; }
     if (host === null || (RICH[command] === 1 && plainOf(startC(range), host))) return false;
     let type, data, done = true;
+    const atCaret = collapsed(range);
     const spec = INLINE[command];
     if (spec !== undefined) {
       if (collapsed(range)) { setPending(command, range, host); return true; }
@@ -884,16 +980,9 @@
     } else {
       switch (command) {
         case 'inserttext': {
+          const placed = collapsed(range);
           deleteSelection(range, host);
-          const lines = value.replace(/\r\n?/g, '\n').split('\n');
-          let last = 0;
-          for (let i = 0; i < lines.length && i < 10000; i++) {
-            if (i > 0) paragraph(host);
-            if (lines[i] !== '') insertPlain(lines[i]);
-            last = lines[i].length;
-          }
-          // Los espacios que quedan alrededor se escriben para que se vean, como al teclear.
-          rebalanceCaret(host, last);
+          insertLines(value, host, false, placed);
           type = 'insertText'; data = value;
           break;
         }
@@ -921,22 +1010,19 @@
           break;
         case 'insertlinebreak':
           deleteSelection(range, host);
-          lineBreak();
+          carrying(lineBreak);
           type = 'insertLineBreak';
           break;
         case 'insertparagraph':
           deleteSelection(range, host);
-          paragraph(host);
+          carrying(() => paragraph(host));
           type = 'insertParagraph';
           break;
         case 'delete':
         case 'forwarddelete': {
           const back = command === 'delete';
           type = back ? 'deleteContentBackward' : 'deleteContentForward';
-          const hidden = hiddenSpaces(host);
-          if (!collapsed(range)) deleteSelection(range, host);
-          else if (!deleteOne(host, back)) return true;
-          rebalanceCaret(host, 0, hidden);
+          if (!remove_(type, host, null)) return true;
           break;
         }
         case 'createlink': done = link(value, range, host); type = 'insertLink'; break;
@@ -967,6 +1053,8 @@
         default: return false;
       }
     }
+    // Las demas ordenes que cambian algo lo olvidan; no lo que queda del texto borrado.
+    if (done && atCaret && FORGETS[command] === 1) pending = null;
     if (done) notify(host, type, data);
     return done;
   };
@@ -1188,7 +1276,8 @@
   const isSpace = c => c === ' ' || c === '\u00a0';
   // El texto que precede (`back`) o sigue a `n` en su linea, entrando en los elementos en linea y
   // saliendo de ellos; `null` si antes hay un salto, un bloque o algo que se ve.
-  const inlineNeighbour = (n, host, back) => {
+  // `kept`: tambien el texto que conserva los blancos.
+  const inlineNeighbour = (n, host, back, kept) => {
     for (let x = n; ;) {
       let s = back ? previousSibling(x) : nextSibling(x);
       if (s === null) {
@@ -1202,15 +1291,14 @@
         if (kids.length === 0) break;
         s = kids[back ? kids.length - 1 : 0];
       }
-      if (isText(s) && textData(s) !== '') return preserves(s) ? null : s;
+      if (isText(s) && textData(s) !== '') return !kept && preserves(s) ? null : s;
       x = s;
     }
   };
   // Los espacios seguidos alrededor de `offset` se escriben para que se vean: se alternan con
-  // espacios de no separacion, que tambien van al principio y al final de la linea y junto a un
-  // espacio normal del texto de al lado, con el que se juntaria. Cada texto va por separado, como
-  // en Chrome.
-  const rebalance = (node, offset, host, hidden) => {
+  // espacios de no separacion, que tambien van al principio y al final de su texto, haya lo que
+  // haya al lado. Cada texto va por separado, como en Chrome.
+  const rebalance = (node, offset, hidden) => {
     if (!isText(node) || preserves(node)) return;
     const d = textData(node);
     let a = Math.min(offset, d.length), b = a;
@@ -1219,14 +1307,7 @@
     if (a === b) return;
     // Los que ya no se veian antes de borrar se dejan como estan.
     if (hidden !== null && hidden.node === node && (a === 0 && b <= hidden.head || b === d.length && b - a <= hidden.tail)) return;
-    const must = back => {
-      if (atLineEdge(node, host, back)) return true;
-      const n = inlineNeighbour(node, host, back);
-      if (n === null) return false;
-      const t = textData(n);
-      return t[back ? t.length - 1 : 0] === ' ';
-    };
-    const first = a === 0 && must(true), last = b === d.length && must(false);
+    const first = a === 0, last = b === d.length;
     let out = '';
     for (let i = a; i < b; i++) out += (i - a) % 2 === 0 ? '\u00a0' : ' ';
     if (b - a === 1 && !first && !last) out = ' ';
@@ -1239,12 +1320,30 @@
     replaceData(node, a, b - a, out);
     restore(at);
   };
-  const rebalanceCaret = (host, before, hidden = null) => {
+  const rebalanceCaret = (before, hidden = null) => {
     const r = current();
     if (r === null || !collapsed(r)) return;
     const node = startC(r), offset = startO(r);
-    if (before > 0 && offset >= before) rebalance(node, offset - before, host, hidden);
-    rebalance(node, offset, host, hidden);
+    if (before > 0 && offset >= before) rebalance(node, offset - before, hidden);
+    rebalance(node, offset, hidden);
+  };
+  // Al partir una linea, varios espacios seguidos junto al corte quedan en uno, que se vea.
+  const lineStart = t => {
+    const d = textData(t);
+    // Un espacio de no separacion ya se ve: se queda como esta.
+    if (d[0] !== ' ' || preserves(t)) return;
+    let n = 0;
+    while (n < d.length && d[n] === ' ') n++;
+    if (n > 1) deleteData(t, 0, n - 1);
+    rebalance(t, 0, null);
+  };
+  const lineEnd = t => {
+    const d = textData(t);
+    if (d[d.length - 1] !== ' ' || preserves(t)) return;
+    let n = 0;
+    while (n < d.length && d[d.length - 1 - n] === ' ') n++;
+    if (n > 1) deleteData(t, d.length - n, n - 1);
+    rebalance(t, textData(t).length, null);
   };
   // Los espacios normales que empiezan o acaban la linea, que no se ven, en el texto del cursor.
   const hiddenSpaces = host => {
@@ -1264,6 +1363,7 @@
     const r = current();
     if (r === null || !collapsed(r)) return;
     const block = blockHere(host);
+    if (block === host && computed(host).display === 'inline') return;
     if (!lineEmpty(host, block, true) || !lineEmpty(host, block, false)) return;
     let node = startC(r), offset = startO(r);
     const br = make('br');
@@ -1278,6 +1378,13 @@
     select(parentNode(br), indexOf(br));
   };
   // Tras borrar: fuera los elementos en linea que quedan vacios y el cursor, tras el texto anterior.
+  const prune = (n, host) => {
+    while (n !== null && n !== host && !isBlock(n) && isConnected(n) && isBlank(n) && parentNode(n) !== null) {
+      const p = parentNode(n);
+      remove(n);
+      n = p;
+    }
+  };
   const tidy = host => {
     const r = current();
     if (r === null || !collapsed(r)) return;
@@ -1289,7 +1396,7 @@
     }
     if (!isText(n)) {
       let t = o > 0 ? childAt(n, o - 1) : null;
-      while (t !== null && isElement(t) && !ATOMIC[nameOf(t)] && !isBlock(t)) t = lastChild(t);
+      while (t !== null && isElement(t) && !ATOMIC[nameOf(t)] && !isBlock(t) && getAttr(t, 'contenteditable') !== 'false') t = lastChild(t);
       if (t !== null && isText(t)) { n = t; o = textData(t).length; }
     }
     select(n, o);
@@ -1315,7 +1422,32 @@
     const n = startC(range);
     const now = marks[command] !== undefined ? marks[command] : styled(isText(n) ? n : firstChild(n) || n, host, INLINE[command]);
     marks[command] = !now;
+    // Superindice y subindice no van juntos.
+    if (!now && command === 'superscript') marks.subscript = false;
+    if (!now && command === 'subscript') marks.superscript = false;
     pending = { node: startC(range), offset: startO(range), marks };
+  };
+  // Los elementos en linea que dan estilo a `node`, de dentro afuera: al borrar su texto, lo
+  // siguiente que se escribe va en una copia de ellos, como en Chrome.
+  const shellsAt = (node, host) => {
+    const out = [];
+    for (let x = node === undefined ? null : parentNode(node); x !== null && x !== host && !isBlock(x); x = parentNode(x)) {
+      const name = nameOf(x);
+      if (name === 'sub' || name === 'sup' || name === 'font' || (name !== 'a' && getAttr(x, 'style') !== null && !tabSpan(x))) out[out.length] = x;
+    }
+    return out;
+  };
+  const shell = el => {
+    const out = make(nameOf(el));
+    for (const a of attributeNames(el)) setAttr(out, a, getAttr(el, a));
+    return out;
+  };
+  // Como en Chrome, al partir la linea el formato pedido pasa a la nueva.
+  const carrying = split => {
+    const r = current(), marks = r === null ? null : pendingAt(r);
+    split();
+    const now = current();
+    pending = marks && now !== null && collapsed(now) ? { node: startC(now), offset: startO(now), marks } : null;
   };
   // Lo que solo daba altura a la linea vacia del cursor: un `<br>` o un `\n` al final.
   const fillerAt = r => {
@@ -1326,13 +1458,65 @@
     if (nameOf(next) === 'br') return next;
     return isText(next) && textData(next).slice(next === n ? o : 0) === '\n' && preserves(next) ? next : null;
   };
-  const typeText = (text, host) => {
-    const marks = pendingAt(current());
+  // Como Chrome, un tabulador va en su propio `<span>`, que conserva los blancos.
+  const TAB_STYLE = 'white-space:pre';
+  const tabSpan = n => nameOf(n) === 'span' && getAttr(n, 'style') === TAB_STYLE && count(n) === 1 && isText(firstChild(n)) && /^\t+$/.test(textData(firstChild(n)));
+  const insertTab = text => {
+    const node = startC(current());
+    if (isText(node) && tabSpan(parentNode(node))) { insertPlain(text); return; }
+    const span = make('span');
+    setAttr(span, 'style', TAB_STYLE);
+    appendChild(span, createText(doc, text));
+    insertNodes([span]);
+    select(firstChild(span), text.length);
+  };
+  // Detras de `node`, dentro de `el`, no queda nada que se vea.
+  const endsIn = (el, node) => {
+    for (let x = node; x !== el; x = parentNode(x)) {
+      for (let s = nextSibling(x); s !== null; s = nextSibling(s)) if (!isBlank(s)) return false;
+    }
+    return true;
+  };
+  // Donde escribe Chrome con el cursor puesto en el borde de un elemento en linea: en el texto de
+  // antes, pero nunca al final de un enlace; y lo que no es tabulador, fuera del suyo.
+  const settle = (host, tab) => {
+    const r = current();
+    if (r === null || !collapsed(r)) return;
+    let node = startC(r), offset = startO(r);
+    if (!isText(node)) {
+      const at = childAt(node, offset), before = childAt(node, offset - 1);
+      if (at === undefined || !isText(at) || before === undefined || isText(before)) return;
+      node = at;
+      offset = 0;
+    }
+    const linkOf = n => above(n, host, el => localName(el) === 'a' && getAttr(el, 'href') !== null);
+    if (offset === 0) {
+      const prev = inlineNeighbour(node, host, true, true);
+      const link = prev === null ? null : linkOf(prev);
+      // Unos blancos que no se ven, al principio de la linea, no son donde escribir.
+      const unseen = prev !== null && /^[ \t\r\n]*$/.test(textData(prev)) && !preserves(prev) && atLineEdge(prev, host, true);
+      if (prev !== null && !unseen && !tabSpan(parentNode(prev)) && (link === null || contains(link, node))) {
+        node = prev;
+        offset = textData(prev).length;
+        select(node, offset);
+      }
+    }
+    if (offset !== textData(node).length) return;
+    const out = !tab && tabSpan(parentNode(node)) ? parentNode(node) : linkOf(node);
+    if (out !== null && endsIn(out, node)) select(parentNode(out), indexOf(out) + 1);
+  };
+  // `placed`: el cursor estaba puesto ahi, no quedo de borrar la seleccion.
+  const typeText = (text, host, placed) => {
+    const marks = pendingAt(current()), shells = marks === null ? null : pending.shells;
     pending = null;
-    // En una linea vacia sobra lo que solo le daba altura.
-    const filler = lineEmpty(host, blockHere(host), true) ? fillerAt(current()) : null;
+    const tab = /^\t+$/.test(text) && !plainOf(startC(current()), host);
+    if (placed) settle(host, tab);
+    // En una linea vacia sobra lo que solo le daba altura; el salto del final de un editable en
+    // linea se conserva.
+    const block = blockHere(host);
+    const filler = !(block === host && computed(host).display === 'inline') && lineEmpty(host, block, true) ? fillerAt(current()) : null;
     const inside = filler !== null && filler === startC(current());
-    insertPlain(text);
+    if (tab) insertTab(text); else insertPlain(text);
     let r = current();
     const node = startC(r), end = startO(r);
     if (filler !== null && parentNode(filler) !== null) {
@@ -1340,7 +1524,14 @@
       restore([node, end, node, end]);
     }
     if (marks !== null && isText(node) && end >= text.length) {
-      select(node, end - text.length, node, end);
+      // Lo escrito, a su propio nodo dentro de las copias de lo que se borro.
+      if (shells !== undefined && shells.length > 0) {
+        if (end < textData(node).length) splitText(node, end);
+        const typed = end > text.length ? splitText(node, end - text.length) : node;
+        let top = typed;
+        for (let i = 0; i < shells.length; i++) top = wrap(top, shells[i]);
+        select(typed, 0, typed, text.length);
+      } else select(node, end - text.length, node, end);
       for (const k in marks) {
         r = current();
         const t = isText(startC(r)) ? startC(r) : firstChild(startC(r));
@@ -1349,7 +1540,7 @@
       r = current();
       select(endC(r), endO(r));
     }
-    rebalanceCaret(host, text.length);
+    rebalanceCaret(text.length);
   };
   const newline = host => {
     pending = null;
@@ -1376,12 +1567,12 @@
       clean(c);
     }
   };
-  const insertLines = (text, host, plain) => {
+  const insertLines = (text, host, plain, placed) => {
     if (plain) { insertPlain(text.replace(/\r\n?/g, '\n')); return; }
     const lines = text.replace(/\r\n?/g, '\n').split('\n');
     for (let i = 0; i < lines.length && i < 10000; i++) {
       if (i > 0) paragraph(host);
-      if (lines[i] !== '') typeText(lines[i], host);
+      if (lines[i] !== '') typeText(lines[i], host, placed && i === 0);
     }
   };
   const remove_ = (type, host, target) => {
@@ -1391,21 +1582,47 @@
     const hidden = hiddenSpaces(host);
     if (collapsed(r)) {
       if (!deleteOne(host, back)) return false;
+      tidy(host);
     } else {
-      // Como Chrome, lo siguiente se escribe con el formato de lo borrado.
-      const texts = textsIn(r, host), was = texts.length > 0 ? marksAt(texts[0], host) : null;
+      // Como Chrome, lo siguiente se escribe con el formato de lo borrado. Sin partir el texto si
+      // no hace falta: los espacios de sus lados se miran juntos.
+      const sn = startC(r);
+      const text = isText(sn) && startO(r) < textData(sn).length ? sn : textsIn(r, host)[0];
+      const was = text === undefined ? null : marksAt(text, host), around = shellsAt(text, host);
+      const parent = text === undefined ? null : parentNode(text);
+      const end = endC(current()), start = startC(current());
       deleteSelection(current(), host);
+      prune(end, host);
+      prune(start, host);
       tidy(host);
       ensureLine(host);
-      if (was !== null) {
+      // Si de lo que daba el estilo queda algo, se escribe con lo que haya en el cursor.
+      const kept = parent !== null && parent !== host && !isBlock(parent) && isConnected(parent);
+      if (was !== null && !kept) {
         r = current();
         const is = marksAt(startC(r), host), marks = { __proto__: null };
         let any = false;
         for (const k in was) if (was[k] !== is[k]) { marks[k] = was[k]; any = true; }
-        pending = any ? { node: startC(r), offset: startO(r), marks } : null;
+        const shells = [];
+        for (let i = 0; i < around.length; i++) if (!isConnected(around[i])) shells[shells.length] = shell(around[i]);
+        pending = any || shells.length > 0 ? { node: startC(r), offset: startO(r), marks, shells } : null;
       }
     }
-    rebalanceCaret(host, 0, hidden);
+    // Con el cursor al final de un texto y un espacio al principio del siguiente, es ese el que se
+    // escribe para que se vea; el de delante, si lo hay, se queda como esta.
+    r = current();
+    const node = startC(r);
+    if (isText(node) && startO(r) === textData(node).length) {
+      const next = inlineNeighbour(node, host, false);
+      if (next !== null) {
+        const d = textData(node), head = textData(next)[0], space = head === ' ' || head === '\u00a0';
+        if (space) rebalance(next, 0, null);
+        // El espacio del final sigue viendose: ya es de no separacion, con otro detras, o seguido
+        // de texto.
+        if (d[d.length - 1] === '\u00a0' || (d[d.length - 1] === ' ' && (space || d[d.length - 2] !== ' '))) return true;
+      }
+    }
+    rebalanceCaret(0, hidden);
     return true;
   };
   // Un cambio pedido por el usuario: `beforeinput`, la accion si no lo cancelan e `input`.
@@ -1439,11 +1656,12 @@
         return toggle(INLINE[FORMATS[type]], r, host);
       }
       if (deleting) return remove_(type, host, moved ? null : at);
+      const placed = collapsed(r);
       deleteSelection(r, host);
       switch (type) {
-        case 'insertText': typeText(data, host); break;
-        case 'insertParagraph': pending = null; paragraph(host); break;
-        case 'insertLineBreak': if (plain || preserves(startC(current()))) newline(host); else lineBreak(); break;
+        case 'insertText': typeText(data, host, placed); break;
+        case 'insertParagraph': carrying(() => paragraph(host)); break;
+        case 'insertLineBreak': carrying(() => { if (plain || preserves(startC(current()))) newline(host); else lineBreak(); }); break;
         case 'insertFromPaste':
           if (!plain && html !== null) {
             const t = make('template');
@@ -1451,7 +1669,7 @@
             const content = templateContent(t);
             clean(content);
             insertNodes(list(content));
-          } else if (data !== null) insertLines(data, host, plain);
+          } else if (data !== null) insertLines(data, host, plain, placed);
           break;
         default: return false;
       }
@@ -1497,7 +1715,7 @@
         c.start = startO(at) - text.length;
       }
       c.len = text.length;
-      if (done) rebalanceCaret(host, text.length);
+      if (done) rebalanceCaret(text.length);
     });
     N.input(host, 'insertCompositionText', text === '' ? null : text, true, null);
     if (done) {

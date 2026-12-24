@@ -153,12 +153,15 @@
     for (let i = 0; i < parts.length; i++) if (!validId(parts[i])) return false;
     return true;
   }
+  // La secuencia que entrega la pagina se recorre con su iterador, como en la plataforma: en estos
+  // guiones un array corriente se recorre con el de fabrica.
+  const sequence = v => { const f = v[iterSym]; return { __proto__: null, [iterSym]: () => apply(f, v, []) }; };
   // (DOMString or sequence<DOMString>)?
   function convertPath(v, nullable) {
     if (nullable && (v === null || v === undefined)) return null;
     if (v !== null && typeof v === 'object' && typeof v[iterSym] === 'function') {
       const out = nil();
-      for (const x of v) out[out.length] = StringC(x);
+      for (const x of sequence(v)) out[out.length] = StringC(x);
       return out;
     }
     return StringC(v);

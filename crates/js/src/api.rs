@@ -137,6 +137,7 @@ pub struct ClassBuilder {
     named_first: bool,
     own_indices: bool,
     named_as_data: bool,
+    caller: Option<HostFn>,
 }
 
 impl ClassBuilder {
@@ -148,6 +149,11 @@ impl ClassBuilder {
     /// las reconoce.
     pub fn error_data(mut self) -> Self {
         self.error_data = true;
+        self
+    }
+    /// Sus instancias ademas se pueden llamar, como `document.all` (un `[[Call]]` heredado).
+    pub fn legacy_caller(mut self, f: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Self {
+        self.caller = Some(Rc::new(f));
         self
     }
     /// Clase de la que hereda el prototipo.
@@ -289,6 +295,7 @@ pub(crate) struct HostClass {
     named_first: bool,
     own_indices: bool,
     pub(crate) named_as_data: bool,
+    pub(crate) caller: Option<HostFn>,
     /// Los nombres de [`Runtime::add_named`], con la raiz que mantiene su cadena.
     names: std::collections::HashMap<PropKey, Option<Rooted>>,
     /// Generacion del hueco (ver [`ClassId`]).
@@ -1842,6 +1849,10 @@ impl Runtime {
 
     pub(crate) fn call_host(&mut self, i: u32, callee: ObjId, this: Value, args: usize, argc: usize, new_target: Value) -> Res<Value> {
         let Some(f) = self.host_fns.get(i as usize).cloned().flatten() else { return Err(self.type_err("host function is gone")) };
+        self.run_host(f, callee, this, args, argc, new_target)
+    }
+
+    pub(crate) fn run_host(&mut self, f: HostFn, callee: ObjId, this: Value, args: usize, argc: usize, new_target: Value) -> Res<Value> {
         let info = CallInfo {
             this,
             args: HostArgs::new(&self.stack[args..args + argc]),
@@ -1909,6 +1920,7 @@ impl Runtime {
             named_first: b.named_first,
             own_indices: b.own_indices,
             named_as_data: b.named_as_data,
+            caller: b.caller,
             names: Default::default(),
             error_data: b.error_data,
             generation,
@@ -1958,6 +1970,9 @@ impl Runtime {
     pub fn new_host_object(&mut self, class: ClassId, data: u64) -> Value {
         let proto = self.class_ref(class.0).map_or(Value::NULL, |c| Value::obj(c.proto));
         let o = self.new_obj_proto(proto, Kind::Host(class.0, data, 0));
+        if self.class_ref(class.0).is_some_and(|c| c.caller.is_some()) {
+            self.heap.obj_mut(o).flags |= oflags::CALLABLE;
+        }
         if self.host_hooks(class.0) {
             self.heap.obj_mut(o).shape = if self.named_first(class.0) { NAMED_FIRST_SHAPE } else { EXOTIC_SHAPE };
         }

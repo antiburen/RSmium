@@ -194,6 +194,8 @@ fn run_file(root: &Path, path: &Path) -> (usize, usize, String) {
     let url_path = if is_js { format!("/{}", rel.trim_end_matches(".js")) + ".html" } else { format!("/{rel}") };
     let html = if is_js { wrapper(path, &url_path) } else { String::from_utf8_lossy(&std::fs::read(path).unwrap_or_default()).into_owned() };
     let shared = Rc::new(Shared::default());
+    // Las ordenes de edicion miran `white-space` y `display` computados.
+    shared.styles.set(path.components().any(|c| c.as_os_str() == "editing" || c.as_os_str() == "input-events"));
     shared.step.set(CLOCK_STEP_MS);
     let mut parser = rsm_html::Parser::new(rsm_html::ParserOptions::default());
     parser.feed_str(&html);

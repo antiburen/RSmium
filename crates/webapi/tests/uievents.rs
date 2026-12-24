@@ -51,7 +51,7 @@ fn which_capas_y_rueda_como_en_chrome() {
         r#"
 eq(new MouseEvent('mousemove').which, 1); eq(new MouseEvent('x', { button: 2 }).which, 3); eq(new MouseEvent('x', { button: -1 }).which, 0);
 eq(new MouseEvent('x', { which: 7 }).which, 1); eq(new UIEvent('x', { which: 4 }).which, 0);
-eq(new KeyboardEvent('keypress', { charCode: 97, keyCode: 65 }).which, 97); eq(new KeyboardEvent('keydown', { keyCode: 65 }).which, 65);
+eq(new KeyboardEvent('keypress', { charCode: 97, keyCode: 65 }).which, 65); eq(new KeyboardEvent('keydown', { keyCode: 65 }).which, 65);
 const w1 = new WheelEvent('wheel', { deltaY: 100, deltaX: -3 }); eq(w1.wheelDelta, 100); eq(w1.wheelDeltaX, -3); eq(w1.wheelDeltaY, 100);
 const w2 = new WheelEvent('wheel', { deltaY: -10.7, deltaX: 2.5 }); eq(w2.wheelDelta, -10); eq(w2.wheelDeltaX, 2);
 eq(new WheelEvent('wheel', { deltaY: 10, wheelDeltaY: 55 }).wheelDelta, 55);

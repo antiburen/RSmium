@@ -21,6 +21,30 @@ fn install(rt: &mut Runtime, src: &'static str, name: &str) {
     rt.set_property(g, name, v).unwrap();
 }
 
+/// Un guion del navegador recorre sus arrays (`for of`, `...`, desestructurar) como de fabrica,
+/// aunque la pagina haya cambiado como se recorren; lo de la pagina sigue usando lo suyo.
+#[test]
+fn sus_arrays_no_pasan_por_el_iterador_de_la_pagina() {
+    const SRC: &str = "(function () {
+        'use strict';
+        const mine = [1, 2];
+        return () => {
+            let out = '';
+            for (const x of mine) out += x;
+            const [a, b] = mine, copy = [...mine], set = new Set(mine), sum = ((p, q) => p + q)(...mine);
+            for (const [k, v] of [['k', 'v']]) out += k + v;
+            return out + a + b + copy.length + set.size + sum;
+        };
+    })()";
+    let mut r = rt();
+    install(&mut r, SRC, "f");
+    let spoiled = "var seen = 0;
+        Array.prototype[Symbol.iterator] = function () { seen++; return { next: () => ({ done: true }) }; };
+        Object.getPrototypeOf([].values()).next = () => { seen++; return { done: true }; };";
+    assert_eq!(text(&mut r, &format!("{spoiled} f() + ' ' + seen")), "12kv12223 0");
+    assert_eq!(text(&mut r, "[...[1, 2]].length + ' ' + seen"), "0 1");
+}
+
 #[test]
 fn se_compila_una_vez_y_cada_runtime_tiene_su_estado() {
     const SRC: &str = "(function () {
