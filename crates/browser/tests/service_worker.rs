@@ -446,6 +446,109 @@ addEventListener('message', e => e.waitUntil(new Promise(done => {
   }
 })));";
 
+/// Otra ventana, de otro origen, que contesta: `frame` la abre y `ask` espera su respuesta.
+const CON_ECO: &str = "<script>
+const frame = () => new Promise(res => {
+  const f = document.createElement('iframe');
+  f.src = 'http://localhost:PORT/sw/eco-marco';
+  f.onload = () => res(f.contentWindow);
+  document.documentElement.append(f);
+});
+const ask = (w, s) => new Promise(res => { onmessage = e => res(e.data); w.postMessage(s, '*'); });
+</script>";
+
+const ECO_MARCO: &str = "<!DOCTYPE html><script>
+onmessage = e => {
+  if (e.data !== 'puerto') return e.source.postMessage('eco ' + e.data, '*');
+  const p = e.ports[0];
+  p.onmessage = m => p.postMessage('eco ' + m.data);
+};
+</script>";
+
+/// Activado, ya no vuelve a arrancar.
+const SW_NUNCA: &str = "
+if (self.registration.active) for (;;);
+addEventListener('activate', e => e.waitUntil(clients.claim()));";
+
+/// Activado, cada arranque tarda unos segundos, con lo que sus mensajes esperan en el navegador.
+const SW_LENTO: &str = "
+if (self.registration.active) { const end = Date.now() + 4000; while (Date.now() < end); }
+addEventListener('activate', e => e.waitUntil(clients.claim()));
+addEventListener('message', e => e.waitUntil(new Promise(done => {
+  const p = e.ports[0], got = [];
+  const say = t => clients.matchAll().then(all => { all.forEach(c => c.postMessage(t)); done(); });
+  if (!p) return say('sin puerto');
+  p.onmessage = m => {
+    if (e.data === 'mide') {
+      p.postMessage(m.data.length);
+      if (got.push(0) === 5) done();
+    } else if (got.push(m.data) && m.data === 'fin') say('llego ' + got.join());
+  };
+})));";
+
+const NUNCA_REGISTRA: &str = "<script>run(async () => {
+  await sw().register('nunca.js');
+  await sw().ready;
+  return 'listo';
+});</script>";
+
+const LENTO_REGISTRA: &str = "<script>run(async () => {
+  await sw().register('lento.js');
+  await sw().ready;
+  return 'listo';
+});</script>";
+
+/// Mas de lo que cabe en la ventana del proceso, a un puerto cuyo mensaje no va a llegar.
+const ATASCO: &str = "<script>run(async () => {
+  const w = await frame();
+  const out = [await ask(w, 'antes')];
+  const ch = new MessageChannel();
+  sw().controller.postMessage('nunca', [ch.port2]);
+  const big = new Uint8Array(70 * 1024);
+  for (let i = 0; i < 2000; i++) ch.port1.postMessage(big);
+  out.push(await ask(w, 'despues'));
+  return out.join('|');
+});</script>";
+
+const DEJA_ATASCO: &str = "<script>run(async () => {
+  const ch = new MessageChannel();
+  sw().controller.postMessage('nunca', [ch.port2]);
+  const big = new Uint8Array(70 * 1024);
+  for (let i = 0; i < 2000; i++) ch.port1.postMessage(big);
+  return 'mandado';
+});</script>";
+
+const OTRA_VENTANA: &str = "<script>run(async () => ask(await frame(), 'sigue'));</script>";
+
+const DEJA_MENSAJES: &str = "<script>run(async () => {
+  const ch = new MessageChannel();
+  sw().controller.postMessage('junta', [ch.port2]);
+  for (const s of ['uno', 'dos', 'fin']) ch.port1.postMessage(s);
+  return 'mandado';
+});</script>";
+
+/// Con un canal propio hacia otra ventana mientras lo que mando el documento anterior espera.
+const RECOGE: &str = "<script>run(async () => {
+  const got = new Promise(res => { sw().onmessage = e => res(e.data); });
+  const w = await frame();
+  const ch = new MessageChannel();
+  const mine = new Promise(res => { ch.port1.onmessage = e => res(e.data); });
+  w.postMessage('puerto', '*', [ch.port2]);
+  const report = await got;
+  ch.port1.postMessage('mio');
+  return report + '|' + await mine;
+});</script>";
+
+/// Mensajes grandes a un puerto que espera: de los ultimos se anuncia el destino antes de mandar
+/// los datos, que salen cuando el puerto ya llego.
+const GRANDES: &str = "<script>run(async () => {
+  const ch = new MessageChannel(), got = [];
+  const all = new Promise(res => { ch.port1.onmessage = e => { if (got.push(e.data) === 5) res(got.join()); }; });
+  sw().controller.postMessage('mide', [ch.port2]);
+  for (let i = 0; i < 5; i++) ch.port1.postMessage(new Uint8Array((5 << 20) + i));
+  return await all;
+});</script>";
+
 // ---- servidor ----
 
 /// Ayudas de las paginas: `run` pone en el titulo lo que devuelve la prueba, `until` espera un
@@ -931,6 +1034,17 @@ fn route(path: &str, state: &Mutex<Served>) -> (&'static str, &'static str, &'st
         "/sw/puertos-registra" => page(PUERTOS_REGISTRA),
         "/sw/puertos" => page(PUERTOS),
         "/sw/puertos.js" => js(SW_PUERTOS),
+        "/sw/eco-marco" => ("200 OK", "text/html", "", ECO_MARCO.to_string()),
+        "/sw/nunca.js" => js(SW_NUNCA),
+        "/sw/lento.js" => js(SW_LENTO),
+        "/sw/nunca-registra" => page(NUNCA_REGISTRA),
+        "/sw/lento-registra" => page(LENTO_REGISTRA),
+        "/sw/atasco" => page(&format!("{CON_ECO}{ATASCO}")),
+        "/sw/deja-atasco" => page(DEJA_ATASCO),
+        "/sw/otra-ventana" => page(&format!("{CON_ECO}{OTRA_VENTANA}")),
+        "/sw/deja-mensajes" => page(DEJA_MENSAJES),
+        "/sw/recoge" => page(&format!("{CON_ECO}{RECOGE}")),
+        "/sw/grandes" => page(GRANDES),
         "/sw/cadena.js" => js(SW_CADENA),
         "/sw/espera.js" => {
             let mut s = state.lock().unwrap();
@@ -1105,6 +1219,16 @@ impl Tabs {
                 PageEvent::Frozen { page, ok } => self.frozen.push((page, ok)),
                 _ => {}
             }
+        }
+    }
+
+    /// Espera a que el navegador guarde `n` mensajes para puertos que esperan (tope de 30 s): lo
+    /// que un documento mando antes de su titulo puede llegar despues de el.
+    fn holds(&mut self, n: usize) {
+        let end = Instant::now() + Duration::from_secs(30);
+        while self.p.service_worker_held_messages() < n {
+            assert!(Instant::now() < end, "guardados {}", self.p.service_worker_held_messages());
+            self.pump();
         }
     }
 
@@ -1372,6 +1496,54 @@ fn ports_travel_between_a_page_and_its_worker() {
     let got = t.result(&n, &format!("http://127.0.0.1:{port}/sw/puertos"));
     assert_eq!(got, "eco antes|eco despues|otro|1|true|eco por el segundo|toma|1|desde el hilo|el hilo oyo vuelta");
     t.clean();
+}
+
+/// Las pestanas con el service worker que registra `page` activado y sin hilo.
+fn stopped_worker(page: &str, incognito: bool, start_installed: Duration) -> (Tabs, NetContext, String) {
+    let (port, _) = server();
+    let mut t = Tabs::new(Some(ServiceWorkerTimeouts { idle: Duration::from_millis(500), start_installed, ..ServiceWorkerTimeouts::default() }));
+    let (n, root) = (net(incognito), format!("http://127.0.0.1:{port}/sw"));
+    assert_eq!(t.result(&n, &format!("{root}/{page}")), "listo");
+    t.idle();
+    (t, n, root)
+}
+
+#[test]
+fn a_parked_message_that_dies_gives_the_sender_its_window_back() {
+    let (mut t, n, root) = stopped_worker("nunca-registra", false, Duration::from_secs(5));
+    assert_eq!(t.result(&n, &format!("{root}/atasco")), "eco antes|eco despues");
+    t.clean();
+}
+
+#[test]
+fn a_document_that_leaves_gets_its_window_back_before_its_message_arrives() {
+    // El hilo no llega a arrancar en lo que dura la prueba: el mensaje sigue esperando.
+    let (mut t, n, root) = stopped_worker("nunca-registra", false, Duration::from_secs(300));
+    let page = t.load(&n, &format!("{root}/deja-atasco"));
+    assert_eq!(t.title(page), "mandado");
+    // Los que caben en la ventana y uno mas, que la llena.
+    t.holds(234);
+    assert_eq!(t.go(page, &n, &format!("{root}/otra-ventana")), "eco sigue");
+    t.clean();
+}
+
+#[test]
+fn what_a_document_sent_before_leaving_still_arrives() {
+    let (mut t, n, root) = stopped_worker("lento-registra", false, Duration::from_secs(60));
+    let page = t.load(&n, &format!("{root}/deja-mensajes"));
+    assert_eq!(t.title(page), "mandado");
+    t.holds(3);
+    assert_eq!(t.go(page, &n, &format!("{root}/recoge")), "llego uno,dos,fin|eco mio");
+    t.clean();
+}
+
+#[test]
+fn large_messages_reach_a_parked_port_in_both_profiles() {
+    for incognito in [false, true] {
+        let (mut t, n, root) = stopped_worker("lento-registra", incognito, Duration::from_secs(60));
+        assert_eq!(t.result(&n, &format!("{root}/grandes")), "5242880,5242881,5242882,5242883,5242884", "incognito: {incognito}");
+        t.clean();
+    }
 }
 
 #[test]

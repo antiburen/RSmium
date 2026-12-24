@@ -355,6 +355,14 @@ impl Registry {
         !self.out.is_empty()
     }
 
+    /// El elemento de puertos de cada mensaje que aun esta en la cola de un hilo o en sus manos.
+    pub fn waiting_ports(&self) -> impl Iterator<Item = &Item> {
+        self.vers.values().flat_map(|x| x.events.values()).filter_map(|e| match &e.kind {
+            EvKind::Message { ports, .. } => ports.as_deref(),
+            _ => None,
+        })
+    }
+
     /// Registros en el mapa.
     pub fn len(&self) -> usize {
         self.map.len()

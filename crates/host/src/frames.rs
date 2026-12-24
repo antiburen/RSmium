@@ -1514,7 +1514,13 @@ impl Processes {
             }
             Route::Parked { from, doc, port, ports } => {
                 let message = crate::service_workers::ports::Held { sender, port, data, ports, credit };
-                self.sw.parked_ports.hold(from, doc, message);
+                // Anunciado cuando su puerto esperaba y llegado cuando ya se entrego.
+                if let Some(m) = self.sw.parked_ports.hold(from, doc, message)
+                    && self.pages.get(&from).is_some_and(|p| p.doc == doc)
+                {
+                    let route = self.port_route(from, m.port, &m.ports);
+                    self.send_route(m.sender, route, m.data, m.credit);
+                }
             }
             Route::Broadcast { targets } => {
                 self.coord.post(sender, targets, data.0, credit.map(|c| std::sync::Arc::new(c) as crate::coord::Held));

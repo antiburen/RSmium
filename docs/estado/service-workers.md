@@ -35,7 +35,9 @@ que la pagina lo lea aunque aun no hubiera usado la API. Pruebas: `cargo test -p
 - Un `MessagePort` transferido a o desde un service worker pasa por el navegador, como los de otra ventana. Mientras
   el mensaje espera (el hilo puede estar arrancando), sus puertos y lo que se les escriba esperan en el navegador
   (`host/service_workers/ports.rs`), sin devolver su sitio en la ventana a quien escribe. Antes del mensaje, el
-  navegador avisa al destino de que puertos trae (`PortsArrive`, 703).
+  navegador avisa al destino de que puertos trae (`PortsArrive`, 703). Si el registro descarta el mensaje, por lo que
+  sea, se suelta todo y los otros extremos se cierran. Si quien lo mando navega o se cierra, su proceso recupera la
+  ventana y el mensaje sigue esperando.
 - Lo que provoca un service worker (mensajes a si mismo o a otro) no alarga ninguna vida mas alla de la que le
   quedaba a quien lo provoco: ni el hilo que arranca ni el evento.
 - Todo detras de una opcion del integrador, apagada, hasta que se intercepten peticiones: una web que ve la API y
@@ -52,7 +54,8 @@ que la pagina lo lea aunque aun no hubiera usado la API. Pruebas: `cargo test -p
 | Eventos `message` en vuelo por hilo | 16 (los demas esperan) | sin tope propio conocido |
 | Mensajes pendientes por particion y origen | 1024 y 64 MiB (lo de mas se descarta) | sin tope propio conocido |
 | Un mensaje | 64 MiB | |
-| Mensajes con puertos esperando (todo el navegador) / guardados para los de uno | 256 / 256 (el mas antiguo pierde sus puertos: `messageerror`; lo de mas se descarta) | sin tope propio conocido |
+| Mensajes con puertos esperando: por particion y origen / por particion / total (incognito aparte en los dos primeros) | 256 / 512 / 2048 (el nuevo de quien se pasa no llega) | sin tope propio conocido |
+| Guardado para sus puertos: mensajes por uno; bytes en los mismos tres niveles | 256; 64 / 128 / 512 MiB, o un mensaje si no hay nada (lo de mas se descarta) | sin tope propio conocido |
 | Scripts: cada uno / por version / por origen | 32 / 128 / 256 MiB | sin tope propio conocido (cuota de disco) |
 | Scripts por version | 1024 | |
 | Trabajos en cola por ambito, promesas pendientes por cliente | 64, 256 | |

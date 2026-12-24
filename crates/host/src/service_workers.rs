@@ -220,8 +220,10 @@ impl Processes {
                     continue;
                 }
             }
-            let Some(it) = self.sw_park_ports(page, doc, it) else {
-                return self.violation(host, "service workers: puertos mal formados".into(), out);
+            let it = match self.sw_park_ports(page, doc, incognito, &key, it) {
+                ports::Parking::Send(it) => it,
+                ports::Parking::Full => continue,
+                ports::Parking::Malformed => return self.violation(host, "service workers: puertos mal formados".into(), out),
             };
             let Some(profile) = self.sw.profiles[usize::from(incognito)].as_mut() else { return };
             if worker.is_none() {
@@ -717,6 +719,8 @@ impl Processes {
             reg.tick(now);
             self.sw_run(incognito);
         }
+        // Aqui, que no hay acciones a medio atender.
+        self.sw_sweep_ports();
         // Lo que cambio va a disco como mucho cada segundo, como IndexedDB.
         if self.sw.last_flush.is_none_or(|t| now.saturating_duration_since(t) >= FLUSH_EVERY) {
             self.write_service_workers();
