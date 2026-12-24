@@ -69,8 +69,9 @@ fn engine_entry() {
     }
 }
 
-/// Un servidor en 127.0.0.1 que da como HTML lo que diga `page` de cada ruta. Las que acaban en
-/// `?pon=<c>` fijan ademas la cookie `<c>=1`.
+/// Un servidor en 127.0.0.1 que da como HTML lo que diga `page` de cada ruta (como JavaScript, las
+/// `.js`). Las que acaban en `?pon=<c>` fijan ademas la cookie `<c>=1`; `/dime` devuelve las que
+/// trae la peticion. Deja la conexion abierta para la peticion siguiente.
 fn serve(page: fn(&str, u16) -> &'static str) -> u16 {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
@@ -80,21 +81,32 @@ fn serve(page: fn(&str, u16) -> &'static str) -> u16 {
             std::thread::spawn(move || {
                 let mut buf = Vec::new();
                 let mut b = [0u8; 4096];
-                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
-                    match s.read(&mut b) {
-                        Ok(0) | Err(_) => return,
-                        Ok(n) => buf.extend_from_slice(&b[..n]),
+                // Las peticiones de estas paginas no llevan cuerpo: cada una acaba en su linea vacia.
+                loop {
+                    let end = loop {
+                        if let Some(at) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break at + 4;
+                        }
+                        match s.read(&mut b) {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => buf.extend_from_slice(&b[..n]),
+                        }
+                    };
+                    let req = String::from_utf8_lossy(&buf[..end]).into_owned();
+                    buf.drain(..end);
+                    let path = req.split_whitespace().nth(1).unwrap_or("/");
+                    let cookie = path.split_once("?pon=").map_or(String::new(), |(_, c)| {
+                        let value = if c.contains('=') { "" } else { "=1" };
+                        format!("Set-Cookie: {c}{value}; Path=/\r\n")
+                    });
+                    let sent = req.lines().find_map(|l| l.split_once(": ").filter(|h| h.0.eq_ignore_ascii_case("cookie"))).map_or("", |h| h.1);
+                    let body = if path == "/dime" { sent.to_string() } else { page(path, port).replace("PUERTO", &port.to_string()) };
+                    let ty = if path.ends_with(".js") { "text/javascript" } else { "text/html" };
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {ty}\r\nContent-Length: {}\r\n{cookie}\r\n", body.len());
+                    if s.write_all(&[head.as_bytes(), body.as_bytes()].concat()).is_err() {
+                        return;
                     }
                 }
-                let req = String::from_utf8_lossy(&buf).into_owned();
-                let path = req.split_whitespace().nth(1).unwrap_or("/");
-                let cookie = path.split_once("?pon=").map_or(String::new(), |(_, c)| {
-                    let value = if c.contains('=') { "" } else { "=1" };
-                    format!("Set-Cookie: {c}{value}; Path=/\r\n")
-                });
-                let body = page(path, port).replace("PUERTO", &port.to_string());
-                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n{cookie}Connection: close\r\n\r\n", body.len());
-                let _ = s.write_all(head.as_bytes()).and_then(|()| s.write_all(body.as_bytes()));
             });
         }
     });
@@ -334,6 +346,42 @@ fn a_thousand_responses_in_a_row_are_each_read_at_once() {
     for done in (50..=1000).step_by(50) {
         b.title(page, &format!("van {done}"));
     }
+}
+
+fn sent_pages(path: &str, _: u16) -> &'static str {
+    match path {
+        "/obrero.js" => {
+            "onmessage = () => { const x = new XMLHttpRequest(); x.open('GET', '/dime', false); x.send(); postMessage(x.responseText); };\
+             postMessage('listo');"
+        }
+        "/obrero" => {
+            r#"<!DOCTYPE html><body><script>
+const w = new Worker('/obrero.js');
+w.onmessage = e => {
+  if (e.data === 'listo') { document.cookie = 'w=1; path=/'; w.postMessage(0); }
+  else document.title = e.data.includes('w=1') ? 'obrero bien' : 'obrero ' + e.data;
+};
+</script>"#
+        }
+        "/dialogo" => "<!DOCTYPE html><body><script>onload = () => { document.cookie = 'd=1; path=/'; alert('ya'); };</script>",
+        _ => "",
+    }
+}
+
+/// Lo que un script escribe ya esta en la peticion de un worker al que avisa despues (con el
+/// `XMLHttpRequest` sincrono, que la ventana no tiene) y en el navegador cuando el script se queda
+/// parado en un dialogo.
+#[test]
+fn what_a_script_writes_is_sent_before_a_worker_or_a_wait_needs_it() {
+    let port = serve(sent_pages);
+    let mut b = Browser::new();
+    let at = |path: &str| format!("http://127.0.0.1:{port}/{path}");
+    let worker = b.open(&at("obrero"), "");
+    b.title(worker, "obrero bien");
+    let dialog = b.open(&at("dialogo"), "c");
+    b.until("dialogo", |_, evs| evs.iter().any(|e| matches!(e, PageEvent::Dialog { page, .. } if *page == dialog)));
+    // El script sigue parado en `alert`: lo que escribio ya esta en el navegador.
+    assert!(b.net.client.cookies().all().iter().any(|c| c.name == "d"));
 }
 
 fn cookie_pages(path: &str, _: u16) -> &'static str {
