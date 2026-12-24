@@ -2937,3 +2937,53 @@ fn a_pending_stylesheet_with_no_script_after_it_delays_nothing() {
     t.load_pending("<!DOCTYPE html><link rel=stylesheet href=no.css><script>var ran = 1</script>");
     assert_eq!(t.js("ran"), "1");
 }
+
+/// Lo que puede hacer un temporizador mientras un script escrito espera a la hoja de delante.
+fn held_script_page(timer: &str) -> Test {
+    let mut t = Test::scripted();
+    t.host.stalled.push("https://example.test/dir/s.css".into());
+    t.load_pending(&format!(
+        "<!DOCTYPE html><script>var log = []; setTimeout(() => {{ {timer} }}, 20);
+         document.addEventListener('DOMContentLoaded', () => log.push('listo'));</script>
+         <link id=l rel=stylesheet href=s.css><script id=s>log.push('retenido')</script><p id=p>p</p><script>log.push('sigue')</script>"
+    ));
+    assert_eq!(t.js("log.join() + ' ' + document.getElementById('p')"), " null");
+    t.tick(30);
+    t
+}
+
+#[test]
+fn removing_the_awaited_stylesheet_releases_the_held_script() {
+    let mut t = held_script_page("document.getElementById('l').remove()");
+    t.tick(0);
+    // Sin que la hoja haya llegado.
+    assert_eq!(t.js("log.join()"), "retenido,sigue,listo");
+    // Su peticion sigue en marcha y `load` la espera.
+    t.unstall();
+    t.settle();
+    assert_eq!(t.js("document.readyState"), "complete");
+    assert!(t.errors().is_empty(), "{:?}", t.errors());
+}
+
+#[test]
+fn a_held_script_that_is_removed_does_not_run_and_parsing_goes_on() {
+    let mut t = held_script_page("document.getElementById('s').remove()");
+    t.page.collect_garbage();
+    // Nodos nuevos, que pueden ocupar el sitio del que se quito.
+    t.js("for (let i = 0; i < 50; i++) document.head.append(document.createElement('script'))");
+    assert_eq!(t.js("log.join()"), "");
+    t.unstall();
+    t.settle();
+    assert_eq!(t.js("log.join() + ' ' + document.readyState + ' ' + document.querySelectorAll('script').length"), "sigue,listo complete 52");
+    assert!(t.errors().is_empty(), "{:?}", t.errors());
+}
+
+#[test]
+fn document_open_while_a_script_is_held_leaves_nothing_pending() {
+    // Con el analisis de la red en marcha `open` aun no hace nada (ver `written.rs`).
+    let mut t = held_script_page("document.open()");
+    t.unstall();
+    t.settle();
+    assert_eq!(t.js("log.join() + ' ' + document.readyState"), "retenido,sigue,listo complete");
+    assert!(t.errors().is_empty(), "{:?}", t.errors());
+}
