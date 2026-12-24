@@ -1235,11 +1235,15 @@ impl Animation {
     /// El valor en el fotograma anterior a `p` y, si hay otro despues, el suyo con la parte
     /// recorrida entre los dos.
     fn around<V>(&self, p: f32, find: impl Fn(&Frame) -> Option<V>) -> Option<(V, Option<(V, f32)>)> {
+        // Una curva puede sacar `p` de [0, 1]: fuera se prolonga el tramo de ese extremo, salvo
+        // si en el hay dos fotogramas, y entonces vale el de fuera.
+        let double_end = || self.frames.iter().filter(|f| f.at >= 1.0 && find(f).is_some()).nth(1).is_some();
+        let pick = if p > 1.0 && !double_end() { 1.0f32.next_down() } else { p };
         let mut a: Option<(&Frame, V)> = None;
         let mut b: Option<(&Frame, V)> = None;
         for f in &self.frames {
             let Some(v) = find(f) else { continue };
-            if f.at <= p || a.is_none() {
+            if f.at <= pick || a.is_none() {
                 a = Some((f, v));
             } else {
                 b = Some((f, v));
@@ -1248,7 +1252,7 @@ impl Animation {
         }
         let (fa, va) = a?;
         let to = b.filter(|(fb, _)| fb.at > fa.at).map(|(fb, vb)| {
-            let k = ((p - fa.at) / (fb.at - fa.at)).clamp(0.0, 1.0);
+            let k = (p - fa.at) / (fb.at - fa.at);
             (vb, fa.easing.as_ref().unwrap_or(&self.easing).eval(k))
         });
         Some((va, to))

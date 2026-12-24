@@ -90,3 +90,26 @@ fn computed_content_has_its_attributes_substituted() {
     // La regla se sigue escribiendo como se declaro.
     assert_eq!(t.js("document.styleSheets[0].cssRules[2].style.content"), "attr(data-x, \"fb\") attr(nope, \"fb2\")");
 }
+
+/// Una curva que se sale de [0, 1] prolonga el tramo del extremo. Como Chrome.
+#[test]
+fn an_easing_that_overshoots_extrapolates_the_keyframes_at_that_end() {
+    let mut t = page();
+    t.js("var at = (frames, easing, property) => { const a = $('deep').animate(frames, { duration: 1000, fill: 'both', easing });
+          a.pause(); a.currentTime = 500; const v = cs('deep', property); a.cancel(); return v };
+          var before = 'cubic-bezier(0, -1.5, 1, -1.5)', after = 'cubic-bezier(0, 1.8333333, 1, 1.8333333)';");
+    let two = "[{ marginLeft: '20px' }, { marginLeft: '30px' }]";
+    let three = "[{ marginLeft: '0px' }, { marginLeft: '10px' }, { marginLeft: '30px' }]";
+    assert_eq!(t.js(&format!("at({two}, before, 'margin-left') + at({two}, after, 'margin-left')")), "10px35px");
+    assert_eq!(t.js(&format!("at({three}, before, 'margin-left') + at({three}, after, 'margin-left')")), "-20px50px");
+    // La curva de un tramo tambien sigue por su tangente; la altura de linea no baja de cero.
+    let eased = "[{ marginLeft: '20px', easing: 'ease' }, { marginLeft: '30px' }]";
+    assert_eq!(t.js(&format!("at({eased}, before, 'margin-left')")), "16px");
+    for (property, from, to) in [("line-height", "4px", "14px"), ("width", "4px", "14px"), ("padding-left", "4px", "14px"), ("font-size", "4px", "14px")] {
+        let name = property.split('-').enumerate().map(|(i, w)| if i == 0 { w.into() } else { w[..1].to_uppercase() + &w[1..] }).collect::<String>();
+        assert_eq!(t.js(&format!("at([{{ {name}: '{from}' }}, {{ {name}: '{to}' }}], before, '{property}')")), "0px", "{property}");
+    }
+    // Las proporciones se quedan en [0, 1], y lo que salta de golpe lo sigue haciendo a la mitad.
+    assert_eq!(t.js("at([{ opacity: 0.2 }, { opacity: 0.8 }], before, 'opacity') + ' ' + at([{ opacity: 0.2 }, { opacity: 0.8 }], after, 'opacity')"), "0 1");
+    assert_eq!(t.js("at([{ float: 'left' }, { float: 'right' }], before, 'float') + at([{ float: 'left' }, { float: 'right' }], after, 'float')"), "leftright");
+}

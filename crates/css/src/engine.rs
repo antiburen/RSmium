@@ -2751,5 +2751,73 @@ pub fn interpolate(from: &PropertyValue, to: &PropertyValue, t: f32) -> Property
         };
         return PropertyValue::visibility(v);
     }
-    from.lerp(to, t).unwrap_or_else(|| if t < 0.5 { from.clone() } else { to.clone() })
+    let v = from.lerp(to, t).unwrap_or_else(|| if t < 0.5 { from.clone() } else { to.clone() });
+    if (0.0..=1.0).contains(&t) { v } else { in_range(v) }
+}
+
+/// Fuera de [0, 1] lo interpolado puede salirse de lo que admite la propiedad, y se queda en el
+/// limite. Un `calc()` lo recorta quien lo usa.
+fn in_range(v: PropertyValue) -> PropertyValue {
+    use crate::LengthPercentage;
+    use PropertyValue as V;
+    let px = |l: Length| Length(l.0.max(0.0));
+    let number = |n: Number| Number(n.0.max(0.0));
+    let alpha = |n: Number| Number(n.0.clamp(0.0, 1.0));
+    let lp = |l: LengthPercentage| match l {
+        LengthPercentage::Px(v) => LengthPercentage::Px(v.max(0.0)),
+        LengthPercentage::Percent(v) => LengthPercentage::Percent(v.max(0.0)),
+        calc => calc,
+    };
+    let size = |s: Size| match s {
+        Size::Length(l) => Size::Length(lp(l)),
+        s => s,
+    };
+    let auto = |a: AutoLength| match a {
+        AutoLength::Length(l) => AutoLength::Length(lp(l)),
+        a => a,
+    };
+    let gap = |g: Spacing| match g {
+        Spacing::Length(l) => Spacing::Length(lp(l)),
+        g => g,
+    };
+    let corner = |p: Pair| Pair { x: lp(p.x), y: lp(p.y) };
+    match v {
+        V::opacity(n) => V::opacity(alpha(n)),
+        V::fill_opacity(n) => V::fill_opacity(alpha(n)),
+        V::stroke_opacity(n) => V::stroke_opacity(alpha(n)),
+        V::stop_opacity(n) => V::stop_opacity(alpha(n)),
+        V::flood_opacity(n) => V::flood_opacity(alpha(n)),
+        V::flex_grow(n) => V::flex_grow(number(n)),
+        V::flex_shrink(n) => V::flex_shrink(number(n)),
+        V::stroke_miterlimit(n) => V::stroke_miterlimit(number(n)),
+        V::font_size(l) => V::font_size(px(l)),
+        V::border_top_width(l) => V::border_top_width(px(l)),
+        V::border_right_width(l) => V::border_right_width(px(l)),
+        V::border_bottom_width(l) => V::border_bottom_width(px(l)),
+        V::border_left_width(l) => V::border_left_width(px(l)),
+        V::outline_width(l) => V::outline_width(px(l)),
+        V::column_rule_width(l) => V::column_rule_width(px(l)),
+        V::webkit_text_stroke_width(l) => V::webkit_text_stroke_width(px(l)),
+        V::width(s) => V::width(size(s)),
+        V::height(s) => V::height(size(s)),
+        V::min_width(s) => V::min_width(size(s)),
+        V::min_height(s) => V::min_height(size(s)),
+        V::max_width(s) => V::max_width(size(s)),
+        V::max_height(s) => V::max_height(size(s)),
+        V::flex_basis(s) => V::flex_basis(size(s)),
+        V::padding_top(l) => V::padding_top(lp(l)),
+        V::padding_right(l) => V::padding_right(lp(l)),
+        V::padding_bottom(l) => V::padding_bottom(lp(l)),
+        V::padding_left(l) => V::padding_left(lp(l)),
+        V::border_top_left_radius(p) => V::border_top_left_radius(corner(p)),
+        V::border_top_right_radius(p) => V::border_top_right_radius(corner(p)),
+        V::border_bottom_right_radius(p) => V::border_bottom_right_radius(corner(p)),
+        V::border_bottom_left_radius(p) => V::border_bottom_left_radius(corner(p)),
+        V::row_gap(g) => V::row_gap(gap(g)),
+        V::column_gap(g) => V::column_gap(gap(g)),
+        V::perspective(a) => V::perspective(auto(a)),
+        V::line_height(LineHeight::Number(n)) => V::line_height(LineHeight::Number(n.max(0.0))),
+        V::line_height(LineHeight::Length(l)) => V::line_height(LineHeight::Length(l.max(0.0))),
+        v => v,
+    }
 }

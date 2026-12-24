@@ -338,7 +338,8 @@ impl AbsColor {
                 lerp(a.c[i], b.c[i])
             };
         }
-        Self { space, c, alpha, keyword: 0 }
+        // Con una curva que se pasa, el alfa puede salirse de [0, 1].
+        Self { space, c, alpha: alpha.clamp(0.0, 1.0), keyword: 0 }
     }
 
     /// El mismo color con otro alfa.

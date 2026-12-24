@@ -259,7 +259,8 @@ impl LengthPercentage {
 
     pub fn lerp(&self, other: &Self, t: f32) -> Option<Self> {
         match (self, other) {
-            (Self::Px(a), Self::Px(b)) => return Some(Self::Px(a + (b - a) * t)),
+            // Una curva que se pasa no saca una longitud de lo que cabe en la maqueta.
+            (Self::Px(a), Self::Px(b)) => return Some(Self::Px((a + (b - a) * t).clamp(-33_554_428.0, 33_554_428.0))),
             (Self::Percent(a), Self::Percent(b)) => return Some(Self::Percent(a + (b - a) * t)),
             _ => {}
         }

@@ -936,13 +936,35 @@ pub enum Easing {
 impl Easing {
     pub const EASE: Self = Self::CubicBezier(0.25, 0.1, 0.25, 1.0);
 
-    /// Progreso de salida para un progreso de entrada entre 0 y 1.
+    /// Progreso de salida para un progreso de entrada. Fuera de [0, 1] una curva de Bezier sigue
+    /// por su tangente, como en Chrome.
     pub fn eval(&self, t: f32) -> f32 {
         match self {
             Self::Linear => t,
             Self::CubicBezier(x1, y1, x2, y2) => {
-                if t <= 0.0 || t >= 1.0 {
-                    return t.clamp(0.0, 1.0);
+                if t <= 0.0 {
+                    let slope = if *x1 > 0.0 {
+                        y1 / x1
+                    } else if *y1 == 0.0 && *x2 > 0.0 {
+                        y2 / x2
+                    } else if *y1 == 0.0 && *y2 == 0.0 {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    return slope * t;
+                }
+                if t >= 1.0 {
+                    let slope = if *x2 < 1.0 {
+                        (y2 - 1.0) / (x2 - 1.0)
+                    } else if *y2 == 1.0 && *x1 < 1.0 {
+                        (y1 - 1.0) / (x1 - 1.0)
+                    } else if *y2 == 1.0 && *y1 == 1.0 {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    return 1.0 + slope * (t - 1.0);
                 }
                 let bez = |a: f32, b: f32, s: f32| {
                     let u = 1.0 - s;
