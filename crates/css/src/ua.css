@@ -201,6 +201,8 @@ dir, menu, ul { list-style-type: disc; }
 /* --- Tablas --- */
 
 table { display: table; }
+/* Un formulario suelto entre las filas de una tabla no ocupa (lo deja ahi el analizador). */
+table > form, thead > form, tbody > form, tfoot > form, tr > form { display: none !important; }
 caption { display: table-caption; }
 colgroup, colgroup[hidden] { display: table-column-group; }
 col, col[hidden] { display: table-column; }

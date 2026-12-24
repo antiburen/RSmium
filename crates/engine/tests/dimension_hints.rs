@@ -36,3 +36,14 @@ fn display_contents_computes_to_none_where_there_is_no_box_to_drop() {
     assert_eq!(t.js("display('input select textarea img canvas br wbr meter progress iframe video audio embed object')"), ["none"; 14].join(" "));
     assert_eq!(t.js("display('div button fieldset legend details summary option')"), ["contents"; 7].join(" "));
 }
+
+#[test]
+fn a_form_between_the_rows_of_a_table_is_not_shown() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><body><script>var display = parent => { const p = document.createElement(parent), f = document.createElement('form');
+         f.style.cssText = 'display: block !important'; p.append(f); document.body.append(p); const d = getComputedStyle(f).display; p.remove(); return d };</script>",
+    );
+    assert!(t.errors().is_empty(), "{:?}", t.errors());
+    assert_eq!(t.js("['table', 'thead', 'tbody', 'tfoot', 'tr', 'td', 'caption', 'div'].map(display).join()"), "none,none,none,none,none,block,block,block");
+}
