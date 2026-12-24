@@ -7,6 +7,7 @@ use crate::effects::{Delay, ListenerBlock, Shaper, panner, stereo_panner};
 use crate::filter::{Biquad, Iir};
 use crate::mix::{Bus, add_mono, mix_into};
 use crate::param::{Conn, Param};
+use crate::script::Script;
 use crate::source::{BufferSource, Constant, Oscillator};
 use crate::{ChannelConfig, CountMode, Interpretation, NodeId, PannerSettings, QUANTUM};
 
@@ -29,6 +30,7 @@ pub(crate) enum State {
     Compressor(Box<Compressor>),
     Panner(Box<PannerSettings>),
     Convolver(Box<Convolver>),
+    Script(Box<Script>),
     Silent { channels: u32 },
 }
 
@@ -72,6 +74,7 @@ impl Node {
             State::Panner(_) => size_of::<PannerSettings>(),
             State::Buffer(_) => size_of::<BufferSource>(),
             State::Oscillator(_) => size_of::<Oscillator>(),
+            State::Script(s) => s.own_bytes(),
             _ => 0,
         };
         size_of::<Node>() + conns + buses + params + state
@@ -228,6 +231,39 @@ pub(crate) fn compute_order(nodes: &[Node], listener: NodeId) -> Order {
     Order { order, muted }
 }
 
+/// Marca los `ScriptProcessor` cuya salida llega al destino o a un analizador sin salidas
+/// conectadas (los que Chrome recorre).
+pub(crate) fn mark_pulled(nodes: &mut [Node]) {
+    let n = nodes.len();
+    let mut used = vec![false; n];
+    for c in nodes.iter().flat_map(|x| x.inputs.iter().flatten().chain(x.params.iter().flat_map(|p| &p.inputs))) {
+        if let Some(u) = used.get_mut(c.src as usize) {
+            *u = true;
+        }
+    }
+    let mut reached = vec![false; n];
+    let mut next: Vec<usize> =
+        (0..n).filter(|&i| matches!(nodes[i].state, State::Destination) || (matches!(nodes[i].state, State::Analyser(_)) && !used[i])).collect();
+    for &i in &next {
+        reached[i] = true;
+    }
+    while let Some(v) = next.pop() {
+        let node = &nodes[v];
+        for c in node.inputs.iter().flatten().chain(node.params.iter().flat_map(|p| &p.inputs)) {
+            let u = c.src as usize;
+            if u < n && !reached[u] {
+                reached[u] = true;
+                next.push(u);
+            }
+        }
+    }
+    for (node, r) in nodes.iter_mut().zip(reached) {
+        if let State::Script(s) = &mut node.state {
+            s.pulled = r;
+        }
+    }
+}
+
 /// Mezcla las conexiones de una entrada segun la configuracion de canales del nodo.
 /// Mezcla las conexiones `conns` en `bus`. Devuelve si hay alguna y el trabajo (una unidad por
 /// muestra de cada canal que se mezcla).
@@ -364,6 +400,7 @@ pub(crate) fn process_node(nodes: &mut [Node], id: usize, muted: bool, q: &mut Q
             c.process(&ins[0], &mut outs[0]);
             q.work += (c.work - before) as u64;
         }
+        State::Script(s) => s.process(frame, &ins[0], &mut outs[0]),
         State::Silent { channels } => {
             for o in outs.iter_mut() {
                 o.silence(*channels as usize);

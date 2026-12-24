@@ -881,6 +881,8 @@ impl Window {
             || crate::canvas::has_fresh_frames(&self.cx)
             || crate::scripts::has_compiled(&self.cx)
             || crate::subtle::ready(&self.cx)
+            || rsm_webapi_audio::ready(&self.cx)
+            || crate::blank::descendants(&self.cx).iter().any(|c| rsm_webapi_audio::ready(&c.cx))
             || waits.is_some_and(|d| d.is_zero())
         {
             return Some(0.0);
@@ -905,6 +907,13 @@ impl Window {
         let pumped =
             crate::worker::pump(&self.cx) | crate::canvas::has_fresh_frames(&self.cx) | crate::scripts::pump_compiled(&self.cx) | crate::subtle::pump(&self.cx);
         crate::canvas::poll_placeholders(&self.cx);
+        // Los bloques que el hilo de audio dejo para un `ScriptProcessor`.
+        if let Some(rt) = self.rt.0.as_deref_mut() {
+            rsm_webapi_audio::pump(&self.cx, rt);
+            for c in crate::blank::descendants(&self.cx) {
+                rsm_webapi_audio::pump(&c.cx, rt);
+            }
+        }
         // Un script escrito grande llega compilado desde otro hilo.
         if pumped && crate::scripts::blocking_ready(&self.cx) {
             self.run(|cx, rt| {

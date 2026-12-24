@@ -1,7 +1,7 @@
 // Web Audio: las interfaces con la forma de Chrome sobre las primitivas de `audio.rs` (N). El
 // grafo y su proceso estan en Rust (`rsm-webaudio`); aqui, las comprobaciones del estandar, los
 // estados de los contextos, las promesas y los eventos. Lo que existe sin procesar (worklets,
-// ScriptProcessor, flujos) esta en `docs/estado/webaudio.md`.
+// elementos multimedia, flujos) esta en `docs/estado/webaudio.md`.
 (function (N, P) {
   'use strict';
   // Primordiales capturados al crear la ventana (`audio_boot.js`), antes que cualquier script de
@@ -228,7 +228,7 @@
 
   // ---- AudioNode ----
   const MODES = ['max', 'clamped-max', 'explicit'], INTERPS = ['speakers', 'discrete'];
-  const KINDS = { gain: 0, constant: 1, oscillator: 2, buffer: 3, analyser: 4, delay: 5, stereo: 6, biquad: 7, iir: 8, shaper: 9, splitter: 10, merger: 11, compressor: 12, panner: 13, convolver: 14, silent: 15 };
+  const KINDS = { gain: 0, constant: 1, oscillator: 2, buffer: 3, analyser: 4, delay: 5, stereo: 6, biquad: 7, iir: 8, shaper: 9, splitter: 10, merger: 11, compressor: 12, panner: 13, convolver: 14, silent: 15, script: 16 };
   class AudioNode extends ET {
     constructor(t = void 0) { illegal(t); super(); }
     get context() { return own(this, 'node').ctx.pub; }
@@ -267,6 +267,7 @@
       need(1, arguments.length, 'connect', 'AudioNode');
       const d = data(destination);
       const o = ulong(output);
+      if (n.noOutput && d) throw ex('InvalidAccessError', `${w}cannot connect a ScriptProcessorNode with 0 output channels to any destination node.`);
       if (d && d.kind === 'param') {
         if (d.ctx !== n.ctx) throw ex('InvalidAccessError', `${w}cannot connect to an AudioParam belonging to a different audio context.`);
         if (o >= n.outs) throw ex('IndexSizeError', `${w}output index (${o}) exceeds number of outputs (${n.outs}).`);
@@ -1050,17 +1051,25 @@
       const w = "Failed to execute 'createScriptProcessor' on 'BaseAudioContext': ";
       let size = ulong(bufferSize);
       const ins = ulong(numberOfInputChannels), outs = ulong(numberOfOutputChannels);
-      if (size === 0) size = 2048;
+      // Los de Chrome: 2048 en tiempo real y 256 sin conexion.
+      if (size === 0) size = C.offline ? 256 : 2048;
       if (size < 256 || size > 16384 || (size & (size - 1)) !== 0) throw ex('IndexSizeError', `${w}buffer size (${size}) must be 0 or a power of two between 256 and 16384.`);
       if (ins === 0 && outs === 0) throw ex('IndexSizeError', `${w}number of input channels and output channels cannot both be zero.`);
       if (ins > MAX_CHANNELS) throw ex('IndexSizeError', `${w}number of input channels (${ins}) exceeds maximum (${MAX_CHANNELS}).`);
       if (outs > MAX_CHANNELS) throw ex('IndexSizeError', `${w}number of output channels (${outs}) exceeds maximum (${MAX_CHANNELS}).`);
       const s = new ScriptProcessorNode(KEY);
-      const n = node(s, C, KINDS.silent, 'ScriptProcessorNode', { __proto__: null }, [ins || 1, 2, 0, (n2, what, v, w2) => {
+      const n = node(s, C, KINDS.script, 'ScriptProcessorNode', { __proto__: null }, [ins, 2, 0, (n2, what, v, w2) => {
         if (what === 'count' && v !== n2.cc) throw ex('NotSupportedError', `${w2}channelCount cannot be changed from ${n2.cc} to ${v}`);
         if (what === 'mode' && v !== 2) throw ex('NotSupportedError', `${w2}channelCountMode cannot be changed from 'explicit' to '${MODES[v]}'`);
-      }], 1, 1, outs || 1);
+      }], size, ins, outs);
       n.size = size;
+      n.noOutput = outs === 0;
+      if (C.scripts === undefined) {
+        C.scripts = new MapC();
+        if (!C.offline) N.hook(C.id, () => scriptStep(C));
+      }
+      // Los mismos dos `AudioBuffer` en todos sus eventos, como Chrome.
+      mset(C.scripts, n.id, { __proto__: null, node: s, size, ins, outs, input: null, output: null, zero: null });
       return s;
     }
     createStereoPanner() { own(this, 'ctx'); return new StereoPannerNode(this); }
@@ -1371,12 +1380,15 @@
     }
     // El trozo lo acota `audio.rs` (`MAX_RENDER_CHUNK` y el presupuesto de la tarea).
     const r = N.render(C.id, stop - C.pos, C.out ? own(C.out, 'buffer').chans : bare(), C.pos);
-    // r[0]: tramas calculadas (menos si se acabo el presupuesto de la tarea); detras, las fuentes
-    // que acabaron.
+    // r[0]: tramas calculadas (menos si se acabo el presupuesto de la tarea o se lleno un bloque
+    // de `ScriptProcessor`, r[1]); detras, las fuentes que acabaron.
     const ended = bare();
-    for (let i = 1; i < r.length; i++) ended[i - 1] = r[i];
+    for (let i = 2; i < r.length; i++) ended[i - 2] = r[i];
     endedEvents(C, ended);
     C.pos += r[0];
+    if (r[1]) scriptStep(C, () => renderNext(C)); else renderNext(C);
+  }
+  function renderNext(C) {
     if (C.pos < C.length) { later(() => renderStep(C)); return; }
     N.close(C.id);
     C.closedAt = C.length / C.rate;
@@ -1391,6 +1403,49 @@
       bind(ev, { kind: 'ocevent', buffer: buf });
       N.dispatch(C.pub, ev);
       fire(C.pub, 'statechange');
+    });
+  }
+
+  // ---- ScriptProcessorNode ----
+  // Un `AudioBuffer` de `ch` canales listo para un evento: el de antes, salvo los canales que la
+  // pagina haya transferido.
+  function scriptBuffer(old, ch, size, rate) {
+    if (old === null) return makeBuffer(create(AudioBuffer.prototype), ch, size, rate, '');
+    const b = data(old);
+    for (let i = 0; i < ch; i++) if (taLen(b.chans[i]) !== size) b.chans[i] = new F32(size);
+    b.key = 0;
+    return old;
+  }
+  // Da el evento del bloque lleno mas antiguo y, en la tarea siguiente (tras las microtareas),
+  // devuelve lo escrito. Cuando no quedan, `then`.
+  function scriptStep(C, then) {
+    const b = C.state === 'closed' ? undefined : N.block(C.id);
+    if (b === undefined) { if (then) then(); return; }
+    const s = mget(C.scripts, b[0]);
+    if (s.ins) {
+      s.input = scriptBuffer(s.input, s.ins, s.size, C.rate);
+      const chans = data(s.input).chans;
+      for (let i = 0; i < s.ins; i++) apply(f32Set, chans[i], [new F32(b[3 + i])]);
+    }
+    if (s.outs) {
+      s.output = scriptBuffer(s.output, s.outs, s.size, C.rate);
+      const chans = data(s.output).chans;
+      if (s.zero === null) s.zero = new F32(s.size);
+      for (let i = 0; i < s.outs; i++) apply(f32Set, chans[i], [s.zero]);
+    }
+    // Creado en Rust, como `complete`: con el constructor la pagina podria cambiar el evento.
+    const ev = N.trusted('audioprocess');
+    setProto(ev, AudioProcessingEvent.prototype);
+    bind(ev, { kind: 'apevent', t: b[1], i: s.input, o: s.output });
+    N.dispatch(s.node, ev);
+    later(() => {
+      const out = bare();
+      if (s.outs) {
+        const chans = data(s.output).chans;
+        for (let i = 0; i < s.outs; i++) out[i] = chans[i];
+      }
+      N.answer(C.id, b[0], out);
+      scriptStep(C, then);
     });
   }
 

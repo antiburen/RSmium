@@ -18,6 +18,7 @@ mod graph;
 mod mix;
 mod param;
 mod resample;
+mod script;
 mod source;
 pub mod wav;
 mod wave;
@@ -28,6 +29,7 @@ pub use effects::{MAX_DELAY_FRAMES, MAX_DELAY_SAMPLES};
 pub use filter::MAX_IIR_COEFS;
 pub use param::MAX_EVENTS;
 pub use resample::{MAX_RESAMPLED_SAMPLES, Resampler, resample};
+pub use script::{MAX_SCRIPT_BLOCKS, ScriptBlock};
 pub use wave::MAX_COEFFICIENTS;
 
 /// Tabla de un oscilador ya calculada, para otro grafo con la misma frecuencia.
@@ -220,8 +222,14 @@ pub enum NodeKind {
     DynamicsCompressor,
     Panner,
     Convolver,
-    /// Existe con la forma de Chrome pero da silencio (ScriptProcessor, MediaElementSource,
-    /// MediaStreamSource, MediaStreamDestination, AudioWorkletNode).
+    /// Bloques de `size` tramas para un script; `inputs` y `outputs` son canales (0: sin ellos).
+    ScriptProcessor {
+        size: u32,
+        inputs: u32,
+        outputs: u32,
+    },
+    /// Existe con la forma de Chrome pero da silencio (MediaElementSource, MediaStreamSource,
+    /// MediaStreamDestination, AudioWorkletNode).
     Silent {
         inputs: u32,
         outputs: u32,
@@ -253,6 +261,8 @@ pub struct Graph {
     muted: Vec<bool>,
     dirty: bool,
     ended: Vec<NodeId>,
+    /// Los `ScriptProcessor` (sin ninguno, no cuestan nada).
+    scripts: Vec<NodeId>,
     out: Vec<Vec<f32>>,
     waves: [Option<Arc<WaveTable>>; 4],
     listener: Box<effects::ListenerBlock>,
@@ -312,6 +322,7 @@ impl Graph {
             muted: Vec::new(),
             dirty: true,
             ended: Vec::new(),
+            scripts: Vec::new(),
             out: vec![vec![0.0; QUANTUM]; dch as usize],
             waves: [None, None, None, None],
             listener: Box::new(effects::ListenerBlock::new()),
@@ -518,6 +529,21 @@ impl Graph {
                 n.constraint = Constraint::Stereo;
                 n
             }
+            NodeKind::ScriptProcessor { size, inputs, outputs } => {
+                let size = (size as usize).clamp(256, 16384).next_power_of_two();
+                let (inputs, outputs) = (inputs.min(MAX_CHANNELS), outputs.min(MAX_CHANNELS));
+                // Antes de reservar los bloques.
+                if script::Script::bytes(size, inputs as usize, outputs as usize) > self.headroom {
+                    return None;
+                }
+                Node::new(
+                    State::Script(Box::new(script::Script::new(size, inputs as usize, outputs as usize))),
+                    1,
+                    1,
+                    Vec::new(),
+                    cfg(inputs.max(1), CountMode::Explicit, Interpretation::Speakers),
+                )
+            }
             NodeKind::Silent { inputs, outputs, output_channels } => Node::new(
                 State::Silent { channels: output_channels.clamp(1, MAX_CHANNELS) },
                 inputs.min(MAX_PORTS),
@@ -530,6 +556,9 @@ impl Graph {
             return None;
         }
         let id = self.nodes.len() as NodeId;
+        if matches!(node.state, State::Script(_)) {
+            self.scripts.push(id);
+        }
         self.nodes.push(node);
         self.own.push(0);
         self.shared_of.push(0);
@@ -1000,6 +1029,45 @@ impl Graph {
         }
     }
 
+    // ---- ScriptProcessor ----
+
+    fn script(&self, id: NodeId) -> Option<&script::Script> {
+        match self.node(id).map(|n| &n.state) {
+            Some(State::Script(s)) => Some(s),
+            _ => None,
+        }
+    }
+
+    fn script_mut(&mut self, id: NodeId) -> Option<&mut script::Script> {
+        match self.nodes.get_mut(id as usize).map(|n| &mut n.state) {
+            Some(State::Script(s)) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// Algun bloque lleno espera a su script.
+    pub fn has_script_blocks(&self) -> bool {
+        self.scripts.iter().any(|&id| self.script(id).is_some_and(|s| s.oldest().is_some()))
+    }
+
+    /// El bloque lleno mas antiguo.
+    pub fn take_script_block(&mut self) -> Option<ScriptBlock> {
+        let (_, id) = self.scripts.iter().filter_map(|&id| Some((self.script(id)?.oldest()?, id))).min()?;
+        self.script_mut(id)?.take(id)
+    }
+
+    /// La salida que escribio el script para su bloque mas antiguo sin respuesta.
+    pub fn script_output(&mut self, id: NodeId, channels: Vec<Vec<f32>>) {
+        if let Some(s) = self.script_mut(id) {
+            s.answer(channels);
+        }
+    }
+
+    /// El cuanto siguiente haria sonar un bloque cuya respuesta no ha llegado.
+    pub fn awaits_script(&self) -> bool {
+        self.scripts.iter().any(|&id| self.script(id).is_some_and(script::Script::awaits))
+    }
+
     /// Procesa un cuanto y devuelve los canales del destino (QUANTUM muestras cada uno).
     pub fn render_quantum(&mut self) -> &[Vec<f32>] {
         if self.dirty || self.order.len() != self.nodes.len() {
@@ -1007,6 +1075,9 @@ impl Graph {
             self.order = o.order;
             self.muted = o.muted;
             self.dirty = false;
+            if !self.scripts.is_empty() {
+                graph::mark_pulled(&mut self.nodes);
+            }
         }
         let mut q = Quantum { frame: self.frame, rate: self.rate as f64, listener: &mut self.listener, out: &mut self.out, work: 0 };
         let (order, nodes, ended, muted) = (&self.order, &mut self.nodes, &mut self.ended, &self.muted);

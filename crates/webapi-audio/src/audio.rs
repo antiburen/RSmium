@@ -105,18 +105,20 @@ pub const DECODE_PACKET_WORK: usize = 1 << 17;
 /// Elementos de las listas que llegan de `audio.js` (canales, coeficientes, frecuencias).
 const MAX_LIST: usize = 1 << 16;
 
-struct Ctx {
+pub(crate) struct Ctx {
     /// Sin conexion, el grafo que se calcula; en tiempo real, el que responde a los scripts, que
     /// no se calcula (el que suena esta en `live`).
-    graph: Graph,
+    pub(crate) graph: Graph,
     channels: u32,
     /// En tiempo real (`AudioContext`).
-    live: Option<Realtime>,
+    pub(crate) live: Option<Realtime>,
+    /// Sin conexion, la trama que ven los eventos `audioprocess` (`currentTime`).
+    shown: Option<u64>,
 }
 
 /// Lo que el hilo de los scripts guarda de un contexto en tiempo real.
-struct Realtime {
-    sound: Arc<Live>,
+pub(crate) struct Realtime {
+    pub(crate) sound: Arc<Live>,
     /// Lo calcula el hilo de audio.
     threaded: bool,
     /// Llamadas de la primitiva en curso, aun sin entregar; lo que retienen que el grafo de los
@@ -136,7 +138,12 @@ impl Drop for Realtime {
 }
 
 impl Realtime {
-    fn now(&self, cx: &Cx) -> f64 {
+    /// Una llamada mas para el grafo que suena (solo para el).
+    pub(crate) fn push(&mut self, f: impl FnOnce(&mut Sound) + Send + 'static) {
+        self.ops.push(Box::new(move |s: &mut Sound, _| f(s)));
+    }
+
+    pub(crate) fn now(&self, cx: &Cx) -> f64 {
         if self.threaded { live::clock_ms() } else { cx.now() }
     }
 }
@@ -171,7 +178,7 @@ impl Ctx {
         let mut graph = Graph::new(rate, channels);
         // Solo crece dentro de `with_room`.
         graph.set_headroom(0);
-        Ctx { graph, channels, live }
+        Ctx { graph, channels, live, shown: None }
     }
 
     /// Una llamada al grafo y, en tiempo real, despues la misma al que suena.
@@ -194,7 +201,7 @@ impl Ctx {
     }
 
     /// La llamada siguiente al que suena retiene `bytes`.
-    fn holds(&mut self, bytes: usize) {
+    pub(crate) fn holds(&mut self, bytes: usize) {
         if let Some(r) = &mut self.live {
             r.held = r.held.saturating_add(bytes);
         }
@@ -222,8 +229,12 @@ impl Ctx {
 }
 
 #[derive(Default)]
-struct State {
-    ctxs: HashMap<u32, Ctx>,
+pub(crate) struct State {
+    pub(crate) ctxs: HashMap<u32, Ctx>,
+    /// Con `ScriptProcessor` en tiempo real: la funcion de `audio.js` que entrega sus bloques, y
+    /// los contextos que ya la tienen en marcha.
+    pub(crate) hooks: HashMap<u32, rsm_js::Rooted>,
+    pub(crate) queued: HashSet<u32>,
     next: u32,
     /// Muestras de cada `AudioBuffer` (numero de `audio.js`) tal como se dieron al grafo, con la
     /// huella de su contenido: asignar el mismo buffer a muchos nodos comparte una copia. Sin
@@ -288,7 +299,7 @@ fn no_memory(cx: &Cx, rt: &mut Runtime) -> rsm_js::Value {
     dom_err(cx, rt, "NotSupportedError", "Not enough memory for the audio data.")
 }
 
-type Prim = Box<dyn Fn(&Rc<Cx>, &mut Runtime, &CallInfo, &RefCell<State>) -> Res<Value>>;
+pub(crate) type Prim = Box<dyn Fn(&Rc<Cx>, &mut Runtime, &CallInfo, &RefCell<State>) -> Res<Value>>;
 
 // ---- instalacion ----
 
@@ -488,6 +499,7 @@ fn kind_of(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> Res<Option<NodeKind>> {
         13 => NodeKind::Panner,
         14 => NodeKind::Convolver,
         15 => NodeKind::Silent { inputs: u(a), outputs: u(b), output_channels: u(cc) },
+        16 => NodeKind::ScriptProcessor { size: u(a), inputs: u(b), outputs: u(cc) },
         _ => return Ok(None),
     }))
 }
@@ -495,7 +507,7 @@ fn kind_of(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> Res<Option<NodeKind>> {
 // ---- primitivas ----
 
 /// El estado de Web Audio del realm, si la pagina lo uso.
-fn state_of(cx: &Cx) -> Option<&Rc<RefCell<State>>> {
+pub(crate) fn state_of(cx: &Cx) -> Option<&Rc<RefCell<State>>> {
     cx.audio.get().and_then(|b| b.downcast_ref())
 }
 
@@ -548,7 +560,7 @@ fn with_room<R>(st: &RefCell<State>, id: Value, f: impl FnOnce(&mut Ctx) -> R) -
     Some(r)
 }
 
-fn with<R>(st: &RefCell<State>, id: Value, f: impl FnOnce(&mut Ctx) -> R) -> Option<R> {
+pub(crate) fn with<R>(st: &RefCell<State>, id: Value, f: impl FnOnce(&mut Ctx) -> R) -> Option<R> {
     let id = u(id);
     let mut s = st.borrow_mut();
     let s = &mut *s;
@@ -587,7 +599,7 @@ fn pump(cx: &Cx, st: &RefCell<State>, id: Value) -> Vec<NodeId> {
 }
 
 fn prims() -> Vec<(&'static str, u32, Prim)> {
-    vec![
+    let mut list: Vec<(&'static str, u32, Prim)> = vec![
         (
             "ctx",
             3,
@@ -1008,7 +1020,7 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
                     if let Some(r) = &x.live {
                         x.graph.set_frame(r.sound.frame());
                     }
-                    x.graph.current_time()
+                    x.shown.map_or_else(|| x.graph.current_time(), |f| f as f64 / f64::from(x.graph.sample_rate()))
                 });
                 Ok(Value::number(t.unwrap_or(0.0)))
             }),
@@ -1108,6 +1120,8 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
             Box::new(|cx, _, c, st| {
                 let id = u(c.arg(0));
                 let mut s = st.borrow_mut();
+                s.hooks.remove(&id);
+                s.queued.remove(&id);
                 let Some(x) = s.ctxs.remove(&id) else { return Ok(Value::UNDEFINED) };
                 if let Some(o) = x.live.as_ref().and_then(|r| r.out) {
                     cx.with_host(|h, _| h.audio_close(o));
@@ -1131,11 +1145,12 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
                 let at = u(c.arg(3)) as usize;
                 let outs = list_from(cx, rt, c.arg(2), rsm_webaudio::MAX_CHANNELS as usize)?;
                 let mut data: Vec<Vec<f32>> = vec![Vec::with_capacity(frames); outs.len()];
-                let (done, ended) = with_room(st, c.arg(0), |x| {
+                let (done, blocked, ended) = with_room(st, c.arg(0), |x| {
                     let mut done = 0;
+                    x.shown = None;
                     // Al pasar el presupuesto, el resto en otra tarea (siempre al menos un cuanto).
                     let w0 = x.graph.work();
-                    while done < frames && (done == 0 || x.graph.work() - w0 < RENDER_WORK) {
+                    while done < frames && (done == 0 || x.graph.work() - w0 < RENDER_WORK && !x.graph.has_script_blocks()) {
                         let q = x.graph.render_quantum();
                         let n = (frames - done).min(QUANTUM);
                         for (k, d) in data.iter_mut().enumerate() {
@@ -1143,11 +1158,17 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
                         }
                         done += n;
                     }
-                    (done, x.graph.take_ended())
+                    // Un `ScriptProcessor` lleno: su evento va antes de seguir. Como en Chrome, ve
+                    // `currentTime` al principio del cuanto que lo lleno.
+                    let blocked = x.graph.has_script_blocks();
+                    if blocked {
+                        x.shown = Some(x.graph.current_frame().saturating_sub(QUANTUM as u64));
+                    }
+                    (done, blocked, x.graph.take_ended())
                 })
-                .unwrap_or((frames, Vec::new()));
-                // Primero las tramas calculadas; detras, las fuentes que acabaron.
-                let mut list = vec![Value::number(done as f64)];
+                .unwrap_or((frames, false, Vec::new()));
+                // Primero las tramas calculadas y si hay un bloque; detras, las fuentes que acabaron.
+                let mut list = vec![Value::number(done as f64), Value::boolean(blocked)];
                 list.extend(ended.into_iter().map(|i| Value::number(f64::from(i))));
                 for (o, d) in outs.into_iter().zip(&data) {
                     if rt.typed_array_type(o) != Some("Float32Array") {
@@ -1402,7 +1423,9 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
                 get(cx, rt, c.arg(0), &k)
             }),
         ),
-    ]
+    ];
+    list.extend(crate::script::prims());
+    list
 }
 
 #[cfg(test)]

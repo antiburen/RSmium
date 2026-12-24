@@ -1022,3 +1022,200 @@ fn compressed_decoding_counts_while_it_runs() {
     let steps = 600 * 960 / rsm_webapi_audio::audio::DECODE_PACKET_WORK;
     assert!(at[n - 1] - at[n - 2] >= steps, "{at:?} ({steps} pasos)");
 }
+
+/// `ScriptProcessorNode` sin conexion, con lo que da Chrome 159 sin ventana: cuando salen los
+/// eventos, lo que ven, que suena (dos bloques despues de entrar) y que nodos los reciben.
+#[test]
+fn script_processor_offline_matches_chrome() {
+    let (mut w, sh) = window();
+    js(
+        &mut w,
+        "var out = [], fin = false; const log = s => out.push(s);
+         const off = n => new OfflineAudioContext(1, n, 48000);
+         const src = c => { const s = new ConstantSourceNode(c); s.start(); return s; };
+         const at = (r, list) => list.map(k => r.getChannelData(0)[k * 256]).join();
+         (async () => {
+           let c = off(256 * 8), sp = c.createScriptProcessor(256, 1, 1), n = 0, lastIn, lastOut;
+           sp.onaudioprocess = e => {
+             const i = e.inputBuffer.getChannelData(0), o = e.outputBuffer.getChannelData(0);
+             if (n < 3) log(`${e.playbackTime * 48000 | 0} ${c.currentTime * 48000 | 0} ${i[0]}${i[255]} ${e.isTrusted} ${c.state} ${i.length} ${o.every(x => x === 0)} ${e.constructor.name} ${e.target === sp} ${e.inputBuffer === lastIn}${e.outputBuffer === lastOut}`);
+             lastIn = e.inputBuffer; lastOut = e.outputBuffer;
+             for (let k = 0; k < 256; k++) o[k] = i[k] * (n + 2);
+             n++;
+           };
+           src(c).connect(sp).connect(c.destination);
+           let r = await c.startRendering();
+           log([0, 1, 2, 3, 4, 5, 6, 7].map(k => r.getChannelData(0)[k * 256] + '/' + r.getChannelData(0)[k * 256 + 255]).join(' ') + ' n=' + n);
+
+           // Que nodos reciben eventos.
+           const count = async wire => {
+             const c = off(256 * 6), sp = c.createScriptProcessor(256, 1, 1); let n = 0;
+             sp.onaudioprocess = () => n++; wire(c, sp); await c.startRendering(); return n;
+           };
+           log('reglas ' + [
+             await count((c, sp) => src(c).connect(sp)),
+             await count((c, sp) => sp.connect(c.destination)),
+             await count(() => {}),
+             await count((c, sp) => sp.connect(c.createGain())),
+             await count((c, sp) => sp.connect(c.createAnalyser())),
+             await count((c, sp) => { const a = c.createAnalyser(); sp.connect(a); a.connect(c.createGain()); }),
+             await count((c, sp) => { const g = c.createGain(); g.connect(c.destination); sp.connect(g.gain); }) > 0,
+           ].join());
+
+           c = off(256 * 6); sp = c.createScriptProcessor(256, 0, 1); n = 0;
+           sp.onaudioprocess = e => { if (!n++) log('sin entradas ' + e.inputBuffer + ' ' + e.outputBuffer.numberOfChannels); e.outputBuffer.getChannelData(0).fill(0.5); };
+           sp.connect(c.destination); r = await c.startRendering();
+           log([sp.numberOfInputs, sp.numberOfOutputs, sp.channelCount, sp.channelCountMode, n, at(r, [0, 1, 2, 5])].join(' '));
+
+           c = off(256 * 6); sp = c.createScriptProcessor(256, 1, 0); n = 0; sp.onaudioprocess = () => n++;
+           src(c).connect(sp);
+           let e1 = 'no', e2 = 'no';
+           try { sp.connect(c.destination); } catch (e) { e1 = e.name; }
+           try { sp.connect(c.createGain().gain); } catch (e) { e2 = e.name; }
+           await c.startRendering();
+           log(['sin salidas', e1, e2, n, sp.numberOfInputs, sp.numberOfOutputs, sp.channelCount].join(' '));
+
+           // Conectado a media pausa: el bloque empieza ahi.
+           c = off(128 * 12); sp = c.createScriptProcessor(256, 1, 1); const mid = [];
+           sp.onaudioprocess = e => mid.push((e.playbackTime * 48000 | 0) + '/' + Math.round(c.currentTime * 48000));
+           c.suspend(128 * 3 / 48000).then(() => { sp.connect(c.destination); c.resume(); });
+           await c.startRendering(); log('a medias ' + mid.join(' '));
+
+           c = off(128); log('tamano ' + c.createScriptProcessor().bufferSize + ' ' + c.createScriptProcessor(0, 1, 1).bufferSize);
+
+           // Lo que no se escribe suena a cero: el bufer llega limpio a cada evento.
+           c = off(256 * 8); sp = c.createScriptProcessor(256, 1, 1); n = 0; let dirty = 0;
+           sp.onaudioprocess = e => { const o = e.outputBuffer.getChannelData(0); if (o[0] !== 0) dirty++; if (n < 2) o.fill(n + 1); n++; };
+           sp.connect(c.destination); r = await c.startRendering();
+           log('limpio ' + dirty + ' ' + at(r, [0, 1, 2, 3, 4, 5]));
+
+           // Las microtareas del evento llegan a tiempo; una excepcion no para los siguientes.
+           c = off(256 * 6); sp = c.createScriptProcessor(256, 1, 1); n = 0;
+           sp.onaudioprocess = e => { n++; Promise.resolve().then(() => e.outputBuffer.getChannelData(0).fill(0.25)); throw new Error('x'); };
+           sp.connect(c.destination); r = await c.startRendering();
+           log('microtarea ' + n + ' ' + at(r, [1, 2, 5]));
+
+           // Entrada mono con dos canales pedidos, y sin nadie escuchando: silencio.
+           c = new OfflineAudioContext(2, 256 * 6, 48000); sp = c.createScriptProcessor(256, 2, 2); let two = '';
+           sp.addEventListener('audioprocess', e => { two = e.inputBuffer.getChannelData(0)[0] + ',' + e.inputBuffer.getChannelData(1)[0]; });
+           src(c).connect(sp).connect(c.destination); await c.startRendering(); log('mezcla ' + two);
+           c = off(256 * 6); sp = c.createScriptProcessor(256, 1, 1); src(c).connect(sp).connect(c.destination);
+           r = await c.startRendering(); log('sin oyentes ' + r.getChannelData(0).every(x => x === 0));
+
+           // La pagina puede transferir los canales: el siguiente evento trae otros enteros.
+           c = off(256 * 8); sp = c.createScriptProcessor(256, 1, 1); n = 0; const lens = [];
+           sp.onaudioprocess = e => {
+             const i = e.inputBuffer.getChannelData(0), o = e.outputBuffer.getChannelData(0);
+             lens.push(i.length + '/' + o.length);
+             if (n++ === 0) { structuredClone(i.buffer, { transfer: [i.buffer] }); structuredClone(o.buffer, { transfer: [o.buffer] }); }
+             else o.fill(i[0]);
+           };
+           src(c).connect(sp).connect(c.destination); r = await c.startRendering();
+           log('transferidos ' + lens.slice(0, 2).join(' ') + ' ' + at(r, [2, 3, 4]));
+           fin = true;
+         })().catch(e => { log('excepcion ' + e + ' ' + e.stack); fin = true; }); 0",
+    );
+    run_until(&mut w, &sh, "fin");
+    let got = js(&mut w, "out.join('\\n')");
+    let want = "\
+384 128 11 true running 256 true AudioProcessingEvent true falsefalse
+640 384 11 true running 256 true AudioProcessingEvent true truetrue
+896 640 11 true running 256 true AudioProcessingEvent true truetrue
+0/0 0/0 2/2 3/3 4/4 5/5 6/6 7/7 n=8
+reglas 0,6,0,0,6,0,true
+sin entradas null 1
+1 1 0 explicit 6 0,0,0.5,0.5
+sin salidas InvalidAccessError InvalidAccessError 0 1 1 1
+a medias 768/512 1024/768 1280/1024 1536/1280
+tamano 256 256
+limpio 0 0,0,1,2,0,0
+microtarea 6 0,0.25,0.25
+mezcla 1,1
+sin oyentes true
+transferidos 256/256 256/256 0,1,1";
+    let got: Vec<&str> = got.lines().collect();
+    for (g, w) in got.iter().zip(want.lines()) {
+        assert_eq!(*g, w, "{got:#?}");
+    }
+    assert_eq!(got.len(), want.lines().count(), "{got:#?}");
+}
+
+/// En marcha y sin hilo de audio: un evento por bloque, `playbackTime` de bloque en bloque, lo
+/// escrito suena y al cerrar no llegan mas.
+#[test]
+fn script_processor_on_a_running_context() {
+    let (mut w, sh) = window();
+    sh.audio_sink.set(true);
+    click(&mut w);
+    js(
+        &mut w,
+        "var c = new AudioContext(), sp = c.createScriptProcessor(1024, 1, 1), times = [], size = sp.bufferSize;
+         sp.onaudioprocess = e => { times.push(e.playbackTime * c.sampleRate); e.outputBuffer.getChannelData(0).fill(0.25); };
+         sp.connect(c.destination); [c.state, size, c.createScriptProcessor().bufferSize].join()",
+    );
+    run_until(&mut w, &sh, "times.length >= 8");
+    assert_eq!(
+        js(&mut w, "times.every((t, i) => !i || Math.round(t - times[i - 1]) === 1024) && Math.round(times[0]) === 2048"),
+        "true",
+        "{}",
+        js(&mut w, "times.join()")
+    );
+    assert_eq!(sh.audio_peak.get(), 0.25);
+    js(&mut w, "c.close(); 0");
+    w.run_tasks(1000);
+    let n = js(&mut w, "times.length");
+    for _ in 0..20 {
+        sh.now.set(sh.now.get() + 100.0);
+        w.run_tasks(100);
+    }
+    assert_eq!(js(&mut w, "times.length"), n);
+}
+
+/// Con hilo de audio: el hilo sigue aunque la pagina este ocupada (no la espera) y los eventos
+/// vuelven despues. Solo se esperan condiciones.
+#[test]
+fn script_processor_with_the_audio_thread() {
+    let (mut w, sh) = window();
+    sh.audio_threaded.set(true);
+    click(&mut w);
+    let wait = |w: &mut Window, done: &str| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while js(w, done) != "true" {
+            assert!(std::time::Instant::now() < end, "no se cumplio {done}");
+            sh.now.set(sh.now.get() + 20.0);
+            w.run_tasks(100);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    };
+    js(
+        &mut w,
+        "var c = new AudioContext(), s = c.createConstantSource(), sp = c.createScriptProcessor(256, 1, 1), a = c.createAnalyser();
+         var n = 0, heard = 0, d = new Float32Array(a.fftSize);
+         s.offset.value = 0.25; s.connect(sp); sp.connect(a); a.connect(c.destination); s.start();
+         sp.onaudioprocess = e => { n++; const i = e.inputBuffer.getChannelData(0), o = e.outputBuffer.getChannelData(0); heard = Math.max(heard, i[255]); for (let k = 0; k < 256; k++) o[k] = i[k] * 2; }; 0",
+    );
+    wait(&mut w, "n > 20 && heard === 0.25");
+    // Lo escrito llega al que suena.
+    wait(&mut w, "a.getFloatTimeDomainData(d); d.some(x => x === 0.5)");
+    // Una tarea que ocupa la pagina: el reloj del contexto sigue.
+    assert_eq!(js(&mut w, "const t = c.currentTime; let k = 0; while (c.currentTime < t + 0.3 && k < 5e7) k++; c.currentTime >= t + 0.3"), "true");
+    let before: u32 = js(&mut w, "n").parse().unwrap();
+    wait(&mut w, &format!("n > {before} + 20"));
+    // Lo atrasado no se acumula: como mucho los bloques que se guardan.
+    assert_eq!(js(&mut w, "c.close(); 0"), "0");
+}
+
+/// Los bloques cuentan en la memoria de la pagina.
+#[test]
+fn script_processor_memory_is_capped() {
+    let (mut w, _sh) = window();
+    let r = js(
+        &mut w,
+        "var c = new OfflineAudioContext(1, 128, 48000), made = 0, err = '';
+         try { for (let i = 0; i < 200; i++) { c.createScriptProcessor(16384, 32, 32); made++; } } catch (e) { err = e.name; }
+         made + ' ' + err",
+    );
+    let (made, err) = r.split_once(' ').unwrap();
+    assert_eq!(err, "NotSupportedError", "{r}");
+    assert!((20..60).contains(&made.parse::<u32>().unwrap()), "{r}");
+}

@@ -13,7 +13,7 @@
 
 use crate::audio::{LEAD, MAX_BATCH_BYTES, MAX_BATCH_CALLS, MAX_CATCH_UP, MAX_PUMP, RENDER_WORK};
 use rsm_webapi_host::host::AudioStream;
-use rsm_webaudio::{Graph, NodeId, QUANTUM};
+use rsm_webaudio::{Graph, NodeId, QUANTUM, ScriptBlock};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
@@ -21,6 +21,9 @@ use std::time::{Duration, Instant};
 /// Lo que duerme el hilo de audio entre dos vueltas; si la vuelta tardo mas, duerme lo que tardo,
 /// asi que ningun grafo le deja usar mas de medio nucleo.
 const TICK: Duration = Duration::from_millis(5);
+/// Con un `ScriptProcessor` esperando su respuesta se mira cada tan poco si ya llego: el calculo
+/// no puede pasar de ese bloque sin ella, y un bloque de 256 tramas dura lo mismo que una vuelta.
+const ANSWER_POLL: Duration = Duration::from_millis(1);
 /// Vueltas entre dos cuentas de la memoria del grafo sin cambios (buses y lineas de retardo que
 /// crecen al calcular).
 const COUNT_EVERY: u32 = 32;
@@ -30,6 +33,12 @@ const LATENCY_STEP: f64 = 0.008;
 /// Calculos medidos antes de dar una `outputLatency`, y tope de cada medida (s).
 const LATENCY_SAMPLES: u32 = 10;
 const MAX_LATENCY: f64 = 0.5;
+/// Con un `ScriptProcessor` esperando respuesta, el calculo solo sigue sin ella cuando quedan
+/// menos segundos que estos por sonar: antes seria silencio que aun se puede evitar.
+pub(crate) const SCRIPT_FLOOR: f64 = 0.01;
+
+/// Despierta al bucle de la pagina.
+pub(crate) type Waker = Box<dyn Fn() + Send + Sync>;
 
 /// Una llamada al grafo que suena, o un cambio de su reloj (con el instante en ms en que se aplica).
 pub(crate) type Op = Box<dyn FnOnce(&mut Sound, f64) + Send>;
@@ -99,6 +108,8 @@ struct Run {
     target: u64,
     work: u64,
     ahead: u64,
+    /// Desde esta trama no se calcula lo que dependa de una respuesta que falta.
+    hold: u64,
 }
 
 impl Sound {
@@ -203,12 +214,16 @@ impl Sound {
         let played = self.played(now);
         let target = (played + (LEAD * rate) as u64).min(first + (MAX_PUMP * rate) as u64);
         self.scratch.clear();
-        Some(Run { first, target, work: self.graph.work(), ahead: first.saturating_sub(played) })
+        let hold = played.saturating_add((SCRIPT_FLOOR * rate) as u64);
+        Some(Run { first, target, work: self.graph.work(), ahead: first.saturating_sub(played), hold })
     }
 
     /// Un cuanto del calculo `run`; falso cuando ya no quedan.
     fn quantum(&mut self, run: Run, keep: bool) -> bool {
         if !self.running || self.graph.current_frame() >= run.target || self.graph.work() - run.work >= RENDER_WORK {
+            return false;
+        }
+        if self.graph.current_frame() >= run.hold && self.graph.awaits_script() {
             return false;
         }
         let q = self.graph.render_quantum();
@@ -264,6 +279,11 @@ pub(crate) struct Live {
     /// El contexto se cerro o su documento ya no esta.
     dead: AtomicBool,
     ticks: AtomicUsize,
+    /// La vuelta acabo a falta de la respuesta de un `ScriptProcessor`.
+    awaiting: AtomicBool,
+    /// Hay bloques de `ScriptProcessor` sin recoger, y como avisar a la pagina.
+    waiting: AtomicBool,
+    waker: OnceLock<Waker>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -276,6 +296,9 @@ impl Live {
             sound: Mutex::new(Sound::new(rate, channels)),
             inbox: Mutex::new(Inbox::default()),
             pending: AtomicBool::new(false),
+            waiting: AtomicBool::new(false),
+            awaiting: AtomicBool::new(false),
+            waker: OnceLock::new(),
             frame: AtomicU64::new(0),
             bytes: AtomicUsize::new(0),
             dead: AtomicBool::new(false),
@@ -320,6 +343,43 @@ impl Live {
         inbox.ops.len() >= MAX_BATCH_CALLS || inbox.held >= MAX_BATCH_BYTES
     }
 
+    pub(crate) fn set_waker(&self, waker: impl FnOnce() -> Option<Waker>) {
+        if self.waker.get().is_none()
+            && let Some(w) = waker()
+        {
+            let _ = self.waker.set(w);
+        }
+    }
+
+    pub(crate) fn waiting(&self) -> bool {
+        self.waiting.load(Ordering::Acquire)
+    }
+
+    /// Se esperaba una respuesta y hay algo entregado.
+    fn answered(&self) -> bool {
+        self.awaiting.load(Ordering::Acquire) && self.pending.load(Ordering::Acquire)
+    }
+
+    /// El bloque lleno mas antiguo.
+    pub(crate) fn take_block(&self, now: f64) -> Option<ScriptBlock> {
+        let mut s = self.sound(now);
+        let b = s.graph.take_script_block();
+        // Con el grafo tomado: el hilo de audio pone la bandera tambien asi.
+        if !s.graph.has_script_blocks() {
+            self.waiting.store(false, Ordering::Release);
+        }
+        b
+    }
+
+    fn blocks_ready(&self, s: &Sound) {
+        if s.graph.has_script_blocks()
+            && !self.waiting.swap(true, Ordering::AcqRel)
+            && let Some(wake) = self.waker.get()
+        {
+            wake();
+        }
+    }
+
     /// La trama que se calcula a continuacion.
     pub(crate) fn frame(&self) -> u64 {
         self.frame.load(Ordering::Acquire)
@@ -333,6 +393,7 @@ impl Live {
     pub(crate) fn recount(&self, s: &mut Sound) {
         self.frame.store(s.graph.current_frame(), Ordering::Release);
         self.count(s);
+        self.blocks_ready(s);
     }
 
     pub(crate) fn kill(&self) {
@@ -365,8 +426,10 @@ impl Live {
                 break;
             }
             self.frame.store(s.graph.current_frame(), Ordering::Release);
+            self.blocks_ready(&s);
         }
         let mut s = lock(&self.sound);
+        self.awaiting.store(s.graph.awaits_script(), Ordering::Release);
         let mut stream = s.stream.take();
         s.finish(run, clock_ms(), stream.as_mut().map(|d| d as &mut dyn Device));
         s.stream = stream;
@@ -374,6 +437,19 @@ impl Live {
             self.count(&mut s);
         }
         true
+    }
+}
+
+/// Duerme entre dos vueltas: al menos lo que tardo la anterior (`worked`) y hasta `TICK`, salvo
+/// que antes llegue una respuesta que se esperaba.
+fn rest(alive: &[Arc<Live>], worked: Duration) {
+    if !alive.iter().any(|l| l.awaiting.load(Ordering::Acquire)) {
+        return std::thread::sleep(TICK.max(worked));
+    }
+    let start = Instant::now();
+    std::thread::sleep(worked);
+    while start.elapsed() < TICK && !alive.iter().any(|l| l.answered()) {
+        std::thread::sleep(ANSWER_POLL);
     }
 }
 
@@ -428,9 +504,13 @@ fn run(lives: &Mutex<Vec<Weak<Live>>>) {
         for live in &alive {
             busy |= live.tick();
         }
-        drop(alive);
         // `unpark` antes de dormir no se pierde: la vuelta siguiente lo ve.
-        if busy { std::thread::sleep(TICK.max(start.elapsed())) } else { std::thread::park() }
+        if busy {
+            rest(&alive, start.elapsed())
+        } else {
+            std::thread::park()
+        }
+        drop(alive);
     }
 }
 
@@ -438,6 +518,31 @@ fn run(lives: &Mutex<Vec<Weak<Live>>>) {
 mod tests {
     use super::*;
     use rsm_webaudio::NodeKind;
+
+    /// Con un `ScriptProcessor` sin responder el calculo no pasa del bloque que necesita la
+    /// respuesta mientras quede audio por sonar; sin audio, sigue.
+    #[test]
+    fn a_script_block_is_waited_for_while_there_is_audio_left() {
+        let live = Live::new(48_000.0, 1);
+        let mut s = live.sound(0.0);
+        s.graph.set_headroom(1 << 20);
+        let sp = s.graph.create(NodeKind::ScriptProcessor { size: 256, inputs: 1, outputs: 1 }).unwrap();
+        assert!(s.graph.connect(sp, 0, Graph::DESTINATION, 0));
+        s.start(0.0);
+        s.drive(0.0, None);
+        // Los 10 ms primeros salen ya; el bloque 2 no se completa sin la respuesta del 1.
+        assert_eq!(s.graph.current_frame(), 640);
+        s.drive(0.0, None);
+        assert_eq!(s.graph.current_frame(), 640);
+        while let Some(b) = s.graph.take_script_block() {
+            s.graph.script_output(b.node, b.input);
+        }
+        s.drive(0.0, None);
+        assert_eq!(s.graph.current_frame(), 896);
+        // A los 20 ms ya no queda audio por sonar.
+        s.drive(20.0, None);
+        assert!(s.graph.current_frame() >= 960 + 480, "{}", s.graph.current_frame());
+    }
 
     /// Lo entregado entra antes del cuanto siguiente, en orden, y el reloj es la trama calculada.
     #[test]

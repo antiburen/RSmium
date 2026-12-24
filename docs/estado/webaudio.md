@@ -75,6 +75,25 @@
   De la cabecera del anillo (la escribe la pagina) solo vale donde empezar a leer, acotado a lo
   escrito: la frecuencia es la de la apertura y el tiempo no salta. Fuera de 8000 a 192 000 Hz el
   dispositivo se abre en el extremo mas cercano y la voz convierte por interpolacion lineal.
+- `ScriptProcessorNode`, como Chrome 159 (medido sin ventana): un `audioprocess` por bloque en el hilo
+  de la pagina, con los mismos dos `AudioBuffer` cada vez (entrada copiada, salida a cero). Lo escrito
+  (tambien desde las microtareas del evento) suena dos bloques despues de entrar; `bufferSize` 0 es
+  2048 en tiempo real y 256 sin conexion. Solo hay eventos si la salida llega al destino o a un
+  `AnalyserNode` sin salidas conectadas; con la entrada conectada y la salida suelta, o con 0 canales
+  de salida (que ademas no se puede conectar), no. `playbackTime` es cuando sonara; sin conexion,
+  como Chrome, `currentTime` del evento mas el bloque (un cuanto antes de cuando suena).
+  - Sin conexion el calculo para en cada bloque lleno y sigue cuando el evento ha terminado:
+    determinista.
+  - En marcha, el grafo no llama a nadie (`webaudio/src/script.rs`): deja el bloque en una cola (4 como
+    mucho por nodo; se pierde el mas antiguo) y el hilo de audio avisa al bucle de la pagina
+    (`ThreadServices::wake`), que lo entrega por un temporizador interno, sin el freno de las pestanas
+    ocultas. El hilo no espera nunca: deja de adelantarse mientras falta una respuesta y, a menos de
+    10 ms de quedarse sin audio, sigue; ese hueco es silencio. Mientras espera mira cada 1 ms si llego la
+    respuesta. Con la pagina ocupada se oye silencio,
+    como en Chrome.
+  - Coste (release, 2 canales): 0,05 % de un nucleo mas en el calculo con bloques de 256 (0,3 s por cada
+    600 s de audio) y 18 KiB por nodo (233 KiB con 4096; hasta 15 MiB con 16 384 y 32 canales, que
+    cuentan en los 512 MiB). Sin nodos de estos no cuesta nada.
 - `decodeAudioData` (promesa y retrollamadas, el `ArrayBuffer` queda separado como en Chrome): WAV
   (PCM de 8, 16, 24 y 32 bits y coma flotante de 32 y 64) y Opus en WebM/Matroska y en Ogg, con
   decodificadores propios (`rsm-codecs`, demultiplexores `rsm-media::webm` y `rsm-media::ogg`),
@@ -312,10 +331,8 @@
   crece a pasos y copiarla cuesta decenas de ms en una tarea (archivos de minutos).
 - `MediaElementAudioSourceNode` existe pero no lleva el sonido del elemento al grafo: el elemento sigue
   sonando por su cuenta y el nodo da silencio.
-- `ScriptProcessorNode` existe (y `createScriptProcessor` valida como Chrome) pero no dispara
-  `audioprocess` y da silencio. `AudioWorklet.addModule` rechaza con `AbortError` y `AudioWorkletNode`
-  falla como con un procesador sin registrar. (Chrome ejecuta el JavaScript del procesador en el hilo de
-  audio; aqui no se ejecuta.)
+- `AudioWorklet.addModule` rechaza con `AbortError` y `AudioWorkletNode` falla como con un procesador
+  sin registrar. (Chrome ejecuta el JavaScript del procesador en el hilo de audio; aqui no se ejecuta.)
 - `createMediaStreamSource` y `createMediaStreamDestination`: sin `MediaStream`, fallan.
 - `DynamicsCompressorNode` no da las muestras de Chrome (y por eso tampoco su huella de audio). La
   especificacion fija la estructura (pre-retardo de 6 ms, `[[detector average]]`, `[[compressor gain]]`,
