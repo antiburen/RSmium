@@ -897,7 +897,8 @@ fn interpolation() {
     assert_eq!(lerp("transform", "none", "rotateX(90deg)", 0.25), "rotate3d(1, 0, 0, 22.5deg)");
     assert_eq!(lerp("transform", "none", "rotate(360deg)", 0.5), "rotate(180deg)");
     assert_eq!(lerp("transform", "translateX(0px)", "translateX(10px) rotate(90deg)", 0.5), "translate(5px, 0px) rotate(45deg)");
-    assert_eq!(lerp("transform", "scale(1)", "rotateX(90deg)", 0.25), "scale(1, 1)");
+    // Funciones que no casan y no son planas: se descomponen las matrices.
+    assert_eq!(lerp("transform", "scale(1)", "rotateX(90deg)", 0.25), "matrix3d(1, 0, 0, 0, 0, 0.92388, 0.382683, 0, 0, -0.382683, 0.92388, 0, 0, 0, 0, 1)");
     assert_eq!(lerp("box-shadow", "0 0 0 red", "10px 20px 30px blue", 0.5), "rgb(128, 0, 128) 5px 10px 15px");
     assert_eq!(lerp("box-shadow", "0 0 red", "inset 0 0 red", 0.5), "rgb(255, 0, 0) 0px 0px 0px inset");
     assert_eq!(lerp("filter", "blur(0px) opacity(1)", "blur(10px) opacity(0)", 0.5), "blur(5px) opacity(0.5)");
@@ -952,6 +953,40 @@ fn composition() {
     assert_eq!(over("transform", "translateX(10px)", "translateX(5px)", true), "translate(15px, 0px)");
     assert_eq!(over("filter", "blur(1px)", "blur(2px)", false), "blur(1px) blur(2px)");
     assert_eq!(over("filter", "blur(1px) brightness(2)", "blur(2px)", true), "blur(3px) brightness(2)");
+}
+
+#[test]
+fn transform_matrices_interpolate_by_decomposition() {
+    let lerp = |from: &str, to: &str, t: f32| {
+        let (a, b) = (style_of(&format!("transform: {from}")), style_of(&format!("transform: {to}")));
+        let id = LonghandId::transform;
+        interpolate(&a.get(id), &b.get(id), t).to_css()
+    };
+    // En el espacio: el giro sobre X se deshace por el arco mientras aparece el de Z.
+    assert_eq!(
+        lerp("matrix3d(1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1)", "matrix(0, 1, -1, 0, 0, 0)", 0.5),
+        "matrix3d(0.666667, 0.666667, 0.333333, 0, -0.666667, 0.333333, 0.666667, 0, 0.333333, -0.666667, 0.666667, 0, 0, 0, 0, 1)"
+    );
+    // Funciones distintas: desde ellas, matrices; las anteriores siguen siendo funciones.
+    assert_eq!(
+        lerp("translateX(10px) rotateX(90deg)", "translateX(30px) scale(3)", 0.5),
+        "translate(20px, 0px) matrix3d(2, 0, 0, 0, 0, 1.41421, 1.41421, 0, 0, -0.707107, 0.707107, 0, 0, 0, 0, 1)"
+    );
+    assert_eq!(lerp("perspective(100px)", "translateZ(10px)", 0.5), "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, -0.005, 0, 0, 5, 0.975)");
+    // Una que no se puede invertir cambia de golpe.
+    assert_eq!(lerp("scale(0)", "matrix(1, 0, 0, 1, 10, 0)", 0.25), "scale(0, 0)");
+}
+
+#[test]
+fn filter_and_shadow_lists_of_different_length_interpolate() {
+    let lerp = |property: &str, from: &str, to: &str| {
+        let (a, b) = (style_of(&format!("{property}: {from}")), style_of(&format!("{property}: {to}")));
+        let id = LonghandId::from_name(property).unwrap();
+        interpolate(&a.get(id), &b.get(id), 0.5).to_css()
+    };
+    assert_eq!(lerp("filter", "none", "blur(10px) brightness(3)"), "blur(5px) brightness(2)");
+    assert_eq!(lerp("box-shadow", "none", "10px 20px 30px red"), "rgba(255, 0, 0, 0.5) 5px 10px 15px");
+    assert_eq!(lerp("text-shadow", "2px 2px red", "2px 2px red, 4px 4px blue"), "rgb(255, 0, 0) 2px 2px 0px, rgba(0, 0, 255, 0.5) 2px 2px 0px");
 }
 
 #[test]

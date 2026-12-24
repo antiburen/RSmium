@@ -221,6 +221,8 @@ fn remember(done: &mut HashMap<u64, CssAnimation>, info: CssAnimation) {
 #[derive(Clone, Debug, PartialEq)]
 #[doc(hidden)] // interno de rsm-engine
 pub struct CssFrame {
+    /// El `animation-composition` del fotograma, si lo dice.
+    pub composite: Option<AnimationComposition>,
     pub offset: f32,
     pub easing: Easing,
     pub values: Vec<PropertyValue>,
@@ -758,10 +760,9 @@ impl Animations {
         let mut done = Vec::new();
         for (&(node, pseudo), t) in &mut self.targets {
             let mut out = Sample::default();
-            let base = base_of(styles, (node, pseudo));
             for a in t.animations.iter_mut().filter(|a| !a.cancelled) {
                 let was = a.over;
-                a.sample(now, &registry, base.as_deref(), &mut out);
+                a.sample(now, &registry, None, &mut out);
                 let local = a.local(now);
                 let active_len = a.duration * a.count;
                 if !a.started && (local >= 0.0 || a.over) {
@@ -831,8 +832,11 @@ impl Animations {
                 }
                 !ended
             });
-            for a in scripted.remove(&(node, pseudo)).into_iter().flatten() {
-                a.sample(now, &registry, base.as_deref(), &mut out);
+            if let Some(list) = scripted.remove(&(node, pseudo)) {
+                let base = base_of(styles, (node, pseudo));
+                for a in list {
+                    a.sample(now, &registry, base.as_deref(), &mut out);
+                }
             }
             match pseudo {
                 None => {
@@ -933,18 +937,26 @@ impl Animations {
     pub fn css_frames(&self, id: u64) -> Option<(Key, Vec<CssFrame>)> {
         for (&key, t) in &self.targets {
             if let Some((p, x)) = t.transitions.iter().find(|(_, x)| x.handle.id == id) {
-                let frame = |offset, v: &PropertyValue| CssFrame { offset, easing: Easing::Linear, values: vec![v.clone()], custom: Vec::new() };
+                let frame =
+                    |offset, v: &PropertyValue| CssFrame { offset, easing: Easing::Linear, composite: None, values: vec![v.clone()], custom: Vec::new() };
                 debug_assert_eq!(x.from.id(), *p);
                 return Some((key, vec![frame(0.0, &x.from), frame(1.0, &x.to)]));
             }
             if let Some((name, x)) = t.custom_transitions.iter().find(|(_, x)| x.handle.id == id) {
-                let frame = |offset, v: &Custom| CssFrame { offset, easing: Easing::Linear, values: Vec::new(), custom: vec![(name.clone(), v.clone())] };
+                let frame = |offset, v: &Custom| CssFrame {
+                    offset,
+                    easing: Easing::Linear,
+                    composite: None,
+                    values: Vec::new(),
+                    custom: vec![(name.clone(), v.clone())],
+                };
                 return Some((key, vec![frame(0.0, &x.from), frame(1.0, &x.to)]));
             }
             if let Some(a) = t.animations.iter().find(|a| a.handle.id == id) {
                 let frame = |f: &Frame| CssFrame {
                     offset: f.at,
                     easing: f.easing.clone().unwrap_or_else(|| a.easing.clone()),
+                    composite: f.composite,
                     values: f.values.clone(),
                     custom: f.custom.clone(),
                 };
@@ -1192,7 +1204,7 @@ impl Animation {
         self.local(now).clamp(0.0, len.max(0.0))
     }
     /// Anade a `out`, que trae lo que hay debajo, los valores de este instante; `base` es el
-    /// estilo del elemento sin animaciones.
+    /// estilo del elemento sin animaciones, que las de CSS ya traen consigo.
     fn sample(&mut self, now: Instant, registry: &Registry, base: Option<&ComputedStyle>, out: &mut Sample) {
         let t = self.local(now);
         let active = if self.duration > 0.0 { self.duration * self.count } else { 0.0 };
@@ -1236,6 +1248,9 @@ impl Animation {
         for f in &self.frames {
             ids.extend(f.values.iter().map(PropertyValue::id));
         }
+        let base = self.source.as_ref().map(|s| &*s.1).or(base);
+        // Solo si otra animacion o transicion dejo algo hay que mirar ahi.
+        let stacked = !out.values.is_empty();
         for id in ids {
             let find = |f: &Frame| {
                 let v = f.values.iter().find(|v| v.id() == id)?;
@@ -1243,9 +1258,13 @@ impl Animation {
             };
             let Some((va, to)) = self.around(p, find) else { continue };
             // El valor de un fotograma, compuesto sobre lo que haya debajo.
-            let under = out.values.get(&id);
             let compose = |(v, how): (PropertyValue, Option<AnimationComposition>)| {
                 if how == Some(AnimationComposition::Replace) {
+                    return v;
+                }
+                let under = if stacked { out.values.get(&id) } else { None };
+                // Sin nada debajo, el extremo que falta de una de CSS es el que ya se calculo.
+                if how.is_none() && under.is_none() && self.source.is_some() {
                     return v;
                 }
                 let Some(below) = under.cloned().or_else(|| base.map(|b| b.get(id))) else { return v };

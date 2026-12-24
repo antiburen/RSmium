@@ -22,6 +22,7 @@ pub mod custom;
 pub mod declaration;
 #[doc(hidden)]
 pub mod device;
+mod matrix;
 #[doc(hidden)]
 pub mod media;
 mod named_colors;

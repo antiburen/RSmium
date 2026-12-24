@@ -1900,7 +1900,7 @@ impl View {
                     .collect();
                 values.extend(f.custom.into_iter().map(|(name, v)| (name.to_string(), v.map_or_else(String::new, |v| v.to_string()))));
                 values.sort();
-                CssKeyframe { offset: f.offset, easing: f.easing, values }
+                CssKeyframe { offset: f.offset, easing: f.easing, composite: f.composite, values }
             })
             .collect()
     }

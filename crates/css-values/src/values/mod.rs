@@ -138,10 +138,13 @@ impl<T: CssValue> CssValue for List<T> {
     }
 
     fn lerp(&self, other: &Self, t: f32) -> Option<Self> {
-        if self.len() != other.len() {
+        // En las de filtros y sombras, a la mas corta (o `none`) se le completan las que faltan
+        // con la que no hace nada; en las demas han de ser igual de largas.
+        if !T::APPENDS && self.len() != other.len() {
             return None;
         }
-        let v: Option<Vec<T>> = self.iter().zip(&*other.0).map(|(a, b)| a.lerp(b, t)).collect();
+        let at = |a: &Self, b: &Self, i: usize| a.get(i).cloned().or_else(|| b.0[i].neutral());
+        let v: Option<Vec<T>> = (0..self.len().max(other.len())).map(|i| at(self, other, i)?.lerp(&at(other, self, i)?, t)).collect();
         v.map(Into::into)
     }
     fn add(&self, over: &Self) -> Option<Self> {

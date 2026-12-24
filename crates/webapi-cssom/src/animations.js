@@ -252,7 +252,7 @@
     const cssFrames = id => {
       const out = bare();
       each(apply(hostFrames, H, [id]), f => {
-        const frame = frameOf(f[0], f[1], 'auto');
+        const frame = frameOf(f[0], f[1], f[3]);
         frame.computed = f[0];
         each(f[2], pair => mapSet(frame.props, pair[0], pair[1]));
         push(out, frame);

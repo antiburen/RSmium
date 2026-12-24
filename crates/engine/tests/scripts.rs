@@ -486,6 +486,9 @@ fn composite_adds_to_what_is_underneath() {
     t.js("var a = document.getElementById('a'); a.animate({width: ['10px', '10px'], transform: ['translateY(5px)', 'translateY(5px)']}, {duration: 100000, composite: 'add'})");
     assert_eq!(t.js("getComputedStyle(a).width"), "110px");
     assert_eq!(t.js("getComputedStyle(a).transform"), "matrix(1, 0, 0, 1, 10, 5)");
+    // Las de CSS dicen en cada fotograma lo que este declara.
+    t.load("<!DOCTYPE html><style>@keyframes k { from { width: 1px; animation-composition: add } to { width: 2px } } div { animation: k 100s }</style><div id=b></div>");
+    assert_eq!(t.js("b.getAnimations()[0].effect.getKeyframes().map(k => k.composite).join()"), "add,auto");
 }
 
 /// reddit anima con `element.animate()` entre inserciones: cada llamada hacia estilos y layout.

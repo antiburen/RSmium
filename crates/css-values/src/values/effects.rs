@@ -5,6 +5,7 @@ use super::{AutoLength, CssValue, Extent, Ident, Pair, Point, UrlRef, keywords::
 use crate::calc::*;
 use crate::color::Color;
 use crate::context::Ctx;
+use crate::matrix::{self, compose_rotations, mix_rotation};
 use crate::parser::Parser;
 use crate::util::{lower, write_number, write_unit};
 use std::rc::Rc;
@@ -137,7 +138,7 @@ pub enum TransformOp {
 
 impl TransformOp {
     /// La funcion del mismo tipo que no transforma.
-    fn identity(&self) -> Self {
+    pub(crate) fn identity(&self) -> Self {
         match self {
             Self::Translate(..) => Self::Translate(LengthPercentage::ZERO, LengthPercentage::ZERO, 0.0),
             Self::Scale(..) => Self::Scale(1.0, 1.0, 1.0),
@@ -163,55 +164,6 @@ impl TransformOp {
             }
             _ => return None,
         })
-    }
-
-    /// Los porcentajes de las traslaciones se refieren a la caja de referencia.
-    pub fn to_matrix(&self, width: f32, height: f32) -> Matrix {
-        let mut m = IDENTITY;
-        match self {
-            Self::Translate(x, y, z) => {
-                (m[12], m[13], m[14]) = (x.resolve(width), y.resolve(height), *z);
-            }
-            Self::Scale(x, y, z) => (m[0], m[5], m[10]) = (*x, *y, *z),
-            Self::Rotate(x, y, z, angle) => {
-                let len = (x * x + y * y + z * z).sqrt();
-                if len == 0.0 {
-                    return m;
-                }
-                let (x, y, z) = (x / len, y / len, z / len);
-                let (s, c) = angle.to_radians().sin_cos();
-                let t = 1.0 - c;
-                m = [
-                    t * x * x + c,
-                    t * x * y + s * z,
-                    t * x * z - s * y,
-                    0.0,
-                    t * x * y - s * z,
-                    t * y * y + c,
-                    t * y * z + s * x,
-                    0.0,
-                    t * x * z + s * y,
-                    t * y * z - s * x,
-                    t * z * z + c,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    1.0,
-                ];
-            }
-            Self::Skew(ax, ay) => {
-                m[4] = ax.to_radians().tan();
-                m[1] = ay.to_radians().tan();
-            }
-            Self::Matrix(v) => m = **v,
-            Self::Perspective(d) => {
-                if let Some(d) = d {
-                    m[11] = -1.0 / d.max(1.0);
-                }
-            }
-        }
-        m
     }
 
     fn parse(p: &mut Parser, cx: &Ctx) -> Option<Self> {
@@ -366,80 +318,6 @@ impl TransformOp {
     }
 }
 
-type Axis = [f64; 3];
-
-fn dot(a: &[f64], b: &[f64]) -> f64 {
-    a.iter().zip(b).map(|(a, b)| a * b).sum()
-}
-
-/// El eje unitario de un giro; `None` si no gira.
-fn turning_axis(axis: [f32; 3], degrees: f32) -> Option<Axis> {
-    let v = axis.map(f64::from);
-    let len = dot(&v, &v).sqrt();
-    (len > 0.0 && degrees.abs() >= 1e-6).then(|| v.map(|c| c / len))
-}
-
-fn turn(axis: Axis, degrees: f32) -> TransformOp {
-    // El ruido del calculo es un cero, que no se escriba como si no lo fuera.
-    let [x, y, z] = axis.map(|c| if c.abs() < 1e-6 { 0.0 } else { c as f32 });
-    TransformOp::Rotate(x, y, z, degrees)
-}
-
-fn quaternion(axis: Axis, degrees: f32) -> [f64; 4] {
-    let (s, c) = (f64::from(degrees).to_radians() / 2.0).sin_cos();
-    [axis[0] * s, axis[1] * s, axis[2] * s, c]
-}
-
-fn from_quaternion(q: [f64; 4]) -> TransformOp {
-    let w = q[3].clamp(-1.0, 1.0);
-    let s = (1.0 - w * w).sqrt();
-    if s < 1e-6 {
-        return turn([0.0, 0.0, 1.0], 0.0);
-    }
-    turn([q[0] / s, q[1] / s, q[2] / s], (2.0 * w.acos()).to_degrees() as f32)
-}
-
-/// Giro intermedio entre `x` grados sobre `a` e `y` sobre `b`. Si comparten eje, o uno no
-/// gira, se mezcla el angulo sobre ese eje; si no, se va por el arco que une los dos giros
-/// (`slerp` de sus cuaterniones). El eje del resultado sale unitario.
-fn mix_rotation(a: [f32; 3], x: f32, b: [f32; 3], y: f32, t: f32) -> TransformOp {
-    let (u, v) = match (turning_axis(a, x), turning_axis(b, y)) {
-        (None, None) => return turn([0.0, 0.0, 1.0], 0.0),
-        (None, Some(v)) => return turn(v, mix(0.0, y, t)),
-        (Some(u), None) => return turn(u, mix(x, 0.0, t)),
-        (Some(u), Some(v)) => (u, v),
-    };
-    if dot(&u, &v) > 1.0 - 1e-6 {
-        return turn(u, mix(x, y, t));
-    }
-    let (p, q) = (quaternion(u, x), quaternion(v, y));
-    let cos = dot(&p, &q).clamp(-1.0, 1.0);
-    let mut r = p;
-    if cos.abs() < 1.0 - 1e-5 {
-        let angle = cos.acos();
-        let t = f64::from(t);
-        let to = (t * angle).sin() / (1.0 - cos * cos).sqrt();
-        let from = (t * angle).cos() - cos * to;
-        r = std::array::from_fn(|i| from * p[i] + to * q[i]);
-    }
-    from_quaternion(r)
-}
-
-/// El giro de `y` grados sobre `b` seguido del de `x` sobre `a`, como `rotate(a) rotate(b)`.
-fn compose_rotations(a: [f32; 3], x: f32, b: [f32; 3], y: f32) -> TransformOp {
-    let (u, v) = match (turning_axis(a, x), turning_axis(b, y)) {
-        (None, None) => return turn([0.0, 0.0, 1.0], 0.0),
-        (None, Some(v)) => return turn(v, y),
-        (Some(u), None) => return turn(u, x),
-        (Some(u), Some(v)) => (u, v),
-    };
-    if dot(&u, &v) > 1.0 - 1e-6 {
-        return turn(u, x + y);
-    }
-    let ([a, b, c, d], [e, f, g, h]) = (quaternion(u, x), quaternion(v, y));
-    from_quaternion([d * e + a * h + b * g - c * f, d * f - a * g + b * h + c * e, d * g + a * f - b * e + c * h, d * h - a * e - b * f - c * g])
-}
-
 const MAX_APPENDED_TRANSFORMS: usize = 1024;
 
 /// `transform`: lista de funciones; vacia es `none`.
@@ -454,80 +332,6 @@ impl Transform {
     pub fn is_none(&self) -> bool {
         self.0.is_empty()
     }
-
-    pub fn to_matrix(&self, width: f32, height: f32) -> Matrix {
-        self.0.iter().fold(IDENTITY, |m, op| multiply(&m, &op.to_matrix(width, height)))
-    }
-
-    /// Como lo da `getComputedStyle` en un elemento con caja de borde de ese tamano: `none`,
-    /// `matrix()` o `matrix3d()`.
-    pub fn resolved(&self, width: f32, height: f32) -> String {
-        if self.is_none() {
-            return "none".into();
-        }
-        let m = self.to_matrix(width, height);
-        // Con margen: el seno y el coseno de un angulo recto no salen exactos.
-        let near = |x: f32, v: f32| (x - v).abs() < 1e-6;
-        let flat = [2, 3, 6, 7, 8, 9, 11, 14].iter().all(|&i| near(m[i], 0.0)) && near(m[10], 1.0) && near(m[15], 1.0);
-        let list = |v: &[f32]| v.iter().map(|x| six_digits(*x)).collect::<Vec<_>>().join(", ");
-        if flat { format!("matrix({})", list(&[m[0], m[1], m[4], m[5], m[12], m[13]])) } else { format!("matrix3d({})", list(&m)) }
-    }
-
-    /// `[a, b, c, d, e, f]` si la transformacion es afin en 2D y no depende de la caja.
-    fn affine(&self) -> Option<[f32; 6]> {
-        let fixed = |op: &TransformOp| match op {
-            TransformOp::Translate(x, y, _) => !x.has_percent() && !y.has_percent(),
-            _ => true,
-        };
-        if !self.0.iter().all(|op| op.is_2d() && fixed(op)) {
-            return None;
-        }
-        let m = self.to_matrix(0.0, 0.0);
-        Some([m[0], m[1], m[4], m[5], m[12], m[13]])
-    }
-}
-
-/// Un numero como lo escribe Chrome en una matriz: seis cifras significativas, y con exponente
-/// los muy grandes o pequenos. El ruido de `cos(90deg)` es un cero.
-fn six_digits(v: f32) -> String {
-    let v = if v.abs() < 1e-6 { 0.0 } else { f64::from(v) };
-    if v == 0.0 {
-        return "0".into();
-    }
-    let trimmed = |s: &str| if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s.to_string() };
-    let scientific = format!("{v:.5e}");
-    let Some((mantissa, exponent)) = scientific.split_once('e') else { return scientific };
-    let exponent: i32 = exponent.parse().unwrap_or(0);
-    if (-4..6).contains(&exponent) {
-        trimmed(&format!("{v:.*}", usize::try_from(5 - exponent).unwrap_or(0)))
-    } else {
-        format!("{}e{}{:02}", trimmed(mantissa), if exponent < 0 { '-' } else { '+' }, exponent.abs())
-    }
-}
-
-/// Descomposicion 2D de CSS Transforms: traslacion, escala, angulo y resto.
-fn decompose([a, b, c, d, e, f]: [f32; 6]) -> ([f32; 2], [f32; 2], f32, [f32; 4]) {
-    let (mut a, mut b, mut c, mut d) = (a, b, c, d);
-    let mut scale = [(a * a + b * b).sqrt(), (c * c + d * d).sqrt()];
-    if a * d - b * c < 0.0 {
-        if a < d {
-            scale[0] = -scale[0];
-        } else {
-            scale[1] = -scale[1];
-        }
-    }
-    if scale[0] != 0.0 {
-        (a, b) = (a / scale[0], b / scale[0]);
-    }
-    if scale[1] != 0.0 {
-        (c, d) = (c / scale[1], d / scale[1]);
-    }
-    let angle = b.atan2(a);
-    if angle != 0.0 {
-        let (sn, cs) = (-b, a);
-        (a, b, c, d) = (a * cs - b * sn, a * sn + b * cs, c * cs - d * sn, c * sn + d * cs);
-    }
-    ([e, f], scale, angle.to_degrees(), [a, b, c, d])
 }
 
 impl CssValue for Transform {
@@ -551,28 +355,7 @@ impl CssValue for Transform {
         }
     }
     fn lerp(&self, o: &Self, t: f32) -> Option<Self> {
-        // Funcion a funcion; a la lista mas corta (o `none`) se le completan las que faltan con la
-        // que no transforma.
-        let at = |a: &Self, b: &Self, i: usize| a.0.get(i).cloned().unwrap_or_else(|| b.0[i].identity());
-        let ops: Option<Vec<_>> = (0..self.0.len().max(o.0.len())).map(|i| at(self, o, i).lerp(&at(o, self, i), t)).collect();
-        if let Some(ops) = ops {
-            return Some(Self(ops.into()));
-        }
-        let (ta, sa, mut ra, ma) = decompose(self.affine()?);
-        let (tb, sb, mut rb, mb) = decompose(o.affine()?);
-        // Se gira por el camino corto.
-        if (ra - rb).abs() > 180.0 {
-            if ra > rb { ra -= 360.0 } else { rb -= 360.0 }
-        }
-        let (s, c) = mix(ra, rb, t).to_radians().sin_cos();
-        let m: Vec<f32> = (0..4).map(|i| mix(ma[i], mb[i], t)).collect();
-        let (sx, sy) = (mix(sa[0], sb[0], t), mix(sa[1], sb[1], t));
-        // rotacion * resto * escala
-        let rm = [c * m[0] - s * m[1], s * m[0] + c * m[1], c * m[2] - s * m[3], s * m[2] + c * m[3]];
-        let mut out = IDENTITY;
-        (out[0], out[1], out[4], out[5]) = (rm[0] * sx, rm[1] * sx, rm[2] * sy, rm[3] * sy);
-        (out[12], out[13]) = (mix(ta[0], tb[0], t), mix(ta[1], tb[1], t));
-        Some(Self(Rc::new([TransformOp::Matrix(out.into())])))
+        self.pairwise(o, |a, b| a.lerp(b, t), |a, b| matrix::interpolate(a, b, t))
     }
     fn add(&self, over: &Self) -> Option<Self> {
         // Una lista detras de la otra.
@@ -580,12 +363,7 @@ impl CssValue for Transform {
     }
 
     fn accumulate(&self, over: &Self) -> Option<Self> {
-        let at = |a: &Self, b: &Self, i: usize| a.0.get(i).cloned().unwrap_or_else(|| b.0[i].identity());
-        let sum: Option<Vec<TransformOp>> = (0..self.0.len().max(over.0.len())).map(|i| at(self, over, i).accumulate(&at(over, self, i))).collect();
-        match sum {
-            Some(v) => Some(Self(v.into())),
-            None => self.add(over),
-        }
+        self.pairwise(over, TransformOp::accumulate, matrix::accumulate)
     }
 }
 

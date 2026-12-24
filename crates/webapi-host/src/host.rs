@@ -1000,6 +1000,8 @@ pub struct CssAnimation {
 pub struct CssKeyframe {
     pub offset: f32,
     pub easing: rsm_css::values::Easing,
+    /// El `animation-composition` que declara el fotograma.
+    pub composite: Option<rsm_css::values::AnimationComposition>,
     pub values: Vec<(String, String)>,
 }
 
