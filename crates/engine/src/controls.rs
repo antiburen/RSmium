@@ -108,7 +108,7 @@ pub(crate) fn natural_size(doc: &Document, n: NodeId, st: &ComputedStyle, shaper
                 Some((at(40)? - at(36)?) * style.size / f32::from(f.units_per_em().max(1)))
             });
             let extra = widest.map_or(0.0, |w| (w.round() - avg).max(0.0));
-            NaturalSize::control(((num("size", 20.0) * avg).ceil() + extra).floor(), lh, Some(base))
+            NaturalSize { centered: true, ..NaturalSize::control(((num("size", 20.0) * avg).ceil() + extra).floor(), lh, Some(base)) }
         }
         // Como en Chrome, un area de texto se apoya en la linea por su borde de abajo.
         Kind::Area => NaturalSize::control((num("cols", 20.0) * average_width(shaper, st)).ceil() + 15.0, num("rows", 2.0) * lh, None),
@@ -143,7 +143,8 @@ pub(crate) fn natural_size(doc: &Document, n: NodeId, st: &ComputedStyle, shaper
                     LineHeight::Normal => a + d,
                     _ => lh,
                 };
-                NaturalSize::control(widest.ceil() + if auto { 20.0 } else { 0.0 }, h, Some(((h - a - d) / 2.0).floor() + a))
+                let size = NaturalSize::control(widest.ceil() + if auto { 20.0 } else { 0.0 }, h, Some(((h - a - d) / 2.0).floor() + a));
+                NaturalSize { centered: true, ..size }
             }
         }
         _ => return None,
@@ -175,7 +176,7 @@ impl Field {
         if self.masked { self.stops.get(shown / DOT.len()).or(self.stops.last()).copied().unwrap_or(0) } else { shown }
     }
     fn origin(&self) -> (f32, f32) {
-        let y = if self.multiline { self.content.y } else { self.content.y + ((self.content.h - self.text.line_height) / 2.0).floor() };
+        let y = if self.multiline { self.content.y } else { self.content.y + ((self.content.h - self.text.line_height) / 2.0).ceil() };
         (self.content.x - self.scroll.0, y - self.scroll.1)
     }
     /// Posicion del valor mas cercana a un punto.
@@ -394,7 +395,7 @@ pub(crate) fn paint_content(p: &mut Painter, n: NodeId, kind: Kind, st: &Compute
                 let text = picked.first().and_then(|i| list.get(*i)).map_or("", |c| c.label.as_str());
                 let auto = st.misc.appearance != Appearance::None;
                 let (up, down) = ascent_descent(&shaper, st);
-                let baseline = rect.y + ((rect.h - up - down) / 2.0).floor() + up;
+                let baseline = rect.y + ((rect.h - up - down) / 2.0).ceil() + up;
                 label(p, st, text, rect.x + if auto { 4.0 } else { 0.0 }, baseline, color);
                 if auto {
                     let (cx, cy) = ((rect.right() - 9.0) * p.s, (rect.y + rect.h / 2.0) * p.s);

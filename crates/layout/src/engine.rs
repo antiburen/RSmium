@@ -612,7 +612,12 @@ impl Engine<'_> {
         let mut f = Frag::new(b, cs.w, h);
         f.border = self.border(b);
         f.padding = padding(&self.t.b(b).style, cs.cb_w);
-        if let Some(n) = self.t.natural.get(&b).and_then(|n| n.baseline) {
+        let natural = self.t.natural.get(&b).copied().unwrap_or_default();
+        if let Some(mut n) = natural.baseline {
+            if let Some(own) = natural.height.filter(|_| natural.centered) {
+                // La mitad que no es entera va arriba, como en Chrome.
+                n += ((h - f.border.ver() - f.padding.ver() - own) / 2.0).ceil();
+            }
             (f.first, f.last) = (f.border.t + f.padding.t + n, f.border.t + f.padding.t + n);
         }
         f

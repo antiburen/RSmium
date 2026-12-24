@@ -70,6 +70,9 @@ pub struct NaturalSize {
     pub no_ratio: bool,
     /// Linea base desde el borde superior del contenido.
     pub baseline: Option<f32>,
+    /// El contenido va centrado en el alto, como el texto de un campo o de un desplegable: la
+    /// linea base baja (o sube) con el cuando la caja no mide `height`.
+    pub centered: bool,
 }
 
 impl NaturalSize {
