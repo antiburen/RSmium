@@ -459,3 +459,15 @@ fn transform_box_takes_the_stroke_and_the_children_of_a_group() {
     assert_eq!(p.at(25, 85), LIME);
     assert_eq!(p.at(25, 95), WHITE);
 }
+
+#[test]
+fn offset_path_moves_svg_elements_along_their_path() {
+    let p = Picture::of(
+        "<svg width=40 height=40><rect width=10 height=10 fill=red style='offset-path: path(\"M 20 20 h 10\"); offset-rotate: 0deg'/></svg>\
+         <svg width=40 height=40><path id=w d='M 0 30 h 40' fill=none /><rect width=10 height=10 fill=blue style='offset-path: url(#w); offset-distance: 50%; offset-rotate: 0deg'/></svg>",
+    );
+    assert_eq!(p.at(25, 25), RED);
+    assert_eq!(p.at(5, 5), WHITE);
+    assert_eq!(p.at(25, 75), BLUE);
+    assert_eq!(p.at(5, 45), WHITE);
+}

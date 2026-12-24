@@ -9,6 +9,7 @@ use crate::Layout;
 use crate::classify::has_transform;
 use crate::fragment::{Frag, ItemKind, frag_flag};
 use crate::geom::{Affine, Rect};
+use crate::motion::Motion;
 use crate::tree::{Kind, NONE, Part, flag::*};
 use rsm_css::ComputedStyle;
 use rsm_css::values::*;
@@ -28,16 +29,26 @@ pub(crate) fn reference_box(st: &ComputedStyle, f: &Frag) -> Rect {
     }
 }
 
-/// Transformacion de una caja cuya caja de referencia es `r`, en las coordenadas de `r`.
-pub(crate) fn transform_of(st: &ComputedStyle, r: Rect) -> Affine {
+/// Las transformaciones de una caja cuya caja de referencia es `r`, respecto a su origen.
+/// `motion` es su sitio en `offset-path`, que va despues de `scale` y antes de `transform`.
+pub(crate) fn local_matrix(st: &ComputedStyle, r: Rect, motion: Option<Motion>) -> Matrix {
     let e = &st.effects;
-    let (ox, oy) = (r.x + e.transform_origin.x.resolve(r.w), r.y + e.transform_origin.y.resolve(r.h));
     let mut m = IDENTITY;
     for op in [&e.translate.0, &e.rotate.0, &e.scale.0].into_iter().flatten() {
         m = multiply(&m, &op.to_matrix(r.w, r.h));
     }
-    m = multiply(&m, &e.transform.to_matrix(r.w, r.h));
-    Affine::translate(ox, oy).then_outer(flat(&m)).then_outer(Affine::translate(-ox, -oy))
+    if let Some(motion) = motion {
+        let origin = (r.x + e.transform_origin.x.resolve(r.w), r.y + e.transform_origin.y.resolve(r.h));
+        m = multiply(&m, &e.offset_anchor.on_path(motion, (r.x, r.y, r.w, r.h), origin));
+    }
+    multiply(&m, &e.transform.to_matrix(r.w, r.h))
+}
+
+/// Transformacion de una caja cuya caja de referencia es `r`, en las coordenadas de `r`.
+pub(crate) fn transform_of(st: &ComputedStyle, r: Rect, motion: Option<Motion>) -> Affine {
+    let e = &st.effects;
+    let (ox, oy) = (r.x + e.transform_origin.x.resolve(r.w), r.y + e.transform_origin.y.resolve(r.h));
+    Affine::translate(ox, oy).then_outer(flat(&local_matrix(st, r, motion))).then_outer(Affine::translate(-ox, -oy))
 }
 
 /// A que sigue lo que se pinta cuando se desplaza el documento.
@@ -545,7 +556,7 @@ impl<'a> Painter<'a> {
             let p = self.l.geo().placed[i as usize];
             let at = self.l.offset(self.l.geo(), i);
             let up = if p.parent == NONE { (0.0, 0.0) } else { self.origin[p.parent as usize] };
-            let m = Affine::translate(up.0 + at.0, up.1 + at.1).then_outer(transform_of(&st, reference_box(&st, self.frag(i))));
+            let m = Affine::translate(up.0 + at.0, up.1 + at.1).then_outer(transform_of(&st, reference_box(&st, self.frag(i)), self.l.motion(self.l.geo(), i)));
             self.push(PaintKind::PushTransform(m), Rect::default(), bx, i);
         }
         let list = if real { self.collect(i, NONE) } else { Vec::new() };

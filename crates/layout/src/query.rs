@@ -6,6 +6,7 @@ use crate::classify::{has_transform, is_scroller};
 use crate::engine::margins;
 use crate::fragment::{Frag, ItemKind, frag_flag};
 use crate::geom::{Affine, Rect};
+use crate::motion::Motion;
 use crate::paint::{Anchor, PaintItem, PaintKind, clip_rect, reference_box, transform_of};
 use crate::positioned::relative_offset;
 use crate::tree::{Kind, NONE, Part, flag::*};
@@ -236,7 +237,7 @@ impl Layout {
             if f.flags & (frag_flag::VIEWPORT | frag_flag::TABLE_GRID) == 0 {
                 let st = &self.tree.b(f.bx).style;
                 if has_transform(st) {
-                    m = transform_of(st, reference_box(st, f)).then_outer(m);
+                    m = transform_of(st, reference_box(st, f), self.motion(g, i)).then_outer(m);
                 }
             }
             let (dx, dy) = self.offset(g, i);
@@ -244,6 +245,25 @@ impl Layout {
             i = p.parent;
         }
         m
+    }
+
+    /// El sitio en su `offset-path` del fragmento colocado `i`. Su bloque contenedor es el de su
+    /// padre, saltando las cajas anonimas.
+    pub(crate) fn motion(&self, g: &Geometry, i: u32) -> Option<Motion> {
+        let p = g.placed[i as usize];
+        let f = self.store.get(p.frag);
+        if self.tree.b(f.bx).style.effects.offset_path.is_none() || p.parent == NONE {
+            return None;
+        }
+        let (mut at, mut up) = ((p.x, p.y), p.parent);
+        loop {
+            let u = g.placed[up as usize];
+            let cb = self.store.get(u.frag);
+            if u.parent == NONE || self.tree.b(cb.bx).part != Part::Anonymous {
+                return self.tree.motion(f, at, cb);
+            }
+            (at, up) = ((at.0 + u.x, at.1 + u.y), u.parent);
+        }
     }
 
     /// Desplazamiento de una caja `position: sticky` con el scroll actual.

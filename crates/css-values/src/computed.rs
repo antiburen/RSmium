@@ -102,6 +102,7 @@ impl ComputedStyle {
                 V::rx(SvgRadius::Length(x)) => V::rx(SvgRadius::Length(x.computed())),
                 V::ry(SvgRadius::Length(x)) => V::ry(SvgRadius::Length(x.computed())),
                 V::svg_d(v) => V::svg_d(v.absolute()),
+                V::offset_rotate(v) => V::offset_rotate(v.computed()),
                 _ => v,
             }
         })

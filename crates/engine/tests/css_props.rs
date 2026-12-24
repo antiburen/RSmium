@@ -415,3 +415,85 @@ fn transitions_of_an_element_without_style_start_from_starting_style() {
         [r instanceof CSSGroupingRule, r.cssRules.length, r.cssText.split('\\n')[0]].join(';')";
     assert_eq!(t.js(rule), "true;2;@starting-style {");
 }
+
+/// Caja de borde de `#id`, redondeada, como `x,y,ancho,alto`.
+const BOX: &str =
+    "var box = id => { const r = document.getElementById(id).getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round).join() };";
+
+#[test]
+fn offset_path_places_the_box_inside_scrolled_and_transformed_containers() {
+    let mut t = page(&format!(
+        "<script>{BOX}</script>\
+         <style>#c{{position:relative;width:200px;height:200px;overflow:auto;transform:translate(50px,30px)}} #s{{height:600px}} \
+         #b{{position:absolute;left:0;top:0;width:40px;height:10px;offset-path:path('M 100 100 L 100 300');offset-distance:50px}}</style>\
+         <div id=c><div id=s></div><div id=b></div></div>"
+    ));
+    // El ancla (el centro) cae en (100, 150) del contenedor y la caja gira con el camino.
+    assert_eq!(t.js("box('b')"), "145,160,10,40");
+    assert_eq!(t.js("c.scrollTop = 40; box('b')"), "145,120,10,40");
+    assert_eq!(
+        t.js("[document.elementFromPoint(150, 140).id, document.elementFromPoint(150, 125).id, document.elementFromPoint(130, 140).id].join()"),
+        "b,b,s"
+    );
+    // Sin giro y con el ancla en una esquina.
+    assert_eq!(t.js("b.style.offsetRotate = '0deg'; b.style.offsetAnchor = '0 0'; box('b')"), "150,140,40,10");
+    assert_eq!(t.js("b.style.offsetPath = 'none'; box('b')"), "50,-10,40,10");
+}
+
+#[test]
+fn offset_distance_wraps_closed_paths_and_stops_at_the_ends_of_open_ones() {
+    let mut t = page(&format!(
+        "<script>{BOX}</script>\
+         <style>#b{{position:absolute;left:0;top:0;width:20px;height:10px;offset-path:path('M 100 100 H 200 V 200 H 100 Z')}}</style><div id=b></div>"
+    ));
+    let mut at = |d: &str| t.js(&format!("b.style.offsetDistance = '{d}'; box('b')"));
+    // La costura: al 0 % y al 100 % es el mismo punto, con la direccion del primer tramo.
+    assert_eq!([at("0%"), at("100%"), at("200%")], ["90,95,20,10", "90,95,20,10", "90,95,20,10"]);
+    // Negativas: dan la vuelta, hasta el tramo de vuelta a la izquierda.
+    assert_eq!([at("-25%"), at("-12.5%")], ["90,195,20,10", "95,140,10,20"]);
+    assert_eq!([at("150%"), at("250px")], ["195,190,10,20", "140,195,20,10"]);
+    t.js("b.style.offsetPath = \"path('M 100 100 H 200')\"");
+    let mut at = |d: &str| t.js(&format!("b.style.offsetDistance = '{d}'; box('b')"));
+    assert_eq!([at("-30px"), at("150%"), at("1000px")], ["90,95,20,10", "190,95,20,10", "190,95,20,10"]);
+    // Sin longitud: el punto, sin giro, sea cual sea la distancia.
+    t.js("b.style.offsetPath = \"path('M 50 60')\"");
+    let mut at = |d: &str| t.js(&format!("b.style.offsetDistance = '{d}'; box('b')"));
+    assert_eq!([at("0px"), at("80%")], ["40,55,20,10", "40,55,20,10"]);
+    assert_eq!(t.js("b.style.offsetPath = \"path('M 50 60 L 50 60 Z')\"; box('b')"), "40,55,20,10");
+}
+
+#[test]
+fn offset_path_urls_follow_the_shape_they_name() {
+    let mut t = page(&format!(
+        "<script>{BOX}</script>\
+         <style>#b,#h{{position:absolute;left:0;top:0;width:20px;height:10px;offset-distance:50%;offset-rotate:0deg}} #b{{offset-path:url(#p)}}</style>\
+         <div id=b></div><svg width=10 height=10><path id=p d='M 0 100 h 200'/></svg><div id=h></div>"
+    ));
+    assert_eq!(t.js("box('b')"), "90,95,20,10");
+    // Cambiar el trazado rehace la geometria de quien lo usa, aunque su estilo no cambie.
+    assert_eq!(t.tick(0).js("p.setAttribute('d', 'M 0 200 h 400'); box('b')"), "190,195,20,10");
+    // Sin el nodo, el camino es el punto (0, 0).
+    assert_eq!(t.js("p.remove(); box('b')"), "-10,-5,20,10");
+    // Un camino de otro arbol de sombra no vale.
+    t.js("const s = h.attachShadow({mode:'open'}); s.innerHTML = '<svg width=10 height=10><path id=q d=\"M 0 100 h 200\"/></svg>'");
+    assert_eq!(t.js("b.style.offsetPath = 'url(#q)'; box('b')"), "-10,-5,20,10");
+}
+
+#[test]
+fn offset_path_is_a_containing_block_and_counts_as_scrollable_overflow() {
+    let mut t = page(&format!(
+        "<script>{BOX}</script>\
+         <div id=c style='width:200px;height:200px;overflow:auto'>\
+         <div id=b style='width:20px;height:10px;offset-path:path(\"M 0 0 H 500\");offset-distance:100%;offset-rotate:0deg'>\
+         <div id=f style='position:fixed;left:2px;top:3px;width:4px;height:4px'></div></div></div>"
+    ));
+    assert_eq!(t.js("[box('b'), box('f'), c.scrollWidth].join(' ')"), "490,-5,20,10 492,-2,4,4 510");
+    assert_eq!(
+        t.js("['offsetPath','offsetDistance','offsetRotate','offsetAnchor','offsetPosition'].map(p => getComputedStyle(b)[p]).join('|')"),
+        "path(\"M 0 0 H 500\")|100%|0deg|auto|normal"
+    );
+    assert_eq!(
+        t.js("b.style.offset = 'path(\"M 0 0 H 2\") reverse 50%'; [b.style.offset, getComputedStyle(b).offsetRotate].join('|')"),
+        "path(\"M 0 0 H 2\") 50% reverse|auto 180deg"
+    );
+}

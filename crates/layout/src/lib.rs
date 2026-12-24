@@ -28,6 +28,7 @@ mod inline;
 mod letter;
 pub mod limits;
 mod lines;
+mod motion;
 mod multicol;
 mod paint;
 mod positioned;
@@ -297,7 +298,9 @@ impl Layout {
             (self.quirks, self.line_quirks) = (quirks, line_quirks);
             self.tree.mark_all();
         }
-        if !self.tree.is_dirty() && !self.stale && self.root != NONE {
+        // Un camino de `url()` puede cambiar sin que cambie el estilo de quien lo usa.
+        let moved = !self.tree.is_dirty() && !self.stale && self.tree.read_paths(doc);
+        if !self.tree.is_dirty() && !self.stale && !moved && self.root != NONE {
             return LayoutStats { compared, ..LayoutStats::default() };
         }
         self.geometry.take();
@@ -306,6 +309,7 @@ impl Layout {
         self.stale = false;
         let repl = self.replaced.clone();
         self.tree.update(doc, styles, &*repl);
+        self.tree.read_paths(doc);
         let budget = limits::LAYOUT_BUDGET + 64 * self.tree.boxes.len();
         let kept_bars = match self.root {
             NONE => (0.0, 0.0),

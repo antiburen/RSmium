@@ -236,6 +236,8 @@ pub(crate) struct Tree {
     pub generated: Generated,
     /// Contenedores de consultas, para informar de sus tamanos.
     pub containers: HashSet<u32>,
+    /// Caminos de `offset-path: url()`.
+    pub(crate) paths: crate::motion::Paths,
     pub lang: Option<String>,
     /// `::before` y `::after` mostrados de cada elemento en la ultima construccion (tambien los de
     /// `display: contents`, sin caja propia, y los que no llegan a dejar caja), para saber si
@@ -301,6 +303,7 @@ impl Tree {
             borders: HashMap::new(),
             generated: Generated::default(),
             containers: HashSet::new(),
+            paths: Default::default(),
             lang: None,
             loose: HashMap::new(),
             letter_styles: HashMap::new(),

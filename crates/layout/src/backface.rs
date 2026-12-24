@@ -5,7 +5,7 @@
 use crate::Layout;
 use crate::classify::has_transform;
 use crate::fragment::frag_flag;
-use crate::paint::reference_box;
+use crate::paint::{local_matrix, reference_box};
 use crate::tree::NONE;
 use rsm_css::ComputedStyle;
 use rsm_css::values::*;
@@ -114,11 +114,7 @@ impl Layout {
             let transformed = has_transform(st) || e.transform_style == TransformStyle::Preserve3d;
             if has_transform(st) {
                 let r = reference_box(st, f);
-                let mut local = IDENTITY;
-                for op in [&e.translate.0, &e.rotate.0, &e.scale.0].into_iter().flatten() {
-                    local = multiply(&local, &op.to_matrix(r.w, r.h));
-                }
-                local = multiply(&local, &e.transform.to_matrix(r.w, r.h));
+                let local = local_matrix(st, r, self.motion(g, i as u32));
                 let o = (r.x + e.transform_origin.x.resolve(r.w), r.y + e.transform_origin.y.resolve(r.h));
                 m = multiply(&m, &around(&local, o.0, o.1));
             }

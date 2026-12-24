@@ -150,6 +150,7 @@ shorthands! {
     WhiteSpace "white-space" [white_space_collapse text_wrap_mode];
     TextWrap "text-wrap" [text_wrap_mode text_wrap_style];
     Container "container" [container_name container_type];
+    Offset "offset" [offset_position offset_path offset_distance offset_rotate offset_anchor];
 }
 
 impl ShorthandId {
@@ -804,6 +805,32 @@ pub fn parse(sh: ShorthandId, p: &mut Parser, cx: &Ctx) -> Option<Expanded> {
             let ty = if p.delim('/') { one(ids[1], p, cx)? } else { initial(ids[1]) };
             vec![(ids[0], name), (ids[1], ty)]
         }
+        S::Offset => {
+            // `[<position>? [<path> [<distance> || <rotate>]?]?]! [/ <anchor>]?`
+            let position = one(ids[0], p, cx);
+            let path = one(ids[1], p, cx);
+            let (mut distance, mut rotate) = (None, None);
+            if path.is_some() {
+                loop {
+                    if distance.is_none()
+                        && let Some(d) = one(ids[2], p, cx)
+                    {
+                        distance = Some(d);
+                    } else if rotate.is_none()
+                        && let Some(r) = one(ids[3], p, cx)
+                    {
+                        rotate = Some(r);
+                    } else {
+                        break;
+                    }
+                }
+            }
+            if position.is_none() && path.is_none() {
+                return None;
+            }
+            let anchor = if p.delim('/') { Some(one(ids[4], p, cx)?) } else { None };
+            [position, path, distance, rotate, anchor].into_iter().enumerate().map(|(i, v)| (ids[i], v.unwrap_or_else(|| initial(ids[i])))).collect()
+        }
     };
     p.finish()?;
     // Cada valor lleva la variante de la familia de su destino.
@@ -1061,6 +1088,22 @@ pub(crate) fn serialize(sh: ShorthandId, get: &dyn Fn(LonghandId) -> Option<Prop
             } else {
                 css.join(" / ")
             }
+        }
+        S::Offset => {
+            let mut parts = Vec::new();
+            if !is_initial(0) {
+                parts.push(css[0].clone());
+            }
+            if !(is_initial(1) && is_initial(2) && is_initial(3)) {
+                parts.push(css[1].clone());
+                parts.extend((2..4).filter(|i| !is_initial(*i)).map(|i| css[i].clone()));
+            }
+            let mut out = if parts.is_empty() { css[0].clone() } else { parts.join(" ") };
+            if !is_initial(4) {
+                out.push_str(" / ");
+                out.push_str(&css[4]);
+            }
+            out
         }
     })
 }

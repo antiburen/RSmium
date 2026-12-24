@@ -76,7 +76,7 @@ pub(crate) fn is_scroller(st: &ComputedStyle) -> bool {
 
 pub(crate) fn has_transform(st: &ComputedStyle) -> bool {
     let e = &st.effects;
-    !e.transform.is_none() || e.translate.0.is_some() || e.rotate.0.is_some() || e.scale.0.is_some()
+    !e.transform.is_none() || e.translate.0.is_some() || e.rotate.0.is_some() || e.scale.0.is_some() || !e.offset_path.is_none()
 }
 
 /// El elemento es bloque contenedor tambien de los descendientes `fixed`.
@@ -87,7 +87,10 @@ fn contains_fixed(st: &ComputedStyle) -> bool {
         || !e.filter.is_empty()
         || !e.backdrop_filter.is_empty()
         || e.transform_style == TransformStyle::Preserve3d
-        || e.will_change.0.iter().any(|w| matches!(&*w.0, "transform" | "translate" | "rotate" | "scale" | "perspective" | "filter" | "backdrop-filter"))
+        || e.will_change
+            .0
+            .iter()
+            .any(|w| matches!(&*w.0, "transform" | "translate" | "rotate" | "scale" | "offset-path" | "perspective" | "filter" | "backdrop-filter"))
 }
 
 pub(crate) fn pct_height(st: &ComputedStyle) -> bool {

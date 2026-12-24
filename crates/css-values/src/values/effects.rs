@@ -671,7 +671,7 @@ impl ShapeRadius {
             None => parse_lp(p, cx, Range::NonNegative).map(Self::Length),
         }
     }
-    fn write(&self, out: &mut String) {
+    pub(crate) fn write(&self, out: &mut String) {
         match self {
             Self::Extent(e) => out.push_str(e.as_str()),
             Self::Length(l) => l.write(out),
@@ -724,6 +724,57 @@ fn non_negative(l: LengthPercentage) -> LengthPercentage {
 }
 
 impl BasicShape {
+    /// Lo que va dentro de `inset()`, `circle()`, `ellipse()` o `polygon()`, y si la forma dice
+    /// donde esta (`circle()` y `ellipse()` sin `at` no).
+    pub(crate) fn parse_function(name: &str, f: &mut Parser, cx: &Ctx) -> Option<(Self, bool)> {
+        let lp = |f: &mut Parser| parse_lp(f, cx, Range::All);
+        let mut positioned = !matches!(name, "circle" | "ellipse");
+        let mut at = |f: &mut Parser| {
+            if f.keyword("at") {
+                positioned = true;
+                Point::parse(f, cx)
+            } else {
+                Some(Point::CENTER)
+            }
+        };
+        let closest = ShapeRadius::Extent(Extent::ClosestSide);
+        let shape = match name {
+            "inset" => {
+                let mut v = vec![lp(f)?];
+                while v.len() < 4
+                    && let Some(l) = lp(f)
+                {
+                    v.push(l);
+                }
+                let right = v.get(1).unwrap_or(&v[0]).clone();
+                let sides = [v[0].clone(), right.clone(), v.get(2).unwrap_or(&v[0]).clone(), v.get(3).cloned().unwrap_or(right)];
+                let radii = if f.keyword("round") { Some(parse_radii(f, cx)?.into()) } else { None };
+                BasicShape::Inset { sides, radii }
+            }
+            "circle" => {
+                let radius = ShapeRadius::parse(f, cx).unwrap_or(closest);
+                BasicShape::Circle { radius, at: at(f)? }
+            }
+            "ellipse" => {
+                let (x, y) = match ShapeRadius::parse(f, cx) {
+                    Some(x) => (x, ShapeRadius::parse(f, cx)?),
+                    None => (closest.clone(), closest),
+                };
+                BasicShape::Ellipse { x, y, at: at(f)? }
+            }
+            "polygon" => {
+                let evenodd = f.keyword("evenodd");
+                if (evenodd || f.keyword("nonzero")) && !f.comma() {
+                    return None;
+                }
+                let points = f.comma_list(|f| Some((lp(f)?, lp(f)?)))?;
+                BasicShape::Polygon { evenodd, points }
+            }
+            _ => return None,
+        };
+        Some((shape, positioned))
+    }
+
     /// Las dos formas pieza a pieza: solo si son de la misma funcion y, en `polygon()`, con la
     /// misma regla y los mismos puntos.
     fn combine(&self, o: &Self, f: Lengths) -> Option<Self> {
@@ -831,45 +882,7 @@ impl CssValue for ClipPath {
         let before = geometry(p);
         let (name, mut f) = p.any_function()?;
         let f = &mut f;
-        let lp = |f: &mut Parser| parse_lp(f, cx, Range::All);
-        let at = |f: &mut Parser| {
-            if f.keyword("at") { Point::parse(f, cx) } else { Some(Point::CENTER) }
-        };
-        let closest = ShapeRadius::Extent(Extent::ClosestSide);
-        let shape = match &*lower(name) {
-            "inset" => {
-                let mut v = vec![lp(f)?];
-                while v.len() < 4
-                    && let Some(l) = lp(f)
-                {
-                    v.push(l);
-                }
-                let right = v.get(1).unwrap_or(&v[0]).clone();
-                let sides = [v[0].clone(), right.clone(), v.get(2).unwrap_or(&v[0]).clone(), v.get(3).cloned().unwrap_or(right)];
-                let radii = if f.keyword("round") { Some(parse_radii(f, cx)?.into()) } else { None };
-                BasicShape::Inset { sides, radii }
-            }
-            "circle" => {
-                let radius = ShapeRadius::parse(f, cx).unwrap_or(closest);
-                BasicShape::Circle { radius, at: at(f)? }
-            }
-            "ellipse" => {
-                let (x, y) = match ShapeRadius::parse(f, cx) {
-                    Some(x) => (x, ShapeRadius::parse(f, cx)?),
-                    None => (closest.clone(), closest),
-                };
-                BasicShape::Ellipse { x, y, at: at(f)? }
-            }
-            "polygon" => {
-                let evenodd = f.keyword("evenodd");
-                if (evenodd || f.keyword("nonzero")) && !f.comma() {
-                    return None;
-                }
-                let points = f.comma_list(|f| Some((lp(f)?, lp(f)?)))?;
-                BasicShape::Polygon { evenodd, points }
-            }
-            _ => return None,
-        };
+        let (shape, _) = BasicShape::parse_function(&lower(name), f, cx)?;
         f.finish()?;
         let reference = before.or_else(|| geometry(p)).unwrap_or(BgBox::BorderBox);
         Some(Self::Shape(shape.into(), reference))

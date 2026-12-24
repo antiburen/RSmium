@@ -39,6 +39,7 @@ pub use text::CharBox;
 use crate::limits::{MAX_SVG_BYTES, MAX_SVG_ITEMS};
 use path::{Numbers, parse_path, parse_transform, transformed};
 use props::{inline_value, length, opacity, reference_id};
+use rsm_css::motion::{Placement, Track};
 use rsm_css::values::{Display, DominantBaseline, IDENTITY, PathData, PointerEvents, TransformBox, Visibility, multiply};
 use rsm_css::{ComputedStyle, Device, ElementState, LonghandId, NoState, Origin, ParseOptions, PropertyId, PropertyValue, StyleEngine, StyleSheet};
 use rsm_dom::{Document, Namespace, NodeId};
@@ -829,7 +830,10 @@ impl<'a> Renderer<'a> {
             Some(e) if !e.transform.is_none() => None,
             _ => self.prop(n, "transform").map(|v| parse_transform(&v)).filter(|m| !m.is_identity()),
         };
-        if attribute.is_none() && css.is_none_or(|e| e.transform.is_none() && e.translate.0.is_none() && e.rotate.0.is_none() && e.scale.0.is_none()) {
+        let moves = |e: &rsm_css::Effects| {
+            !(e.transform.is_none() && e.translate.0.is_none() && e.rotate.0.is_none() && e.scale.0.is_none() && e.offset_path.is_none())
+        };
+        if attribute.is_none() && !css.is_some_and(|e| moves(e)) {
             return Transform::IDENTITY;
         }
         // La caja a la que se refieren el origen y los porcentajes (`transform-box`): la de la
@@ -840,10 +844,14 @@ impl<'a> Renderer<'a> {
             Some(TransformBox::StrokeBox | TransformBox::BorderBox) => object(true).unwrap_or_default(),
             _ => Rect::new(0.0, 0.0, self.view.0, self.view.1),
         };
+        let origin = css.map(|e| (reference.x + e.transform_origin.x.resolve(reference.w), reference.y + e.transform_origin.y.resolve(reference.h)));
         let mut m = IDENTITY;
-        if let Some(e) = css {
+        if let (Some(e), Some(origin)) = (css, origin) {
             for op in [&e.translate.0, &e.rotate.0, &e.scale.0].into_iter().flatten() {
                 m = multiply(&m, &op.to_matrix(reference.w, reference.h));
+            }
+            if let Some(motion) = self.motion(e, (reference.w, reference.h)) {
+                m = multiply(&m, &e.offset_anchor.on_path(motion, (reference.x, reference.y, reference.w, reference.h), origin));
             }
             m = multiply(&m, &e.transform.to_matrix(reference.w, reference.h));
         }
@@ -855,12 +863,22 @@ impl<'a> Renderer<'a> {
         if (m.a, m.b, m.c, m.d) == (1.0, 0.0, 0.0, 1.0) {
             return m;
         }
-        let (x, y) = match css {
-            Some(e) => (reference.x + e.transform_origin.x.resolve(reference.w), reference.y + e.transform_origin.y.resolve(reference.h)),
-            // Un SVG sin hojas solo tiene el atributo.
-            None => self.prop(n, "transform-origin").map_or((0.0, 0.0), |v| origin_attribute(&v, self.view)),
-        };
+        // Un SVG sin hojas solo tiene el atributo.
+        let (x, y) = origin.unwrap_or_else(|| self.prop(n, "transform-origin").map_or((0.0, 0.0), |v| origin_attribute(&v, self.view)));
         Transform::translate(x, y).pre(&m).pre(&Transform::translate(-x, -y))
+    }
+
+    /// El sitio de un elemento en su `offset-path`, en las coordenadas de la vista.
+    fn motion(&self, e: &rsm_css::Effects, element: (f32, f32)) -> Option<((f32, f32), f32)> {
+        if e.offset_path.is_none() {
+            return None;
+        }
+        let track = e.offset_path.url().and_then(|u| u.strip_prefix('#')).and_then(|id| {
+            let shape = self.doc.element(self.ids.get(id)?)?;
+            Track::from_svg_shape(&shape.name.to_string(), |a| shape.attr(a))
+        });
+        let frame = Placement { size: self.view, radii: [(0.0, 0.0); 4], at: (0.0, 0.0), element };
+        e.offset_path.locate(&e.offset_distance, e.offset_rotate, &e.offset_position, &frame, track.as_ref())
     }
 
     fn reference(&mut self, n: NodeId, st: &State, depth: usize) {

@@ -735,7 +735,7 @@ impl Engine<'_> {
     pub fn finish_overflow(&self, f: &mut Frag) {
         let mut r = f.padding_box();
         for k in &f.kids {
-            r = self.with_child_overflow(r, k);
+            r = self.with_child_overflow(r, f, k);
         }
         if let Some(l) = &f.lines {
             for i in &l.items {
@@ -751,13 +751,13 @@ impl Engine<'_> {
     /// como en Chrome (la caja vacia de un texto oculto a un millon de pixeles no crea barra de
     /// desplazamiento); los hijos en flujo de una caja con desplazamiento cuentan aparte, aunque
     /// esten vacios ([`Self::scroll_padding`]).
-    pub fn with_child_overflow(&self, r: Rect, k: &Link) -> Rect {
-        let child = self.visible_overflow(k);
+    pub fn with_child_overflow(&self, r: Rect, parent: &Frag, k: &Link) -> Rect {
+        let child = self.visible_overflow(parent, k);
         if child.w > 0.0 && child.h > 0.0 { r.union(child) } else { r }
     }
 
     /// Area que un hijo aporta al desbordamiento de su padre, en coordenadas de este.
-    pub fn visible_overflow(&self, k: &Link) -> Rect {
+    pub fn visible_overflow(&self, parent: &Frag, k: &Link) -> Rect {
         let f = self.f.get(k.frag);
         let clip = {
             let o = self.overflow(f.bx);
@@ -772,7 +772,8 @@ impl Engine<'_> {
         }
         let st = &self.t.b(f.bx).style;
         if crate::classify::has_transform(st) && self.t.b(f.bx).kind != Kind::Inline {
-            r = crate::paint::transform_of(st, crate::paint::reference_box(st, f)).bounds(r);
+            let motion = self.t.motion(f, (k.x, k.y), parent);
+            r = crate::paint::transform_of(st, crate::paint::reference_box(st, f), motion).bounds(r);
         }
         r.shift(k.x, k.y)
     }

@@ -190,7 +190,7 @@ impl Engine<'_> {
             let inner = self.f.get(k.frag).oofs();
             queue.extend(inner.iter().map(|n| Oof { x: n.x + k.x, y: n.y + k.y, ..*n }));
             if !fixed {
-                f.overflow = self.with_child_overflow(f.overflow, &k);
+                f.overflow = self.with_child_overflow(f.overflow, f, &k);
             }
             kids.push(k);
         }
@@ -344,7 +344,7 @@ impl Engine<'_> {
         };
         let rel = relative_offset(&st, vw, Some(vh));
         let k = Link { frag: id, x: x + rel.0, y: u.t + rel.1 };
-        let mut r = self.visible_overflow(&k);
+        let mut r = self.visible_overflow(f, &k);
         r.h += u.b.max(0.0);
         f.overflow = f.overflow.union(r);
         f.kids = Box::new([k]);

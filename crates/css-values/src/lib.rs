@@ -23,8 +23,10 @@ pub mod declaration;
 #[doc(hidden)]
 pub mod device;
 mod matrix;
+
 #[doc(hidden)]
 pub mod media;
+pub mod motion;
 mod named_colors;
 #[doc(hidden)]
 pub mod properties;
