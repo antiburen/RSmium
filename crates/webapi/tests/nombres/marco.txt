@@ -261,6 +261,8 @@
 0:Window.MediaSession w-c function
 0:Window.MediaSource w-c function
 0:Window.MediaSourceHandle w-c function
+0:Window.MediaStreamAudioDestinationNode --c getset
+0:Window.MediaStreamAudioSourceNode --c getset
 0:Window.MessageChannel w-c function
 0:Window.MessageEvent w-c function
 0:Window.MessagePort w-c function
