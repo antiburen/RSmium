@@ -48,6 +48,8 @@ pub enum Hit {
     Popup,
     /// Indicador de cookies de terceros en el omnibox.
     ThirdParty,
+    /// El indicador de captura en el omnibox.
+    Recording,
     Downloads,
     AppMenu,
     Bookmark(usize),
@@ -106,6 +108,8 @@ pub enum Focus {
 #[derive(Clone, Debug, PartialEq)]
 pub enum MenuKind {
     App,
+    /// El del indicador de captura.
+    Recording,
     Tab,
     Page,
     History,
@@ -214,6 +218,7 @@ pub struct Layout {
     pub popup: Option<Rect>,
     pub third_party: Option<Rect>,
     pub location: Option<Rect>,
+    pub recording: Option<Rect>,
     pub downloads: Option<Rect>,
     pub menu: Rect,
     pub find: Option<Rect>,
@@ -268,6 +273,8 @@ pub struct BrowserWindow {
     /// Indicador de cookies de terceros del sitio de la pestana activa: `Some(true)` si tiene
     /// excepcion, `Some(false)` si alguna se bloqueo, `None` si no hay nada que mostrar.
     pub third_party: Option<bool>,
+    /// Las pestanas cuyo indicador de captura se acaba de pintar (ver `recording`).
+    pub(crate) recording_painted: std::cell::RefCell<Vec<u64>>,
     pub drag: Option<TabDrag>,
     pub page_actions: Vec<PageAction>,
     pub page_ui: PageUi,
@@ -346,6 +353,7 @@ impl BrowserWindow {
             page_actions: Vec::new(),
             page_ui: PageUi { clear_range: 4, clear_flags: 1 | 2 | 4, ..PageUi::default() },
             third_party: None,
+            recording_painted: Default::default(),
             layout: Layout::default(),
             frozen_tab_w: None,
             content_buttons: 0,
@@ -516,6 +524,10 @@ impl BrowserWindow {
         if t.is_some_and(|t| t.locating) {
             ix -= 30.0;
             l.location = Some(Rect::new(ix, oy + 4.0, 28.0, 28.0));
+        }
+        if t.is_some_and(|t| t.recording.is_some()) {
+            ix -= 30.0;
+            l.recording = Some(Rect::new(ix, oy + 4.0, 28.0, 28.0));
         }
         if self.find.open {
             let fw = 380.0f32.min(w - 16.0);
@@ -1042,6 +1054,7 @@ impl BrowserWindow {
                 self.redraw();
             }
             Hit::Popup => out.push(Cmd::OpenPopup),
+            Hit::Recording => self.toggle_recording_menu(),
             Hit::ThirdParty => {
                 self.overlay = if matches!(self.overlay, Some(Overlay::ThirdParty)) { None } else { Some(Overlay::ThirdParty) };
                 self.blur_omnibox();

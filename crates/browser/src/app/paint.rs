@@ -351,6 +351,9 @@ impl BrowserWindow {
         let above = self.paint_all(&mut p, sh, &t, &mut actions);
         // El aviso, lo ultimo: nada lo tapa. Flota su caja justa, no la holgada de su texto, que
         // alrededor dejaria de verse el video que pone debajo la GPU.
+        if self.layout.fullscreen {
+            self.paint_fullscreen_recording(&mut p, self.layout.content);
+        }
         let floating = p.b.len();
         let notice = self.paint_fullscreen_notice(&mut p, sh, self.layout.content);
         p.b.pop_transform();
@@ -507,6 +510,7 @@ impl BrowserWindow {
                 };
                 p.icon(ic, icon, if is_active { t.tab_text } else { t.tab_text_inactive });
             }
+            self.paint_recording_dot(p, i, r.w, icon);
             if !tab.pinned && r.w >= 52.0 {
                 let tx = icon.right() + 8.0;
                 let mut right = if show_close { r.right() - 30.0 } else { r.right() - 10.0 };
@@ -631,7 +635,7 @@ impl BrowserWindow {
             (Security::Internal, _) => (Icon::Info, None, t.icon),
             (Security::None, _) => (Icon::Search, None, t.icon),
         };
-        let right = l.location.or(l.popup).or(l.zoom).map_or(l.star.x, |r| r.x) - 6.0;
+        let right = l.recording.or(l.location).or(l.popup).or(l.zoom).map_or(l.star.x, |r| r.x) - 6.0;
         let url = tab.display_url().filter(|u| Internal::from_url(u) != Some(Internal::NewTab)).map(url_view::Shown::of);
         // Con la ventana estrecha, el texto del aviso cede su sitio al dominio.
         let needed = url.as_ref().map_or(0.0, |u| sh.ui.measure(&u.essential(), 14.0, false));
@@ -702,6 +706,9 @@ impl BrowserWindow {
             }
             p.icon(Icon::NewWindow, pr.inflate(-5.0, -5.0), t.danger);
             p.hit(pr, Hit::Popup);
+        }
+        if let Some(r) = l.recording {
+            self.paint_recording_button(p, r, t.button_hover);
         }
         if let Some(r) = l.third_party {
             if self.hover == Some(Hit::ThirdParty) || matches!(self.overlay, Some(Overlay::ThirdParty)) {

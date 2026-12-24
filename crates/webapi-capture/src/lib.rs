@@ -5,10 +5,16 @@
 //! La pagina solo pide (`Host::capture_send`); el navegador decide que ve cada documento y
 //! contesta con [`receive`]. Aqui no se filtra nada: lo que llega es lo que ve la pagina.
 //!
-//! No soportado todavia: `getUserMedia`, `getSupportedConstraints`, `getDisplayMedia` y los flujos.
-//! `getCapabilities()` de un aparato a la vista solo dice su `deviceId` y su `groupId`.
+//! Si el integrador puede abrirlos (`Host::capture_streams`), ademas `getUserMedia({audio})`,
+//! `getSupportedConstraints`, `MediaStream`, `MediaStreamTrack` y `OverconstrainedError`.
+//!
+//! No soportado todavia: video, `getDisplayMedia` y los nombres antiguos (`navigator.getUserMedia`).
+//! De las restricciones de audio solo se aplica `deviceId`. `getCapabilities()` solo dice
+//! `deviceId` y `groupId`.
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
+
+mod stream;
 
 use rsm_js::{CallInfo, HostResult, Rooted, Runtime, Value};
 use rsm_webapi_core::bind::*;
@@ -18,6 +24,7 @@ use rsm_webapi_core::exc::dom_err;
 use rsm_webapi_core::obj::ObjData;
 use rsm_webapi_host::capture::{CaptureEvent, CaptureOp, DeviceKind, MediaDevice};
 use std::rc::Rc;
+use stream::Source;
 
 /// Listas pedidas sin contestar a la vez.
 const MAX_PENDING: usize = 64;
@@ -25,7 +32,21 @@ const MAX_PENDING: usize = 64;
 #[derive(Default)]
 struct State {
     last: u32,
+    /// `enumerateDevices` sin contestar.
     pending: Vec<(u32, Rooted)>,
+    /// `getUserMedia` sin contestar: (peticion, promesa, restricciones de audio).
+    opening: Vec<(u32, Rooted, Option<Rooted>)>,
+    /// Los flujos abiertos que aun tienen alguna pista viva.
+    sources: Vec<Rc<Source>>,
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        // Cada flujo sujeta sus pistas y ellas a el: al irse el documento hay que soltarlos.
+        for source in &self.sources {
+            source.release();
+        }
+    }
 }
 
 fn state<R>(cx: &Cx, f: impl FnOnce(&mut State) -> R) -> R {
@@ -116,6 +137,9 @@ fn deliver(cx: &Cx, rt: &mut Runtime, ev: CaptureEvent) -> Res<()> {
             let promise = rooted.get(rt);
             rt.fulfill_promise(promise, list).map_err(|e| cx.jerr(e))
         }
+        CaptureEvent::Opened { request, stream, device, feed } => stream::opened(cx, rt, request, stream, device, feed),
+        CaptureEvent::Failed { request, error } => stream::failed(cx, rt, request, error),
+        CaptureEvent::Ended { stream } => stream::ended(cx, rt, stream),
         CaptureEvent::Changed => {
             let g = rt.global_object();
             let target = cx.slot_get(rt, g, "mediaDevices")?;
@@ -134,7 +158,12 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
     }
     // En el orden de Chrome: el manejador antes que el metodo.
     let devices = Cls::new(cx, "MediaDevices").parent(reg.get("EventTarget"));
-    rsm_webapi_core::events::handler_props(devices, &["devicechange"]).method("enumerateDevices", 0, enumerate).obj(rt, reg);
+    let mut devices = rsm_webapi_core::events::handler_props(devices, &["devicechange"]).method("enumerateDevices", 0, enumerate);
+    if cx.host().capture_streams() {
+        stream::register(cx, rt, reg)?;
+        devices = devices.method("getSupportedConstraints", 0, stream::supported_constraints).method("getUserMedia", 0, stream::get_user_media);
+    }
+    devices.obj(rt, reg);
     let info = Cls::new(cx, "MediaDeviceInfo")
         .getter("deviceId", |cx, rt, call| {
             let d = device(cx, rt, call.this)?;

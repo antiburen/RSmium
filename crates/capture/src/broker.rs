@@ -63,6 +63,13 @@ pub enum Source {
     Fake,
 }
 
+impl Source {
+    /// Si se puede capturar de ella. De los aparatos del equipo aun no esta escrito.
+    pub fn captures(self) -> bool {
+        self == Source::Fake
+    }
+}
+
 /// Con que se avisa de que hay algo que recoger con [`Broker::poll`]. Se llama desde otro hilo.
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
@@ -330,6 +337,14 @@ impl Broker {
         std::mem::take(&mut self.events)
     }
 
+    /// El anillo de `stream` en `process`, de solo lectura: (handle valido alli, bytes). Solo de
+    /// un flujo que ya captura.
+    pub fn share(&self, stream: u32, process: &SandboxedProcess) -> Option<(u64, u64)> {
+        let s = self.streams.get(&stream).filter(|s| s.started)?;
+        let handle = process.share(&s.memory, SharedAccess::ReadOnly).ok()?;
+        Some((handle.0, s.memory.len() as u64))
+    }
+
     /// Pruebas: el anillo de `stream` en este mismo proceso, de solo lectura, como se le daria al
     /// renderer: (handle, bytes).
     #[cfg(feature = "pruebas")]
@@ -337,6 +352,19 @@ impl Broker {
         let memory = &self.streams.get(&stream)?.memory;
         let handle = memory.share_with(rsm_sys::process::current_process(), SharedAccess::ReadOnly).ok()?;
         Some((handle.0, memory.len()))
+    }
+
+    /// Pruebas: otra vista de solo lectura de cada anillo abierto, que sigue valiendo cuando su
+    /// flujo se cierra: asi se ve si alguien sigue escribiendo en el.
+    #[cfg(feature = "pruebas")]
+    pub fn watch_rings(&self) -> Vec<SharedMemory> {
+        self.streams
+            .values()
+            .filter_map(|s| {
+                let handle = s.memory.share_with(rsm_sys::process::current_process(), SharedAccess::ReadOnly).ok()?;
+                SharedMemory::open_received(handle, s.memory.len(), SharedAccess::ReadOnly).ok()
+            })
+            .collect()
     }
 
     /// Si tras el ultimo fallo aun no se puede lanzar otro proceso.

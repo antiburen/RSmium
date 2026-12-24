@@ -258,3 +258,192 @@ else document.title = 'listo';
     let framed = got[1].rsplit(' ').next().unwrap_or_default();
     assert!(framed.len() == 16 && got[3].len() == 16 && framed != got[3], "{line}");
 }
+
+/// Pide el microfono segun la orden de su direccion y lo cuenta en el titulo.
+const STREAM: &str = r#"<!doctype html><title>lista</title><script>
+let tracks = [];
+async function ask() {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const track = stream.getTracks()[0];
+    tracks.push(track);
+    track.onended = () => document.title = 'acabada ' + track.readyState;
+    const s = track.getSettings();
+    return ['abierto', track.kind, track.label, s.deviceId.length, s.sampleRate, track.readyState, stream.active].join();
+  } catch (e) { return 'fallo ' + e.name; }
+}
+const say = async () => document.title = await ask();
+const order = location.search.slice(1);
+if (order === 'pedir') say();
+// Dos a la vez y, contestadas, otra.
+if (order === 'dos') Promise.all([ask(), ask()]).then(async r => { document.title = 'dos ' + r.join(' ') + ' tres ' + await ask(); });
+// Con cada clic suelta la ultima pista que tuvo y vuelve a pedir.
+if (order === 'soltar') say().then(() => onclick = async () => {
+  const track = tracks.at(-1);
+  track.stop();
+  document.title = 'suelta ' + track.readyState + ' ' + await ask();
+});
+</script>"#;
+
+const OPEN: &str = "abierto,audio,Microfono de prueba,64,48000,live,true";
+
+/// Anota dos veces las posiciones de los anillos guardados.
+const LOOK: &str = "esperar 700\nanillos titulos.txt\nesperar 700\nanillos titulos.txt\n";
+
+/// Pide el microfono en la pestana y lo permite.
+fn open(port: u16, order: &str) -> String {
+    format!("navegar http://localhost:{port}/?{order}\nesperar_permiso 120\norden permitir\nesperar_titulo abierto 120\n")
+}
+
+/// Las tramas de cada anillo en una linea de `anillos`.
+fn frames(line: &str) -> Vec<u64> {
+    line.split_whitespace().skip(1).map(|n| n.parse().unwrap()).collect()
+}
+
+/// Antes de `action` se escribe en el anillo; despues, ya no.
+fn stops_capturing(before: &[String], after: &[String], log: &str) {
+    let (a, b) = (frames(&before[0]), frames(&before[1]));
+    assert!(a.len() == 1 && b[0] > a[0], "no capturaba: {before:?}\n{log}");
+    assert!(before[0].starts_with("indicador "), "{before:?}");
+    let (c, d) = (frames(&after[0]), frames(&after[1]));
+    assert_eq!(c, d, "sigue capturando: {after:?}\n{log}");
+}
+
+#[test]
+fn nothing_is_opened_before_the_permission_and_the_indicator() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let port = server(STREAM.into());
+    let script = [
+        format!("navegar http://localhost:{port}/?pedir\nesperar_permiso 120\nesperar 700\nanillos_seguir\nanillos titulos.txt\n"),
+        "orden permitir\nesperar_titulo abierto 120\ntitulo titulos.txt\nanillos_seguir\n".into(),
+        LOOK.into(),
+        // Sin donde ensenar el indicador no se abre: minimizada y a pantalla completa.
+        format!("navegar http://localhost:{port}/?pedir\nesperar_permiso 120\nminimizar\nesperar 300\norden permitir\n"),
+        "esperar_titulo fallo 120\nrestaurar\nesperar 300\ntitulo titulos.txt\nanillos_seguir\nanillos titulos.txt\n".into(),
+        format!("tecla f11\nnavegar http://localhost:{port}/?nada\nesperar_titulo lista 120\n"),
+        format!("navegar http://localhost:{port}/?pedir\nesperar_permiso 120\norden permitir\nesperar_titulo fallo 120\ntitulo titulos.txt\nsalir\n"),
+    ]
+    .concat();
+    let (lines, log) = run("orden", &script);
+    assert_eq!(lines.len(), 7, "{lines:?}\n{log}");
+    // Con la pregunta a la vista no hay nada abierto ni indicador.
+    assert_eq!(lines[0], "nada ", "{log}");
+    assert_eq!(lines[1], OPEN, "{log}");
+    let (a, b) = (frames(&lines[2]), frames(&lines[3]));
+    assert!(lines[2].starts_with("indicador ") && a.len() == 1 && b[0] > a[0], "{lines:?}\n{log}");
+    assert_eq!(lines[4], "fallo NotAllowedError", "{log}");
+    assert!(frames(&lines[5]).is_empty(), "{lines:?}");
+    assert_eq!(lines[6], "fallo NotAllowedError", "{log}");
+}
+
+#[test]
+fn revoking_the_permission_closes_the_stream() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let port = server(STREAM.into());
+    let script = [
+        open(port, "pedir"),
+        "anillos_seguir\n".into(),
+        LOOK.into(),
+        "permiso_sitio microfono bloquear\nesperar_titulo acabada 120\ntitulo titulos.txt\n".into(),
+        LOOK.into(),
+        "salir\n".into(),
+    ]
+    .concat();
+    let (lines, log) = run("revocar", &script);
+    assert_eq!(lines.len(), 5, "{lines:?}\n{log}");
+    stops_capturing(&lines[0..2], &lines[3..5], &log);
+    assert_eq!(lines[2], "acabada ended", "{log}");
+}
+
+#[test]
+fn leaving_the_page_closing_it_or_losing_its_process_closes_the_stream() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let port = server(STREAM.into());
+    let watch = format!("anillos_seguir\n{LOOK}");
+    let window = |order: &str| format!("orden nueva_ventana\nventana 1\n{}{watch}{order}", open(port, "pedir"));
+    let script = [
+        open(port, "pedir"),
+        watch.clone(),
+        format!("navegar http://localhost:{port}/?nada\nesperar_titulo lista 120\n"),
+        LOOK.into(),
+        window("cerrar_ventana\nventana 0\n"),
+        LOOK.into(),
+        open(port, "pedir"),
+        watch.clone(),
+        "orden matar_pagina\n".into(),
+        LOOK.into(),
+        "salir\n".into(),
+    ]
+    .concat();
+    let (lines, log) = run("cerrar", &script);
+    assert_eq!(lines.len(), 12, "{lines:?}\n{log}");
+    for case in lines.chunks(4) {
+        stops_capturing(&case[0..2], &case[2..4], &log);
+    }
+}
+
+#[test]
+fn the_indicator_stops_or_blocks_and_the_script_lets_go() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let port = server(STREAM.into());
+    let menu = |entry: &str| format!("clic_pregunta grabacion\nesperar_menu\nclic_menu {entry}\nesperar_titulo acabada 120\ntitulo titulos.txt\n");
+    let click = "clic 450 400\n";
+    let released = "esperar_titulo suelta 120\ntitulo titulos.txt\n";
+    let script = [
+        // El script para su pista y vuelve a pedir: el documento ya lo tenia permitido.
+        open(port, "soltar"),
+        format!("anillos_seguir\n{click}{released}"),
+        LOOK.into(),
+        // «Dejar de usar»: hay que volver a preguntar.
+        "anillos_seguir\n".into(),
+        LOOK.into(),
+        menu("StopCapture"),
+        LOOK.into(),
+        format!("{click}esperar_permiso 120\norden permitir\n{released}"),
+        // «Bloquear en este sitio»: no se vuelve a preguntar, tampoco en otro documento.
+        "anillos_seguir\n".into(),
+        LOOK.into(),
+        menu("BlockCapture"),
+        LOOK.into(),
+        format!("{click}{released}"),
+        format!("navegar http://localhost:{port}/?pedir\nesperar_titulo fallo 120\ntitulo titulos.txt\nsalir\n"),
+    ]
+    .concat();
+    let (lines, log) = run("indicador", &script);
+    assert_eq!(lines.len(), 16, "{lines:?}\n{log}");
+    assert_eq!(lines[0], format!("suelta ended {OPEN}"), "{log}");
+    // El anillo del flujo que solto ya no avanza.
+    assert_eq!(frames(&lines[1]), frames(&lines[2]), "{lines:?}");
+    stops_capturing(&lines[3..5], &lines[6..8], &log);
+    assert_eq!(lines[5], "acabada ended", "{log}");
+    assert_eq!(lines[8], format!("suelta ended {OPEN}"), "{log}");
+    stops_capturing(&lines[9..11], &lines[12..14], &log);
+    assert_eq!(lines[14], "suelta ended fallo NotAllowedError", "{log}");
+    assert_eq!(lines[15], "fallo NotAllowedError", "{log}");
+}
+
+#[test]
+fn one_question_for_simultaneous_requests_and_none_after_blocking() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let port = server(STREAM.into());
+    let script = format!(
+        "navegar http://localhost:{port}/?dos\nesperar_permiso 120\norden bloquear\nesperar_titulo dos 120\ntitulo titulos.txt\n\
+         anillos_seguir\nanillos titulos.txt\nsalir\n"
+    );
+    let (lines, log) = run("bloquear", &script);
+    let refused = "fallo NotAllowedError";
+    assert_eq!(lines.len(), 2, "{lines:?}\n{log}");
+    // Una sola pregunta contesta a las dos, y la tercera no llega a preguntar.
+    assert_eq!(lines[0], format!("dos {refused} {refused} tres {refused}"), "{log}");
+    assert_eq!(lines[1], "nada ", "{log}");
+}

@@ -57,13 +57,29 @@ impl<K: Copy + Eq + Hash> Listing<K> {
         &mut self.broker
     }
 
+    /// Pide la lista sin que nadie espere una respuesta: se mira despues con [`Listing::latest`].
+    pub fn read(&mut self) {
+        self.broker.read(&self.waker);
+    }
+
+    /// Lo mismo que [`Broker::open`], avisando a quien lleva esta lista.
+    pub fn open(&mut self, device: &str) -> std::io::Result<u32> {
+        self.broker.open(device, &self.waker)
+    }
+
+    /// La ultima lista leida, si no ha cambiado desde entonces (por vieja que sea).
+    pub fn latest(&self) -> Option<&[Device]> {
+        let now = self.broker.generation();
+        self.list.as_ref().filter(|l| l.0 == now).map(|l| l.2.as_slice())
+    }
+
     /// Pruebas: cambia las camaras de la fuente inventada.
     pub fn simulate_cameras(&mut self, count: u32) {
         self.broker.simulate_cameras(count);
     }
 
     /// La ultima lista leida, si sigue valiendo: (generacion, dispositivos).
-    fn current(&self) -> Option<(u64, &Vec<Device>)> {
+    pub(crate) fn current(&self) -> Option<(u64, &Vec<Device>)> {
         let now = self.broker.generation();
         self.list.as_ref().filter(|l| l.0 == now && l.1.elapsed() < FRESH).map(|l| (l.0, &l.2))
     }

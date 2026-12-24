@@ -251,6 +251,19 @@ pub enum PageEvent {
         page: PageId,
         reason: GoneReason,
     },
+    /// Un documento pide el microfono (`getUserMedia`): preguntar y contestar con
+    /// [`Processes::capture_permission`]. `page`: la pestana; `origin`: el sitio de arriba.
+    CapturePermission {
+        page: PageId,
+        token: u64,
+        origin: Origin,
+    },
+    /// `Some`: la pestana va a capturar; ensenar que captura y decir si se ve con
+    /// [`Processes::capture_indicator`]. `None`: ya no queda nada capturando en ella.
+    CaptureIndicator {
+        page: PageId,
+        token: Option<u64>,
+    },
     /// Respuesta a [`Processes::freeze`].
     Frozen {
         page: PageId,

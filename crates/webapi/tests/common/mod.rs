@@ -87,6 +87,7 @@ pub struct Shared {
     /// El integrador captura (`navigator.mediaDevices`), lo que pidio y lo que dice la politica
     /// de permisos de camara y microfono (`None`: no la sabe).
     pub capture: std::cell::Cell<bool>,
+    pub capture_streams: std::cell::Cell<bool>,
     pub capture_ops: RefCell<Vec<rsm_webapi::capture::CaptureOp>>,
     pub capture_allowed: std::cell::Cell<Option<bool>>,
     pub credentials: RefCell<Vec<rsm_webapi::credentials::CredentialsOp>>,
@@ -510,6 +511,9 @@ impl Host for TestHost {
     }
     fn capture(&mut self) -> bool {
         self.0.capture.get()
+    }
+    fn capture_streams(&mut self) -> bool {
+        self.0.capture_streams.get()
     }
     fn capture_send(&mut self, op: rsm_webapi::capture::CaptureOp) {
         self.0.capture_ops.borrow_mut().push(op);

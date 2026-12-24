@@ -15,6 +15,7 @@ pub use rsm_host_base::inbox;
 use rsm_profile::storage;
 use rsm_strings as strings;
 
+mod capture_streams;
 mod csp;
 mod delivery;
 mod devices;

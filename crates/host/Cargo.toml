@@ -34,7 +34,7 @@ rsm-mediahost.workspace = true
 
 [features]
 # Ganchos de prueba (los activa `rsmium/pruebas` para sus pruebas de integracion); nunca en el binario.
-pruebas = ["rsm-net/pruebas", "rsm-gpuhost/pruebas", "rsm-devices/pruebas"]
+pruebas = ["rsm-net/pruebas", "rsm-gpuhost/pruebas", "rsm-devices/pruebas", "rsm-capture/pruebas"]
 
 [lints]
 workspace = true

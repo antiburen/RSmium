@@ -14,8 +14,10 @@ two profiles, never see the same value, and system identifiers never leave the b
 `rsm-media`, `rsm-protocol`, `rsm-sys`.
 
 ## Public interface
-`broker` (`Broker`, `Source`, `Reading`, `StreamEvent`, `Deadlines`; a brake and other deadlines with the `pruebas` feature), `listing` (`Listing`: what is known of the list, who is waiting for it and
-who is told of `devicechange`), `Device`, `IdKey`, `view`.
+`broker` (`Broker`, `Source`, `Reading`, `StreamEvent`, `Deadlines`; a brake, other deadlines and a second view of
+the rings with the `pruebas` feature), `listing` (`Listing`: what is known of the list, who is waiting for it and who
+is told of `devicechange`), `sessions` (`Sessions`, `Act`: the `getUserMedia` requests of each document, from the
+question to the closed stream), `Device`, `IdKey`, `view`, `choose`, `CaptureError`.
 
 ## Security invariants
 - Names and identifiers are only produced for a class the caller says is granted and allowed.
@@ -24,6 +26,8 @@ who is told of `devicechange`), `Device`, `IdKey`, `view`.
   the deadline for the list starts when it greets.
 - Closing a stream does not depend on the capture process: with no stream left it is killed, and if others remain
   and it does not confirm the close in time, it is killed too.
+- Nothing is opened before the request was granted and the caller says the indicator is visible.
+- Requests of a document share one question; a revoked, forgotten or stopped one leaves no stream open.
 - One read at a time and one launch at a time; after a failure no other process is launched for a while, twice as long
   after each one in a row, unless the devices changed.
 - Lists are bounded (`rsm_protocol::capture::MAX_DEVICES`) and names are cut to `MAX_LABEL` bytes.

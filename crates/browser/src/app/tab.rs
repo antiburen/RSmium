@@ -177,6 +177,8 @@ pub struct PermissionPrompt {
     pub request: RequestId,
     pub kind: PermissionKind,
     pub origin: Origin,
+    /// La peticion de `getUserMedia`: se contesta aparte y no se recuerda nada.
+    pub capture: Option<u64>,
 }
 
 /// Pagina congelada en la cache de ida y vuelta de una pestana, con lo que el navegador
@@ -216,6 +218,8 @@ pub struct Tab {
     pub muted: bool,
     /// Algun documento suyo esta usando la ubicacion.
     pub locating: bool,
+    /// Lo que capta (ver `recording`).
+    pub(crate) recording: Option<crate::recording::Recording>,
     pub find_id: u32,
     pub find_result: (u32, u32),
     pub hover_url: Option<Url>,
@@ -286,6 +290,7 @@ impl Tab {
             audible: false,
             muted: false,
             locating: false,
+            recording: None,
             find_id: 0,
             find_result: (0, 0),
             hover_url: None,

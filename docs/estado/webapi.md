@@ -496,10 +496,18 @@ ubicación, notificaciones y portapapeles con el estado de ahora y `change`. La 
 captura (`rsm-captureproc`), sin que el navegador la espere y de una en una; si el proceso muere o no contesta, la
 respuesta es una lista vacía.
 
-Todavía no: `getUserMedia`, `getSupportedConstraints`, `getDisplayMedia` (compartir pantalla no está aprobado) ni
-flujos. Fuera del modo de prueba no se ofrece `navigator.mediaDevices`: la enumeración del sistema
+`getUserMedia({audio})`, `getSupportedConstraints`, `MediaStream`, `MediaStreamTrack` y `OverconstrainedError`, por
+ahora **solo en el modo de prueba** (micrófono de mentira). Orden fijo: permiso, indicador a la vista (punto rojo en la
+pestaña y botón en la barra, con «Dejar de usar el micrófono» y «Bloquear en este sitio») y solo entonces el
+dispositivo; si el indicador no se puede pintar (ventana minimizada o a pantalla completa) no se abre. Lo contestado a
+la pregunta vale para ese documento y no se guarda; solo «Bloquear» desde el indicador se recuerda. De las
+restricciones solo se aplica `deviceId`.
+
+Todavía no: vídeo, `getDisplayMedia` (compartir pantalla no está aprobado), las demás restricciones de audio (no hay
+cancelación de eco, supresión de ruido ni ganancia automática, y `getSettings` lo dice), Web Audio
+(`createMediaStreamSource`), `MediaRecorder` ni reproducir un flujo en `<audio>`. Fuera del modo de prueba no se ofrece `navigator.mediaDevices`: la enumeración del sistema
 (`rsm_sys::capture`, desde el proceso de captura) está escrita y falta comprobar, con el usuario delante, que su
 AppContainer la permita. Por comprobar ahí: nombres
 y entradas `default`/`communications` de Chrome en Windows, agrupación (`groupId`) de micrófono y cámara de un mismo
-aparato y el aviso de cambios. Con permiso, `getCapabilities()` solo dice `deviceId` y `groupId` (Chrome da además los
+aparato y el aviso de cambios. Capturar de un micrófono real no está escrito. Con permiso, `getCapabilities()` solo dice `deviceId` y `groupId` (Chrome da además los
 márgenes de audio y vídeo).

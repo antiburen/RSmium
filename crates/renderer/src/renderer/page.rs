@@ -452,6 +452,9 @@ impl e::ScriptServices for Services {
     fn capture(&mut self) -> bool {
         self.features & p::frame_features::CAPTURE != 0
     }
+    fn capture_streams(&mut self) -> bool {
+        self.features & p::frame_features::CAPTURE_STREAMS != 0
+    }
     fn request_permission(&mut self, what: e::Permission, id: u32) -> Option<bool> {
         self.push(Out::Permission(what, id));
         None

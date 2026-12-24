@@ -43,7 +43,8 @@ impl App {
         let (Some(page), Some(i)) = (tab.page, tab.index) else { return false };
         let Some(doc) = self.s.procs.page_doc(page) else { return false };
         // Con un permiso sin contestar no se congela: el documento se va y nada se queda esperando.
-        if tab.awaits_permission() {
+        // Ni mientras capta: en la cache no tendria indicador.
+        if tab.awaits_permission() || self.s.procs.capturing(page) {
             return false;
         }
         if !matches!(tab.view, View::Web) || !tab.cacheable || tab.entries.get(i).and_then(|e| e.doc) != Some((page, doc)) || self.s.procs.has_frames(page) {

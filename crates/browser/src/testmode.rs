@@ -1231,6 +1231,8 @@ impl Runner {
                             // En el aviso de que la pagina no responde: esperar, o cerrarla.
                             Some("permitir") => matches!(h, Hit::PermAllow | Hit::DownloadsAllow | Hit::DialogOk | Hit::HangWait),
                             Some("silenciar") => matches!(h, Hit::DialogMute),
+                            // El boton del indicador de captura.
+                            Some("grabacion") => matches!(h, Hit::Recording),
                             // El boton de la barra de los ajustes sin leer.
                             Some("reintentar") => matches!(h, Hit::RetrySettings),
                             _ => matches!(h, Hit::PermBlock | Hit::DownloadsBlock | Hit::DialogCancel | Hit::HangKill),
@@ -1312,6 +1314,8 @@ impl Runner {
                         "permitir" => Some(Cmd::PermissionReply(true)),
                         "bloquear" => Some(Cmd::PermissionReply(false)),
                         "restablecer_permisos" => Some(Cmd::ResetPermissions),
+                        "dejar_de_usar" => Some(Cmd::StopCapture),
+                        "bloquear_captura" => Some(Cmd::BlockCapture),
                         "cookies_terceros" => Some(Cmd::ToggleThirdPartyCookies),
                         "scripts_sitio" => Some(Cmd::ToggleSiteScripts),
                         "permitir_cookies_sitio" => Some(Cmd::SiteCookieRule(SiteRule::Allow)),
@@ -1651,6 +1655,18 @@ impl Runner {
                 }
                 #[cfg(feature = "pruebas")]
                 "camaras" => app.s.procs.simulate_cameras(num(0) as u32),
+                // `anillos_seguir`: guarda otra vista de lo que se esta captando.
+                #[cfg(feature = "pruebas")]
+                "anillos_seguir" => app.s.procs.watch_capture_rings(),
+                // `anillos <archivo>`: anota las tramas escritas en cada anillo guardado, y si la
+                // pestana activa lleva indicador.
+                #[cfg(feature = "pruebas")]
+                "anillos" => {
+                    let written: Vec<String> = app.s.procs.watched_capture_rings().iter().map(u64::to_string).collect();
+                    let shown = app.windows[w].tab().recording.is_some();
+                    let line = format!("{} {}", if shown { "indicador" } else { "nada" }, written.join(" "));
+                    let _ = std::fs::OpenOptions::new().create(true).append(true).open(self.path(rest)).and_then(|mut f| writeln!(f, "{line}"));
+                }
                 // `sitios_decididos <archivo>`: anota de cuantos sitios guarda algo el motor.
                 #[cfg(feature = "pruebas")]
                 "sitios_decididos" => {
@@ -1743,7 +1759,7 @@ fn simulate(app: &mut App, w: usize, what: &str) {
         win.tab_mut().dialog = Some(dialog.without_script(app.s.procs.page_doc(page)));
         win.focus = crate::app::window::Focus::Dialog;
     } else if what == "permiso" {
-        win.tab_mut().permission = Some(crate::app::tab::PermissionPrompt { page, request: 1, kind: PermissionKind::Geolocation, origin });
+        win.tab_mut().permission = Some(crate::app::tab::PermissionPrompt { page, request: 1, kind: PermissionKind::Geolocation, origin, capture: None });
     } else if what == "bloqueo" {
         win.tab_mut().hung = true;
     }

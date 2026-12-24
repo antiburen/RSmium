@@ -842,6 +842,7 @@ impl ToRenderer {
             Capture { event: CaptureEvent::Devices { devices, .. }, .. } => {
                 check(devices.len() <= MAX_DEVICES && devices.iter().all(|d| d.is_valid()), "dispositivos")
             }
+            Capture { event: CaptureEvent::Opened { device, len, .. }, .. } => check(device.is_valid() && *len <= crate::captureproc::MAX_RING, "captura"),
             Cache { data, .. } => check(data.0.len() <= limits::MAX_CACHE_CHUNK && !data.0.is_empty(), "cache storage"),
             ServiceWorker { data, .. } => check(data.0.len() <= limits::MAX_SW_CHUNK && !data.0.is_empty(), "service worker"),
             PortsArrive { ports, .. } => check(!ports.is_empty() && ports.len() <= limits::MAX_MESSAGE_PORTS, "puertos"),
@@ -1016,6 +1017,9 @@ impl ToBrowser {
             Broadcast { op, .. } => check(op.is_valid(), "BroadcastChannel"),
             Locks { op, .. } => check(op.is_valid(), "Web Locks"),
             Credentials { op, .. } => check(op.is_valid(), "claves de acceso"),
+            Capture { op: CaptureOp::Open { exact, ideal, .. }, .. } => {
+                check(exact.len() <= crate::capture::MAX_ID && ideal.len() <= crate::capture::MAX_ID, "captura")
+            }
             CoordGone { ctx, .. } => check(*ctx != 0, "worker"),
             Cache { data, .. } => check(data.0.len() <= limits::MAX_CACHE_CHUNK && !data.0.is_empty(), "cache storage"),
             ServiceWorker { data, .. } => check(data.0.len() <= limits::MAX_SW_CHUNK && !data.0.is_empty(), "service worker"),

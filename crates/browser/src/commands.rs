@@ -73,6 +73,10 @@ pub enum Cmd {
     CloseTab(Option<usize>),
     /// Silencia una pestana o le devuelve el sonido.
     MuteTab(usize),
+    /// Cierra lo que capta la pestana activa.
+    StopCapture,
+    /// Lo cierra y lo bloquea en el sitio.
+    BlockCapture,
     ReopenClosed,
     SelectTab(usize),
     NextTab,

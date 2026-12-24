@@ -1403,7 +1403,13 @@ impl Process {
             }
             T::Locks { doc, ctx, event, .. } if doc == h.doc => e.coord_event(h, ctx, page::lock_event(event)),
             T::Credentials { doc, event, .. } if doc == h.doc => e.credentials_event(h, passkeys::to_page(event)),
-            T::Capture { doc, event, .. } if doc == h.doc => e.capture_event(h, crate::capture::to_page(event)),
+            T::Capture { doc, event, .. } if doc == h.doc => {
+                let (event, answer) = crate::capture::to_page(event);
+                if let Some(op) = answer {
+                    h.capture(op);
+                }
+                e.capture_event(h, event)
+            }
             T::Device { doc, event, .. } if doc == h.doc => e.device_event(h, devices::to_page(event)),
             T::FrameRendered { rendered, .. } => e.set_rendered(h, rendered),
             // Puede adelantar a su documento: se guarda hasta que llegue (ver `set_frame_focus`).

@@ -635,6 +635,7 @@ impl App {
         }
         self.push_screen(w);
         self.windows[w].paint(&self.s);
+        self.confirm_indicators(w);
         if self.s.first_paint.is_none() {
             self.s.first_paint = Some(self.s.started.elapsed());
             // Lo que cuesta preparar la validacion de certificados, fuera de la primera conexion, y ya
@@ -717,8 +718,9 @@ impl App {
         self.release_held_downloads();
         self.tick_fullscreen();
         self.tick_history_press();
+        self.tick_recording();
         let loading = self.windows.iter().any(|w| w.tabs.iter().any(|t| t.loading));
-        let soon = loading || self.windows.iter().any(|w| w.history_press.is_some());
+        let soon = loading || self.recording_soon() || self.windows.iter().any(|w| w.history_press.is_some());
         if soon && self.fast_timer.is_none() {
             self.fast_timer = el.set_timer(Duration::from_millis(60)).ok();
         } else if !soon && let Some(t) = self.fast_timer.take() {
@@ -1729,6 +1731,8 @@ impl App {
             | PageEvent::LoadState { page, .. }
             | PageEvent::FindResult { page, .. }
             | PageEvent::Permission { page, .. }
+            | PageEvent::CapturePermission { page, .. }
+            | PageEvent::CaptureIndicator { page, .. }
             | PageEvent::StorageAccess { page, .. }
             | PageEvent::Clipboard { page, .. }
             | PageEvent::SameDocument { page, .. }
@@ -1773,6 +1777,10 @@ impl App {
             // vuelta) se contesta, para que no espere para siempre.
             if let PageEvent::Permission { request, kind, .. } = e {
                 self.reply_unseen_permission(page, request, kind);
+            } else if let PageEvent::CapturePermission { token, .. } = e {
+                self.s.procs.capture_permission(token, None);
+            } else if let PageEvent::CaptureIndicator { token: Some(token), .. } = e {
+                self.s.procs.capture_indicator(token, false);
             } else if let PageEvent::Dialog { dialog, .. } = e {
                 self.s.procs.dialog_reply(page, dialog, false, None);
             }
@@ -1955,14 +1963,24 @@ impl App {
                     self.windows[w].redraw();
                 }
             }
-            PageEvent::Permission { request, kind, origin, .. } => self.permission_request(w, t, tab::PermissionPrompt { page, request, kind, origin }),
+            PageEvent::Permission { request, kind, origin, .. } => {
+                self.permission_request(w, t, tab::PermissionPrompt { page, request, kind, origin, capture: None })
+            }
+            PageEvent::CapturePermission { token, origin, .. } => {
+                // La pregunta se identifica por los 32 bits bajos de la peticion.
+                let (request, kind, capture) = (token as u32, rsm_protocol::PermissionKind::Microphone, Some(token));
+                self.permission_request(w, t, tab::PermissionPrompt { page, request, kind, origin, capture });
+            }
+            PageEvent::CaptureIndicator { token: Some(token), .. } => self.capture_indicator(w, t, page, token),
+            // Se ve que ya no queda nada en `tick_recording`.
+            PageEvent::CaptureIndicator { token: None, .. } => {}
             PageEvent::StorageAccess { frame, request, origin, .. } => {
                 // Con un dialogo de la pagina abierto se deniega.
                 if self.windows[w].tabs[t].dialog.is_some() {
                     self.s.procs.storage_access_reply(frame, request, None);
                 } else {
                     let kind = rsm_protocol::PermissionKind::StorageAccess;
-                    self.permission_request(w, t, tab::PermissionPrompt { page: frame, request, kind, origin });
+                    self.permission_request(w, t, tab::PermissionPrompt { page: frame, request, kind, origin, capture: None });
                 }
             }
             PageEvent::Clipboard { data, reply, .. } => self.page_copies(w, t, data, reply),
@@ -2065,6 +2083,8 @@ impl App {
             Cmd::NewIncognito => {
                 self.open_window(el, true, Vec::new());
             }
+            Cmd::StopCapture => self.stop_capture(w),
+            Cmd::BlockCapture => self.block_capture(w),
             Cmd::MuteTab(i) => {
                 if let Some(tb) = self.windows[w].tabs.get_mut(i) {
                     tb.muted = !tb.muted;
