@@ -13,7 +13,8 @@ type Net = HashMap<String, (&'static str, String)>;
 
 /// Atiende la red y las tareas hasta que `done` diga que basta (o falla al agotar el tiempo).
 fn pump(w: &mut Window, sh: &Shared, net: &Net, served: &mut usize, mut done: impl FnMut(&mut Window) -> bool) {
-    let end = Instant::now() + Duration::from_secs(20);
+    // El plazo solo corta un cuelgue: hay pruebas que copian gigas, y con el equipo cargado tardan.
+    let end = Instant::now() + Duration::from_secs(180);
     loop {
         w.run_tasks(1000);
         let reqs: Vec<(RequestId, FetchRequest)> = sh.fetches.borrow()[*served..].to_vec();
