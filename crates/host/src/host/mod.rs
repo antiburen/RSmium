@@ -136,8 +136,8 @@ pub struct HostConfig {
     /// Quien crea y usa las claves de acceso. Sin el, las paginas no ven
     /// `navigator.credentials`; la aplicacion pone el del sistema.
     pub passkeys: Option<Arc<dyn rsm_sys::webauthn::Authenticator>>,
-    /// De donde sale la ubicacion de `navigator.geolocation`; sin el, las paginas no la ven.
-    pub location: Option<Arc<dyn rsm_sys::location::Provider>>,
+    /// Ubicacion, mandos y demas aparatos del equipo.
+    pub devices: rsm_devices::Providers,
     /// Service workers, con sus plazos (las pruebas los acortan). Sin ellos (por defecto), las
     /// paginas no ven `navigator.serviceWorker`: aun no interceptan peticiones.
     pub service_workers: Option<rsm_sw::Timeouts>,
@@ -179,7 +179,7 @@ impl Default for HostConfig {
             net_log: None,
             first_paint_hold: Duration::from_secs(4),
             passkeys: None,
-            location: None,
+            devices: Default::default(),
             service_workers: None,
         }
     }
@@ -658,6 +658,11 @@ pub(crate) enum HostMsg {
         generation: u64,
         result: Result<rsm_sys::location::Fix, rsm_sys::location::Failure>,
     },
+    /// El hilo de los mandos dice lo que hay.
+    Pads {
+        generation: u64,
+        snapshot: rsm_devices::gamepad::Snapshot,
+    },
     PasskeyAvailable {
         private: bool,
         available: bool,
@@ -912,6 +917,7 @@ pub struct Processes {
     passkeys: passkeys::Passkeys,
     /// Las peticiones de `navigator.geolocation` (ver [`location`]).
     pub(crate) location: rsm_devices::location::Location,
+    pub(crate) gamepads: rsm_devices::gamepad::Gamepads,
     /// Cache Storage de los dos perfiles.
     pub cache: crate::cache::CacheHub,
     /// WebSocket de las paginas (ver [`sockets`]).
@@ -955,7 +961,7 @@ impl Processes {
         let font_server = fonts::FontServer::new(fonts.source.clone(), fonts.files);
         let mut script_policy = scripts::ScriptPolicy::offering_passkeys(cfg.passkeys.is_some());
         script_policy.service_workers = cfg.service_workers.is_some();
-        script_policy.devices = cfg.location.is_some();
+        script_policy.devices = cfg.devices.any();
         let inbox = Inbox::new(waker.clone());
         let uploads = crate::uploads::Uploads::new(cfg.upload_budget, limits::UPLOAD_WINDOW, {
             let inbox = inbox.clone();
@@ -1017,6 +1023,7 @@ impl Processes {
             coord: crate::coord::CoordHub::new(),
             passkeys: passkeys::Passkeys::default(),
             location: Default::default(),
+            gamepads: Default::default(),
             sockets: sockets::Sockets::default(),
             accounts: Default::default(),
             gl: webgl::GlRoutes::default(),
@@ -1906,6 +1913,7 @@ impl Processes {
         self.tab_changed(page);
         self.sw_focus(page);
         self.location_update();
+        self.gamepads_update();
     }
 
     pub fn find(&mut self, page: PageId, find_id: u32, text: &str, forward: bool, match_case: bool, find_next: bool) {
@@ -2125,6 +2133,7 @@ impl Processes {
                 HostMsg::Passkey { token, result } => self.on_passkey_done(token, result),
                 HostMsg::PasskeyAvailable { private, available } => self.on_passkey_available(private, available),
                 HostMsg::Location { generation, result } => self.on_location(generation, result),
+                HostMsg::Pads { generation, snapshot } => self.on_pads(generation, snapshot),
                 HostMsg::FetchDone { page, request, id } => {
                     if let Some(p) = self.pages.get_mut(&page)
                         && p.fetches.get(&request).is_some_and(|f| f.id == id)

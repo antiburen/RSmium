@@ -713,6 +713,7 @@ pub(crate) fn add_listener(cx: &Cx, rt: &mut Runtime, target: Value, key: u64, t
     if ty == "change" {
         crate::window_api::hold_mql(cx, rt, target, key)?;
     }
+    watch_devices(cx, key, ty);
     if o.signal.is_object() {
         crate::eventloop::signal_add_listener_removal(cx, rt, o.signal, key, id)?;
     }
@@ -1503,6 +1504,8 @@ pub(crate) const WINDOW_HANDLERS: &[&str] = &[
     "afterprint",
     "beforeprint",
     "beforeunload",
+    "gamepadconnected",
+    "gamepaddisconnected",
     "hashchange",
     "languagechange",
     "message",
@@ -1548,6 +1551,19 @@ fn ensure_handler_listener(cx: &Cx, key: u64, ty: &str) {
             u64::MAX - list.len() as u64
         };
         list.push(Listener { id, ty: ty.into(), capture: false, once: false, passive: false, removed: Rc::new(Cell::new(false)), handler: true });
+    }
+    drop(s);
+    watch_devices(cx, key, ty);
+}
+
+/// Escuchar en la ventana a los mandos es pedirlos: el navegador no dice nada a quien no.
+fn watch_devices(cx: &Cx, key: u64, ty: &str) {
+    if key == 0 && matches!(ty, "gamepadconnected" | "gamepaddisconnected") && !crate::blank::is_blank_frame(cx) {
+        cx.with_host(|h, _| {
+            if h.device_allowed(rsm_webapi_host::devices::Policy::Gamepad) {
+                h.device_send(rsm_webapi_host::devices::DeviceOp::WatchPads {});
+            }
+        });
     }
 }
 fn remove_handler_listener(cx: &Cx, key: u64, ty: &str) {

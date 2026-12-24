@@ -6,6 +6,7 @@
 //! dice que paginas se ven y manda lo que ella deja para enviar.
 
 use crate::host::{Frozen, HostMsg, PageEvent, Processes};
+use rsm_devices::gamepad::{Gamepads, Order, Snapshot};
 use rsm_devices::location::{self, Location};
 use rsm_net::permissions_policy::Feature;
 use rsm_protocol::devices::{DeviceEvent, DeviceOp, LocationError};
@@ -16,13 +17,13 @@ use std::time::Duration;
 
 impl Processes {
     /// La pestana de `page` se ve (y su documento no esta congelado).
-    fn location_visible(&self, page: PageId) -> bool {
+    fn seen(&self, page: PageId) -> bool {
         self.pages.get(&page).is_some_and(|p| p.frozen == Frozen::No) && self.pages.get(&self.top_of(page)).is_some_and(|t| t.visible)
     }
 
     /// Lo que se comprueba antes de preguntar. Da el origen de la pestana, que es el del permiso.
     fn location_check(&self, page: PageId) -> Result<Origin, LocationError> {
-        if self.cfg.location.is_none() {
+        if self.cfg.devices.location.is_none() {
             return Err(LocationError::Unavailable);
         }
         let ctx = self.pages.get(&page).and_then(|p| p.ctx.as_ref()).ok_or(LocationError::Denied)?;
@@ -36,15 +37,15 @@ impl Processes {
         let result = f(&mut location, self);
         let inbox = self.inbox.clone();
         let report = move |generation, result| inbox.push(HostMsg::Location { generation, result });
-        location.update(&|page| self.location_visible(page), self.cfg.location.as_deref(), report);
+        location.update(&|page| self.seen(page), self.cfg.devices.location.as_deref(), report);
         for (host, page, doc, event) in location.take_out() {
-            self.location_send(host, page, doc, event);
+            self.device_tell(host, page, doc, event);
         }
         self.location = location;
         result
     }
 
-    fn location_send(&self, host: u32, page: PageId, doc: DocumentId, event: DeviceEvent) {
+    fn device_tell(&self, host: u32, page: PageId, doc: DocumentId, event: DeviceEvent) {
         let Some(h) = self.hosts.get(&host) else { return };
         let bytes = ToRenderer::Device { page, doc, event }.encode();
         // Perderla dejaria a la pagina esperando: son pequenas y van por la reserva de control.
@@ -53,8 +54,53 @@ impl Processes {
         }
     }
 
+    /// Cambia la cuenta de quien quiere los mandos, los lee o deja de hacerlo y manda lo que haya.
+    fn gamepads_apply(&mut self, f: impl FnOnce(&mut Gamepads, &Processes)) {
+        let mut gamepads = std::mem::take(&mut self.gamepads);
+        f(&mut gamepads, self);
+        let inbox = self.inbox.clone();
+        let report = move |generation, snapshot| inbox.push(HostMsg::Pads { generation, snapshot });
+        gamepads.update(&|page| self.seen(page), self.cfg.devices.gamepads.as_ref(), report);
+        for (host, page, doc, event) in gamepads.take_out() {
+            self.device_tell(host, page, doc, event);
+        }
+        self.gamepads = gamepads;
+    }
+
+    /// Algo cambio en lo que se ve.
+    pub(crate) fn gamepads_update(&mut self) {
+        if !self.gamepads.is_empty() {
+            self.gamepads_apply(|_, _| {});
+        }
+    }
+
+    /// Deja a los documentos cuyo proceso y pagina (o la pestana de esta) cumplan `keep`.
+    pub(crate) fn gamepads_retain(&mut self, keep: impl Fn(u32, PageId) -> bool) {
+        if !self.gamepads.is_empty() {
+            self.gamepads_apply(|g, p| g.retain(|host, asking| keep(host, asking) && keep(host, p.top_of(asking))));
+        }
+    }
+
+    pub(crate) fn on_pads(&mut self, generation: u64, snapshot: Snapshot) {
+        self.gamepads_apply(|g, _| g.sample(generation, snapshot));
+    }
+
+    /// Los mandos se piden sin permiso: basta con la politica del documento. Lo que protege es que
+    /// no se dice nada hasta que el usuario pulsa un boton con la pagina a la vista.
+    fn gamepads_watch(&mut self, host: u32, page: PageId, doc: DocumentId) {
+        let ctx = self.pages.get(&page).and_then(|p| p.ctx.as_ref());
+        if self.cfg.devices.gamepads.is_some() && ctx.is_some_and(|c| c.policy.enabled(Feature::Gamepad)) {
+            self.gamepads_apply(|g, _| g.watch(host, page, doc));
+        }
+    }
+
     pub(crate) fn on_device(&mut self, host: u32, page: PageId, doc: DocumentId, op: DeviceOp, out: &mut Vec<PageEvent>) {
         match op {
+            DeviceOp::WatchPads {} => self.gamepads_watch(host, page, doc),
+            DeviceOp::Rumble { slot, delay_ms, duration_ms, strong, weak } => {
+                let order = Order { slot: usize::from(slot), delay_ms, duration_ms, strong, weak };
+                self.gamepads_apply(|g, p| g.rumble(page, doc, order, &|page| p.seen(page)));
+            }
             DeviceOp::StopLocating { id } => self.location_apply(|l, _| l.stop(page, doc, id)),
             DeviceOp::Locate { id, high_accuracy, watch, maximum_age_ms } => {
                 let checked = self.location_check(page);
@@ -108,7 +154,7 @@ impl Processes {
     }
 
     pub(crate) fn on_location(&mut self, generation: u64, result: Result<Fix, Failure>) {
-        self.location_apply(|l, p| l.report(generation, result, &|page| p.location_visible(page)));
+        self.location_apply(|l, p| l.report(generation, result, &|page| p.seen(page)));
     }
 
     /// El documento de `page` cambia o desaparece (tambien si es la pestana de quien pidio).

@@ -593,7 +593,9 @@ pub mod frame_features {
     pub const DEVICES: u32 = 1 << 8;
     /// La politica de permisos del documento incluye `geolocation`.
     pub const GEOLOCATION: u32 = 1 << 9;
-    pub const ALL: u32 = 1023;
+    /// La politica de permisos del documento incluye `gamepad`.
+    pub const GAMEPAD: u32 = 1 << 10;
+    pub const ALL: u32 = 2047;
 }
 
 /// Bits del atributo `sandbox` de un marco y de la directiva `sandbox` de CSP. Sin

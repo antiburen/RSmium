@@ -1,6 +1,7 @@
 //! Llamadas al sistema operativo: FFI propia a Win32 tras APIs seguras (uno de los crates con unsafe)
 pub mod alloc;
 pub mod crypto;
+pub mod gamepad;
 pub mod gpu;
 pub mod ipc;
 pub mod location;

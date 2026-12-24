@@ -638,6 +638,9 @@ impl Host for BlankHost {
     fn devices(&mut self) -> bool {
         self.with(false, |h| h.devices())
     }
+    fn device_allowed(&mut self, what: rsm_webapi_host::devices::Policy) -> bool {
+        self.with(false, |h| h.device_allowed(what))
+    }
     fn cookie_get(&mut self) -> String {
         self.with(String::new(), |h| h.cookie_get())
     }

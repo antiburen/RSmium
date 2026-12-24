@@ -1,8 +1,9 @@
 # rsm-webapi-devices
 
-Devices of the machine for scripts. For now `navigator.geolocation` (`Geolocation`, `GeolocationPosition`,
-`GeolocationCoordinates`, `GeolocationPositionError`), only in windows. The JavaScript API
-(`geolocation.js`) is installed on first use. The page only says what it wants (`Host::device_send`); the
+Devices of the machine for scripts, only in windows: `navigator.geolocation` (`Geolocation`,
+`GeolocationPosition`, `GeolocationCoordinates`, `GeolocationPositionError`) and game pads
+(`navigator.getGamepads`, `Gamepad`, `GamepadButton`, `GamepadEvent`, `GamepadHapticActuator`). Each JavaScript
+API (`geolocation.js`, `gamepad.js`) is installed on first use. The page only says what it wants (`Host::device_send`); the
 browser checks secure context, the document, `Permissions-Policy`, visibility and the permission, it is the
 only one that talks to Windows, and it answers with `DeviceEvent`.
 

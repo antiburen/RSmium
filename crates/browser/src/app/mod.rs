@@ -379,7 +379,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         },
         launch_args: opts.child_launch.as_ref().map_or_else(|| HostConfig::default().launch_args, |l| l.renderer.clone()),
         passkeys: passkeys::provider(opts.test_script.is_some()),
-        location: crate::devices::location(opts.test_script.is_some()),
+        devices: crate::devices::providers(opts.test_script.is_some()),
         // El formulario local de las pruebas va por http://127.0.0.1.
         autofill_loopback_http: opts.test_script.is_some(),
         gpu: gpu_config(&opts, &profile),

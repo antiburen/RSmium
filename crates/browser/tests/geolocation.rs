@@ -101,17 +101,22 @@ const ask = (options) => new Promise(done => geo.getCurrentPosition(
   e => done('error ' + e.code + ' ' + e.message), options));
 const what = location.pathname.split('/')[1];
 const other = new URLSearchParams(location.search).get('otro');
-const frame = (allow, sandbox) => new Promise(done => {
+const frame = (allow, sandbox, port = other) => new Promise(done => {
   const f = document.createElement('iframe');
   if (allow) f.allow = 'geolocation';
   if (sandbox) f.sandbox = 'allow-scripts';
   addEventListener('message', e => { if (e.source === f.contentWindow) done(e.data); });
-  f.src = 'http://127.0.0.1:' + other + '/marco';
+  f.src = 'http://127.0.0.1:' + port + '/marco';
   document.body.appendChild(f);
 });
 (async () => {
   if (what === 'marco') return parent.postMessage(await ask(), '*');
   if (what === 'marcos') return document.title = 'marcos ' + [await frame(false), await frame(true), await frame(true, true)].join(' | ');
+  if (what === 'dos') {
+    const third = new URLSearchParams(location.search).get('tercero');
+    const both = await Promise.all([frame(true), frame(false, false, third)]);
+    return document.title = 'dos ' + [...both, await frame(false, false, third)].join(' | ');
+  }
   if (what === 'vigilar') {
     let n = 0;
     const id = geo.watchPosition(() => { n++; document.title = 'vigilando ' + id + ' ' + n; },
@@ -191,4 +196,21 @@ fn a_watch_is_shown_and_ends_with_the_permission() {
     assert_eq!(titles, ["vigilando 1 1", "vigilancia 1 User denied Geolocation"], "{log}");
     let shown: Vec<&str> = report.lines().filter_map(|l| l.split(" ubicacion=").nth(1)?.split(' ').next()).collect();
     assert_eq!(shown, ["true", "false", "false"], "{report}");
+}
+
+/// Dos marcos de origenes distintos piden a la vez: el permiso que se le da a la pestana para uno no
+/// vale al que no tiene la politica delegada, ni mientras se pregunta ni despues.
+#[test]
+fn a_frame_without_the_policy_gets_nothing_from_the_permission_of_another() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let (a, b, c) = (server(PAGE.to_string()), server(PAGE.to_string()), server(PAGE.to_string()));
+    let script = format!(
+        "navegar http://127.0.0.1:{a}/dos?otro={b}&tercero={c}\nesperar_permiso 120\norden permitir\nesperar_titulo dos 120\ntitulo titulos.txt\nsalir\n"
+    );
+    let (titles, _, log) = run("dos", &script);
+    let fix = "40.5 -3.25 25 600 1700000000000";
+    let policy = "error 1 Geolocation has been disabled in this document by permissions policy.";
+    assert_eq!(titles, [format!("dos pos {fix} | {policy} | {policy}")], "{log}");
 }

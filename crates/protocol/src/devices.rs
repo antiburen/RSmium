@@ -17,6 +17,20 @@ wire_struct! {
     }
 }
 
+wire_struct! {
+    /// Lo que hay en un puesto de mando, como lo da XInput.
+    pub struct PadState {
+        pub slot: u8,
+        pub buttons: u16,
+        pub left_trigger: u8,
+        pub right_trigger: u8,
+        pub left_x: i32,
+        pub left_y: i32,
+        pub right_x: i32,
+        pub right_y: i32,
+    }
+}
+
 wire_unit_enum! {
     /// Por que no hay posicion. El renderer pone el codigo y el texto.
     pub enum LocationError {
@@ -38,6 +52,10 @@ wire_enum! {
         /// hace `maximum_age_ms` como mucho.
         Locate = 1 { id: u32, high_accuracy: bool, watch: bool, maximum_age_ms: u32 },
         StopLocating = 2 { id: u32 },
+        /// El documento quiere saber de los mandos de juego.
+        WatchPads = 3 {},
+        /// Vibrar el mando del puesto `slot`: a los `delay_ms`, durante `duration_ms`.
+        Rumble = 4 { slot: u8, delay_ms: u32, duration_ms: u32, strong: u16, weak: u16 },
     }
 }
 
@@ -47,5 +65,7 @@ wire_enum! {
         Locating = 1 { id: u32 },
         Position = 2 { id: u32, fix: Fix },
         LocationFailed = 3 { id: u32, error: LocationError },
+        /// Los mandos conectados, cuando algo cambia en ellos.
+        Pads = 4 { pads: Vec<PadState> },
     }
 }

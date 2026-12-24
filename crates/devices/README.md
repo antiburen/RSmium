@@ -9,11 +9,14 @@ interface for the permission and sends what this crate leaves in its outbox.
 
 ## Public interface
 `location`: `allowed` (secure context, opaque origins, `Permissions-Policy`) and `Location` (the requests
-of `navigator.geolocation` and the subscription to the provider). With the `pruebas` feature,
-`location::fake`.
+of `navigator.geolocation` and the subscription to the provider); `gamepad`: `Gamepads` (which documents
+want the game pads and what each one is told, and the thread that reads them while one of them is on screen);
+`Providers`, where the devices come from. With the `pruebas` feature, `location::fake` and `gamepad::fake`.
 
 ## Security invariants
 - Nothing is asked of a provider before the permission, nor while no granted request is on screen.
+- A document learns nothing about any pad until a button is pressed while it is on screen, and nothing while
+  it is hidden.
 - A renderer only reaches its own requests, by the page and document the browser knows it has.
 - Requests are limited per page and in total.
 

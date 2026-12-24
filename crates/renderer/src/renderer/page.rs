@@ -358,6 +358,11 @@ impl e::ScriptServices for Services {
     fn devices(&mut self) -> bool {
         self.features & p::frame_features::DEVICES != 0
     }
+    fn device_allowed(&mut self, what: rsm_webapi::devices::Policy) -> bool {
+        match what {
+            rsm_webapi::devices::Policy::Gamepad => self.features & p::frame_features::GAMEPAD != 0,
+        }
+    }
     fn service_workers(&mut self) -> bool {
         self.features & p::frame_features::SERVICE_WORKERS != 0
     }

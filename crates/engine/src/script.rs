@@ -1407,6 +1407,9 @@ impl w::Host for Bridge {
     fn devices(&mut self) -> bool {
         self.services(false, |s| s.devices())
     }
+    fn device_allowed(&mut self, what: w::devices::Policy) -> bool {
+        self.services(false, |s| s.device_allowed(what))
+    }
     fn device_send(&mut self, op: w::devices::DeviceOp) {
         let mut q = self.q.borrow_mut();
         // La API no deja mas peticiones que estas.

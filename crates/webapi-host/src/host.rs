@@ -1632,6 +1632,11 @@ pub trait Host {
     fn devices(&mut self) -> bool {
         false
     }
+    /// Si la politica de permisos del documento le deja usar `what`.
+    fn device_allowed(&mut self, what: crate::devices::Policy) -> bool {
+        let _ = what;
+        false
+    }
     /// Lo que el documento pide a un dispositivo; contesta con `Window::device_event`.
     fn device_send(&mut self, op: crate::devices::DeviceOp) {
         let _ = op;
