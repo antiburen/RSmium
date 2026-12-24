@@ -3,7 +3,9 @@
 ## Processes
 - **Browser** (privileged): window, tabs, omnibox, profile, network and privacy policy.
 - **Renderer** (one per site, sandboxed): HTML, CSS, JS, layout and painting. No network and no disk:
-  it asks for everything over IPC, and the browser validates every message as hostile.
+  it asks for everything over IPC, and the browser validates every message as hostile. A document without its origin
+  (`sandbox` without `allow-same-origin`) goes apart from the documents of its site that have it (`SiteKey::sandboxed`), so a
+  compromised one cannot speak for them.
 - **Media** (one per renderer and isolation profile, only while there is an `<audio>` or `<video>`):
   runs the Media Foundation decoders. It receives bytes and returns video frames and samples.
 - **GPU** (one per profile; the incognito one only when an incognito window is opened; unless the user

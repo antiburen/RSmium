@@ -366,11 +366,15 @@ impl Tab {
         let (head, body, _) = self.net.client.fetch(request).collect().map_err(|e| format!("{e:?}"))?;
         let content_type = head.headers.get("content-type").unwrap_or("").to_string();
         let old = self.page_of(tab);
-        let fits = old.filter(|p| self.procs.page_key(*p).is_some_and(|k| k.fits(&head.url, &content_type)));
+        // Como la aplicacion, un documento sin su origen va en otro proceso: el navegador no lo
+        // carga en el de los que lo tienen.
+        let mut key = SiteKey::for_url(&head.url, false);
+        key.sandboxed = self.procs.tab_document_key(tab, &head, false).sandboxed;
+        let fits = old.filter(|p| self.procs.page_key(*p).is_some_and(|k| k.fits(&head.url, &content_type) && k.sandboxed == key.sandboxed));
         let page = match fits {
             Some(p) => p,
             None => {
-                let new = self.procs.create_page(Tab::options(&self.net, SiteKey::for_url(&head.url, false)))?;
+                let new = self.procs.create_page(Tab::options(&self.net, key))?;
                 if let Some(old) = old {
                     self.procs.close_page(old);
                 }

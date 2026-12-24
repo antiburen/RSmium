@@ -109,6 +109,10 @@ pub struct HostConfig {
     /// pantalla completa...). La aplicacion lo alarga en modo de prueba: cuenta desde que el
     /// navegador entrega la entrada, y en un equipo cargado el renderer puede tardar mas.
     pub user_activation: Duration,
+    /// Tope de renderers que ocupan los marcos de una pestana. Pasado, un marco que necesite uno
+    /// nuevo se queda en blanco; uno sin su origen va con otro que tampoco lo tenga y, si no hay
+    /// ninguno, en uno mas. Las pruebas lo bajan.
+    pub frame_processes: usize,
     /// Proceso de GPU (apagado por defecto aqui; la aplicacion lo enciende segun el ajuste).
     pub gpu: gpu::GpuConfig,
     /// Pruebas (caracteristica `pruebas`): cuantos lanzamientos de renderer fallan a proposito,
@@ -156,6 +160,7 @@ impl Default for HostConfig {
             autofill_loopback_http: false,
             popups_without_gesture: false,
             user_activation: USER_ACTIVATION,
+            frame_processes: 24,
             gpu: gpu::GpuConfig::default(),
             launch_failures: 0,
             net_log: None,
@@ -209,6 +214,10 @@ pub struct SiteKey {
     pub within: Option<String>,
     /// Documento de un grupo aislado ([`isolation`]): por origen y aparte de los que no lo son.
     pub isolated: bool,
+    /// Documento sin su origen (`sandbox` sin `allow-same-origin`, del atributo, de la CSP o de la
+    /// pestana): aparte de los que si lo tienen, para que un renderer comprometido por el no pueda
+    /// hacerse pasar por ellos. Como los demas, se comparte entre pestanas.
+    pub sandboxed: bool,
 }
 
 impl SiteKey {
@@ -221,7 +230,7 @@ impl SiteKey {
         } else {
             site.serialize()
         };
-        SiteKey { site: s, incognito, within: None, isolated: false }
+        SiteKey { site: s, incognito, within: None, isolated: false, sandboxed: false }
     }
 
     /// Proceso del visor de PDF: uno por sitio del PDF, sitio de nivel superior y perfil, aparte
@@ -1108,6 +1117,12 @@ impl Processes {
 
     /// Crea una pagina en el renderer de su sitio (lanzandolo si hace falta).
     pub fn create_page(&mut self, o: PageOptions) -> Result<PageId, String> {
+        self.create_page_for(o, None)
+    }
+
+    /// Como [`Self::create_page`], para la pagina del marco `frame`: se sabe que lo es antes de
+    /// decidir la prioridad de su proceso, que asi la tiene desde que arranca.
+    pub(crate) fn create_page_for(&mut self, o: PageOptions, frame: Option<rsm_protocol::FrameId>) -> Result<PageId, String> {
         // Un solo perfil por pagina: el del proceso (`key`) y el de la red tienen que coincidir, o
         // una pagina de incognito podria acabar en un renderer normal (o con la red normal).
         if o.key.incognito != o.net.incognito {
@@ -1175,6 +1190,9 @@ impl Processes {
         if let Some(h) = self.hosts.get_mut(&host) {
             h.pages.push(page);
             (h.retiring, h.retire_seq, h.drained) = (None, None, false);
+        }
+        if let Some(id) = frame {
+            self.link_frame_page(id, page);
         }
         let p = &self.pages[&page];
         let m = ToRenderer::CreatePage { page, width: p.width, height: p.height, scale: p.scale, zoom: p.zoom, visible: p.visible };
@@ -1292,9 +1310,9 @@ impl Processes {
     }
 
     /// Un renderer pasa a segundo plano cuando no tiene ninguna pagina a la vista ni, como en
-    /// Chrome, ninguna que este sonando.
+    /// Chrome, ninguna que este sonando. Ver tambien [`Self::isolated_in_view`].
     pub(crate) fn update_priority(&mut self, host: u32) {
-        let wanted = self.pages.iter().any(|(&id, p)| p.host == host && (p.visible || p.tree.audible || self.is_hidden_page(id)));
+        let wanted = self.pages.iter().any(|(&id, p)| p.host == host && (p.visible || p.tree.audible || self.is_hidden_page(id) || self.isolated_in_view(id)));
         if let Some(h) = self.hosts.get_mut(&host)
             && !h.boosted
             && h.background != Some(!wanted)
@@ -1493,6 +1511,12 @@ impl Processes {
         if !self.page_key(page)?.fits(&head.url, head.headers.get("content-type").unwrap_or("")) {
             return None;
         }
+        let csp = crate::csp::document_headers(head.headers.get_all("content-security-policy"));
+        let sandbox = self.document_sandbox(page, &csp);
+        // Un documento sin su origen no entra en el proceso de los que lo tienen, ni al reves.
+        if !pdf && self.page_key(page)?.sandboxed == rsm_protocol::sandbox::allows(sandbox, rsm_protocol::sandbox::SAME_ORIGIN) {
+            return None;
+        }
         let doc = self.next_doc;
         self.next_doc += 1;
         self.fullscreen_lost(page);
@@ -1501,8 +1525,6 @@ impl Processes {
         self.ports.forget(page);
         self.document_clients_gone(page);
         let old_csp = self.pages.get(&page).map(|p| p.tree.csp.clone()).unwrap_or_default();
-        let csp = crate::csp::document_headers(head.headers.get_all("content-security-policy"));
-        let sandbox = self.document_sandbox(page, &csp);
         let opaque = self.opaque_document(page, head);
         self.set_csp(page, csp);
         self.retire_gl(page);

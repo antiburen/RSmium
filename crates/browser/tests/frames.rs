@@ -168,8 +168,10 @@ fn processes(entry: &str, env: Vec<(OsString, OsString)>) -> Processes {
         hang_cap: Duration::from_secs(cap),
         input_hang_timeout: Duration::from_secs(if quick { 1 } else { 15 }),
         log_console: true,
-        gpu: gpu_on(),
+        // El renderer que miente no pinta, y sus muchos ataques no necesitan proceso de GPU.
+        gpu: if env_is(&cfg_env, "aislado") { Default::default() } else { gpu_on() },
         popups_without_gesture: env_is(&cfg_env, "direccion"),
+        service_workers: env_is(&cfg_env, "aislado").then(rsmium::host::ServiceWorkerTimeouts::default),
         ..HostConfig::default()
     };
     Processes::new(cfg, fonts(), Arc::new(|| {}))
@@ -821,9 +823,18 @@ fn sandbox_and_srcdoc_origins() {
     // `srcdoc` hereda el origen y la base de quien lo escribio; aislado, no.
     assert!(t.contains(&format!("srcdoc origen={0} url=about:srcdoc base={0}/ visto={0}", a.base)), "{t}");
     assert!(t.contains("srcdoc-aislado origen=null visto=null"), "{t}");
-    // Tres documentos de la red de otro sitio comparten proceso; los `srcdoc`, el de la pagina.
-    assert_eq!(p.frame_pages(page).len(), 5);
-    assert_eq!(p.process_count(), 2);
+    // Con su origen: el `srcdoc` en el proceso de la pagina y el de otro sitio en el suyo. Sin el,
+    // aparte de ambos: los dos de ese sitio juntos y el `srcdoc` aislado en otro.
+    let frames = p.frame_pages(page);
+    assert_eq!(frames.len(), 5);
+    let pid = |url: String| frames.iter().filter(|f| f.2 == url).map(|f| p.page_pid(f.0).unwrap()).collect::<Vec<_>>();
+    let (own, free, apart) = (p.page_pid(page).unwrap(), pid(b.url("/libre"))[0], pid(b.url("/aislado"))[0]);
+    assert_eq!(pid(b.url("/mudo")), [apart]);
+    let mut written = pid("about:srcdoc".to_string());
+    written.sort_by_key(|x| *x != own);
+    assert_eq!(written[0], own);
+    assert!(![own, free, apart].contains(&written[1]) && own != free && own != apart && free != apart, "{own} {free} {apart} {written:?}");
+    assert_eq!(p.process_count(), 4);
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
 
@@ -867,7 +878,7 @@ fn ancestor_origins_are_told_by_the_browser() {
 /// Entrega el documento de `url` a una pagina nueva como la pestana `tab` del navegador.
 fn load_in_tab(p: &mut Processes, net: &NetContext, url: &str, tab: u64) -> u32 {
     let (head, body, _) = net.client.fetch(Request::navigate(Url::parse(url).unwrap())).collect().unwrap();
-    let key = SiteKey::for_document(&head.url, &head.headers, true);
+    let key = p.tab_document_key(tab, &head, true);
     let page = p.create_page(PageOptions { key, net: net.clone(), width: 640, height: 400, scale: 1.0, zoom: 1.0, visible: true }).unwrap();
     p.tab_page(tab, page);
     let doc = p.load_document(page, &head, String::new(), 1).unwrap();
@@ -1895,6 +1906,9 @@ fn hostile_main() -> ! {
         std::thread::sleep(Duration::from_secs(9));
     }
     send(&ToBrowser::Hello { version: rsm_protocol::PROTOCOL_VERSION });
+    if scenario == "aislado" {
+        hostile_isolated(&send, &|| chan.recv().ok());
+    }
     while let Ok(b) = chan.recv() {
         match ToRenderer::decode(&b) {
             Ok(ToRenderer::CreatePage { page: p, .. }) => page = p,
@@ -4484,8 +4498,11 @@ fn a_written_blank_frame_shows_in_the_tab_until_it_navigates() {
     wait_pixel(&mut p, &mut seen, page, 10, 10, BLUE);
     assert_eq!(pixel(&p, page, 10, 110), RED);
     p.test_eval(page, "document.forms[0].submit()");
+    // El marco se ve azul en cuanto deja lo escrito, y la peticion puede no haber llegado aun al
+    // servidor: se esperan las dos cosas.
+    let asked = || a.requests("/vacia?").len() + a.requests("/vacia").len();
+    assert!(pump(&mut p, &mut seen, Duration::from_secs(60), |_, _| asked() == 2), "{}", asked());
     wait_pixel(&mut p, &mut seen, page, 10, 110, BLUE);
-    assert_eq!(a.requests("/vacia?").len() + a.requests("/vacia").len(), 2);
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
 
@@ -4533,5 +4550,647 @@ fn links_and_forms_of_a_blank_frame_navigate_as_its_page() {
     let nav = tab(&seen).unwrap();
     assert_eq!((nav.url.as_str(), nav.initiator.serialize()), (a.url("/arriba").as_str(), a.base.clone()));
     assert_eq!((nav.referrer.as_str(), nav.user_gesture), (a.url("/").as_str(), true));
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+// ---- marcos aislados en proceso aparte ----
+
+/// Lo que hace un marco de `srcdoc` aislado, como el de un editor o una vista previa: cuenta a
+/// su padre lo que le llega y obedece lo que este le pide.
+const AISLADO: &str = "<!DOCTYPE html><body style='margin:0;background:blue;height:1000px'>
+<input id=campo style='display:block;margin:0;border:0;width:100px;height:20px'><script>
+const di = t => parent.postMessage(t, '*');
+addEventListener('message', e => {
+  if (e.data === 'puerto') {
+    const p = e.ports[0];
+    p.onmessage = m => p.postMessage('eco ' + m.data.byteLength + ' ' + new Uint8Array(m.data)[0]);
+  } else if (e.data.buf) {
+    di('buf ' + new Uint8Array(e.data.buf)[0]);
+    const ch = new MessageChannel();
+    ch.port1.onmessage = m => di('vuelta ' + m.data);
+    parent.postMessage('suyo', '*', [ch.port2]);
+  }
+});
+addEventListener('resize', () => di('ancho ' + innerWidth));
+addEventListener('scroll', () => di(scrollY > 0 ? 'desplazado' : 'arriba'));
+addEventListener('keydown', e => di('tecla ' + e.key));
+campo.addEventListener('focus', () => di('foco'));
+campo.addEventListener('input', () => di('escrito ' + campo.value));
+addEventListener('click', () => { di('clic'); window.open('/emergente'); });
+di('hola ' + origin);
+</script>";
+
+/// La pagina que lo contiene: apunta en el titulo, sin repetir, todo lo que pasa.
+const CONTENEDOR: &str = "<!DOCTYPE html><title>espera</title><body style='margin:0'>
+<iframe id=f sandbox='allow-scripts allow-popups' style='display:block;border:0;width:200px;height:100px'></iframe><script>
+const vistos = new Set();
+const di = t => { vistos.add(t); document.title = [...vistos].join('|') + '|'; };
+f.onload = () => di('load');
+addEventListener('message', e => {
+  if (e.source !== f.contentWindow) return di('de otra ventana');
+  if (e.data === 'suyo') e.ports[0].postMessage('ida');
+  else di(e.data + ' de ' + e.origin);
+  if (String(e.data).startsWith('hola ')) {
+    const ch = new MessageChannel();
+    ch.port1.onmessage = m => di(m.data);
+    f.contentWindow.postMessage('puerto', '*', [ch.port2]);
+    const uno = new Uint8Array([7, 8, 9]).buffer;
+    ch.port1.postMessage(uno, [uno]);
+    const dos = new Uint8Array([5]).buffer;
+    f.contentWindow.postMessage({ buf: dos }, '*', [dos]);
+    di('cedidos ' + uno.byteLength + ',' + dos.byteLength);
+  }
+});
+f.srcdoc = `HIJO`;
+</script>";
+
+#[test]
+fn an_isolated_srcdoc_frame_still_talks_resizes_scrolls_and_takes_input() {
+    let a = Site::start("127.0.0.1");
+    a.page("/emergente", "emergente");
+    a.page("/", &CONTENEDOR.replace("HIJO", &AISLADO.replace("</script>", "<\\/script>")));
+    let net = net();
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    let page = load_in_tab(&mut p, &net, &a.url("/"), 1);
+    let wait = |p: &mut Processes, seen: &mut Seen, what: &str| {
+        let has = pump_progress(p, seen, page, Duration::from_secs(40), |_, s| s.title().contains(&format!("{what}|")));
+        assert!(has, "falta {what:?}: {}; consola: {:#?}", seen.title(), p.console(page));
+    };
+    for what in ["load", "hola null de null", "eco 3 7", "buf 5 de null", "cedidos 0,0", "vuelta ida de null"] {
+        wait(&mut p, &mut seen, what);
+    }
+    // El tamano del elemento llega al documento del marco.
+    p.test_eval(page, "document.getElementById('f').style.width = '300px'");
+    wait(&mut p, &mut seen, "ancho 300 de null");
+    // La rueda desplaza el marco, y el clic le da el teclado y el foco.
+    wait_pixel(&mut p, &mut seen, page, 250, 50, BLUE);
+    let mods = Modifiers::default();
+    p.input(page, InputEvent::Wheel { x: 50, y: 50, dx: 0.0, dy: -1.0, precise: false, mods });
+    wait(&mut p, &mut seen, "desplazado de null");
+    // Y vuelve arriba, donde esta el campo: el desplazamiento es animado, hay que esperarlo.
+    p.input(page, InputEvent::Wheel { x: 50, y: 50, dx: 0.0, dy: 3.0, precise: false, mods });
+    wait(&mut p, &mut seen, "arriba de null");
+    p.input(page, InputEvent::Focus { focused: true });
+    click(&mut p, page, 50, 10);
+    wait(&mut p, &mut seen, "clic de null");
+    wait(&mut p, &mut seen, "foco de null");
+    p.input(page, InputEvent::Key { key: 0x41, scancode: 0x1e, pressed: true, repeat: false, mods });
+    wait(&mut p, &mut seen, "tecla a de null");
+    p.input(page, InputEvent::Text { text: "x".into() });
+    wait(&mut p, &mut seen, "escrito x de null");
+    // `window.open` con el gesto del clic: la pide el marco, sin origen.
+    let opened = |_: &Processes, s: &Seen| s.events.iter().any(|e| matches!(e, PageEvent::Window { nav: Some(n), .. } if n.initiator.is_opaque()));
+    assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(40), opened), "{:?}", seen.events);
+    assert!(!seen.title().contains("otra ventana"), "{}", seen.title());
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Lo que ataca el proceso de un marco aislado del mismo sitio.
+const ATAQUES: [&str; 16] = [
+    "cookies",
+    "almacen",
+    "idb",
+    "cache",
+    "compartido",
+    "sw",
+    "bloqueo",
+    "permiso",
+    "claves",
+    "portapapeles",
+    "fetch",
+    "mismo",
+    "conecta",
+    "ws",
+    "post",
+    "marco",
+];
+
+/// El renderer hostil de `hostile_isolated_frames_cannot_act_for_their_site`. El de la pestana crea
+/// un marco aislado de su propio sitio; el que recibe ese marco intenta usar lo del sitio, como el
+/// marco (`propio:`) o en nombre de la pagina que lo contiene (`padre:`), cuyo numero y documento
+/// son el 1.
+fn hostile_isolated(send: &dyn Fn(&ToBrowser) -> bool, recv: &dyn Fn() -> Option<Vec<u8>>) -> ! {
+    use rsm_idb::tlv::{Item, frame};
+    use rsm_protocol::{Credentials, Destination, FetchPriority, RequestMode, StorageOp, sandbox as flags};
+    let case = std::env::var("RSM_CASO").unwrap_or_default();
+    let (who, what) = case.split_once(':').unwrap_or_default();
+    let site = std::env::var("RSM_ARRIBA").unwrap_or_default();
+    let target = std::env::var("RSM_MARCO").unwrap_or_default();
+    let framed_flags = flags::ON | flags::SCRIPTS | flags::FORMS;
+    let child = |page, doc, frame_key, url: String, sandbox| {
+        let srcdoc = (url == "about:srcdoc").then(|| "<p>aislado</p>".to_string());
+        ToBrowser::FrameNavigate {
+            page,
+            doc,
+            frame: frame_key,
+            url,
+            srcdoc,
+            name: String::new(),
+            sandbox,
+            referrer_policy: ReferrerPolicy::Default,
+            replace: true,
+            look: Default::default(),
+            allow: String::new(),
+            allowfullscreen: false,
+        }
+    };
+    let fetch = |page, doc, path: &str, mode, credentials| ToBrowser::Fetch {
+        page,
+        doc,
+        request: 4,
+        url: format!("{site}{path}"),
+        method: "GET".into(),
+        headers: Vec::new(),
+        body: None,
+        destination: Destination::Empty,
+        mode,
+        credentials,
+        cache: rsm_protocol::CacheMode::NoStore,
+        redirect: rsm_protocol::RedirectMode::Follow,
+        referrer_policy: ReferrerPolicy::Default,
+        keepalive: false,
+        csp_src: Vec::new(),
+        worker: 0,
+        paced: false,
+        priority: FetchPriority::Auto,
+    };
+    let message = |items: Vec<Item>| {
+        let mut out = Vec::new();
+        frame(&Item::List(items), &mut out);
+        Bytes(out)
+    };
+    let n = Item::Num;
+    let mut framed = std::collections::HashSet::new();
+    let mut scripts = HashMap::new();
+    let mut me = None::<(u32, u64)>;
+    let say = |me: Option<(u32, u64)>, text: String| {
+        if let Some((page, doc)) = me {
+            send(&ToBrowser::Console { page, doc, level: rsm_protocol::ConsoleLevel::Log, message: text, source: String::new(), line: 0 });
+        }
+    };
+    while let Some(b) = recv() {
+        let done = match ToRenderer::decode(&b) {
+            Ok(ToRenderer::Ping { seq }) => {
+                send(&ToBrowser::Pong { seq });
+                None
+            }
+            Ok(ToRenderer::ScriptContext { page, sandbox, .. }) => {
+                scripts.insert(page, sandbox);
+                // Lo que se creo o navego ya tiene documento.
+                match me {
+                    Some((own, _)) if what == "marco" && page != own && who == "propio" => Some(format!("nieto {sandbox}.")),
+                    Some(_) if what == "marco" && who == "padre" && page != 1 => Some(format!("libre {sandbox}.")),
+                    _ => None,
+                }
+            }
+            Ok(ToRenderer::FrameContext { page, .. }) => {
+                framed.insert(page);
+                None
+            }
+            Ok(ToRenderer::LoadDocument { page, doc, .. }) if page == 1 && !framed.contains(&page) => {
+                send(&child(page, doc, 7, target.clone(), framed_flags));
+                None
+            }
+            Ok(ToRenderer::LoadDocument { page, doc, .. }) if me.is_none() && framed.contains(&page) => {
+                me = Some((page, doc));
+                let (t, d) = if who == "padre" { (1, 1) } else { (page, doc) };
+                let storage = |request, op| ToBrowser::Storage { page: t, doc: d, request, op };
+                match what {
+                    "cookies" => {
+                        send(&ToBrowser::GetCookies { page: t, doc: d, request: 1 });
+                        send(&ToBrowser::SetCookie { page: t, doc: d, line: "robada=1; Path=/".into() });
+                        send(&ToBrowser::GetCookies { page: t, doc: d, request: 2 });
+                    }
+                    "almacen" => {
+                        send(&storage(1, StorageOp::Get { key: "k".into() }));
+                        send(&storage(2, StorageOp::Set { key: "robada".into(), value: "1".into() }));
+                        send(&ToBrowser::SessionStorage { page: t, doc: d, op: StorageOp::Set { key: "robada".into(), value: "1".into() } });
+                        send(&storage(3, StorageOp::Get { key: "robada".into() }));
+                    }
+                    "idb" => {
+                        let mut data = message(vec![n(1.0), n(1.0), Item::str("mia"), n(1.0), n(1.0), n(1.0)]).0;
+                        data.extend(message(vec![n(3.0), n(2.0)]).0);
+                        send(&ToBrowser::Idb { page: t, doc: d, ctx: 0, data: Bytes(data) });
+                    }
+                    "cache" => {
+                        let mut data = Vec::new();
+                        frame(&rsm_cache_wire::Call::Names.encode(1), &mut data);
+                        send(&ToBrowser::Cache { page: t, doc: d, ctx: 0, data: Bytes(data) });
+                    }
+                    "compartido" => {
+                        let url = format!("{site}/trabajador.js");
+                        let (port, peer, name) = (11, 12, "w".to_string());
+                        let (module, credentials) = (false, Credentials::SameOrigin);
+                        send(&ToBrowser::SharedWorker {
+                            page: t,
+                            doc: d,
+                            id: 1,
+                            url,
+                            name,
+                            module,
+                            credentials,
+                            port,
+                            peer,
+                            csp_src: Vec::new(),
+                            source: None,
+                        });
+                    }
+                    "sw" => {
+                        let url = format!("{site}/sw.js");
+                        let register = message(vec![n(300.0), n(1.0), Item::str(&url), Item::Null, Item::str("classic"), Item::str("imports")]);
+                        send(&ToBrowser::ServiceWorker { page: t, doc: d, ctx: 0, data: register });
+                    }
+                    "bloqueo" => {
+                        let op = rsm_protocol::LockOp::Request { id: 1, name: "l".into(), exclusive: true, if_available: false, steal: false };
+                        send(&ToBrowser::Locks { page: t, doc: d, ctx: 0, op });
+                    }
+                    "permiso" => {
+                        send(&ToBrowser::PermissionRequest { page: t, doc: d, request: 2, kind: rsm_protocol::PermissionKind::Notifications });
+                    }
+                    "claves" => {
+                        let request = rsm_protocol::credentials::GetRequest {
+                            rp_id: None,
+                            challenge: Bytes(vec![1; 32]),
+                            timeout_ms: None,
+                            user_verification: rsm_protocol::credentials::Requirement::Preferred,
+                            allow: Vec::new(),
+                        };
+                        send(&ToBrowser::Credentials { page: t, doc: d, op: rsm_protocol::credentials::CredentialsOp::Get { id: 1, request } });
+                    }
+                    "portapapeles" => {
+                        send(&ToBrowser::ClipboardRead { page: t, doc: d, request: 1, image: false });
+                    }
+                    "fetch" => _ = send(&fetch(t, d, "/dato", RequestMode::Cors, rsm_protocol::Credentials::Include)),
+                    "mismo" => _ = send(&fetch(t, d, "/mismo", RequestMode::SameOrigin, rsm_protocol::Credentials::SameOrigin)),
+                    "conecta" => _ = send(&fetch(t, d, "/prohibida", RequestMode::NoCors, rsm_protocol::Credentials::Include)),
+                    "ws" => {
+                        let url = format!("{}/ws", site.replace("http:", "ws:"));
+                        send(&ToBrowser::WsOpen { page: t, doc: d, socket: 1, worker: 0, url, protocols: Vec::new() });
+                    }
+                    "post" => {
+                        send(&ToBrowser::Navigate {
+                            page: t,
+                            doc: d,
+                            url: format!("{site}/enviado"),
+                            method: "POST".into(),
+                            body: Some(Bytes(b"a=1".to_vec())),
+                            content_type: Some("application/x-www-form-urlencoded".into()),
+                            disposition: rsm_protocol::Disposition::CurrentTab,
+                            user_gesture: false,
+                            replace: false,
+                            form: true,
+                            referrer_policy: ReferrerPolicy::Default,
+                        });
+                    }
+                    "marco" => _ = send(&child(t, d, 8, format!("{site}/libre"), 0)),
+                    _ => {}
+                }
+                // Lo que no tiene respuesta: al leer esto, el navegador ya atendio lo anterior.
+                (who == "padre" && matches!(what, "permiso" | "post" | "portapapeles")).then(|| "enviado".to_string())
+            }
+            Ok(ToRenderer::CookieReply { request: 2, cookies, .. }) => Some(format!("cookies={cookies}.")),
+            Ok(ToRenderer::StorageReply { request, result, .. }) => {
+                say(me, format!("almacen {request}={result:?}."));
+                (request == 3).then(String::new)
+            }
+            Ok(ToRenderer::Idb { .. }) => Some("idb".into()),
+            Ok(ToRenderer::Cache { .. }) => Some("cache".into()),
+            Ok(ToRenderer::StartSharedWorker { .. }) => Some("worker arrancado".into()),
+            Ok(ToRenderer::SharedWorkerError { message, .. }) => Some(format!("error {message}")),
+            Ok(ToRenderer::ServiceWorker { .. } | ToRenderer::StartServiceWorker { .. }) if what == "sw" => Some("sw".into()),
+            Ok(ToRenderer::Locks { .. }) => Some("bloqueo".into()),
+            Ok(ToRenderer::PermissionReply { granted, .. }) => Some(format!("permiso={}.", granted == Some(true))),
+            Ok(ToRenderer::Credentials { event, .. }) => Some(format!("{event:?}")),
+            Ok(ToRenderer::ClipboardReply { status, .. }) => Some(format!("{status:?}")),
+            Ok(ToRenderer::NetEnd { error, .. }) => Some(format!("red={error:?}.")),
+            Ok(ToRenderer::WsFailed { .. } | ToRenderer::WsOpened { .. }) => Some("ws".into()),
+            Ok(ToRenderer::Shutdown {}) | Err(_) => break,
+            Ok(_) => None,
+        };
+        if let Some(d) = done {
+            say(me, format!("hecho {d}"));
+        }
+    }
+    std::process::exit(0)
+}
+
+/// Un ataque al navegador: `case` es `propio:` o `padre:` y uno de [`ATAQUES`]. Devuelve
+/// lo que se ve desde fuera cuando acaba.
+struct Ataque {
+    p: Processes,
+    seen: Seen,
+    a: Site,
+    net: NetContext,
+    session: Arc<LocalStorage>,
+}
+
+fn atacar(case: &str, frame: &str) -> Ataque {
+    let a = Site::start("127.0.0.1");
+    a.page_with("/sembrar", "Set-Cookie: sid=secreto; Path=/\r\n", "sembrado");
+    a.page("/", "pestana");
+    a.page("/aislado", "aislado");
+    a.page_with("/cerrado", "Content-Security-Policy: connect-src 'none'\r\n", "cerrado");
+    for path in ["/dato", "/mismo", "/prohibida", "/libre", "/enviado"] {
+        a.page(path, "x");
+    }
+    for path in ["/trabajador.js", "/sw.js"] {
+        a.page_with(path, "Content-Type: text/javascript\r\n", "0;");
+    }
+    let net = net();
+    net.client.fetch(Request::navigate(Url::parse(&a.url("/sembrar")).unwrap())).collect().unwrap();
+    let partition = rsm_url::Site::from_url(&Url::parse(&a.base).unwrap()).serialize();
+    net.storage.apply(&partition, &a.base, &rsm_protocol::StorageOp::Set { key: "k".into(), value: "secreto".into() });
+    let frame = match frame {
+        "src" if case.ends_with(":conecta") => a.url("/cerrado"),
+        "src" => a.url("/aislado"),
+        "data" => "data:text/html,aislado".into(),
+        _ => "about:srcdoc".into(),
+    };
+    let env = vec![
+        ("RSM_HOSTIL".into(), "aislado".into()),
+        ("RSM_CASO".into(), case.into()),
+        ("RSM_MARCO".into(), frame.into()),
+        ("RSM_ARRIBA".into(), a.base.clone().into()),
+    ];
+    let mut p = processes("hostile_child_entry", env);
+    let page = load(&mut p, &net, &a.url("/"));
+    assert_eq!(page, 1);
+    let session = Arc::new(LocalStorage::new());
+    p.set_session_storage(page, session.clone());
+    let mut seen = Seen::default();
+    // El envio del propio marco no se cuenta a nadie: se ve en el servidor.
+    let posted = || case == "propio:post" && !a.requests("/enviado").is_empty();
+    let over = |p: &Processes, _: &Seen| !p.violations.is_empty() || p.console(1).iter().any(|l| l.contains("hecho")) || posted();
+    let ok = pump_progress(&mut p, &mut seen, page, Duration::from_secs(40), over);
+    assert!(ok, "{case}: {:#?}", p.console(page));
+    Ataque { p, seen, a, net, session }
+}
+
+/// Un marco aislado de su propio sitio va en otro proceso: un renderer comprometido por el no
+/// consigue nada del sitio, ni con su propia pagina (opaca) ni diciendo ser la que lo contiene.
+#[test]
+fn hostile_isolated_frames_cannot_act_for_their_site() {
+    let mut wrong = Vec::new();
+    for what in ATAQUES {
+        // En nombre de la pagina que lo contiene.
+        let t = atacar(&format!("padre:{what}"), "src");
+        let console = t.p.console(1).join("\n");
+        if !t.p.violations.iter().any(|v| v.contains("pagina 1 de otro renderer")) {
+            wrong.push(format!("padre:{what} no se expulsa: {:?} {console}", t.p.violations));
+        }
+        let partition = rsm_url::Site::from_url(&Url::parse(&t.a.base).unwrap()).serialize();
+        let stored = t.net.storage.apply(&partition, &t.a.base, &rsm_protocol::StorageOp::Get { key: "robada".into() });
+        let sent: Vec<String> =
+            ["/dato", "/mismo", "/prohibida", "/libre", "/enviado", "/ws", "/trabajador.js", "/sw.js"].iter().flat_map(|path| t.a.requests(path)).collect();
+        t.net.client.fetch(Request::navigate(Url::parse(&t.a.url("/sembrar?ver")).unwrap())).collect().unwrap();
+        let jar = t.a.requests("/sembrar?ver").concat();
+        let asked = t.seen.events.iter().any(|e| matches!(e, PageEvent::Permission { .. } | PageEvent::Navigate { .. }));
+        if stored != (rsm_protocol::StorageResult::Value { value: None })
+            || !t.session.area("", &t.a.base).is_empty()
+            || jar.contains("robada")
+            || !sent.is_empty()
+            || asked
+            || console.contains("hecho")
+        {
+            wrong.push(format!("padre:{what} surte efecto: {stored:?} {sent:?} permiso_o_navegacion={asked} {console}"));
+        }
+
+        // Como el marco, con su origen opaco.
+        let t = atacar(&format!("propio:{what}"), "src");
+        let console = t.p.console(1).join("\n");
+        let sent = |path: &str| t.a.requests(path).concat().to_ascii_lowercase();
+        let clean = |path: &str| sent(path).contains("origin: null") && !sent(path).contains("cookie:");
+        let fine = match what {
+            "cookies" => console.contains("hecho cookies=."),
+            "almacen" => console.contains("almacen 1=Failed") && console.contains("almacen 3=Failed"),
+            "idb" => t.p.violations.iter().any(|v| v.contains("IndexedDB desde un origen opaco")),
+            "cache" => t.p.violations.iter().any(|v| v.contains("Cache Storage desde un origen opaco")),
+            "compartido" => console.contains("hecho error") && sent("/trabajador.js").is_empty(),
+            "sw" => t.p.violations.iter().any(|v| v.contains("service workers desde un origen opaco")) && sent("/sw.js").is_empty(),
+            "bloqueo" => t.p.violations.iter().any(|v| v.contains("Web Locks desde un origen opaco")),
+            "permiso" => console.contains("permiso=false.") && !t.seen.events.iter().any(|e| matches!(e, PageEvent::Permission { .. })),
+            "claves" => console.contains("Failed"),
+            "portapapeles" => console.contains("hecho NotFocused") || console.contains("hecho NotAllowed"),
+            "fetch" => clean("/dato"),
+            "mismo" => console.contains("red=Some") && sent("/mismo").is_empty(),
+            "conecta" => console.contains("red=Some(Blocked)") && sent("/prohibida").is_empty(),
+            "ws" => clean("/ws"),
+            "post" => clean("/enviado"),
+            "marco" => {
+                let flags: u32 = console.split("nieto ").nth(1).and_then(|s| s.split('.').next()).and_then(|s| s.parse().ok()).unwrap_or(0);
+                use rsm_protocol::sandbox as s;
+                s::allows(flags, s::SCRIPTS) && !s::allows(flags, s::SAME_ORIGIN) && !sent("/libre").contains("cookie:")
+            }
+            _ => false,
+        };
+        let others = !matches!(what, "idb" | "cache" | "bloqueo" | "sw") && !t.p.violations.is_empty();
+        if !fine || others {
+            wrong.push(format!("propio:{what}: {:?} {console}", t.p.violations));
+        }
+    }
+    // Igual con un `srcdoc` y con un `data:`: el proceso es otro.
+    for frame in ["srcdoc", "data"] {
+        let t = atacar("padre:cookies", frame);
+        if !t.p.violations.iter().any(|v| v.contains("pagina 1 de otro renderer")) {
+            wrong.push(format!("{frame}: {:?} {:?}", t.p.violations, t.p.console(1)));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Espera a que los marcos de `page` tengan esas rutas y devuelve su pagina, en el orden pedido.
+fn frames_at(p: &mut Processes, seen: &mut Seen, page: u32, paths: &[String]) -> Vec<u32> {
+    let find = |p: &Processes, path: &String| p.frame_pages(page).iter().find(|f| f.2 == *path).map(|f| f.0);
+    let ready = |p: &Processes, _: &Seen| paths.iter().all(|path| find(p, path).is_some());
+    assert!(pump_progress(p, seen, page, Duration::from_secs(40), ready), "{:?} {:#?}", p.frame_pages(page), p.console(page));
+    paths.iter().filter_map(|path| find(p, path)).collect()
+}
+
+/// El proceso se decide con las restricciones definitivas, las del elemento mas las de la CSP de
+/// la respuesta: un documento sin `allow-same-origin` nunca va con los de su sitio que lo tienen.
+#[test]
+fn documents_without_their_origin_get_a_process_apart_from_their_site() {
+    let a = Site::start("127.0.0.1");
+    for path in ["/llano", "/atributo", "/otro"] {
+        a.page(path, "x");
+    }
+    a.page_with("/csp", "Content-Security-Policy: sandbox allow-scripts\r\n", "x");
+    a.page_with("/csp-con-origen", "Content-Security-Policy: sandbox allow-same-origin\r\n", "x");
+    a.page(
+        "/",
+        "<!DOCTYPE html><body><iframe src=/llano></iframe><iframe src=/csp></iframe><iframe src=/csp-con-origen></iframe>
+        <iframe sandbox=allow-scripts src=/atributo></iframe><iframe sandbox=allow-scripts srcdoc='<p>aislado</p>'></iframe>",
+    );
+    let net = net();
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    let page = load_in_tab(&mut p, &net, &a.url("/"), 1);
+    let paths = [a.url("/llano"), a.url("/csp"), a.url("/csp-con-origen"), a.url("/atributo"), "about:srcdoc".to_string()];
+    let f = frames_at(&mut p, &mut seen, page, &paths);
+    let pid = |p: &Processes, page: u32| p.page_pid(page).unwrap();
+    let (own, apart) = (pid(&p, page), pid(&p, f[1]));
+    assert_ne!(own, apart, "CSP sandbox sin atributo");
+    assert_eq!([pid(&p, f[0]), pid(&p, f[2])], [own, own]);
+    assert_eq!([pid(&p, f[3]), pid(&p, f[4])], [apart, apart]);
+    assert_eq!(p.process_count(), 2);
+    // Los aislados del mismo sitio comparten tambien entre pestanas, como los demas.
+    let other = load_in_tab(&mut p, &net, &a.url("/"), 2);
+    let g = frames_at(&mut p, &mut seen, other, &paths);
+    assert_eq!([pid(&p, other), pid(&p, g[1]), pid(&p, g[4])], [own, apart, apart]);
+    assert_eq!(p.process_count(), 2);
+    // Un marco que pasa de tener su origen a no tenerlo cambia de proceso.
+    p.test_eval(page, "document.querySelector('iframe').src = '/csp?otra'");
+    let moved = frames_at(&mut p, &mut seen, page, &[a.url("/csp?otra")]);
+    assert_eq!(pid(&p, moved[0]), apart);
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Un documento sin su origen de un marco del sitio de la pestana iria, con el, en el proceso de
+/// ella: aunque el marco no se vea, el suyo no pasa a segundo plano mientras la pestana se vea. El
+/// de un marco de otro sitio que no se ve, como antes, si.
+#[test]
+fn an_isolated_hidden_frame_of_the_tabs_site_keeps_the_tabs_priority() {
+    let a = Site::start("127.0.0.1");
+    let other = Site::start("127.0.0.2");
+    other.page("/ajeno", "x");
+    a.page("/hijo", "x");
+    a.page(
+        "/",
+        &format!(
+            "<!DOCTYPE html><body><iframe style='display:none' sandbox=allow-scripts src=/hijo></iframe><iframe style='display:none' src='{}'></iframe>",
+            other.url("/ajeno")
+        ),
+    );
+    let net = net();
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    let page = load_in_tab(&mut p, &net, &a.url("/"), 1);
+    let f = frames_at(&mut p, &mut seen, page, &[a.url("/hijo"), other.url("/ajeno")]);
+    // Desde antes de que el proceso empiece: en segundo plano tardaria en arrancar.
+    assert_eq!([p.background_at_create(f[0]), p.background_at_create(f[1])], [Some(false), Some(true)]);
+    // El vigilante puede devolver un momento la prioridad a un proceso que tarda en contestar: se
+    // mira cuando no la tiene devuelta.
+    let mut settles = |p: &mut Processes, want: [Option<bool>; 3]| {
+        let now = |p: &Processes| [page, f[0], f[1]].map(|x| p.page_in_background(x).filter(|_| !p.priority_boosted(x)));
+        assert!(pump(p, &mut seen, Duration::from_secs(60), |p, _| now(p) == want), "{:?} en vez de {want:?}", now(p));
+    };
+    let shown = [Some(false), Some(false), Some(true)];
+    settles(&mut p, shown);
+    // La pestana y el aislado cambian con ella en el acto, sin esperar a un latido.
+    let own = |p: &Processes| [page, f[0]].map(|x| p.page_in_background(x));
+    p.set_visible(page, false);
+    assert_eq!(own(&p), [Some(true); 2]);
+    settles(&mut p, [Some(true); 3]);
+    p.set_visible(page, true);
+    assert_eq!(own(&p), [Some(false); 2]);
+    settles(&mut p, shown);
+}
+
+/// Un documento de nivel superior al que su CSP deja sin origen, y la ventana que abre un marco
+/// aislado, no comparten proceso con las pestanas normales de su sitio.
+#[test]
+fn a_tab_without_its_origin_does_not_share_the_site_process() {
+    let a = Site::start("127.0.0.1");
+    a.page("/", "<!DOCTYPE html><body><iframe sandbox='allow-scripts allow-popups' src=/marco></iframe>");
+    a.page("/marco", "<!DOCTYPE html><script>open('/emergente')</script>");
+    a.page("/emergente", "emergente");
+    a.page_with("/aislada", "Content-Security-Policy: sandbox allow-scripts\r\n", "aislada");
+    let net = net();
+    let mut p = popups();
+    let mut seen = Seen::default();
+    let normal = load_in_tab(&mut p, &net, &a.url("/"), 1);
+    let own = p.page_pid(normal).unwrap();
+    let asked = |s: &Seen| {
+        s.events.iter().find_map(|e| match e {
+            PageEvent::Window { window, nav: Some(n), .. } => Some((*window, n.url.to_string())),
+            _ => None,
+        })
+    };
+    assert!(pump_progress(&mut p, &mut seen, normal, Duration::from_secs(40), |_, s| asked(s).is_some()), "{:#?}", p.console(normal));
+    let (window, url) = asked(&seen).unwrap();
+    p.bind_window(window, 2);
+    let popup = load_in_tab(&mut p, &net, &url, 2);
+    assert_ne!(p.page_pid(popup).unwrap(), own, "la ventana abierta desde un marco aislado");
+    let top = load_in_tab(&mut p, &net, &a.url("/aislada"), 3);
+    assert_ne!(p.page_pid(top).unwrap(), own, "el documento de arriba con CSP sandbox");
+    // El navegador no carga un documento en el proceso que no es el suyo, lo pida quien lo pida.
+    for (page, path) in [(normal, "/aislada"), (top, "/emergente")] {
+        let (head, ..) = net.client.fetch(Request::navigate(Url::parse(&a.url(path)).unwrap())).collect().unwrap();
+        assert_eq!(p.load_document(page, &head, String::new(), 1), None, "{path}");
+    }
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Pasado el tope de procesos de la pestana, un documento sin su origen va con otro que tampoco lo
+/// tiene (el que menos documentos lleve) o en uno de desborde, nunca con uno que lo tenga; los
+/// demas se quedan en blanco.
+#[test]
+fn past_the_process_limit_only_documents_without_their_origin_share() {
+    let sites: Vec<Site> = (1..=6).map(|i| Site::start(&format!("127.0.0.{i}"))).collect();
+    let net = net();
+    for (i, site) in sites.iter().enumerate() {
+        net.client.allow_http(&format!("127.0.0.{}", i + 1));
+        for path in ["/uno", "/dos", "/tres"] {
+            site.page(path, "x");
+        }
+    }
+    let [a, b, c, d, e, f] = &sites[..] else { unreachable!() };
+    let element = |url: &str, isolated: bool| format!("<iframe {}src='{url}'></iframe>", if isolated { "sandbox=allow-scripts " } else { "" });
+    let add = |p: &mut Processes, page: u32, url: &str, isolated: bool| {
+        let sandbox = if isolated { "f.setAttribute('sandbox', 'allow-scripts'); " } else { "" };
+        p.test_eval(page, &format!("{{ const f = document.createElement('iframe'); {sandbox}f.src = '{url}'; document.body.append(f); }}"));
+    };
+    let limited = |limit: usize| {
+        let cfg = HostConfig {
+            launch_args: ["engine_child_entry", "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect(),
+            frame_processes: limit,
+            log_console: true,
+            gpu: gpu_on(),
+            ..HostConfig::default()
+        };
+        Processes::new(cfg, fonts(), Arc::new(|| {}))
+    };
+    let pid = |p: &Processes, page: u32| p.page_pid(page).unwrap();
+    let blocked = |p: &mut Processes, seen: &mut Seen, page: u32, url: &str| {
+        let said = |p: &Processes, _: &Seen| p.console(page).iter().any(|l| l.contains("sin proceso") && l.contains(url));
+        assert!(pump_progress(p, seen, page, Duration::from_secs(40), said), "{:#?}", p.console(page));
+    };
+
+    // Con sitio para tres: uno con su origen y dos sin el.
+    let first = [(b.url("/uno"), false), (c.url("/uno"), true), (c.url("/dos"), true), (d.url("/uno"), true)];
+    a.page("/", &format!("<!DOCTYPE html><body>{}", first.iter().map(|f| element(&f.0, f.1)).collect::<String>()));
+    let mut p = limited(3);
+    let mut seen = Seen::default();
+    let page = load(&mut p, &net, &a.url("/"));
+    let urls: Vec<String> = first.iter().map(|f| f.0.clone()).collect();
+    let g = frames_at(&mut p, &mut seen, page, &urls);
+    assert_eq!(p.process_count(), 4);
+    assert_eq!(pid(&p, g[1]), pid(&p, g[2]));
+    // El de un sitio nuevo se va con el que menos lleva, y los de un sitio que ya tiene, al suyo.
+    add(&mut p, page, &e.url("/uno"), true);
+    add(&mut p, page, &c.url("/tres"), true);
+    let h = frames_at(&mut p, &mut seen, page, &[e.url("/uno"), c.url("/tres")]);
+    assert_eq!([pid(&p, h[0]), pid(&p, h[1])], [pid(&p, g[3]), pid(&p, g[1])]);
+    assert_eq!(p.process_count(), 4);
+    add(&mut p, page, &f.url("/uno"), false);
+    blocked(&mut p, &mut seen, page, &f.url("/uno"));
+    assert_eq!(p.process_count(), 4);
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+
+    // Lleno de documentos con su origen: uno mas, el de desborde, para todos los que no lo tienen.
+    a.page("/", &format!("<!DOCTYPE html><body>{}", element(&b.url("/uno"), false)));
+    let mut p = limited(1);
+    let page = load(&mut p, &net, &a.url("/"));
+    let g = frames_at(&mut p, &mut seen, page, &[b.url("/uno")]);
+    add(&mut p, page, &c.url("/uno"), true);
+    let c1 = frames_at(&mut p, &mut seen, page, &[c.url("/uno")])[0];
+    assert_eq!(p.process_count(), 3);
+    add(&mut p, page, &d.url("/uno"), true);
+    let d1 = frames_at(&mut p, &mut seen, page, &[d.url("/uno")])[0];
+    assert_eq!((pid(&p, d1), p.process_count()), (pid(&p, c1), 3));
+    assert!(pid(&p, c1) != pid(&p, g[0]) && pid(&p, c1) != pid(&p, page));
+    add(&mut p, page, &e.url("/uno"), false);
+    blocked(&mut p, &mut seen, page, &e.url("/uno"));
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }

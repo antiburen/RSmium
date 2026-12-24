@@ -1553,7 +1553,7 @@ impl App {
         let key = if crate::host::broker::is_pdf_mime(head.headers.get("content-type").unwrap_or("")) {
             SiteKey::for_pdf(&head.url, &rsm_url::Site::from_url(&head.url), incog)
         } else {
-            SiteKey::for_document(&head.url, &head.headers, incog)
+            self.s.procs.tab_document_key(self.windows[w].tabs[t].id, &head, incog)
         };
         let host = head.url.host_str().unwrap_or("").to_string();
         let zoom = self.s.zoom_for(incog, &host);

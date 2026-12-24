@@ -5,7 +5,7 @@
 //! `Cross-Origin-Opener-Policy` deja el grupo: ni abre ni lo alcanzan.
 
 use crate::delivery::Payer;
-use crate::host::{PageEvent, PageNavigation, Processes, broker, push_console};
+use crate::host::{PageEvent, PageNavigation, Processes, SiteKey, broker, push_console};
 use rsm_net::headers::Headers;
 use rsm_net::isolation::{Coop, coep, coop, isolated};
 use rsm_protocol::{Disposition, DocumentId, FrameId, PageId, PopupFeatures, ReferrerPolicy, ToRenderer, WindowOp, WindowRef, WindowState, sandbox};
@@ -208,6 +208,15 @@ impl Processes {
         if flags != 0 {
             self.windows.sandboxed.insert(tab, flags);
         }
+    }
+
+    /// Clave de proceso del documento de `head` en la pestana `tab`: la de
+    /// [`SiteKey::for_document`], aparte tambien si es lo que impone la pestana lo que lo deja sin
+    /// su origen (la abrio un marco aislado).
+    pub fn tab_document_key(&self, tab: u64, head: &rsm_net::ResponseHead, incognito: bool) -> SiteKey {
+        let mut key = SiteKey::for_document(&head.url, &head.headers, incognito);
+        key.sandboxed |= !sandbox::allows(self.windows.sandboxed.get(&tab).copied().unwrap_or(0), sandbox::SAME_ORIGIN);
+        key
     }
 
     /// Las banderas `sandbox` que impone la pestana de `page` a sus documentos.

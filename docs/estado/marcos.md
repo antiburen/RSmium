@@ -5,7 +5,21 @@ navegación dentro del marco, `postMessage` con clonado estructurado y puertos y
 (los autoriza un gesto en el propio marco, suenan como la pestaña y se paran si la página oculta el marco), `sandbox`, `referrerpolicy`, `X-Frame-Options`,
 `frame-ancestors` y `frame-src`. Un marco de otro sitio va en otro proceso, distinto también del de las pestañas de ese sitio; los
 del mismo sitio de una página comparten uno. Si el proceso de un marco cae o se cuelga, el marco queda vacío y la pestaña sigue.
-Límites: 256 marcos por documento y por pestaña, 12 niveles y 24 procesos de marcos por pestaña.
+
+**Un documento sin su origen** (`sandbox` sin `allow-same-origin`, del atributo o de la CSP de su respuesta; también un
+`srcdoc`, `data:` o `blob:` así) va en un proceso aparte del de los documentos de su sitio que sí lo tienen: uno
+comprometido no puede pedir nada en nombre de ellos. Los aislados de un mismo sitio comparten proceso entre sí, también entre
+pestañas. Lo mismo un documento de arriba al que su CSP deja sin origen y las ventanas que abre un marco aislado. Cuesta
+un proceso más por cada sitio que mezcle en una página documentos de las dos clases (de 3 a 4 MB de memoria privada, medido).
+Un `data:` sin `sandbox` sigue en el proceso de quien lo escribió, aunque su origen sea opaco.
+El proceso de los de marcos del sitio de la pestaña no pasa a segundo plano mientras ella se vea, aunque el marco no: con su
+origen irían en el de ella, y con prioridad ociosa y el equipo ocupado tardaban más de 10 s en cargar. El de un marco de otro
+sitio que no se ve sí va en segundo plano, también mientras carga.
+
+Límites: 256 marcos por documento y por pestaña, 12 niveles y 24 procesos de marcos por pestaña. Pasado ese tope, un marco que
+necesite un proceso nuevo se queda en blanco; uno sin su origen entra en otro proceso aislado de la pestaña (el de su sitio o,
+si no hay, el que menos documentos lleve) y, si no hay ninguno, se abre uno más, el 25. **Pasado el tope pueden convivir en un
+proceso documentos aislados de sitios distintos**, nunca con uno que tenga su origen.
 
 El documento inicial de un marco en blanco (sin `src` o con `about:blank`, sin `srcdoc`) existe en cuanto el elemento entra en el
 documento y es del mismo origen: `contentWindow` y `contentDocument` dan su ventana y su documento de verdad, con sus propios

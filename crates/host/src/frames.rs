@@ -3,8 +3,10 @@
 //! Un marco (`<iframe>`) es una pagina mas de un renderer: la del sitio de su documento, asi
 //! que un marco de otro sitio nunca comparte proceso con quien lo contiene, y los del mismo
 //! sitio si. Los documentos sin red (`about:srcdoc`, `data:`) van en el proceso de quien los
-//! escribio. El renderer que contiene un marco solo sabe su clave; el que lo aloja, que es un
-//! marco y a que profundidad. Todo lo demas lo decide el navegador con lo que el mismo sabe:
+//! escribio. Los que no tienen su origen (`sandbox` sin `allow-same-origin`) van aparte de los
+//! que si, entre ellos con el mismo criterio ([`SiteKey::sandboxed`]). El renderer que contiene
+//! un marco solo sabe su clave; el que lo aloja, que es un marco y a que profundidad. Todo lo
+//! demas lo decide el navegador con lo que el mismo sabe:
 //!
 //! - **Origen y particion**: el origen de cada documento sale de la URL que el navegador
 //!   pidio (u opaco si el marco esta aislado); el sitio de nivel superior, del de la pestana.
@@ -58,8 +60,6 @@ use std::time::Instant;
 
 /// Marcos por pestana, contando todos los niveles.
 pub const MAX_FRAMES_PER_TAB: usize = 256;
-/// Procesos que pueden ocupar los marcos de otros sitios de una pestana.
-const MAX_FRAME_PROCESSES: usize = 24;
 /// Bytes de un documento de marco.
 const MAX_FRAME_DOCUMENT: usize = 64 << 20;
 /// Tamano de un marco que aun no se sabe donde va.
@@ -543,6 +543,21 @@ impl Processes {
         self.hosts.get(&host).is_some_and(|h| !h.pages.is_empty() && h.pages.iter().all(|p| self.frame_of(*p).is_some()))
     }
 
+    /// Un documento sin su origen, en un marco del sitio de su pestana. Con su origen iria en el
+    /// proceso de ella: apartarlo no lo manda a segundo plano mientras la pestana se vea, aunque el
+    /// marco no se vea (con prioridad ociosa y el equipo ocupado tarda segundos en cargar).
+    pub(crate) fn isolated_in_view(&self, page: PageId) -> bool {
+        let Some((_, f)) = self.frame_of(page) else { return false };
+        let (Some(own), Some(tabs)) = (self.page_key(page), self.page_key(f.top)) else { return false };
+        own.sandboxed && own.site == tabs.site && self.pages.get(&f.top).is_some_and(|t| t.visible)
+    }
+
+    pub(crate) fn link_frame_page(&mut self, id: FrameId, page: PageId) {
+        if let (Some(p), Some(f)) = (self.pages.get_mut(&page), self.frames.get_mut(&id)) {
+            (p.tree.link, f.page) = (Some(id), Some(page));
+        }
+    }
+
     pub(crate) fn is_frame_page(&self, page: PageId) -> bool {
         self.pages.get(&page).is_some_and(|p| p.tree.link.is_some())
     }
@@ -911,11 +926,24 @@ impl Processes {
         if ctx.isolation.cluster && !inherits_process && !pdf {
             key = key.isolate(&ctx.url.origin(), Some(&ctx.top_origin));
         }
+        // Sin su origen, aparte de los que lo tienen; tambien el `srcdoc` o el `data:` del proceso
+        // de quien lo escribio.
+        if !pdf {
+            key.sandboxed = isolated;
+        }
         if !self.by_key.contains_key(&key) {
             let hosts: std::collections::HashSet<u32> =
                 self.frames.values().filter(|f| f.top == top).filter_map(|f| Some(self.pages.get(&f.page?)?.host)).collect();
-            if hosts.len() >= MAX_FRAME_PROCESSES {
-                return None;
+            if hosts.len() >= self.cfg.frame_processes {
+                if !key.sandboxed {
+                    return None;
+                }
+                match self.overflow_key(top, &hosts, &key) {
+                    Some(other) => key = other,
+                    // El de desborde: uno solo.
+                    None if hosts.len() > self.cfg.frame_processes => return None,
+                    None => {}
+                }
             }
         }
         // Mismo proceso: la pagina del marco sirve para el documento nuevo.
@@ -928,9 +956,7 @@ impl Processes {
                 let (w, h) = old.and_then(|o| self.pages.get(&o)).map_or(DEFAULT_SIZE, |o| (o.width, o.height));
                 let visible = old.and_then(|o| self.pages.get(&o)).is_some_and(|o| o.visible);
                 self.close_frame_page(id);
-                let page = self.create_page(PageOptions { key, net, width: w, height: h, scale, zoom, visible }).ok()?;
-                self.pages.get_mut(&page)?.tree.link = Some(id);
-                self.frames.get_mut(&id)?.page = Some(page);
+                let page = self.create_page_for(PageOptions { key, net, width: w, height: h, scale, zoom, visible }, Some(id)).ok()?;
                 if self.pages.get(&top).is_some_and(|t| t.tree.muted) {
                     self.media.set_page_muted(page, true);
                 }
@@ -1878,6 +1904,10 @@ impl Processes {
             let Some(c) = self.pages.get(&p) else { continue };
             let (w, h, was_zoom) = (c.width, c.height, c.zoom);
             self.set_visible(p, visible && placed);
+            // Tambien la del que sigue sin verse: ver [`Self::isolated_in_view`].
+            if let Some(host) = self.pages.get(&p).map(|c| c.host) {
+                self.update_priority(host);
+            }
             if was_zoom != zoom {
                 if let Some(c) = self.pages.get_mut(&p) {
                     c.zoom = zoom;

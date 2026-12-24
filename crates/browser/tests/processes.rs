@@ -1797,7 +1797,7 @@ fn retired_document_writes_with_its_own_origin() {
     assert!(ka.iter().all(|l| l.to_ascii_lowercase().contains(&referer)), "{ka:?}");
     assert!(asked("/sin-marca").is_empty() && asked("/grande").is_empty());
     // Otro renderer (otra clave de proceso) intenta escribir en nombre del documento retirado.
-    let key = SiteKey { site: "http://intruso.test".into(), incognito: true, within: None, isolated: false };
+    let key = SiteKey { site: "http://intruso.test".into(), incognito: true, within: None, isolated: false, sandboxed: false };
     let intruder = p.create_page(PageOptions { key, net: net.clone(), width: 64, height: 64, scale: 1.0, zoom: 1.0, visible: false }).unwrap();
     let url = format!("http://127.0.0.1:{port1}/?pagina={page}&doc={old}");
     let (head, body, _) = net.client.fetch(Request::navigate(Url::parse(&url).unwrap())).collect().unwrap();
@@ -1853,7 +1853,7 @@ fn closed_page_sends_only_what_a_retired_document_may() {
     assert!(!asked("/no-cerrada"));
     assert!(p.violations.is_empty(), "{:?}", p.violations);
     // Otro renderer escribe en nombre de la pagina cerrada.
-    let key = SiteKey { site: "http://intruso.test".into(), incognito: true, within: None, isolated: false };
+    let key = SiteKey { site: "http://intruso.test".into(), incognito: true, within: None, isolated: false, sandboxed: false };
     let intruder = p.create_page(PageOptions { key, net: net.clone(), width: 64, height: 64, scale: 1.0, zoom: 1.0, visible: false }).unwrap();
     let url = format!("http://127.0.0.1:{port}/?pagina={page}&doc={doc}");
     let (head, body, _) = net.client.fetch(Request::navigate(Url::parse(&url).unwrap())).collect().unwrap();
@@ -2951,7 +2951,7 @@ fn a_page_cannot_mix_profiles() {
     let mut normal_net = net();
     normal_net.incognito = false;
     let opts = |incognito: bool, net: &NetContext| PageOptions {
-        key: SiteKey { site: "http://127.0.0.1".into(), incognito, within: None, isolated: false },
+        key: SiteKey { site: "http://127.0.0.1".into(), incognito, within: None, isolated: false, sandboxed: false },
         net: net.clone(),
         width: 64,
         height: 64,
