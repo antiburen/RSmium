@@ -336,6 +336,12 @@ impl Store {
         self.erase.retry();
     }
 
+    /// Las claves de todo lo que hay, se lea o no; la vacia, de lo que no se sabe de quien es.
+    pub fn keys(&self) -> Vec<Key> {
+        let hidden = self.hidden.iter().map(|p| self.header(p).ok().unwrap_or_default());
+        self.listing().map(|x| x.0.clone()).chain(hidden).chain(self.failed.iter().cloned()).collect()
+    }
+
     /// Las claves guardadas, con su tamano y su ultima escritura.
     pub fn listing(&self) -> impl Iterator<Item = (&Key, u64, i64)> {
         self.files.iter().map(|(k, e)| (k, e.size, e.modified))

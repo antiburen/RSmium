@@ -77,7 +77,8 @@ El tope de 32 registros por origen y particion es una decision nuestra, no de Ch
 - Al arrancar solo se lee de que es cada archivo; el resto, con el primer documento de su particion y origen. Lo que
   quedo en espera se activa entonces.
 - Cada escritura es entera (temporal, a disco y renombrado): un corte deja el archivo anterior o el nuevo, y el
-  temporal a medias se borra al arrancar. Un archivo estropeado, o que no se descifra en tres arranques y a lo largo de
+  temporal a medias se borra al arrancar. El disco va en su propio hilo (`sw-disk`): abrirlo no retrasa el arranque y
+  guardar no se espera; leer lo de un sitio la primera vez, borrar y cerrar esperan a que la cola este hecha. Un archivo estropeado, o que no se descifra en tres arranques y a lo largo de
   un dia, se borra y la web vuelve a registrar. Uno que no se
   puede leer (tomado, o sin descifrar) no se toca: lo nuevo va a otro, de dos vale el ultimo que cambio y el otro se
   va al borrar el sitio. Limites: si no se lee ni su cabecera y la sesion no ha usado ese sitio, solo lo alcanza

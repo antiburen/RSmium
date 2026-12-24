@@ -1308,6 +1308,8 @@ fn a_damaged_file_does_not_get_in_the_way() {
     std::fs::write(dir.join("roto.sw"), b"RSMSW\x01\x00\x00\x01basura").unwrap();
     std::fs::write(dir.join("medio.tmp"), b"a medias").unwrap();
     let mut t = on_disk(&dir);
+    // Se abre en su hilo, sin esperarlo.
+    t.p.flush_service_workers();
     assert_eq!(saved(&dir), 0);
     assert!(!dir.join("medio.tmp").exists());
     assert_eq!(t.result(&net(false), &url), "registrado 1");

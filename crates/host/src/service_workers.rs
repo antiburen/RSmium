@@ -10,6 +10,7 @@
 //! Los registros del perfil normal se guardan en disco (`store`) y cada particion y origen se lee
 //! la primera vez que hace falta; los de incognito solo estan en memoria.
 
+mod disk;
 mod fetch;
 mod store;
 
@@ -101,7 +102,7 @@ pub(crate) struct ServiceWorkers {
     fetching: usize,
     next_fetch: u64,
     /// El disco del perfil normal; el de incognito no tiene.
-    store: Option<store::Store>,
+    store: Option<disk::Disk>,
     last_flush: Option<Instant>,
     /// Peticiones de documentos en manos de un hilo, y el cuerpo que aun puede mandar cada una.
     intercepts: HashMap<u64, fetch::Intercept>,
@@ -130,10 +131,11 @@ impl ServiceWorkers {
             Box::new(Profile { reg, net: net.clone(), sites: HashMap::new(), streams: HashMap::new(), loaded: HashSet::new() })
         });
         if !net.incognito
-            && let Some(store) = &mut self.store
+            && let Some(store) = &self.store
             && p.loaded.insert(key.clone())
         {
-            let items = store.load(key);
+            let asked = key.clone();
+            let items = store.ask(move |s| s.load(&asked));
             p.reg.load(key, &items);
         }
         p
@@ -691,35 +693,54 @@ impl Processes {
         }
         // Lo que cambio va a disco como mucho cada segundo, como IndexedDB.
         if self.sw.last_flush.is_none_or(|t| now.saturating_duration_since(t) >= FLUSH_EVERY) {
-            self.flush_service_workers();
+            self.write_service_workers();
         }
     }
 
     /// El perfil normal guarda sus registros en `dir` (sellados si `encrypt`). La carpeta se crea
-    /// con el primero.
+    /// con el primero. Sin la opcion y sin nada de antes no hay disco que atender.
     pub fn open_service_workers(&mut self, dir: &Path, encrypt: bool) {
-        let cipher: Option<Arc<dyn Cipher>> = if encrypt { Some(Arc::new(store::Dpapi)) } else { None };
-        let store = store::Store::open(dir, cipher);
-        let usage = self.cache.usage(false);
-        for (key, size, _) in store.listing() {
-            usage.set_sw(key, size);
+        if self.cfg.service_workers.is_none() && !dir.exists() {
+            return;
         }
-        self.sw.store = Some(store);
+        let cipher: Option<Arc<dyn Cipher>> = if encrypt { Some(Arc::new(store::Dpapi)) } else { None };
+        let usage = self.cache.usage(false);
+        self.sw.store = disk::Disk::open(dir, cipher, move |store| {
+            for (key, size, _) in store.listing() {
+                usage.set_sw(key, size);
+            }
+        });
     }
 
-    /// Guarda lo que cambio de los registros y apunta lo que ocupan.
+    /// Guarda lo que cambio de los registros y apunta lo que ocupan, y espera a que este en disco.
     pub fn flush_service_workers(&mut self) {
-        if let Some(store) = self.sw.store.as_mut().filter(|s| s.erasing()) {
-            store.retry();
-            self.sw.last_flush = Some(Instant::now());
+        self.write_service_workers();
+        self.sync_service_workers();
+    }
+
+    fn sync_service_workers(&self) {
+        if let Some(store) = &self.sw.store {
+            store.sync();
+        }
+    }
+
+    /// Como [`Self::flush_service_workers`], sin esperar al disco.
+    fn write_service_workers(&mut self) {
+        if let Some(store) = &self.sw.store {
+            // Los borrados que el sistema no dejo hacer.
+            store.post(|s| {
+                if s.erasing() {
+                    s.retry();
+                }
+            });
         }
         for incognito in [false, true] {
             let Some(p) = self.sw.profiles[usize::from(incognito)].as_mut().filter(|p| p.reg.is_dirty()) else { continue };
             let usage = self.cache.usage(incognito);
             for (key, items) in p.reg.take_dirty() {
                 usage.set_sw(&key, items.iter().map(Item::size).sum::<usize>() as u64);
-                if let Some(store) = self.sw.store.as_mut().filter(|_| !incognito) {
-                    store.save(&key, &items);
+                if let Some(store) = self.sw.store.as_ref().filter(|_| !incognito) {
+                    store.post(move |s| s.save(&key, &items));
                 }
             }
             self.sw.last_flush = Some(Instant::now());
@@ -751,14 +772,18 @@ impl Processes {
         // Los `SharedWorker` de esos sitios se cierran con ellos.
         self.shared_clear(incognito, &pred);
         self.sw_clear(incognito, |key| pred(&key.0, &key.1));
+        // Lo que se pide borrar esta borrado al volver.
+        self.sync_service_workers();
     }
 
     /// «Borrar este sitio»: lo guardado de `key` (particion, origen) en IndexedDB, Cache Storage y
     /// service workers, se pueda leer o no: sus archivos se reconocen por el nombre.
     pub fn forget_origin(&mut self, incognito: bool, key: (String, String)) {
         self.clear_service_workers(incognito, |partition, origin| partition == key.0 && origin == key.1);
-        if let Some(store) = self.sw.store.as_mut().filter(|_| !incognito) {
-            store.remove(&key);
+        if let Some(store) = self.sw.store.as_ref().filter(|_| !incognito) {
+            let gone = key.clone();
+            store.post(move |s| s.remove(&gone));
+            store.sync();
         }
         self.idb.forget(incognito, &key);
         self.cache.forget(incognito, key);
@@ -768,30 +793,35 @@ impl Processes {
     /// (segundos desde 1970). En incognito no hay fechas y se van todos.
     pub fn clear_service_workers_since(&mut self, incognito: bool, since: i64) {
         // Lo pendiente de escribir es de ahora.
-        self.flush_service_workers();
+        self.write_service_workers();
         let older: HashSet<Key> = match &self.sw.store {
-            Some(s) if !incognito => s.older(since),
+            Some(s) if !incognito => s.ask(move |s| s.older(since)),
             _ => HashSet::new(),
         };
         self.sw_clear(incognito, |key| !older.contains(key));
+        self.sync_service_workers();
     }
 
     fn sw_clear(&mut self, incognito: bool, pred: impl Fn(&Key) -> bool) {
         // Tambien lo que esta en disco y aun no se ha leido.
-        if let Some(store) = self.sw.store.as_mut().filter(|_| !incognito) {
-            store.clear_hidden(&pred);
-            let gone: Vec<Key> = store.listing().map(|x| x.0).filter(|k| pred(k)).cloned().collect();
+        if let Some(store) = self.sw.store.as_ref().filter(|_| !incognito) {
+            // `pred` se pregunta aqui: en el hilo del disco solo se mira la respuesta.
+            let gone: HashSet<Key> = store.ask(|s| s.keys()).into_iter().filter(|k| pred(k)).collect();
             let usage = self.cache.usage(incognito);
-            for key in gone {
-                store.remove(&key);
-                usage.set_sw(&key, 0);
-            }
+            store.post(move |s| {
+                s.clear_hidden(|k| gone.contains(k));
+                let listed: Vec<Key> = s.listing().map(|x| x.0).filter(|k| gone.contains(k)).cloned().collect();
+                for key in listed {
+                    s.remove(&key);
+                    usage.set_sw(&key, 0);
+                }
+            });
         }
         if let Some(p) = self.sw.profiles[usize::from(incognito)].as_mut() {
             p.reg.clear(&pred);
             p.sites.retain(|key, _| !pred(key));
             self.sw_run(incognito);
-            self.flush_service_workers();
+            self.write_service_workers();
         }
     }
 
