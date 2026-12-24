@@ -83,7 +83,7 @@ impl Cipher for Dpapi {
 /// Funcion que despierta al broker.
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 /// Que particiones borrar: (particion, origen, ultimo cambio).
-type ClearPred = Box<dyn Fn(&str, &str, i64) -> bool + Send>;
+type Erasure = Box<dyn FnOnce(&mut Engine) + Send>;
 /// Lo que vuelve a un cliente: la respuesta enmarcada o la violacion que lo expulsa.
 type Out = (Client, Result<Vec<u8>, String>);
 
@@ -352,7 +352,7 @@ struct Segment {
     clients: HashMap<u32, VecDeque<Client>>,
     calls: HashMap<Client, VecDeque<Queued>>,
     /// Borrado que va despues de todas las llamadas del tramo (y antes de las siguientes).
-    barrier: Option<ClearPred>,
+    barrier: Option<Erasure>,
 }
 
 impl Segment {
@@ -374,7 +374,7 @@ struct Sched {
 
 enum Step {
     Call(Client, Queued),
-    Clear(ClearPred),
+    Clear(Erasure),
 }
 
 impl Sched {
@@ -395,7 +395,7 @@ impl Sched {
     }
 
     /// Un borrado: detras de lo encolado.
-    fn push_clear(&mut self, pred: ClearPred) {
+    fn push_clear(&mut self, pred: Erasure) {
         match self.segs.back_mut() {
             Some(s) if s.barrier.is_none() => s.barrier = Some(pred),
             _ => self.segs.push_back(Segment { barrier: Some(pred), ..Default::default() }),
@@ -464,7 +464,7 @@ impl Sched {
 
     /// Los borrados pendientes, en orden, sin las llamadas (al cerrar: lo que se pidio borrar se
     /// borra aunque no se atienda lo demas).
-    fn take_clears(&mut self) -> Vec<ClearPred> {
+    fn take_clears(&mut self) -> Vec<Erasure> {
         self.segs.drain(..).filter_map(|s| s.barrier).collect()
     }
 
@@ -545,8 +545,8 @@ fn run(mut engine: Engine, jobs: Receiver<Job>, out: Sender<Out>, memory: Arc<At
             // Lo que esta a medias no se ha confirmado: se abandona.
             engine.abort_pending();
             let clears = lock(&flow.0).sched.take_clears();
-            for p in clears {
-                engine.clear(p);
+            for erase in clears {
+                erase(&mut engine);
             }
             engine.flush();
             return;
@@ -599,8 +599,8 @@ fn run(mut engine: Engine, jobs: Receiver<Job>, out: Sender<Out>, memory: Arc<At
                     }
                 }
             },
-            Some(Step::Clear(p)) => {
-                engine.clear(p);
+            Some(Step::Clear(erase)) => {
+                erase(&mut engine);
                 None
             }
             None => pending.pop_front().and_then(|(client, part)| match engine.resume(&part) {
@@ -983,8 +983,17 @@ impl CacheHub {
     /// Borra los datos de las particiones de un perfil que cumplen `pred` (particion, origen,
     /// ultimo cambio en segundos desde 1970).
     pub fn clear(&mut self, incognito: bool, pred: impl Fn(&str, &str, i64) -> bool + Send + 'static) {
+        self.erase(incognito, Box::new(|engine| engine.clear(pred)));
+    }
+
+    /// Borra la particion `key` de un perfil, tambien si no se puede leer.
+    pub fn forget(&mut self, incognito: bool, key: OriginKey) {
+        self.erase(incognito, Box::new(move |engine| engine.forget(&key)));
+    }
+
+    fn erase(&mut self, incognito: bool, erasure: Erasure) {
         let w = self.worker(incognito);
-        lock(&w.flow.0).sched.push_clear(Box::new(pred));
+        lock(&w.flow.0).sched.push_clear(erasure);
         w.send(Job::Wake);
     }
 

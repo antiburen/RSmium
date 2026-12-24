@@ -117,6 +117,12 @@ fn encode_chunks<T: Wire + Clone>(items: &[T]) -> Vec<u8> {
     w.buf
 }
 
+/// Areas, claves y valores de `localStorage`.
+fn decode_storage(data: &[u8]) -> Option<Vec<(String, String, String, String)>> {
+    let items = decode_chunks::<((String, String), (String, String))>(data, 1_000_000)?;
+    Some(items.into_iter().map(|((a, b), (c, d))| (a, b, c, d)).collect())
+}
+
 fn decode_chunks<T: Wire>(data: &[u8], max: usize) -> Option<Vec<T>> {
     let mut r = Reader::new(data);
     let n = r.u32().ok()? as usize;
@@ -764,6 +770,9 @@ impl Profile {
 
     /// Guarda `localStorage` si cambio; lo que no se pueda escribir sigue pendiente.
     pub fn flush_storage(&self, storage: &LocalStorage) -> bool {
+        if storage.is_held() {
+            return false;
+        }
         let Some(items) = storage.take_dirty() else { return true };
         let written = self.save_storage(items);
         if !written {
@@ -775,7 +784,7 @@ impl Profile {
     pub fn load_storage(&self) -> Vec<(String, String, String, String)> {
         let Some(dir) = &self.dir else { return Vec::new() };
         let Some(d) = load_file(&dir.join(F_STORAGE), Some(E_STORAGE)) else { return Vec::new() };
-        decode_chunks::<((String, String), (String, String))>(&d, 1_000_000).unwrap_or_default().into_iter().map(|((a, b), (c, d))| (a, b, c, d)).collect()
+        decode_storage(&d).unwrap_or_default()
     }
 
     pub fn is_bookmarked(&self, url: &str) -> bool {

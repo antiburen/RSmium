@@ -6,6 +6,7 @@
 //! el; los sitios de nivel superior a los que el usuario dio una excepcion, y los documentos
 //! que obtuvieron acceso con la Storage Access API (`CookieContext::storage_access`).
 
+use crate::held::{Gone, Keep};
 use crate::time;
 use rsm_url::{Host, Site, Url};
 use std::collections::{HashMap, HashSet};
@@ -219,6 +220,22 @@ struct Store {
     cookies: Vec<Cookie>,
     seq: u64,
     dirty: bool,
+    /// Con `Some`, retenido: lo que se borre se apunta (ver [`crate::held`]).
+    held: Option<Vec<Gone>>,
+}
+
+impl Store {
+    fn note(&mut self, gone: Gone) {
+        if let Some(list) = &mut self.held {
+            Gone::note(list, gone);
+        }
+    }
+}
+
+/// Lo que identifica una cookie, para apuntar que se borro.
+fn key(name: &str, domain: &str, host_only: bool, path: &str, partition: Option<&str>) -> String {
+    use crate::store::escape;
+    format!("{}\t{domain}\t{}\t{}\t{}", escape(name), host_only as u8, escape(path), partition.map(escape).unwrap_or_default())
 }
 
 /// Lo que el usuario decide para las cookies y datos de un sitio.
@@ -676,6 +693,7 @@ impl CookieJar {
         }
         .map(|t| t.min(now.saturating_add(MAX_AGE_SECS)));
 
+        let gone = expires.is_some_and(|e| e <= now).then(|| Gone::One(key(&p.name, &domain, host_only, &path, partition.as_deref())));
         let mut st = self.lock();
         // Una cookie no segura no puede pisar una segura que coincida (seccion 5.7, paso 16).
         if !p.secure {
@@ -701,10 +719,9 @@ impl CookieJar {
             st.cookies.remove(i);
             st.dirty = true;
         }
-        if let Some(e) = expires
-            && e <= now
-        {
+        if let Some(gone) = gone {
             // Caducada: solo sirve para borrar.
+            st.note(gone);
             return true;
         }
         st.seq += 1;
@@ -837,6 +854,7 @@ impl CookieJar {
     pub fn clear(&self) {
         let mut st = self.lock();
         st.cookies.clear();
+        st.note(Gone::All);
         st.dirty = true;
     }
 
@@ -850,6 +868,7 @@ impl CookieJar {
     /// particion). Devuelve cuantas.
     pub fn clear_matching(&self, filter: &crate::ClearFilter) -> usize {
         let mut st = self.lock();
+        st.note(Gone::Matching(filter.clone()));
         let before = st.cookies.len();
         st.cookies.retain(|c| {
             let site = filter.site_matches(&c.domain) || c.partition.as_deref().is_some_and(|p| filter.site_matches(site_host(p)));
@@ -966,6 +985,77 @@ impl CookieJar {
             });
         }
         st.dirty = unwanted;
+    }
+}
+
+impl CookieJar {
+    /// Lo que hay en `file` menos lo borrado, en un tarro aparte y sin las reglas del usuario.
+    fn saved(file: &[u8], gone: &[Gone]) -> CookieJar {
+        let jar = CookieJar::new(false);
+        jar.set_keep_session(true);
+        jar.load_snapshot(file);
+        for g in gone {
+            match g {
+                Gone::All => jar.clear(),
+                Gone::Matching(f) => {
+                    jar.clear_matching(f);
+                }
+                Gone::One(k) => jar.lock().cookies.retain(|c| key(&c.name, &c.domain, c.host_only, &c.path, c.partition.as_deref()) != *k),
+            }
+        }
+        jar
+    }
+}
+
+impl Keep for CookieJar {
+    fn gone(&self) -> Option<Vec<Gone>> {
+        self.lock().held.clone()
+    }
+
+    fn hold(&self) {
+        self.lock().held.get_or_insert_default();
+    }
+
+    fn note(&self, gone: Gone) {
+        self.lock().note(gone);
+    }
+
+    fn fulfilled(&self) {
+        if let Some(list) = &mut self.lock().held {
+            list.clear();
+        }
+    }
+
+    fn release(&self, file: Option<&[u8]>) {
+        let keep = self.keep_session.load(Ordering::Relaxed);
+        let goes = self.leaving();
+        let mut st = self.lock();
+        let gone = st.held.take().unwrap_or_default();
+        for mut c in file.map(|f| CookieJar::saved(f, &gone).all()).unwrap_or_default() {
+            let same = |d: &Cookie| d.name == c.name && d.domain == c.domain && d.host_only == c.host_only && d.path == c.path && d.partition == c.partition;
+            if goes(&c) {
+                // No debia haber pasado a esta sesion: tampoco si ya se habia cargado y sigue igual.
+                st.cookies.retain(|d| !(same(d) && d.value == c.value && d.expires == c.expires));
+                continue;
+            }
+            if (c.expires.is_none() && !keep) || st.cookies.iter().any(same) || st.cookies.len() >= MAX_TOTAL {
+                continue;
+            }
+            st.seq += 1;
+            c.seq = st.seq;
+            st.cookies.push(c);
+        }
+        st.dirty = true;
+    }
+
+    fn filtered(file: &[u8], gone: &[Gone]) -> Vec<u8> {
+        let jar = CookieJar::saved(file, gone);
+        jar.mark_dirty();
+        jar.take_dirty_snapshot().unwrap_or_default()
+    }
+
+    fn load(&self, file: &[u8]) {
+        self.load_snapshot(file);
     }
 }
 

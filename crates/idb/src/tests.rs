@@ -602,6 +602,24 @@ fn borrar_el_sitio_alcanza_al_archivo_tomado() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// «Borrar este sitio» alcanza, por el nombre, al archivo que no se puede ni leer.
+#[cfg(windows)]
+#[test]
+fn olvidar_el_origen_alcanza_a_lo_que_no_se_puede_leer() {
+    let (dir, good) = saved_dir("olvidar");
+    let held = hold_all(&good);
+    let open = || T::with(Backend::with_disk(extractor(), Disk::open(&dir, Some(Arc::new(Xor)))));
+    let mut t = open();
+    t.b.forget(&("https://otro.test".into(), "https://otro.test".into()));
+    t.b.forget(&origin());
+    drop(t);
+    drop(held);
+    let mut t = open();
+    assert_eq!(names(&mut t), Item::List(vec![]));
+    assert_eq!(databases(&dir), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Lo que la web borra del vigente no hace volver al que estaba detras.
 #[cfg(windows)]
 #[test]

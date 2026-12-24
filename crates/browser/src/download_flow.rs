@@ -46,7 +46,8 @@ impl App {
     /// reservado) o lo que elija el usuario si quiere que se le pregunte (`None` si cancela).
     pub(crate) fn download_path(&self, w: usize, name: &str) -> Option<PathBuf> {
         let dir = self.s.profile.download_dir(self.s.custom_profile);
-        if self.s.profile.settings.ask_download_location && !self.s.test {
+        // Sin los ajustes no se sabe si queria que se le preguntara: se le pregunta.
+        if (self.s.profile.settings.ask_download_location || self.s.profile.settings_unread()) && !self.s.test {
             match rsm_sys::window::dialog::save_file_in(Some(&self.windows[w].win), s::SAVE_AS, &[], name, Some(&dir)) {
                 Ok(Some(p)) => Some(p),
                 _ => None,

@@ -1,5 +1,6 @@
 //! HTTP Strict Transport Security (RFC 6797) con persistencia cifrada.
 
+use crate::held::{Gone, Keep};
 use crate::time;
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -21,6 +22,16 @@ struct Entry {
 struct State {
     map: HashMap<String, Entry>,
     dirty: bool,
+    /// Con `Some`, retenido: lo que se borre se apunta (ver [`crate::held`]).
+    held: Option<Vec<Gone>>,
+}
+
+impl State {
+    fn note(&mut self, gone: Gone) {
+        if let Some(list) = &mut self.held {
+            Gone::note(list, gone);
+        }
+    }
 }
 
 /// Almacen HSTS.
@@ -90,6 +101,7 @@ impl HstsStore {
         let host = host.to_ascii_lowercase();
         let mut st = self.lock();
         if max_age == 0 {
+            st.note(Gone::One(host.clone()));
             st.map.remove(&host);
         } else {
             if st.map.len() >= MAX_ENTRIES && !st.map.contains_key(&host) {
@@ -133,12 +145,14 @@ impl HstsStore {
     /// Olvida un host (ajustes del usuario).
     pub fn remove(&self, host: &str) {
         let mut st = self.lock();
+        st.note(Gone::One(host.to_ascii_lowercase()));
         st.map.remove(&host.to_ascii_lowercase());
         st.dirty = true;
     }
 
     pub fn clear(&self) {
         let mut st = self.lock();
+        st.note(Gone::All);
         st.map.clear();
         st.dirty = true;
     }
@@ -146,6 +160,7 @@ impl HstsStore {
     /// Olvida los hosts vistos en el intervalo del filtro y de su sitio. Devuelve cuantos.
     pub fn clear_matching(&self, filter: &crate::ClearFilter) -> usize {
         let mut st = self.lock();
+        st.note(Gone::Matching(filter.clone()));
         let before = st.map.len();
         st.map.retain(|h, e| !(filter.time_matches(e.observed) && filter.site_matches(h)));
         let removed = before - st.map.len();
@@ -192,6 +207,67 @@ impl HstsStore {
             }
         }
         st.dirty = false;
+    }
+}
+
+impl HstsStore {
+    /// Lo que hay en `file` menos lo borrado.
+    fn saved(file: &[u8], gone: &[Gone]) -> Vec<(String, Entry)> {
+        let kept = HstsStore::new();
+        kept.load_snapshot(file);
+        for g in gone {
+            match g {
+                Gone::All => kept.clear(),
+                Gone::Matching(f) => {
+                    kept.clear_matching(f);
+                }
+                Gone::One(host) => kept.remove(host),
+            }
+        }
+        let st = kept.lock();
+        st.map.iter().map(|(h, e)| (h.clone(), *e)).collect()
+    }
+}
+
+impl Keep for HstsStore {
+    fn gone(&self) -> Option<Vec<Gone>> {
+        self.lock().held.clone()
+    }
+
+    fn hold(&self) {
+        self.lock().held.get_or_insert_default();
+    }
+
+    fn note(&self, gone: Gone) {
+        self.lock().note(gone);
+    }
+
+    fn fulfilled(&self) {
+        if let Some(list) = &mut self.lock().held {
+            list.clear();
+        }
+    }
+
+    fn release(&self, file: Option<&[u8]>) {
+        let mut st = self.lock();
+        let gone = st.held.take().unwrap_or_default();
+        for (host, entry) in file.map(|f| HstsStore::saved(f, &gone)).unwrap_or_default() {
+            if st.map.len() < MAX_ENTRIES {
+                st.map.entry(host).or_insert(entry);
+            }
+        }
+        st.dirty = true;
+    }
+
+    fn filtered(file: &[u8], gone: &[Gone]) -> Vec<u8> {
+        let kept = HstsStore::new();
+        kept.lock().map = HstsStore::saved(file, gone).into_iter().collect();
+        kept.mark_dirty();
+        kept.take_dirty_snapshot().unwrap_or_default()
+    }
+
+    fn load(&self, file: &[u8]) {
+        self.load_snapshot(file);
     }
 }
 

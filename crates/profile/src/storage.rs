@@ -1,5 +1,6 @@
 //! `localStorage` particionado por sitio de nivel superior y origen, con cuota por area.
 
+use crate::pending::{self, Note};
 use rsm_protocol::{StorageOp, StorageResult};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
@@ -8,6 +9,11 @@ use std::sync::Mutex;
 pub const QUOTA: usize = 5 << 20;
 /// Areas maximas.
 pub const MAX_AREAS: usize = 10_000;
+
+/// Borrados que se apuntan sin haber podido leer lo guardado (ver [`LocalStorage::hold`]).
+const HOST: u8 = 20;
+const AREA: u8 = 21;
+const KEY: u8 = 22;
 
 #[derive(Clone, Default)]
 struct Area {
@@ -20,12 +26,41 @@ struct Inner {
     areas: HashMap<(String, String), Area>,
     dirty: bool,
     version: u64,
+    /// Con `Some`, retenido: lo guardado no se ha leido y lo que se borre se apunta.
+    held: Option<Vec<Note>>,
 }
 
 impl Inner {
     fn changed(&mut self) {
         self.dirty = true;
         self.version += 1;
+    }
+
+    fn note(&mut self, kind: u8, what: impl FnOnce() -> String) {
+        if let Some(list) = &mut self.held
+            && list.len() < pending::MAX_NOTES
+        {
+            let note = Note { kind, what: what(), since: 0 };
+            if !list.contains(&note) {
+                list.push(note);
+            }
+        }
+    }
+}
+
+/// Quita de lo guardado lo que `gone` dice que se borro.
+fn without(items: &mut Vec<(String, String, String, String)>, gone: &[Note]) {
+    for note in gone {
+        match note.kind {
+            pending::ALL => items.clear(),
+            HOST => {
+                let pat = format!("://{}", note.what);
+                items.retain(|(p, o, ..)| !(o.contains(&pat) || p.contains(&pat)));
+            }
+            AREA => items.retain(|(p, o, ..)| format!("{p}\t{o}") != note.what),
+            KEY => items.retain(|(p, o, k, _)| format!("{p}\t{o}\t{k}") != note.what),
+            _ => {}
+        }
     }
 }
 
@@ -76,11 +111,13 @@ impl LocalStorage {
                 if let Some(v) = area.items.remove(key) {
                     area.bytes -= key.len() + v.len();
                 }
+                g.note(KEY, || format!("{partition}\t{origin}\t{key}"));
                 StorageResult::Done {}
             }
             StorageOp::Clear {} => {
                 area.items.clear();
                 area.bytes = 0;
+                g.note(AREA, || format!("{partition}\t{origin}"));
                 StorageResult::Done {}
             }
         };
@@ -118,6 +155,7 @@ impl LocalStorage {
 
     pub fn clear(&self) {
         let mut g = self.lock();
+        g.note(pending::ALL, String::new);
         g.areas.clear();
         g.changed();
     }
@@ -136,6 +174,7 @@ impl LocalStorage {
     pub fn clear_host(&self, host: &str) {
         let pat = format!("://{host}");
         let mut g = self.lock();
+        g.note(HOST, || host.to_string());
         g.areas.retain(|(p, o), _| !(o.contains(&pat) || p.contains(&pat)));
         g.changed();
     }
@@ -159,6 +198,37 @@ impl LocalStorage {
     /// Lo ultimo que se tomo para guardar no se pudo escribir.
     pub(crate) fn mark_dirty(&self) {
         self.lock().dirty = true;
+    }
+
+    /// Lo guardado esta y no se ha podido leer: desde ahora se apunta lo que se borre.
+    pub(crate) fn hold(&self) {
+        self.lock().held.get_or_insert_default();
+    }
+
+    /// Retenido: lo de aqui no es todo lo guardado, asi que no se escribe.
+    pub fn is_held(&self) -> bool {
+        self.lock().held.is_some()
+    }
+
+    /// Lo borrado desde la ultima vez, para apuntarlo en disco.
+    pub(crate) fn take_gone(&self) -> Vec<Note> {
+        self.lock().held.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
+    /// Junta lo de ahora, que manda, con lo leido menos lo borrado, y deja de estar retenido.
+    /// `kept` es lo borrado ya apuntado.
+    pub(crate) fn release(&self, mut file: Vec<(String, String, String, String)>, kept: &[Note]) {
+        {
+            let mut g = self.lock();
+            let gone = g.held.take().unwrap_or_default();
+            without(&mut file, kept);
+            without(&mut file, &gone);
+            file.retain(|(p, o, k, _)| g.areas.get(&(p.clone(), o.clone())).is_none_or(|a| !a.items.contains_key(k)));
+            if !g.areas.is_empty() || !gone.is_empty() || !kept.is_empty() {
+                g.changed();
+            }
+        }
+        self.load(file);
     }
 
     pub fn load(&self, items: Vec<(String, String, String, String)>) {

@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::pending::{self, Backoff, Note, Notes};
+use crate::storage::LocalStorage;
 use std::cell::Cell;
 
 /// Clases de borrado apuntado: una direccion, lo de desde `since`, los permisos de una clave y
@@ -33,6 +34,9 @@ pub(super) struct Unread {
     pub session: Option<Notes>,
     /// Lo escrito en formularios que se mando borrar y aun no se ha podido.
     pub forms: Option<Notes>,
+    /// `localStorage`, que vive en [`LocalStorage`].
+    storage: Option<Notes>,
+    storage_retry: Backoff,
     /// Los de las pestanas que no se han podido leer: no se reescriben.
     pub tabs: Cell<u8>,
     reset: Option<ResetSites>,
@@ -116,6 +120,42 @@ fn overlay(session: &Settings, disk: &mut Settings) {
 }
 
 impl Profile {
+    /// Los ajustes guardados estan y no se han podido leer.
+    pub fn settings_unread(&self) -> bool {
+        self.unread.settings.is_some()
+    }
+
+    /// Carga en `storage` el `localStorage` guardado. Si no se puede leer queda retenido: no se
+    /// escribe encima y lo que se borre se apunta.
+    pub fn open_storage(&mut self, storage: &LocalStorage) {
+        let Some(dir) = &self.dir else { return };
+        self.unread.storage = Some(Notes::open(&dir.join(F_STORAGE)));
+        storage.hold();
+        self.reread_storage(storage, true, |_| false);
+    }
+
+    /// Lo que se pueda hacer con el `localStorage` retenido (`now`: aunque aun no toque). `goes`:
+    /// los origenes que no pasan de una sesion a otra.
+    pub fn reread_storage(&mut self, storage: &LocalStorage, now: bool, goes: impl Fn(&str) -> bool) {
+        let Some(path) = self.dir.as_ref().map(|d| d.join(F_STORAGE)) else { return };
+        let Some(mut notes) = self.unread.storage.take() else { return };
+        let gone = storage.take_gone();
+        if gone.iter().any(|n| n.kind == pending::ALL) {
+            // Borrarlo todo no necesita leerlo; si no se deja, queda apuntado.
+            let _ = notes.erase(&path);
+        }
+        notes.add_all(gone);
+        let read = if now || self.unread.storage_retry.ready() { saved(&mut notes, &path, Some(E_STORAGE), now, decode_storage) } else { None };
+        let Some(saved) = read else {
+            self.unread.storage = Some(notes);
+            return;
+        };
+        let mut items = saved.unwrap_or_default();
+        items.retain(|(_, origin, ..)| !goes(origin));
+        storage.release(items, notes.list());
+        notes.done();
+    }
+
     /// Lee lo que falte y lo junta con lo que hay.
     pub(super) fn read_pending(&mut self) -> Recovered {
         let mut got = Recovered::default();

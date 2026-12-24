@@ -1247,6 +1247,26 @@ fn un_cuerpo_tomado_se_borra_despues() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// «Borrar este sitio» alcanza, por el nombre, a la particion cuyo indice no se puede ni leer.
+#[cfg(windows)]
+#[test]
+fn olvidar_la_particion_alcanza_a_lo_que_no_se_puede_leer() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let p = part("https://a.example");
+    let (d, index, body) = saved("olvidar", &p);
+    let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&index).unwrap();
+    let mut t = disk(&d);
+    t.e.forget(&part("https://otro.example"));
+    assert!(index.exists(), "un borrado de otro sitio no la toca");
+    t.e.forget(&p);
+    drop(t);
+    drop(held);
+    let mut t = disk(&d);
+    t.e.flush();
+    assert!(!index.exists() && !body.exists(), "borrar el sitio");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// Con la lista de borrados tomada no se lee nada de lo que habia, y aun asi «borrar todo» se
 /// cumple.
 #[cfg(windows)]

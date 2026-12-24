@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// Borrados apuntados por archivo como mucho.
-const MAX_NOTES: usize = 10_000;
+pub const MAX_NOTES: usize = 10_000;
 const E_NOTES: &[u8] = b"rsmium-borrados-v1";
 /// La clase de borrado que vale en todos los almacenes: se pidio borrarlo todo.
-const ALL: u8 = 0;
+pub const ALL: u8 = 0;
 
 wire_struct! {
     /// Un borrado pedido sin haber podido leer lo guardado.
@@ -109,7 +109,15 @@ impl Notes {
     }
 
     pub fn add(&mut self, note: Note) {
-        if self.push(note) && !self.blind {
+        self.add_all(vec![note]);
+    }
+
+    pub fn add_all(&mut self, notes: Vec<Note>) {
+        let mut new = false;
+        for note in notes {
+            new |= self.push(note);
+        }
+        if new && !self.blind {
             self.write();
         }
     }

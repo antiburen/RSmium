@@ -265,11 +265,7 @@ fn net_context(profile: &Profile, incognito: bool, user_agent: Option<&str>, cli
         ..Config::default()
     };
     let client = Client::new(cfg.clone()).unwrap_or_else(|_| Client::new(Config { profile_dir: None, incognito: true, ..cfg }).expect("cliente en memoria"));
-    let storage = Arc::new(LocalStorage::new());
-    if !incognito {
-        storage.load(profile.load_storage());
-    }
-    NetContext { client, storage, incognito }
+    NetContext { client, storage: Arc::new(LocalStorage::new()), incognito }
 }
 
 /// Proceso de GPU segun el ajuste. En modo de prueba, `RSM_GPU_PRUEBA` (comportamiento del
@@ -346,7 +342,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         el.listen(name);
     }
     let fonts = Arc::new(FontShare::system());
-    let profile = match profile_dir.clone() {
+    let mut profile = match profile_dir.clone() {
         Some(d) => Profile::open_with(&d, Some(crate::host::scripts::ScriptPolicy::reset_site_settings)),
         None => Profile::memory(),
     };
@@ -367,6 +363,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
     let hints = opts.effective_client_hints();
     let client_hints = hints.map(crate::identity::net_client_hints);
     let normal = net_context(&profile, false, user_agent.as_deref(), client_hints.as_ref());
+    crate::unread::open_stored(&mut profile, &normal);
     crate::host::storage_access::load(&profile.settings.permissions, normal.client.cookies());
     crate::host::storage_access::apply_third_party(&profile.settings.permissions, normal.client.cookies(), false);
     let mut cfg = HostConfig {
@@ -409,6 +406,8 @@ pub fn run(opts: Options, started: Instant) -> i32 {
     procs.media.remember_gpu(profile.dir.as_deref().and_then(gpu_memory::load));
     let languages = crate::locale::navigator_languages(&requested_languages());
     procs.scripts.load(&profile.settings.permissions, &languages);
+    // Sin saber donde lo apago el usuario, ninguna pagina ejecuta JavaScript hasta leer los ajustes.
+    procs.scripts.enabled &= !profile.settings_unread();
     let test = opts.test_script.is_some();
     let raster = rsm_gfx::Renderer::new(rsm_gfx::RenderOptions::default(), 4 << 20, 1 << 20);
     let s = Shared {
@@ -2337,6 +2336,7 @@ impl App {
                 if let Some(u) = tb.url() {
                     let host = u.host_str().unwrap_or("").to_string();
                     let origin = u.origin().serialize();
+                    let own = (rsm_url::Site::from_url(u).serialize(), origin.clone());
                     let ctx = self.s.ctx(incog);
                     let site = rsm_net::ClearFilter::site(&host);
                     clear_cookies(&ctx.client, &site);
@@ -2350,6 +2350,7 @@ impl App {
                     let h = host.clone();
                     self.s.procs.cache.clear(incog, move |p, o, _| crate::idb::host_of(p) == h || crate::idb::host_of(o) == h);
                     self.s.procs.clear_service_workers(incog, |p, o| crate::idb::host_of(p) == host || crate::idb::host_of(o) == host);
+                    self.s.procs.forget_origin(incog, own);
                     self.forget_site_permissions(incog, &origin);
                 }
             }

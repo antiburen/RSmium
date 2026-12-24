@@ -218,6 +218,15 @@ impl IdbHub {
         self.usage[incognito as usize].replace_idb(all);
     }
 
+    /// Borra un origen de un perfil, tambien lo que no se pueda leer.
+    pub fn forget(&mut self, incognito: bool, key: &(String, String)) {
+        let b = self.of(incognito);
+        b.forget(key);
+        b.flush();
+        let all = b.usages();
+        self.usage[incognito as usize].replace_idb(all);
+    }
+
     /// Lo confirmado va a disco como mucho cada [`FLUSH_EVERY`].
     pub fn tick(&mut self) {
         if self.normal.dirty() && self.last_flush.elapsed() >= FLUSH_EVERY {

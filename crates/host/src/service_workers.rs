@@ -730,6 +730,17 @@ impl Processes {
         self.sw_clear(incognito, |key| pred(&key.0, &key.1));
     }
 
+    /// «Borrar este sitio»: lo guardado de `key` (particion, origen) en IndexedDB, Cache Storage y
+    /// service workers, se pueda leer o no: sus archivos se reconocen por el nombre.
+    pub fn forget_origin(&mut self, incognito: bool, key: (String, String)) {
+        self.clear_service_workers(incognito, |partition, origin| partition == key.0 && origin == key.1);
+        if let Some(store) = self.sw.store.as_mut().filter(|_| !incognito) {
+            store.remove(&key);
+        }
+        self.idb.forget(incognito, &key);
+        self.cache.forget(incognito, key);
+    }
+
     /// «Borrar datos de navegacion» por periodo: las particiones y origenes escritos desde `since`
     /// (segundos desde 1970). En incognito no hay fechas y se van todos.
     pub fn clear_service_workers_since(&mut self, incognito: bool, since: i64) {

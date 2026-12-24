@@ -152,6 +152,13 @@ No soportado o pendiente:
   se conserva, y un permiso o un zoom quitados sin «borrar datos» ni el panel del sitio vuelven; borrar el historial
   por periodo descarta entera la sesión anterior sin leer. Lo dañado se aparta (se guardan el primero y el último); «borrar datos»
   quita lo apartado y los temporales `.*.tmp` de lo que borra.
+- Lo mismo con cookies, HSTS y `localStorage`: sin leer, la sesión empieza sin ellos y al leerlos se juntan (manda lo de
+  ahora). Sin haber leído los ajustes no se sabe qué cookies no debían pasar de sesión: las guardadas se usan, lo que se
+  borre se cumple, pero no se escribe ninguna nueva. Límites: como mucho 10 000 borrados apuntados por almacén, y si el
+  disco deja de escribir justo entre leer y guardar y el navegador se cierra, lo apuntado se pierde.
+- «Borrar este sitio» alcanza a lo ilegible de IndexedDB, Cache Storage y service workers reconociéndolo por el nombre,
+  solo para el origen de la página y su propio sitio: lo de otros orígenes incrustados que no se pueda leer sigue hasta
+  «borrar datos».
 - «Continuar donde lo dejaste» vuelve con las ventanas y sus pestañas (URL, título, fijadas, orden y activa) y, de cada
   una, su atrás y adelante (6 entradas a cada lado, como Chrome) con `history.state`, el estado de la Navigation API y el
   desplazamiento, en `sesion-historial.bin`, cifrado, con 16 MiB en total. Cada

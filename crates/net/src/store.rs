@@ -22,17 +22,14 @@ pub(crate) fn save(path: &Path, entropy: &[u8], plain: &[u8]) -> Result<(), NetE
     rsm_sys::replace::write(path, &data).map_err(|e| NetError::Io(e.kind()))
 }
 
-/// `Ok(None)` si el archivo no existe.
-pub(crate) fn load(path: &Path, entropy: &[u8]) -> Result<Option<Vec<u8>>, NetError> {
+/// Lo que hay en `path`; `patient`: esperando a quien lo tenga tomado.
+pub(crate) fn load(path: &Path, entropy: &[u8], patient: bool) -> Stored<Vec<u8>> {
     let parse = |data: &[u8]| {
         let body = (data.len() >= 5 && &data[..4] == MAGIC && data[4] == VERSION).then(|| &data[5..]).ok_or(Bad::Damaged)?;
         rsm_sys::crypto::unprotect(body, entropy).map_err(|_| Bad::Unread)
     };
-    match rsm_sys::replace::load(path, MAX_STATE_FILE, parse) {
-        Stored::Value(plain) => Ok(Some(plain)),
-        Stored::Missing => Ok(None),
-        Stored::Unread | Stored::Damaged => Err(NetError::Config("archivo de estado ilegible o no reconocido".into())),
-    }
+    let read = if patient { rsm_sys::replace::load } else { rsm_sys::replace::load_now };
+    read(path, MAX_STATE_FILE, parse)
 }
 
 /// Escapa tabuladores, saltos de linea y barras para guardar campos en lineas.
@@ -79,14 +76,16 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("x.bin");
         save(&p, b"kind-a", b"hola\tmundo").unwrap();
-        assert_eq!(load(&p, b"kind-a").unwrap().unwrap(), b"hola\tmundo");
-        assert!(load(&p, b"kind-b").is_err());
+        assert_eq!(load(&p, b"kind-a", true), Stored::Value(b"hola\tmundo".to_vec()));
+        assert_eq!(load(&p, b"kind-b", true), Stored::Unread);
         let mut raw = std::fs::read(&p).unwrap();
         let n = raw.len();
         raw[n - 3] ^= 0xff;
         std::fs::write(&p, raw).unwrap();
-        assert!(load(&p, b"kind-a").is_err());
-        assert!(load(&dir.join("nope"), b"kind-a").unwrap().is_none());
+        assert_eq!(load(&p, b"kind-a", true), Stored::Unread);
+        assert_eq!(load(&dir.join("nope"), b"kind-a", true), Stored::Missing);
+        std::fs::write(&p, b"basura").unwrap();
+        assert_eq!(load(&p, b"kind-a", true), Stored::Damaged);
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(unescape(&escape("a\\b\tc\nd")), "a\\b\tc\nd");
     }

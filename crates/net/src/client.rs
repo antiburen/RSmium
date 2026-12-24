@@ -3,6 +3,7 @@
 use crate::cache::HttpCache;
 use crate::cookies::CookieJar;
 use crate::error::NetError;
+use crate::held::Keep as _;
 use crate::hsts::HstsStore;
 use crate::pool::{Pool, Rank};
 use crate::request::Request;
@@ -373,6 +374,8 @@ pub(crate) struct Inner {
     persist_dir: Option<PathBuf>,
     /// La ultima escritura de cookies o HSTS no se pudo.
     unsaved: AtomicBool,
+    /// Las reglas de cookies del usuario aun no se saben (ver [`Client::hold_cookies`]).
+    rules_unknown: AtomicBool,
 }
 
 /// Resultado de un preflight guardado.
@@ -408,24 +411,47 @@ impl Inner {
         }
     }
 
-    /// Guarda cookies y HSTS si cambiaron. Lo que no se pueda escribir sigue pendiente.
+    /// Guarda cookies y HSTS si cambiaron. Lo que no se pueda escribir sigue pendiente, y lo que
+    /// estaba sin leer se vuelve a intentar.
     fn persist(&self) -> Result<(), NetError> {
         let Some(dir) = &self.persist_dir else { return Ok(()) };
+        self.settle(false);
         let mut result = Ok(());
-        if let Some(snap) = self.cookies.take_dirty_snapshot()
-            && let Err(e) = crate::store::save(&dir.join(COOKIE_FILE), COOKIE_ENTROPY, &snap)
+        let file = dir.join(COOKIE_FILE);
+        if self.cookies.gone().is_none()
+            && let Some(snap) = self.cookies.take_dirty_snapshot()
         {
-            self.cookies.mark_dirty();
-            result = Err(e);
+            match crate::store::save(&file, COOKIE_ENTROPY, &snap) {
+                Ok(()) => crate::held::written(&file),
+                Err(e) => {
+                    self.cookies.mark_dirty();
+                    result = Err(e);
+                }
+            }
         }
-        if let Some(snap) = self.hsts.take_dirty_snapshot()
-            && let Err(e) = crate::store::save(&dir.join(HSTS_FILE), HSTS_ENTROPY, &snap)
+        let file = dir.join(HSTS_FILE);
+        if self.hsts.gone().is_none()
+            && let Some(snap) = self.hsts.take_dirty_snapshot()
         {
-            self.hsts.mark_dirty();
-            result = Err(e);
+            match crate::store::save(&file, HSTS_ENTROPY, &snap) {
+                Ok(()) => crate::held::written(&file),
+                Err(e) => {
+                    self.hsts.mark_dirty();
+                    result = Err(e);
+                }
+            }
         }
-        self.unsaved.store(result.is_err(), Ordering::Relaxed);
+        let held = self.cookies.gone().is_some() || self.hsts.gone().is_some();
+        self.unsaved.store(result.is_err() || held, Ordering::Relaxed);
         result
+    }
+
+    /// Lo que se pueda hacer con lo retenido; `patient`: esperando a quien tenga el archivo.
+    fn settle(&self, patient: bool) {
+        let Some(dir) = &self.persist_dir else { return };
+        let rules_unknown = self.rules_unknown.load(Ordering::Relaxed);
+        crate::held::settle(&self.cookies, &dir.join(COOKIE_FILE), COOKIE_ENTROPY, patient, rules_unknown);
+        crate::held::settle(&self.hsts, &dir.join(HSTS_FILE), HSTS_ENTROPY, patient, false);
     }
 
     pub(crate) fn is_http_allowed(&self, host: &str) -> bool {
@@ -474,14 +500,11 @@ impl Client {
         cookies.set_keep_session(config.keep_session_cookies);
         let hsts = HstsStore::new();
         if let Some(dir) = &persist_dir {
-            // Un archivo ilegible (otro usuario, corrupto) no impide arrancar: se empieza de cero.
-            if let Ok(Some(data)) = crate::store::load(&dir.join(COOKIE_FILE), COOKIE_ENTROPY) {
-                cookies.load_snapshot(&data);
-            }
-            if let Ok(Some(data)) = crate::store::load(&dir.join(HSTS_FILE), HSTS_ENTROPY) {
-                hsts.load_snapshot(&data);
-            }
+            // Lo que no se puede leer no impide arrancar, pero tampoco se pisa (ver `held`).
+            crate::held::open(&cookies, &dir.join(COOKIE_FILE), COOKIE_ENTROPY);
+            crate::held::open(&hsts, &dir.join(HSTS_FILE), HSTS_ENTROPY);
         }
+        let held = cookies.gone().is_some() || hsts.gone().is_some();
         let cache = HttpCache::new(config.memory_cache_bytes, if cache_dir.is_some() { config.disk_cache_bytes } else { 0 }, cache_dir);
         let pool = Pool::new(config.max_connections_per_host, config.max_idle_connections, config.idle_timeout);
         let exec = Arc::new(Executor::new(config.max_workers, config.max_queued));
@@ -502,7 +525,8 @@ impl Client {
                 accept_ch: Default::default(),
                 last_save: Mutex::new(Instant::now()),
                 persist_dir,
-                unsaved: AtomicBool::new(false),
+                unsaved: AtomicBool::new(held),
+                rules_unknown: AtomicBool::new(false),
             }),
         })
     }
@@ -634,8 +658,25 @@ impl Client {
         self.inner.cache.retry_erase();
     }
 
+    /// Las reglas del usuario sobre cookies no se saben (sus ajustes no se han podido leer): lo
+    /// guardado se usa, y lo que se borre se cumple, pero no se escribe encima.
+    pub fn hold_cookies(&self) {
+        if self.inner.persist_dir.is_some() {
+            self.inner.rules_unknown.store(true, Ordering::Relaxed);
+            self.inner.cookies.hold();
+            self.inner.unsaved.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Las reglas ya estan puestas.
+    pub fn release_cookies(&self) {
+        self.inner.rules_unknown.store(false, Ordering::Relaxed);
+        let _ = self.inner.persist();
+    }
+
     /// Al cerrar: guarda, insistiendo un momento si no se puede, y lo dice si no lo consigue.
     pub fn close(&self) -> Result<(), NetError> {
+        self.inner.settle(true);
         let mut result = self.inner.persist();
         for _ in 0..4 {
             if result.is_ok() {

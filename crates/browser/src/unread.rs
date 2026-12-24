@@ -2,7 +2,18 @@
 //! sitio.
 
 use crate::app::{App, ClosedTab, Download};
-use crate::profile::{self, DownloadRecord};
+use crate::host::NetContext;
+use crate::profile::{self, DownloadRecord, Profile};
+use rsm_url::Url;
+
+/// Carga lo que el contexto de red normal toma del perfil.
+pub(crate) fn open_stored(profile: &mut Profile, normal: &NetContext) {
+    // Sin los ajustes no se sabe que cookies no debian pasar a esta sesion.
+    if profile.settings_unread() {
+        normal.client.hold_cookies();
+    }
+    profile.open_storage(&normal.storage);
+}
 
 impl App {
     /// Vuelve a intentar lo que falte del perfil (`now`: aunque aun no toque).
@@ -11,6 +22,9 @@ impl App {
         if got.settings {
             self.apply_saved_settings();
         }
+        let cookies = self.s.normal.client.cookies();
+        let goes = |origin: &str| Url::parse(origin).ok().and_then(|u| u.host_str().map(|h| cookies.clears_on_exit(h))) == Some(true);
+        self.s.profile.reread_storage(&self.s.normal.storage, now, goes);
         // La sesion anterior ya no se restaura sola: sus pestanas quedan en las cerradas.
         for tab in got.session.iter().flat_map(|w| &w.tabs) {
             self.s.closed.push(ClosedTab { incognito: false, url: tab.url.clone(), post: false });
@@ -49,6 +63,7 @@ impl App {
             storage_access::apply_third_party(permissions, incog.client.cookies(), true);
         }
         cookies.set_keep_session(settings.startup == profile::STARTUP_CONTINUE);
+        self.s.normal.client.release_cookies();
         self.s.procs.media.set_extensions(scripts::webm_allowed(permissions));
         if !scripts::gpu_enabled(permissions) {
             self.s.procs.gpu.set_enabled(false);

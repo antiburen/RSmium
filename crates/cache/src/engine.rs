@@ -1448,4 +1448,19 @@ impl Engine {
         }
         self.flush();
     }
+
+    /// [`Self::clear`] de una particion, tambien si su indice no se puede leer: su carpeta se
+    /// reconoce por el nombre.
+    pub fn forget(&mut self, key: &OriginKey) {
+        self.clear(|partition, origin, _| partition == key.0 && origin == key.1);
+        if let Some(store) = self.store.as_mut()
+            && store.exists(key)
+        {
+            store.remove(key);
+            self.broken.remove(key);
+            self.catalog.remove(key);
+            self.touch(key);
+            self.flush();
+        }
+    }
 }

@@ -1,6 +1,7 @@
 //! Con un archivo tomado por otro (sin dejar ni leerlo) al arrancar.
 
 use super::super::*;
+use rsm_protocol::StorageOp;
 use std::fs::File;
 use std::os::windows::fs::OpenOptionsExt;
 
@@ -262,4 +263,75 @@ fn borrar_todo_que_no_se_deja_se_cumple_despues() {
         assert!(p.history.entries().is_empty() && p.downloads.is_empty());
         let _ = std::fs::remove_dir_all(&d);
     }
+}
+
+#[test]
+fn el_local_storage_tomado_se_junta_sin_lo_borrado() {
+    let set = |s: &LocalStorage, origin: &str, key: &str, value: &str| {
+        s.apply(origin, origin, &StorageOp::Set { key: key.into(), value: value.into() });
+    };
+    let items = |s: &LocalStorage| {
+        let mut v = Vec::new();
+        for o in s.origins() {
+            v.extend(s.area(&o, &o).into_iter().map(|(k, val)| format!("{o} {k}={val}")));
+        }
+        v
+    };
+    let d = folder("local");
+    let p = Profile::open(&d);
+    let s = LocalStorage::new();
+    for (key, value) in [("se-queda", "disco"), ("se-quita", "disco"), ("se-cambia", "disco")] {
+        set(&s, "https://a.example", key, value);
+    }
+    set(&s, "https://b.example", "k", "disco");
+    set(&s, "https://sale.example", "k", "disco");
+    assert!(p.flush_storage(&s));
+    let file = d.join(F_STORAGE);
+    let original = std::fs::read(&file).unwrap();
+    let held = hold(&file, 0);
+    let mut p = Profile::open(&d);
+    let s = LocalStorage::new();
+    p.open_storage(&s);
+    assert!(s.is_held() && s.origins().is_empty());
+    set(&s, "https://a.example", "se-cambia", "ahora");
+    s.apply("https://a.example", "https://a.example", &StorageOp::Remove { key: "se-quita".into() });
+    s.clear_host("b.example");
+    assert!(!p.flush_storage(&s), "queda pendiente");
+    p.reread_storage(&s, false, |_| false);
+    assert!(s.is_held());
+    drop(held);
+    assert_eq!(std::fs::read(&file).unwrap(), original, "pisado");
+    p.reread_storage(&s, true, |o| o == "https://sale.example");
+    assert!(!s.is_held());
+    assert_eq!(items(&s), ["https://a.example se-cambia=ahora", "https://a.example se-queda=disco"]);
+    assert!(p.flush_storage(&s));
+    assert!(!d.join("almacenamiento.bin.borrar").exists());
+
+    // Lo borrado sin leer se cumple al arrancar otra vez, y borrarlo todo no necesita leerlo.
+    let held = hold(&file, 0);
+    let mut p = Profile::open(&d);
+    let s = LocalStorage::new();
+    p.open_storage(&s);
+    s.apply("https://a.example", "https://a.example", &StorageOp::Remove { key: "se-queda".into() });
+    p.reread_storage(&s, false, |_| false);
+    drop((p, held));
+    let mut p = Profile::open(&d);
+    let s = LocalStorage::new();
+    p.open_storage(&s);
+    assert_eq!(items(&s), ["https://a.example se-cambia=ahora"]);
+    assert!(p.flush_storage(&s));
+    let held = hold(&file, 4);
+    let mut p = Profile::open(&d);
+    let s = LocalStorage::new();
+    p.open_storage(&s);
+    s.clear();
+    p.reread_storage(&s, false, |_| false);
+    assert!(!s.is_held() && s.origins().is_empty());
+    drop(held);
+    assert!(p.flush_storage(&s));
+    let mut p = Profile::open(&d);
+    let s = LocalStorage::new();
+    p.open_storage(&s);
+    assert!(s.origins().is_empty(), "ha vuelto");
+    let _ = std::fs::remove_dir_all(&d);
 }

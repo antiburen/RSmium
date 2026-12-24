@@ -1746,6 +1746,15 @@ impl Backend {
         }
     }
 
+    /// [`Self::clear`] de un origen, y ademas sus archivos aunque no se puedan leer: se reconocen
+    /// por el nombre.
+    pub fn forget(&mut self, key: &OriginKey) {
+        self.clear(|partition, origin, _| partition == key.0 && origin == key.1);
+        if let Some(d) = self.disk.as_mut() {
+            d.remove(key);
+        }
+    }
+
     /// Escribe en disco lo confirmado y suelta de la memoria los origenes sin uso.
     pub fn flush(&mut self) {
         let Some(disk) = self.disk.as_mut() else { return };
