@@ -160,7 +160,7 @@ impl TransformOp {
             (Self::Perspective(a), Self::Perspective(b)) => {
                 let inverse = |d: &Option<f32>| d.map_or(0.0, |d| 1.0 / d.max(1.0));
                 let inv = inverse(a) + inverse(b);
-                Self::Perspective((inv > 0.0).then(|| 1.0 / inv))
+                Self::Perspective((inv > 0.0).then_some(1.0 / inv))
             }
             _ => return None,
         })
@@ -311,7 +311,7 @@ impl TransformOp {
                 // Se interpola la inversa de la distancia; `none` es el infinito.
                 let inverse = |d: &Option<f32>| d.map_or(0.0, |d| 1.0 / d.max(1.0));
                 let inv = mix(inverse(a), inverse(b), t);
-                Self::Perspective((inv > 0.0).then(|| 1.0 / inv))
+                Self::Perspective((inv > 0.0).then_some(1.0 / inv))
             }
             _ => return None,
         })

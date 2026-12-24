@@ -110,7 +110,7 @@ impl Renderer<'_> {
             (w, h) => match natural {
                 Some(s) => {
                     let (nw, nh) = s.concrete();
-                    let ratio = s.ratio.or_else(|| (nh > 0.0).then(|| nw / nh)).filter(|r| *r > 0.0);
+                    let ratio = s.ratio.or_else(|| (nh > 0.0).then_some(nw / nh)).filter(|r| *r > 0.0);
                     match (w, h, ratio) {
                         (Some(w), None, Some(r)) => (w, w / r),
                         (None, Some(h), Some(r)) => (h * r, h),

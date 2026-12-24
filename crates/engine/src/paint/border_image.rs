@@ -124,7 +124,7 @@ impl Painter<'_> {
         let ys = bands(dest.y, dest.h, width[0], width[2], size.1, slice[0], slice[2]);
 
         // Cuanto se amplian los lados, que es lo que hereda el centro.
-        let scale = |width: f32, cut: f32| (width > 0.0 && cut > 0.0).then(|| width / cut);
+        let scale = |width: f32, cut: f32| (width > 0.0 && cut > 0.0).then_some(width / cut);
         let across = scale(width[0], slice[0]).or_else(|| scale(width[2], slice[2])).unwrap_or(self.s);
         let down = scale(width[3], slice[3]).or_else(|| scale(width[1], slice[1])).unwrap_or(self.s);
 
