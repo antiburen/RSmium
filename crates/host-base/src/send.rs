@@ -19,6 +19,8 @@ pub fn is_control(m: &ToRenderer) -> bool {
         | R::Surface { .. }
         | R::SurfaceAck { .. }
         | R::Input { .. }
+        // En su orden con la entrada: quien recibe una tecla sabe ya que tiene el foco.
+        | R::FrameFocus { .. }
         | R::Resize { .. }
         | R::Visibility { .. }
         | R::Zoom { .. }

@@ -1608,6 +1608,19 @@ impl Window {
             let _ = crate::focus::set_focus(cx, rt, node, true);
         });
     }
+    /// El elemento con foco cambia sin avisos: el foco paso a un marco (su elemento) o volvio de el.
+    pub fn set_focus_silently(&mut self, node: Option<NodeId>) {
+        self.run(move |cx, _| {
+            cx.page.borrow_mut().focused = node;
+            cx.with_host(|h, d| h.focus_changed(d, node));
+        });
+    }
+    /// `focus` o `blur` de la ventana: el documento gana o pierde el foco.
+    pub fn window_focus_event(&mut self, on: bool) {
+        self.run(move |cx, rt| {
+            let _ = crate::focus::window_focus_event(cx, rt, on);
+        });
+    }
     /// Valor escrito por el usuario en un control. El integrador despacha
     /// despues `input` (y `change` al confirmar) con [`Window::dispatch_event`].
     pub fn set_control_value(&mut self, node: NodeId, value: &str) {

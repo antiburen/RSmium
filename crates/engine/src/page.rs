@@ -354,6 +354,8 @@ impl Page {
             scripting: false,
             composited: o.composited,
             subframe: false,
+            window_behind: false,
+            frame_focus: FrameFocus::Here,
             no_scrollbars: false,
             autoplay: false,
             frame_margin: (None, None),
@@ -783,6 +785,9 @@ impl Page {
     pub fn load_document(&mut self, host: &mut dyn Host, head: &ResponseHead, script: Option<ScriptOptions>) {
         self.unload_document(host);
         host.set_cursor(Cursor::Arrow);
+        // Un documento nuevo da por hecho que tiene el foco si es el de la pestana, y que no en un
+        // marco; el anfitrion dice despues si es otra cosa.
+        self.env.frame_focus = if self.env.subframe { FrameFocus::Elsewhere } else { FrameFocus::Here };
         let agent = self.agent.as_mut().map(|(a, page)| (a, *page));
         let mut d = Doc::new(self.env.clone(), head, script, None, self.clock, self.frame.clone(), agent);
         d.visited = self.visited.clone();
@@ -1091,6 +1096,9 @@ impl Page {
     }
 
     pub fn input(&mut self, host: &mut dyn Host, event: &InputEvent) {
+        if let InputEvent::Focus(on) = event {
+            self.env.window_behind = !on;
+        }
         if let Some(d) = &mut self.doc {
             d.handle_input(host, event);
             if matches!(event, InputEvent::MouseDown { .. } | InputEvent::KeyDown { .. } | InputEvent::SystemMediaKey { .. } | InputEvent::Wheel { .. }) {
@@ -1100,6 +1108,18 @@ impl Page {
                 d.input_waiting = true;
                 host.request_frame();
             }
+        }
+        self.sync(host);
+    }
+
+    /// El foco de la pestana se movio: donde esta ahora respecto a este documento.
+    pub fn set_frame_focus(&mut self, host: &mut dyn Host, at: FrameFocus) {
+        let old = std::mem::replace(&mut self.env.frame_focus, at);
+        if old == at {
+            return;
+        }
+        if let Some(d) = &mut self.doc {
+            d.frame_focus(old, at);
         }
         self.sync(host);
     }

@@ -316,7 +316,7 @@ impl Doc {
         }
     }
 
-    fn focus(&mut self, n: Option<NodeId>, keyboard: bool) {
+    pub(crate) fn focus(&mut self, n: Option<NodeId>, keyboard: bool) {
         let old = self.view.ui.focus;
         if old != n {
             self.view.popup = None;
@@ -535,7 +535,8 @@ impl Doc {
                 }
             }
             InputEvent::Focus(on) => {
-                self.view.ui.window_focus = *on;
+                self.view.env.window_behind = !on;
+                self.view.ui.window_focus = self.view.env.has_focus();
                 self.show_caret();
                 if !on {
                     self.view.popup = None;

@@ -128,6 +128,23 @@ Medido en release con 5 cargas alternas: una página sin marcos carga en 26-39 m
 82 ms) y su renderer ocupa lo mismo (10,4-10,6 MB; antes 10,4-10,7 MB). Un marco de otro sitio sencillo añade de 2 a 7 MB de
 memoria privada.
 
+## Foco
+
+El teclado va al documento que tiene el foco, y cuál es lo decide el proceso navegador. Al pulsar en un marco, el documento
+que lo tenía recibe `blur` en su elemento y en su ventana (su `activeElement` pasa al `body`), y el nuevo `focus` en su ventana
+y en el elemento pulsado. En cada documento de por medio `activeElement` es el `<iframe>` y `hasFocus()` es `true`, sin
+eventos, como en Chrome; en los demás, `false`. También lo mueven `focus()` del `<iframe>`, de un elemento de dentro, de
+`window`, de `contentWindow` y de `parent`; como pasa por el navegador, llega un instante después de la llamada. Un marco que
+navega con el foco lo conserva, y al quitarlo pasa a quien lo contenía (en Chrome no queda en nadie).
+
+**Diferencia con Chrome, a propósito.** En cuanto el usuario pulsa o escribe en la pestaña, y hasta que navegue el documento
+donde lo hizo, un script solo puede quitarle el foco a un documento si es de ese mismo documento, de uno que lo contiene, de
+uno de su origen, de uno del origen de la pestaña o del marco donde el usuario acaba de pulsar. Los demás (un anuncio de otro
+sitio) no pueden llevárselo, ni a sí mismos ni a otro, y no se enteran de la negativa: no hay error ni aviso, así que no
+sirve para saber dónde se está escribiendo. En Chrome cualquier marco puede.
+
+Pendiente: al cambiar de ventana del sistema cambia `hasFocus()`, pero no se disparan `focus` ni `blur` en la ventana.
+
 ## Ventanas (`window.open` y `opener`)
 
 `window.open` devuelve la ventana abierta y esta ve `opener`, también entre sitios y procesos: `postMessage` en los dos sentidos

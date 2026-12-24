@@ -638,6 +638,8 @@ pub enum WindowOp {
     Focus(WindowRef),
     /// `window.opener = null`.
     Disown,
+    /// `focus()` de la propia ventana o de un elemento suyo sin tener el foco.
+    FocusSelf,
 }
 
 /// Lo que el navegador dice de la ventana del documento y de las que conoce
@@ -1750,6 +1752,11 @@ pub trait Host {
     /// El foco del documento cambio por un script.
     fn focus_changed(&mut self, doc: &Document, node: Option<NodeId>) {
         let _ = (doc, node);
+    }
+    /// Un script llamo a `focus()` en el elemento `node`, o en su ventana (`None`): quien integra
+    /// decide si el teclado de la pestana cambia de documento.
+    fn focus_wanted(&mut self, node: Option<NodeId>) {
+        let _ = node;
     }
     /// `document.hasFocus()`.
     fn has_focus(&mut self) -> bool {

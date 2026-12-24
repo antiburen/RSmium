@@ -9,7 +9,7 @@ use crate::controls;
 
 use crate::fonts::{FontRequest, WebFonts};
 use crate::forms::{Forms, Kind};
-use crate::host::{Priority, Waker};
+use crate::host::{FrameFocus, Priority, Waker};
 use crate::images::{Images, Status};
 use crate::limits::*;
 use crate::paint::Canvas;
@@ -104,6 +104,10 @@ pub(crate) struct Env {
     pub composited: bool,
     /// La pagina es un marco dentro de otra: su lienzo no tiene fondo propio.
     pub subframe: bool,
+    /// La ventana del sistema no esta delante.
+    pub window_behind: bool,
+    /// Donde esta el foco de la pestana, segun el anfitrion.
+    pub frame_focus: FrameFocus,
     /// Marco con `scrolling="no"`: el viewport no tiene barras.
     pub no_scrollbars: bool,
     /// Reproducir sin gesto del usuario (ver [`crate::Page::allow_autoplay`]).
@@ -122,6 +126,14 @@ pub(crate) struct Env {
     pub gl_overlay: bool,
     /// Pantalla y ventana reales del navegador, si las dio ([`crate::Page::set_screen`]).
     pub screen: Option<rsm_webapi::ScreenInfo>,
+}
+
+impl Env {
+    /// El documento tiene el foco: la ventana del sistema esta delante y el foco de la pestana
+    /// esta en el o en sus marcos.
+    pub fn has_focus(&self) -> bool {
+        !self.window_behind && self.frame_focus != FrameFocus::Elsewhere
+    }
 }
 
 impl Env {
@@ -581,7 +593,7 @@ impl View {
             layout: Layout::new(shaper, shared.clone()),
             fonts: WebFonts::new(env.fonts.clone(), env.waker.clone()),
             shared,
-            ui: Ui { window_focus: true, caret_on: true, ..Ui::default() },
+            ui: Ui { window_focus: env.has_focus(), caret_on: true, ..Ui::default() },
             anims: Animations::default(),
             pending_anims: Vec::new(),
             selection: None,

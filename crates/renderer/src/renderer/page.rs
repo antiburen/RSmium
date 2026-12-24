@@ -93,6 +93,7 @@ fn build(init: EngineInit) -> Engine {
         listeners: None,
         scroll: Default::default(),
         forms: Default::default(),
+        focus_ahead: None,
     }
 }
 
@@ -120,6 +121,8 @@ struct Engine {
     listeners: Option<(p::DocumentId, bool)>,
     scroll: crate::history::Scroll,
     forms: crate::history::Forms,
+    /// Donde esta el foco, dicho de un documento que aun no ha llegado.
+    focus_ahead: Option<(p::DocumentId, p::FocusAt)>,
 }
 
 /// Presupuesto de workers y lienzos de una pestana: el mismo para todos sus documentos que
@@ -993,6 +996,7 @@ impl e::Host for Bridge<'_> {
             e::WindowOp::Close(target) => p::WindowOp::Close { target: target.map(window_ref) },
             e::WindowOp::Focus(target) => p::WindowOp::Focus { target: window_ref(target) },
             e::WindowOp::Disown => p::WindowOp::Disown {},
+            e::WindowOp::FocusSelf => p::WindowOp::FocusSelf {},
         };
         self.after_writes().window_op(op);
     }
@@ -1211,6 +1215,20 @@ impl PageEngine for Engine {
         self.services.borrow_mut().permissions = permissions;
         self.page.permissions_changed(&mut Bridge(host, &self.services));
     }
+    fn set_frame_focus(&mut self, host: &mut dyn EngineHost, doc: p::DocumentId, at: &p::FocusAt) {
+        if doc != self.doc {
+            if doc > self.doc {
+                self.focus_ahead = Some((doc, at.clone()));
+            }
+            return;
+        }
+        let at = match *at {
+            p::FocusAt::Here {} => e::FrameFocus::Here,
+            p::FocusAt::Child { frame } => e::FrameFocus::Child(frame),
+            p::FocusAt::Elsewhere {} => e::FrameFocus::Elsewhere,
+        };
+        self.page.set_frame_focus(&mut Bridge(host, &self.services), at);
+    }
     fn set_rendered(&mut self, host: &mut dyn EngineHost, rendered: bool) {
         self.page.set_rendered(&mut Bridge(host, &self.services), rendered);
     }
@@ -1383,6 +1401,9 @@ impl PageEngine for Engine {
             }
         };
         self.page.load_document(&mut Bridge(host, &self.services), &head(response), script);
+        if let Some((_, at)) = self.focus_ahead.take().filter(|f| f.0 == doc) {
+            self.set_frame_focus(host, doc, &at);
+        }
     }
     fn document_data(&mut self, host: &mut dyn EngineHost, data: &[u8]) {
         self.page.document_data(&mut Bridge(host, &self.services), data);

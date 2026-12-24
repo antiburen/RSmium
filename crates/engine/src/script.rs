@@ -56,6 +56,8 @@ pub(crate) enum Outgoing {
     ServiceWorker(u32, Vec<u8>),
     /// Abrir, cerrar o enfocar una ventana: en orden con sus mensajes.
     Op(w::WindowOp),
+    /// `focus()` de un elemento, o de la ventana (`None`): en orden con sus mensajes.
+    Focus(Option<NodeId>),
 }
 
 /// Llamadas a `window.stop()` de un mismo turno que separan lo pedido; las demas no.
@@ -1286,6 +1288,9 @@ impl w::Host for Bridge {
     }
     fn post_message(&mut self, target: w::WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>) {
         self.q.borrow_mut().messages.push(Outgoing::Window(target, target_origin.to_string(), data, ports));
+    }
+    fn focus_wanted(&mut self, node: Option<NodeId>) {
+        self.q.borrow_mut().messages.push(Outgoing::Focus(node));
     }
     fn window_op(&mut self, op: w::WindowOp) {
         let mut q = self.q.borrow_mut();

@@ -80,6 +80,20 @@ fn fire_focus(cx: &Cx, rt: &mut Runtime, n: NodeId, ty: &str, bubbles: bool, rel
     Ok(())
 }
 
+/// `focus` o `blur` de la propia ventana: su documento gana o pierde el foco.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn window_focus_event(cx: &Cx, rt: &mut Runtime, on: bool) -> Res<()> {
+    let (ev, d) = events::new_event(cx, rt, "FocusEvent", if on { "focus" } else { "blur" }, false, false)?;
+    events::with_event(cx, d, |e| {
+        e.trusted = true;
+        e.composed = true
+    });
+    let g = rt.global_object();
+    cx.slot_set(rt, ev, "view", g)?;
+    events::dispatch(cx, rt, Tgt::Window, g, ev, d)?;
+    Ok(())
+}
+
 pub(crate) fn focus_node(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<()> {
     if !focusable(cx, n) {
         return Ok(());
@@ -93,6 +107,7 @@ pub(crate) fn focus_method(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostRe
     let visible = dict_get(cx, rt, call.arg(0), "focusVisible")?;
     focus_node(cx, rt, n)?;
     if cx.page.borrow().focused == Some(n) {
+        cx.host().focus_wanted(Some(n));
         cx.page.borrow_mut().focus_visible = rt.to_boolean(visible);
         if !prevent {
             cx.with_host(|h, d| h.scroll_into_view(d, n, "nearest", "nearest", crate::host::ScrollBehavior::Auto));

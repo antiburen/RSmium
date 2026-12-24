@@ -882,6 +882,7 @@ impl Doc {
                 script::Outgoing::SharedWorker(request) => host.shared_worker(*request),
                 script::Outgoing::SharedWorkerClosed(failed) => host.shared_worker_closed(failed),
                 script::Outgoing::ServiceWorker(ctx, data) => host.sw_send(ctx, data),
+                script::Outgoing::Focus(node) => self.focus_wanted(host, node),
                 script::Outgoing::Op(op) => {
                     let noreferrer = matches!(op, w::WindowOp::Open { noreferrer: true, .. });
                     host.window_op(op, if noreferrer { Some(ReferrerPolicy::NoReferrer) } else { self.policy });

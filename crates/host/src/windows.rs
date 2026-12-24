@@ -667,11 +667,16 @@ impl Processes {
                     out.push(PageEvent::CloseWindow { page: self.top_of(page), window: id });
                 }
             }
+            WindowOp::FocusSelf {} => self.request_focus(page, page, out),
             WindowOp::Focus { target } => {
-                if self.recent_input(page).is_some()
-                    && let Some(id) = self.window_refs(page, &target)
-                {
-                    out.push(PageEvent::FocusWindow { page: self.top_of(page), window: id });
+                // Otra ventana pide la pulsacion; un marco de la pestana, las reglas del foco.
+                if let Some(id) = self.window_refs(page, &target) {
+                    // De las otras, solo la que abrio este documento.
+                    if matches!(target, WindowRef::Popup { .. }) && self.recent_input(page).is_some() {
+                        out.push(PageEvent::FocusWindow { page: self.top_of(page), window: id });
+                    }
+                } else if let Some(to) = self.resolve(page, &target) {
+                    self.request_focus(page, to, out);
                 }
             }
             WindowOp::Disown {} => {

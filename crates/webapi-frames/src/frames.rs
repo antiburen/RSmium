@@ -316,9 +316,7 @@ fn window_op(cx: &Cx, rt: &mut Runtime, r: &WindowRef, call: &CallInfo) -> HostR
             UNDEF
         }
         11 => {
-            if matches!(r, WindowRef::Popup(_)) {
-                cx.host().window_op(rsm_webapi_host::host::WindowOp::Focus(r.clone()));
-            }
+            cx.host().window_op(rsm_webapi_host::host::WindowOp::Focus(r.clone()));
             UNDEF
         }
         12 => Ok(crate::windows::opener_of(cx, rt, r)),

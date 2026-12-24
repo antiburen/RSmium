@@ -323,6 +323,8 @@ fn next(backlog: &mut VecDeque<Wake>) -> Option<Wake> {
                     | T::Shutdown {}
                     | T::RestoreSameDocument { .. }
                     | T::ClipboardPixels { .. }
+                    // La entrada no lo adelanta: quien recibe una tecla sabe ya que tiene el foco.
+                    | T::FrameFocus { .. }
                     // Solo del modo de prueba: lo que ejecuta vale para la entrada que venga detras.
                     | T::TestEval { .. }
             )
@@ -1146,6 +1148,7 @@ impl Process {
             | T::Capture { page, .. }
             | T::Device { page, .. }
             | T::FrameRendered { page, .. }
+            | T::FrameFocus { page, .. }
             | T::Fullscreen { page, .. }
             | T::PointerLock { page, .. }
             | T::PictureInPicture { page, .. }
@@ -1403,6 +1406,8 @@ impl Process {
             T::Capture { doc, event, .. } if doc == h.doc => e.capture_event(h, crate::capture::to_page(event)),
             T::Device { doc, event, .. } if doc == h.doc => e.device_event(h, devices::to_page(event)),
             T::FrameRendered { rendered, .. } => e.set_rendered(h, rendered),
+            // Puede adelantar a su documento: se guarda hasta que llegue (ver `set_frame_focus`).
+            T::FrameFocus { doc, at, .. } => e.set_frame_focus(h, doc, &at),
             T::AutofillFill { doc, field, values, .. } if doc == h.doc => e.autofill(h, field, &values),
             T::ScriptContext {
                 doc,

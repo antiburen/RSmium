@@ -11,9 +11,9 @@
 use rsm_engine::Commit;
 use rsm_engine::host::{Clipboard, ClipboardOutcome};
 use rsm_protocol::{
-    CacheMode, ColorScheme, ConsoleLevel, ContextMenuInfo, Credentials, Cursor, Destination, Disposition, DocumentId, EditCommand, FetchPriority, InputEvent,
-    LoadState, MediaCommand, MediaCors, MediaEvent, MediaMenuAction, NetErrorCode, PageId, PermissionKind, PlayerId, Rect, RedirectMode, ReferrerPolicy,
-    RequestId, RequestMode, ResponseHead, StopFindAction, StorageOp, StorageResult,
+    CacheMode, ColorScheme, ConsoleLevel, ContextMenuInfo, Credentials, Cursor, Destination, Disposition, DocumentId, EditCommand, FetchPriority, FocusAt,
+    InputEvent, LoadState, MediaCommand, MediaCors, MediaEvent, MediaMenuAction, NetErrorCode, PageId, PermissionKind, PlayerId, Rect, RedirectMode,
+    ReferrerPolicy, RequestId, RequestMode, ResponseHead, StopFindAction, StorageOp, StorageResult,
 };
 use rsm_sys::ipc::Channel;
 use rsm_text::FontDb;
@@ -515,6 +515,9 @@ pub trait PageEngine {
     fn permission_states(&mut self, host: &mut dyn EngineHost, permissions: u32) {}
     /// Quien contiene a este marco dejo de mostrarlo, o volvio a hacerlo.
     fn set_rendered(&mut self, host: &mut dyn EngineHost, rendered: bool) {}
+    /// Donde esta el foco de la pestana respecto al documento `doc`. Puede llegar antes que su
+    /// `load_document`.
+    fn set_frame_focus(&mut self, host: &mut dyn EngineHost, doc: DocumentId, at: &FocusAt) {}
     /// Llega antes del `load_document` del documento `ctx.doc`.
     fn script_context(&mut self, host: &mut dyn EngineHost, ctx: ScriptContext) {}
     /// Fin y tamanos del cuerpo del documento (antes de `document_end`).

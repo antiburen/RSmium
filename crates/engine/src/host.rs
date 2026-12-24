@@ -396,6 +396,17 @@ pub enum Key {
     Other,
 }
 
+/// Donde esta el foco de la pestana respecto a un documento ([`crate::Page::set_frame_focus`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameFocus {
+    /// Lo tiene este documento.
+    Here,
+    /// Lo tiene el marco de clave `0` de este documento, o uno de dentro.
+    Child(u32),
+    /// Ni el ni sus marcos.
+    Elsewhere,
+}
+
 #[derive(Debug, Clone)]
 pub enum InputEvent {
     /// `left` indica si el boton izquierdo sigue pulsado.
