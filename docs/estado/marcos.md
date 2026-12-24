@@ -64,7 +64,9 @@ insertarlo o al ponerle `src` o `srcdoc`; con `loading=lazy`, cuando por fin car
 tarea. El navegador lo une al de quien lo incrusta y lo fija para esa carga al recibirla: ni el renderer del marco ni un cambio
 posterior la tocan. Ponerlo, cambiarlo o quitarlo en un marco vivo no altera el documento que tiene ni su proceso: vale para la
 siguiente carga, la pida la página, el propio marco (`location`, un enlace, un formulario, recargar) u otra ventana, y esa
-carga va ya al proceso que le toque.
+carga va ya al proceso que le toque. Dos diferencias: `location = url` seguido de cambiar el atributo en la misma tarea usa ya
+el nuevo (según la especificación, el anterior), y el origen `'src'` de `allow` no se recalcula al cambiar `sandbox` hasta que la
+página vuelva a pedir el marco (mientras, delega menos, nunca más).
 
 **Todavía no**: el foco, el teclado, los controles de formulario, la selección y la edición; `_self` en un marco en blanco
 dentro de otro; y el ajuste de `scroll-snap` tras un gesto de panel táctil. En estos documentos no actúa el autorrelleno ni
