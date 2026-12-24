@@ -23,10 +23,11 @@ Backend:: fn usages(&self) -> Vec<(OriginKey, u64)>
 Backend:: fn with_disk(extract: Extractor, disk: Disk) -> Backend
 Disk:: fn known(&self) -> Vec<(OriginKey, u64)>
 Disk:: fn listing(&self) -> Vec<(OriginKey, i64)>
-Disk:: fn load(&mut self, ok: &OriginKey) -> Option<Vec<Item>>
+Disk:: fn load(&mut self, ok: &OriginKey) -> Result<Option<Vec<Item>>, Unread>
 Disk:: fn modified(&self, ok: &OriginKey) -> i64
 Disk:: fn open(dir: &Path, cipher: Option<Arc<dyn Cipher>>) -> Disk
 Disk:: fn remove(&mut self, ok: &OriginKey)
+Erase:: fn busy(&self) -> bool
 Erase:: fn hides(&self, name: &str) -> bool
 Erase:: fn lists(&self, name: &str) -> bool
 Erase:: fn open(root: &Path, cipher: Option<Arc<dyn Cipher>>) -> Erase
@@ -66,9 +67,13 @@ Range:: fn only(k: Key) -> Range
 Range:: fn to_item(&self) -> Item
 Stream:: fn pending(&self) -> usize
 Stream:: fn push(&mut self, data: &[u8]) -> Result<Vec<Item>, BadStream>
+disk: Cipher: fn found(&self, _path: &Path)
+disk: Cipher: fn lost(&self, _path: &Path, _data: &[u8]) -> bool
 disk: Cipher: fn open(&self, sealed: &[u8]) -> Option<Vec<u8>>
 disk: Cipher: fn seal(&self, plain: &[u8]) -> Option<Vec<u8>>
+disk: const MARKED: usize
 disk: struct Disk
+disk: struct Unread
 disk: trait Cipher: Send + Sync
 engine: Client.ctx: u32
 engine: Client.doc: u64

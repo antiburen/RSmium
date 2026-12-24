@@ -57,6 +57,7 @@ Target::Handle(u32)
 Target::Storage { cache_name: Option<Vec<u16>> }
 const MARK_EMBEDDABLE: (&str, &str)
 const MARK_NO_CREDENTIALS: (&str, &str)
+const MARK_PARKED: &str
 const MAX_BATCH: usize
 const MAX_BODY: usize
 const MAX_CALL: usize

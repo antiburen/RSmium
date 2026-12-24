@@ -58,6 +58,7 @@ MemoryUsage.fragment_bytes: usize
 MemoryUsage.fragments: usize
 NaturalSize.aspect_ratio: Option<f32>
 NaturalSize.baseline: Option<f32>
+NaturalSize.centered: bool
 NaturalSize.height: Option<f32>
 NaturalSize.no_ratio: bool
 NaturalSize.width: Option<f32>

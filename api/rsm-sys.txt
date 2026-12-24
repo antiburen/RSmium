@@ -926,8 +926,10 @@ replace: Stored::Value(T)
 replace: enum Bad
 replace: enum Stored<T>
 replace: fn exists(path: &Path) -> bool
+replace: fn found(path: &Path)
 replace: fn load<T>(path: &Path, max: u64, parse: impl Fn(&[u8]) -> Result<T, Bad>) -> Stored<T>
 replace: fn load_now<T>(path: &Path, max: u64, parse: impl Fn(&[u8]) -> Result<T, Bad>) -> Stored<T>
+replace: fn lost(path: &Path, data: &[u8]) -> bool
 replace: fn purge(path: &Path) -> bool
 replace: fn remove(path: &Path) -> io::Result<()>
 replace: fn set_aside(path: &Path) -> io::Result<()>

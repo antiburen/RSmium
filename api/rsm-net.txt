@@ -174,6 +174,7 @@ cache: CacheControl.public: bool
 cache: CachedResponse.address_space: crate::request::AddressSpace
 cache: CachedResponse.body: Arc<Vec<u8>>
 cache: CachedResponse.headers: Headers
+cache: CachedResponse.identity: u64
 cache: CachedResponse.reason: String
 cache: CachedResponse.request_time: i64
 cache: CachedResponse.response_time: i64
@@ -535,6 +536,7 @@ response: ResponseHead.credentials: bool
 response: ResponseHead.embeddable: bool
 response: ResponseHead.from_cache: bool
 response: ResponseHead.headers: Headers
+response: ResponseHead.identity: u64
 response: ResponseHead.posted: bool
 response: ResponseHead.referrer: Option<String>
 response: ResponseHead.referrer_policy: Option<crate::request::ReferrerPolicy>
@@ -549,6 +551,7 @@ response: ResponseHead.url_list: Vec<Url>
 response: ResponseHead.version: HttpVersion
 response: ResponseType::Basic
 response: ResponseType::Cors
+response: ResponseType::Default
 response: ResponseType::Opaque
 response: ResponseType::OpaqueRedirect
 response: SecurityInfo.hsts_upgraded: bool

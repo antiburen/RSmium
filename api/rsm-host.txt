@@ -248,6 +248,7 @@ Processes:: fn stop(&mut self, page: PageId)
 Processes:: fn stop_find(&mut self, page: PageId, action: StopFindAction)
 Processes:: fn storage_access_reply(&mut self, page: PageId, request: RequestId, decision: Option<bool>) -> Option<(Site, Site)>
 Processes:: fn tab_closed(&mut self, tab: u64)
+Processes:: fn tab_document_key(&self, tab: u64, head: &rsm_net::ResponseHead, incognito: bool) -> SiteKey
 Processes:: fn tab_page(&mut self, tab: u64, page: PageId)
 Processes:: fn test_eval(&mut self, page: PageId, code: &str)
 Processes:: fn thaw(&mut self, page: PageId)
@@ -367,6 +368,7 @@ host: GoneReason::OutOfMemory
 host: GoneReason::UserKilled
 host: HostConfig.autofill_loopback_http: bool
 host: HostConfig.first_paint_hold: Duration
+host: HostConfig.frame_processes: usize
 host: HostConfig.freeze_timeout: Duration
 host: HostConfig.gpu: gpu::GpuConfig
 host: HostConfig.hang_cap: Duration
@@ -472,6 +474,7 @@ host: Processes.scripts: scripts::ScriptPolicy
 host: Processes.violations: Vec<String>
 host: SiteKey.incognito: bool
 host: SiteKey.isolated: bool
+host: SiteKey.sandboxed: bool
 host: SiteKey.site: String
 host: SiteKey.within: Option<String>
 host: Traversal.cancelable: bool

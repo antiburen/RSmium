@@ -79,6 +79,9 @@ HeadersData:: fn append(&mut self, name: &str, value: &str) -> Result<(), &'stat
 HeadersData:: fn get(&self, name: &str) -> Option<String>
 HeadersData:: fn set(&mut self, name: &str, value: &str) -> Result<(), &'static str>
 HeadersData:: fn sorted(&self) -> Vec<(String, String)>
+Kind:: fn code(self) -> u8
+Kind:: fn from_code(code: u8) -> Option<Kind>
+Kind:: fn takes(self, n: usize) -> bool
 LoopState:: fn add_timer(&mut self, now: f64, due: f64, interval: Option<f64>, nesting: u32, cb: Rooted, args: Rooted) -> u32
 NetState:: fn keepalive_fits(&self, n: usize) -> bool
 ObjData:: fn area<T: Any>(&self) -> Option<&T>
@@ -606,7 +609,7 @@ cx: struct Slab
 cx: struct State
 cx: struct Wrap
 cx: type Res<T> = Result<T, Value>
-data: BlobData.bytes: Rc<[u8]>
+data: BlobData.bytes: Arc<[u8]>
 data: BlobData.file: Option<(String, f64)>
 data: BlobData.ty: String
 data: CodecData.decoder: Option<rsm_html::encoding::Decoder>
@@ -628,7 +631,7 @@ data: fn host_paced(cx: &Cx, rt: &mut Runtime, s: Value, id: Value) -> Res<()>
 data: fn host_stream(cx: &Cx, rt: &mut Runtime) -> HostResult
 data: fn new_blob(cx: &Cx, rt: &mut Runtime, b: BlobData) -> HostResult
 data: fn reject_shared(cx: &Cx, rt: &mut Runtime, v: Value, what: &str) -> Res<()>
-data: fn resolve_blob_url(cx: &Cx, url: &str) -> Option<(String, Rc<[u8]>)>
+data: fn resolve_blob_url(cx: &Cx, url: &str) -> Option<(String, Arc<[u8]>)>
 data: fn resolved(cx: &Cx, rt: &mut Runtime, r: Res<Value>) -> HostResult
 data: fn stream_close(cx: &Cx, rt: &mut Runtime, s: Value) -> Res<()>
 data: fn stream_enqueue(cx: &Cx, rt: &mut Runtime, s: Value, chunk: Value) -> Res<()>
@@ -795,12 +798,13 @@ fetchobj: fn response_parts(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Option<R
 fetchobj: struct ResponseParts
 fetchobj: type RequestParts = (String, String, Vec<(String, String)>)
 focus: fn set_focus(cx: &Cx, rt: &mut Runtime, new: Option<NodeId>, trusted: bool) -> Res<()>
-forms: Entry::EmptyFile
+forms: Entry::File(BlobData)
 forms: Entry::Str(String)
 forms: enum Entry
 forms: fn control_state(cx: &Cx, n: NodeId) -> Option<crate::ControlState>
 forms: fn entry_texts(cx: &Cx, form: NodeId, submitter: Option<NodeId>) -> Vec<(String, String)>
-forms: fn multipart(entries: &[(String, Entry)], boundary: &str, enc: Encoding) -> Vec<u8>
+forms: fn implicit_submission(cx: &Cx, rt: &mut Runtime, form: NodeId, submitter: Option<NodeId>) -> Res<()>
+forms: fn multipart(entries: &[(String, Entry)], boundary: &str, enc: Encoding) -> Option<Vec<u8>>
 forms: fn restore_state(cx: &Cx, rt: &mut Runtime, n: NodeId, value: Option<&str>, checked: Option<bool>, selected: Option<&[NodeId]>) -> Res<()>
 forms: fn set_selection_from_user(cx: &Cx, rt: &mut Runtime, n: NodeId, start: u32, end: u32, backward: bool) -> Res<()>
 forms: fn set_value_from_user(cx: &Cx, rt: &mut Runtime, n: NodeId, v: &str) -> Res<()>
@@ -824,6 +828,13 @@ fullscreen: FullscreenState.next: u32
 fullscreen: FullscreenState.requests: Vec<(u32, NodeId, Option<Rooted>)>
 fullscreen: FullscreenState.stack: Vec<NodeId>
 fullscreen: struct FullscreenState
+geometry: Kind::Matrix
+geometry: Kind::MatrixReadOnly
+geometry: Kind::Point
+geometry: Kind::PointReadOnly
+geometry: Kind::Rect
+geometry: Kind::RectReadOnly
+geometry: enum Kind
 geometry: fn dom_rect(cx: &Cx, rt: &mut Runtime, r: Rect) -> HostResult
 global: Install::Blank(Value)
 global: Install::First
@@ -856,6 +867,7 @@ global: WindowOptions.url: String
 global: enum Install
 global: fn install(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: DocSlot, worker: bool, join: Install) -> Result<Rc<Cx>, String>
 global: struct WindowOptions
+impl BlobData
 impl CanvasState
 impl Ce
 impl CeState
@@ -876,6 +888,7 @@ impl FullscreenState
 impl HeadersData
 impl Host for WorkerHost
 impl Item
+impl Kind
 impl LoopState
 impl NetState
 impl ObjData
@@ -1045,7 +1058,7 @@ mutation: struct ObserverData
 mutation: struct Options
 mutation: struct RecData
 mutation: struct Registration
-net: Body::Bytes(Rc<[u8]>)
+net: Body::Bytes(Arc<[u8]>)
 net: Body::Failed
 net: Body::None
 net: Body::Pending
@@ -1068,8 +1081,12 @@ net: Inflight.url: String
 net: Inflight.xhr: Option<Rooted>
 net: NetState.beacons: std::collections::VecDeque<(RequestId, usize)>
 net: NetState.inflight: HashMap<RequestId, Inflight>
+net: NetState.parking: Vec<Parking>
 net: NetState.stops: u32
 net: NetState.waiters: Vec<(Rooted, Rooted, u8)>
+net: Parking.id: RequestId
+net: Parking.mark: String
+net: Parking.waiters: Vec<Rooted>
 net: RequestData.body: Body
 net: RequestData.cache: String
 net: RequestData.credentials: String
@@ -1120,6 +1137,7 @@ net: fn valid_name(n: &str) -> bool
 net: struct HeadersData
 net: struct Inflight
 net: struct NetState
+net: struct Parking
 net: struct RequestData
 net: struct ResponseData
 net: struct XhrData
@@ -1219,7 +1237,7 @@ observers: Target.node: NodeId
 observers: struct ObsData
 observers: struct Target
 page: PageState.base_cache: Option<(u64, Url)>
-page: PageState.blob_urls: std::collections::HashMap<String, (String, std::rc::Rc<[u8]>)>
+page: PageState.blob_urls: std::collections::HashMap<String, (String, std::sync::Arc<[u8]>)>
 page: PageState.charset: String
 page: PageState.completely_loaded: bool
 page: PageState.console_counts: std::collections::HashMap<String, u32>
@@ -1455,8 +1473,9 @@ worker: ExitGuard.pending: Arc<AtomicUsize>
 worker: ExitGuard.services: Arc<dyn ThreadServices>
 worker: ExitGuard.up: Sender<(u32, Up)>
 worker: HostItem::Bitmap { image: Option<crate::canvas_api::Bitmap>, clean: bool }
-worker: HostItem::Blob { bytes: Vec<u8>, ty: String, file: Option<(String, f64)> }
+worker: HostItem::Blob { bytes: Arc<[u8]>, ty: String, file: Option<(String, f64)> }
 worker: HostItem::CryptoKey(Arc<rsm_crypto::Key>)
+worker: HostItem::Geometry { kind: crate::geometry::Kind, values: Vec<f64> }
 worker: HostItem::ImageData { width: u32, height: u32, rgba: Vec<u8> }
 worker: HostItem::MediaHandle(u64)
 worker: HostItem::Offscreen { backend: Option<Box<dyn crate::canvas_api::CanvasBackend>>, width: u32, height: u32, clean: bool, placeholder: Option<Arc<crate::canvas::Placeholder>> }

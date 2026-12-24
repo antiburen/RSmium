@@ -111,7 +111,7 @@ Window:: fn present_webgl(&mut self)
 Window:: fn report_csp(&mut self, directive: &str, blocked: &str, original: &str, report_only: bool)
 Window:: fn requested_sandbox(&self, node: NodeId) -> Option<String>
 Window:: fn resized(&mut self)
-Window:: fn resolve_blob_url(&self, url: &str) -> Option<(String, std::rc::Rc<[u8]>)>
+Window:: fn resolve_blob_url(&self, url: &str) -> Option<(String, std::sync::Arc<[u8]>)>
 Window:: fn resource_finished(&mut self, key: u64, ok: bool)
 Window:: fn resource_started(&mut self, key: u64, url: &str, initiator: &'static str)
 Window:: fn resource_status(&mut self, key: u64, status: u16, opaque: bool)
@@ -147,6 +147,7 @@ Window:: fn start_shared_worker(&mut self, url: &str, name: &str, module: bool, 
 Window:: fn stop_document(&mut self)
 Window:: fn stop_loads(&mut self)
 Window:: fn storage_access_reply(&mut self, id: u32, granted: bool)
+Window:: fn submit_implicitly(&mut self, form: NodeId, submitter: Option<NodeId>)
 Window:: fn sw_message(&mut self, ctx: u32, data: &[u8])
 Window:: fn swap_frame_tree(&mut self, path: &[(NodeId, u32)], tree: &mut crate::Tree) -> bool
 Window:: fn swap_tree(&mut self, tree: &mut crate::Tree)

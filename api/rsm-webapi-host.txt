@@ -467,7 +467,7 @@ host: DigestAlgorithm::Sha1
 host: DigestAlgorithm::Sha256
 host: DigestAlgorithm::Sha384
 host: DigestAlgorithm::Sha512
-host: FetchRequest.body: Option<Rc<[u8]>>
+host: FetchRequest.body: Option<Arc<[u8]>>
 host: FetchRequest.cache: String
 host: FetchRequest.credentials: String
 host: FetchRequest.csp_src: Vec<Vec<String>>
