@@ -6,12 +6,13 @@
 //! dice que paginas se ven y manda lo que ella deja para enviar.
 
 use crate::host::{Frozen, HostMsg, PageEvent, Processes};
-use rsm_devices::gamepad::{Gamepads, Order, Snapshot};
+use rsm_devices::Report;
+use rsm_devices::gamepad::{Gamepads, Order};
 use rsm_devices::location::{self, Location};
+use rsm_devices::sensors::Sensing;
 use rsm_net::permissions_policy::Feature;
 use rsm_protocol::devices::{DeviceEvent, DeviceOp, LocationError};
 use rsm_protocol::{DocumentId, PageId, RequestId, ToRenderer};
-use rsm_sys::location::{Failure, Fix};
 use rsm_url::Origin;
 use std::time::Duration;
 
@@ -33,15 +34,15 @@ impl Processes {
 
     /// Cambia la cuenta de peticiones, pone el proveedor en marcha o lo para y manda lo que haya.
     fn location_apply<R>(&mut self, f: impl FnOnce(&mut Location, &Processes) -> R) -> R {
-        let mut location = std::mem::take(&mut self.location);
+        let mut location = std::mem::take(&mut self.devices.location);
         let result = f(&mut location, self);
         let inbox = self.inbox.clone();
-        let report = move |generation, result| inbox.push(HostMsg::Location { generation, result });
+        let report = move |generation, result| inbox.push(HostMsg::Device(Report::Location { generation, result }));
         location.update(&|page| self.seen(page), self.cfg.devices.location.as_deref(), report);
         for (host, page, doc, event) in location.take_out() {
             self.device_tell(host, page, doc, event);
         }
-        self.location = location;
+        self.devices.location = location;
         result
     }
 
@@ -56,33 +57,86 @@ impl Processes {
 
     /// Cambia la cuenta de quien quiere los mandos, los lee o deja de hacerlo y manda lo que haya.
     fn gamepads_apply(&mut self, f: impl FnOnce(&mut Gamepads, &Processes)) {
-        let mut gamepads = std::mem::take(&mut self.gamepads);
+        let mut gamepads = std::mem::take(&mut self.devices.gamepads);
         f(&mut gamepads, self);
         let inbox = self.inbox.clone();
-        let report = move |generation, snapshot| inbox.push(HostMsg::Pads { generation, snapshot });
+        let report = move |generation, snapshot| inbox.push(HostMsg::Device(Report::Pads { generation, snapshot }));
         gamepads.update(&|page| self.seen(page), self.cfg.devices.gamepads.as_ref(), report);
         for (host, page, doc, event) in gamepads.take_out() {
             self.device_tell(host, page, doc, event);
         }
-        self.gamepads = gamepads;
+        self.devices.gamepads = gamepads;
     }
 
-    /// Algo cambio en lo que se ve.
-    pub(crate) fn gamepads_update(&mut self) {
-        if !self.gamepads.is_empty() {
-            self.gamepads_apply(|_, _| {});
+    fn sensing_apply(&mut self, f: impl FnOnce(&mut Sensing, &Processes)) {
+        let mut sensing = std::mem::take(&mut self.devices.sensing);
+        f(&mut sensing, self);
+        let inbox = self.inbox.clone();
+        let report = move |kind, generation, said| inbox.push(HostMsg::Device(Report::Sensed { kind, generation, said }));
+        sensing.update(&|page| self.seen(page), self.cfg.devices.sensors.as_ref(), report);
+        for (host, page, doc, event) in sensing.take_out() {
+            self.device_tell(host, page, doc, event);
         }
+        self.devices.sensing = sensing;
     }
 
     /// Deja a los documentos cuyo proceso y pagina (o la pestana de esta) cumplan `keep`.
-    pub(crate) fn gamepads_retain(&mut self, keep: impl Fn(u32, PageId) -> bool) {
-        if !self.gamepads.is_empty() {
+    fn devices_retain(&mut self, keep: impl Fn(u32, PageId) -> bool) {
+        if !self.devices.location.is_empty() {
+            self.location_apply(|l, p| l.retain(|host, asking| keep(host, asking) && keep(host, p.top_of(asking))));
+        }
+        if !self.devices.gamepads.is_empty() {
             self.gamepads_apply(|g, p| g.retain(|host, asking| keep(host, asking) && keep(host, p.top_of(asking))));
+        }
+        if !self.devices.sensing.is_empty() {
+            self.sensing_apply(|g, p| g.retain(|host, asking| keep(host, asking) && keep(host, p.top_of(asking))));
         }
     }
 
-    pub(crate) fn on_pads(&mut self, generation: u64, snapshot: Snapshot) {
-        self.gamepads_apply(|g, _| g.sample(generation, snapshot));
+    /// El documento de `page` cambia o desaparece (tambien si es la pestana de quien pidio).
+    pub(crate) fn devices_page_gone(&mut self, page: PageId) {
+        self.devices_retain(|_, asking| asking != page);
+    }
+
+    pub(crate) fn devices_host_gone(&mut self, host: u32) {
+        self.devices_retain(|asking, _| asking != host);
+    }
+
+    /// Algo cambio en lo que se ve.
+    pub(crate) fn devices_update(&mut self) {
+        if !self.devices.location.is_empty() {
+            self.location_apply(|_, _| {});
+        }
+        if !self.devices.gamepads.is_empty() {
+            self.gamepads_apply(|_, _| {});
+        }
+        if !self.devices.sensing.is_empty() {
+            self.sensing_apply(|_, _| {});
+        }
+    }
+
+    /// Un hilo de los aparatos dice algo.
+    pub(crate) fn on_device_report(&mut self, report: Report) {
+        match report {
+            Report::Location { generation, result } => self.location_apply(|l, p| l.report(generation, result, &|page| p.seen(page))),
+            Report::Pads { generation, snapshot } => self.gamepads_apply(|g, _| g.sample(generation, snapshot)),
+            Report::Sensed { kind, generation, said } => self.sensing_apply(|s, _| s.sample(kind, generation, said)),
+        }
+    }
+
+    /// Los sensores no piden permiso, como en Chrome: contexto seguro y la politica del documento.
+    fn sensor_wanted(&mut self, host: u32, page: PageId, doc: DocumentId, kind: u8, interval_ms: u32) {
+        let features: &[Feature] = match kind {
+            0 => &[Feature::Accelerometer],
+            1 => &[Feature::Gyroscope],
+            2 => &[Feature::Accelerometer, Feature::Gyroscope, Feature::Magnetometer],
+            _ => &[Feature::Accelerometer, Feature::Gyroscope],
+        };
+        let ctx = self.pages.get(&page).and_then(|p| p.ctx.as_ref());
+        let may = ctx.is_some_and(|c| location::allowed(&c.origin, &self.ancestor_origins(page), features.iter().all(|&f| c.policy.enabled(f))).is_ok());
+        if self.cfg.devices.sensors.is_some() && (may || interval_ms == 0) {
+            self.sensing_apply(|s, _| s.want(host, page, doc, kind, interval_ms));
+        }
     }
 
     /// Los mandos se piden sin permiso: basta con la politica del documento. Lo que protege es que
@@ -97,6 +151,7 @@ impl Processes {
     pub(crate) fn on_device(&mut self, host: u32, page: PageId, doc: DocumentId, op: DeviceOp, out: &mut Vec<PageEvent>) {
         match op {
             DeviceOp::WatchPads {} => self.gamepads_watch(host, page, doc),
+            DeviceOp::Sense { kind, interval_ms } => self.sensor_wanted(host, page, doc, kind, interval_ms),
             DeviceOp::Rumble { slot, delay_ms, duration_ms, strong, weak } => {
                 let order = Order { slot: usize::from(slot), delay_ms, duration_ms, strong, weak };
                 self.gamepads_apply(|g, p| g.rumble(page, doc, order, &|page| p.seen(page)));
@@ -146,39 +201,15 @@ impl Processes {
         self.inbox.wake();
     }
 
-    /// Algo cambio en lo que se ve: ver [`Location::update`].
-    pub(crate) fn location_update(&mut self) {
-        if !self.location.is_empty() {
-            self.location_apply(|_, _| {});
-        }
-    }
-
-    pub(crate) fn on_location(&mut self, generation: u64, result: Result<Fix, Failure>) {
-        self.location_apply(|l, p| l.report(generation, result, &|page| p.seen(page)));
-    }
-
-    /// El documento de `page` cambia o desaparece (tambien si es la pestana de quien pidio).
-    pub(crate) fn location_page_gone(&mut self, page: PageId) {
-        if !self.location.is_empty() {
-            self.location_apply(|l, p| l.retain(|_, asking| asking != page && p.top_of(asking) != page));
-        }
-    }
-
-    pub(crate) fn location_host_gone(&mut self, host: u32) {
-        if !self.location.is_empty() {
-            self.location_apply(|l, _| l.retain(|asking, _| asking != host));
-        }
-    }
-
     /// Dice a la interfaz que pestanas estan usando la ubicacion, cuando cambia.
     pub(crate) fn location_report(&mut self, out: &mut Vec<PageEvent>) {
-        for (page, on) in self.location.changed_users() {
+        for (page, on) in self.devices.location.changed_users() {
             out.push(PageEvent::LocationInUse { page, on });
         }
     }
 
     /// Si el proveedor esta en marcha (pruebas y diagnostico).
     pub fn location_watching(&self) -> bool {
-        self.location.watching()
+        self.devices.location.watching()
     }
 }

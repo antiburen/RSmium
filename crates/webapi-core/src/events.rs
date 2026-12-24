@@ -751,7 +751,7 @@ pub(crate) fn add_listener(cx: &Cx, rt: &mut Runtime, target: Value, key: u64, t
     if ty == "change" {
         crate::window_api::hold_mql(cx, rt, target, key)?;
     }
-    watch_devices(cx, key, ty);
+    watch_devices(cx, rt, key, ty)?;
     if o.signal.is_object() {
         crate::eventloop::signal_add_listener_removal(cx, rt, o.signal, key, id)?;
     }
@@ -1580,7 +1580,7 @@ fn handler_owner(cx: &Cx, rt: &mut Runtime, tv: Value, ty: &str) -> Res<(Value, 
     Ok((tv, t))
 }
 
-fn ensure_handler_listener(cx: &Cx, key: u64, ty: &str) {
+fn ensure_handler_listener(cx: &Cx, rt: &mut Runtime, key: u64, ty: &str) -> Res<()> {
     let mut s = cx.s.borrow_mut();
     let list = s.listeners.entry(key).or_default();
     if !list.iter().any(|l| l.handler && *l.ty == *ty) {
@@ -1591,18 +1591,24 @@ fn ensure_handler_listener(cx: &Cx, key: u64, ty: &str) {
         list.push(Listener { id, ty: ty.into(), capture: false, once: false, passive: false, removed: Rc::new(Cell::new(false)), handler: true });
     }
     drop(s);
-    watch_devices(cx, key, ty);
+    watch_devices(cx, rt, key, ty)
 }
 
-/// Escuchar en la ventana a los mandos es pedirlos: el navegador no dice nada a quien no.
-fn watch_devices(cx: &Cx, key: u64, ty: &str) {
-    if key == 0 && matches!(ty, "gamepadconnected" | "gamepaddisconnected") && !crate::blank::is_blank_frame(cx) {
+/// Escuchar en la ventana a un aparato es pedirlo: el navegador no dice nada a quien no.
+fn watch_devices(cx: &Cx, rt: &mut Runtime, key: u64, ty: &str) -> Res<()> {
+    if key != 0 || crate::blank::is_blank_frame(cx) {
+        return Ok(());
+    }
+    if matches!(ty, "gamepadconnected" | "gamepaddisconnected") {
         cx.with_host(|h, _| {
             if h.device_allowed(rsm_webapi_host::devices::Policy::Gamepad) {
                 h.device_send(rsm_webapi_host::devices::DeviceOp::WatchPads {});
             }
         });
+    } else if matches!(ty, "devicemotion" | "deviceorientation" | "deviceorientationabsolute") && cx.host().devices() {
+        (crate::areas::areas().device_listen)(cx, rt, ty)?;
     }
+    Ok(())
 }
 fn remove_handler_listener(cx: &Cx, key: u64, ty: &str) {
     let mut s = cx.s.borrow_mut();
@@ -1628,7 +1634,7 @@ pub(crate) fn set_handler(cx: &Cx, rt: &mut Runtime, tv: Value, ty: &str, f: Val
     rt.delete_property(store, &format!("src:{ty}")).map_err(|e| cx.jerr(e))?;
     if f.is_object() {
         define(cx, rt, store, ty, f)?;
-        ensure_handler_listener(cx, key, ty);
+        ensure_handler_listener(cx, rt, key, ty)?;
         if ty == "change" {
             crate::window_api::hold_mql(cx, rt, owner, key)?;
         }
@@ -1652,7 +1658,7 @@ pub(crate) fn attribute_handler_changed(cx: &Cx, rt: &mut Runtime, el: NodeId, t
             define(cx, rt, store, &format!("src:{ty}"), s)?;
             // El elemento que da el codigo (body puede reflejar a la ventana).
             define(cx, rt, store, &format!("el:{ty}"), w)?;
-            ensure_handler_listener(cx, key, ty);
+            ensure_handler_listener(cx, rt, key, ty)?;
         }
         None => {
             rt.delete_property(store, ty).map_err(|e| cx.jerr(e))?;
@@ -1724,7 +1730,7 @@ fn ensure_attribute_handler(cx: &Cx, rt: &mut Runtime, t: Tgt, tv: Value, key: u
         _ => tv,
     };
     define(cx, rt, store, &format!("el:{ty}"), el)?;
-    ensure_handler_listener(cx, key, ty);
+    ensure_handler_listener(cx, rt, key, ty)?;
     Ok(())
 }
 
@@ -1978,7 +1984,14 @@ pub(crate) fn create_event(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostRe
         "textevent" => "TextEvent",
         "dragevent" => "DragEvent",
         "beforeunloadevent" => "BeforeUnloadEvent",
-        _ => return Err(dom_err(cx, rt, "NotSupportedError", &format!("The provided event type ('{name}') is invalid."))),
+        other => {
+            if matches!(other, "devicemotionevent" | "deviceorientationevent")
+                && let Some(ev) = (crate::areas::areas().device_event)(cx, rt, other)?
+            {
+                return Ok(ev);
+            }
+            return Err(dom_err(cx, rt, "NotSupportedError", &format!("The provided event type ('{name}') is invalid.")));
+        }
     };
     let c = cx.c().get(class);
     let mut data = EventData { ty: "".into(), time: crate::window_api::coarse_now(cx), ..Default::default() };

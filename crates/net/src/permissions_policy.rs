@@ -9,7 +9,7 @@ use crate::isolation::{Bare, Sf};
 use rsm_url::{Origin, Url};
 
 /// Cuantos rasgos hay.
-const COUNT: usize = 11;
+const COUNT: usize = 14;
 
 /// Los rasgos que se aplican.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +25,9 @@ pub enum Feature {
     Microphone,
     Geolocation,
     Gamepad,
+    Accelerometer,
+    Gyroscope,
+    Magnetometer,
 }
 
 impl Feature {
@@ -40,6 +43,9 @@ impl Feature {
         Feature::Microphone,
         Feature::Geolocation,
         Feature::Gamepad,
+        Feature::Accelerometer,
+        Feature::Gyroscope,
+        Feature::Magnetometer,
     ];
 
     pub fn name(self) -> &'static str {
@@ -55,6 +61,9 @@ impl Feature {
             Feature::Microphone => "microphone",
             Feature::Geolocation => "geolocation",
             Feature::Gamepad => "gamepad",
+            Feature::Accelerometer => "accelerometer",
+            Feature::Gyroscope => "gyroscope",
+            Feature::Magnetometer => "magnetometer",
         }
     }
 

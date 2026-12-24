@@ -591,6 +591,7 @@ fn run_ours(server: &Server, job: &Job, options: &Options, fonts: &Arc<FontShare
         devices: rsm_devices::Providers {
             location: Some(Arc::new(rsm_devices::location::fake::Fake::default())),
             gamepads: Some(Arc::new(rsm_devices::gamepad::fake::Fake::default())),
+            sensors: Some(Arc::new(rsm_devices::sensors::fake::Fake::default())),
         },
         media: rsmium::host::media::MediaConfig { null_audio: true, launch_args: Some(options.media_args.clone()), ..Default::default() },
         ..HostConfig::default()

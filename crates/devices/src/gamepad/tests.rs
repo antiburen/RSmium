@@ -1,6 +1,6 @@
 use super::fake::Fake;
 use super::*;
-use std::sync::mpsc;
+use std::sync::{Mutex, mpsc};
 
 const A: u16 = 0x1000;
 
@@ -97,7 +97,7 @@ fn the_pads_are_read_only_for_what_is_seen() {
 fn the_poller_reads_rumbles_and_stops() {
     let fake = Arc::new(Fake::default());
     let (tx, rx) = mpsc::channel();
-    let poller = Poller::start(fake.clone(), move |s| {
+    let poller = Poller::start(fake.clone(), None, move |s| {
         let _ = tx.send(s);
     });
     let wait = Duration::from_secs(60);
@@ -120,7 +120,7 @@ fn the_poller_reads_rumbles_and_stops() {
 /// Lo de una pagina que deja de verse se calla, y ninguna orden dura mas que el tope.
 #[test]
 fn hidden_pages_are_silenced() {
-    let poller = Poller::start(Arc::new(Fake::default()), |_| {});
+    let poller = Poller::start(Arc::new(Fake::default()), None, |_| {});
     let order = |slot, delay_ms| Order { slot, delay_ms, duration_ms: u32::MAX, strong: 1, weak: 1 };
     poller.rumble(1, order(0, 0));
     poller.rumble(2, order(1, u32::MAX));
@@ -129,4 +129,52 @@ fn hidden_pages_are_silenced() {
     assert!(motors[1].is_none());
     poller.silence(&|page| page != 1);
     assert!(poller.motors.lock().unwrap()[0].is_none());
+}
+
+/// Unos mandos cuya parada de motores no vuelve hasta que la prueba quiera.
+#[derive(Debug)]
+struct SlowToStop {
+    fake: Fake,
+    release: Mutex<mpsc::Receiver<()>>,
+}
+
+impl Pads for SlowToStop {
+    fn read(&self, slot: usize) -> Option<Pad> {
+        self.fake.read(slot)
+    }
+
+    fn rumble(&self, slot: usize, strong: u16, weak: u16) {
+        if (strong, weak) == (0, 0) {
+            let _ = self.release.lock().unwrap_or_else(PoisonError::into_inner).recv();
+        }
+        self.fake.rumble(slot, strong, weak);
+    }
+}
+
+/// El hilo que deja de leer para los motores; el que lo releva no manda nada antes, o esa parada
+/// apagaria su primera orden.
+#[test]
+fn a_new_poller_waits_for_the_old_one_to_stop_the_motors() {
+    let (release, gate) = mpsc::channel();
+    let pads = Arc::new(SlowToStop { fake: Fake::default(), release: Mutex::new(gate) });
+    let wait = Duration::from_secs(60);
+    let until = |n: usize| {
+        let start = Instant::now();
+        while pads.fake.rumbles().len() < n && start.elapsed() < wait {
+            std::thread::sleep(TICK);
+        }
+    };
+    let order = |strong| Order { slot: 0, delay_ms: 0, duration_ms: MAX_RUMBLE_MS, strong, weak: strong };
+    let old = Poller::start(pads.clone(), None, |_| {});
+    old.rumble(1, order(1));
+    until(1);
+    let new = Poller::start(pads.clone(), old.stop(), |_| {});
+    new.rumble(2, order(2));
+    // Solo da tiempo a que llegue lo que no debe llegar.
+    std::thread::sleep(TICK * 10);
+    assert_eq!(pads.fake.rumbles(), [(0, 1, 1)]);
+    release.send(()).unwrap();
+    until(3);
+    assert_eq!(pads.fake.rumbles(), [(0, 1, 1), (0, 0, 0), (0, 2, 2)]);
+    drop(release);
 }

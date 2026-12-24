@@ -85,8 +85,7 @@ impl Processes {
         self.coord.gone(|c| c.page == page);
         self.shared_gone(|_, p| p == page);
         self.passkeys_page_gone(page);
-        self.location_page_gone(page);
-        self.gamepads_retain(|_, asking| asking != page);
+        self.devices_page_gone(page);
         self.deliver_coord();
     }
 
@@ -98,8 +97,7 @@ impl Processes {
         self.idb.set_backlog(host, 0);
         self.coord.gone(|c| c.host == host);
         self.passkeys_host_gone(host);
-        self.location_host_gone(host);
-        self.gamepads_retain(|asking, _| asking != host);
+        self.devices_host_gone(host);
         self.sw_host_gone(host);
         self.shared_host_gone(host);
         self.deliver_coord();

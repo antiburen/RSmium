@@ -12,6 +12,7 @@ use rsm_protocol::{DocumentId, PageId};
 pub use rsm_sys::gamepad::{Pad, Pads, SLOTS};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// Lo que hay en cada puesto.
@@ -45,6 +46,8 @@ pub struct Gamepads {
     /// dice uno anterior.
     poller: Option<Poller>,
     generation: u64,
+    /// El hilo anterior, que quiza aun este parando los motores: el siguiente lo espera.
+    retired: Option<JoinHandle<()>>,
 }
 
 fn pressed(pad: &Pad) -> bool {
@@ -108,7 +111,9 @@ impl Gamepads {
     /// `report` recibe, desde el hilo, el numero de la lectura y lo que haya.
     pub fn update(&mut self, visible: &dyn Fn(PageId) -> bool, pads: Option<&Arc<dyn Pads>>, report: impl Fn(u64, Snapshot) + Send + 'static) {
         if !self.tell(visible) {
-            self.poller = None;
+            if let Some(poller) = self.poller.take() {
+                self.retired = poller.stop();
+            }
             return;
         }
         match (&self.poller, pads) {
@@ -116,7 +121,8 @@ impl Gamepads {
             (None, Some(pads)) => {
                 self.generation += 1;
                 let generation = self.generation;
-                self.poller = Some(Poller::start(pads.clone(), move |snapshot| report(generation, snapshot)));
+                let previous = self.retired.take();
+                self.poller = Some(Poller::start(pads.clone(), previous, move |snapshot| report(generation, snapshot)));
             }
             (None, None) => {}
         }
@@ -181,16 +187,29 @@ const EMPTY_EVERY: u32 = 60;
 struct Poller {
     stop: Arc<AtomicBool>,
     motors: Motors,
+    thread: Option<JoinHandle<()>>,
 }
 
 impl Poller {
-    /// `report` recibe desde el hilo lo que hay, al empezar y cada vez que cambia.
-    fn start(pads: Arc<dyn Pads>, report: impl Fn(Snapshot) + Send + 'static) -> Poller {
+    /// `report` recibe desde el hilo lo que hay, al empezar y cada vez que cambia. El hilo nuevo
+    /// no toca los mandos hasta que `previous` acaba: asi su parada de motores no llega despues de
+    /// una orden de este.
+    fn start(pads: Arc<dyn Pads>, previous: Option<JoinHandle<()>>, report: impl Fn(Snapshot) + Send + 'static) -> Poller {
         let (stop, motors) = (Arc::new(AtomicBool::new(false)), Motors::default());
-        let poller = Poller { stop: stop.clone(), motors: motors.clone() };
+        let (stopped, wanted) = (stop.clone(), motors.clone());
         // Sin hilo no hay mandos, que es lo que ve quien no tiene ninguno.
-        let _ = std::thread::Builder::new().name("rsm-mandos".into()).spawn(move || run(&*pads, &report, &stop, &motors));
-        poller
+        let thread = std::thread::Builder::new().name("rsm-mandos".into()).spawn(move || {
+            if let Some(previous) = previous {
+                let _ = previous.join();
+            }
+            run(&*pads, &report, &stopped, &wanted);
+        });
+        Poller { stop, motors, thread: thread.ok() }
+    }
+
+    /// Manda parar, sin esperar, y devuelve el hilo.
+    fn stop(mut self) -> Option<JoinHandle<()>> {
+        self.thread.take()
     }
 
     /// Vibra por cuenta de `owner`.

@@ -51,6 +51,10 @@ pub struct Areas {
     pub uadata_register: Register,
     /// `Permissions` y `PermissionStatus` (`navigator.permissions`).
     pub permissions_register: Register,
+    /// La pagina escucha en la ventana a un sensor de movimiento u orientacion.
+    pub device_listen: fn(&Cx, &mut Runtime, &str) -> Res<()>,
+    /// `document.createEvent` de un suceso de un aparato; `None`, no existe aqui.
+    pub device_event: fn(&Cx, &mut Runtime, &str) -> Res<Option<Value>>,
     /// `navigator.credentials` y `PublicKeyCredential`, si el integrador ofrece claves de acceso.
     pub credentials_register: Register,
     /// `navigator.mediaDevices`, si el integrador ofrece camara y microfono.
@@ -284,6 +288,8 @@ static SIN_AREAS: Areas = Areas {
     wasm_register: |_, _, _| Ok(()),
     uadata_register: |_, _, _| Ok(()),
     permissions_register: |_, _, _| Ok(()),
+    device_listen: |_, _, _| Ok(()),
+    device_event: |_, _, _| Ok(None),
     credentials_register: |_, _, _| Ok(()),
     capture_register: |_, _, _| Ok(()),
     stream_play: |_, _, _| Ok(None),

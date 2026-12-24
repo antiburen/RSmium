@@ -255,6 +255,8 @@ const made = (C, st, mutable) => { const o = create(C.prototype); S.set(o, st); 
 return {
   __proto__: null,
   matrix: v => made(DOMMatrix, v.length === 6 ? state(from6(v), true) : state(copy(v), false), true),
+  // Escribe los 16 de `v` en una `DOMMatrix` que se pueda cambiar (`populateMatrix`).
+  write: (o, v) => { const s = S.get(o); if (!s || !MUTABLE.has(o) || s.v.length !== 16) return false; s.v = copy(v); s.flat = false; return true; },
   point: (x, y) => new DOMPoint(x, y),
   // Para clonar (ver `geometry::Kind`): lo que viaja de un punto o una matriz, y al reves.
   read: o => {
@@ -276,7 +278,7 @@ pub(crate) fn install(cx: &Cx, rt: &mut Runtime) -> Res<()> {
     let cx_rc = cx.self_rc();
     let [class_of, member, ..] = rsm_webapi_core::deferred::completers(&cx_rc, rt);
     let made = rt.call_raw(f, Value::UNDEFINED, &[class_of, member])?;
-    for (k, name) in [("matrix", "domMatrix"), ("point", "domPoint"), ("read", "domRead"), ("make", "domMake")] {
+    for (k, name) in [("matrix", "domMatrix"), ("point", "domPoint"), ("read", "domRead"), ("make", "domMake"), ("write", "domWrite")] {
         let v = rsm_webapi_core::bind::get(cx, rt, made, k)?;
         cx.set_misc(rt, name, v);
     }

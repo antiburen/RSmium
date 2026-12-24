@@ -163,4 +163,4 @@ excepcion rsm-webgl/glsl        8000  2027-06-30  compilador GLSL propio; candid
 excepcion rsm-parked            1400  2027-06-30  crate nuevo y pequeno: su tamano al separarlo mas un 10 %
 excepcion rsm-files              755  2027-06-30  crate pequeno: con la lectura para enviar desde disco, su tamano mas un 10 %
 excepcion rsm-webapi-files       235  2027-06-30  crate nuevo y pequeno: su tamano al crearlo mas un 10 %
-excepcion rsm-webapi-devices   900  2027-06-30  crate nuevo y pequeno: su tamano actual mas un 10 %
+excepcion rsm-webapi-devices  1540  2027-06-30  crate nuevo y pequeno: su tamano actual mas un 10 %

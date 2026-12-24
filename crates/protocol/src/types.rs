@@ -671,7 +671,11 @@ pub mod frame_features {
     pub const CAPTURE: u32 = 1 << 15;
     /// El navegador puede abrirlos: `navigator.mediaDevices.getUserMedia` existe.
     pub const CAPTURE_STREAMS: u32 = 1 << 16;
-    pub const ALL: u32 = 2047 | CAMERA | MICROPHONE | CAPTURE | CAPTURE_STREAMS;
+    /// La politica de permisos del documento incluye `accelerometer`, `gyroscope` y `magnetometer`.
+    pub const ACCELEROMETER: u32 = 1 << 11;
+    pub const GYROSCOPE: u32 = 1 << 12;
+    pub const MAGNETOMETER: u32 = 1 << 17;
+    pub const ALL: u32 = (1 << 18) - 1;
 }
 
 /// Lo que el usuario ya decidio sobre los permisos de un sitio, en una palabra: dos bits por

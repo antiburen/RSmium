@@ -1132,7 +1132,10 @@ fn register_window(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
         .getter("localStorage", |cx, rt, _| crate::data::storage(cx, rt, crate::host::StorageKind::Local))
         .getter("sessionStorage", |cx, rt, _| crate::data::storage(cx, rt, crate::host::StorageKind::Session));
     let w = events::handler_props(w, events::GLOBAL_HANDLERS);
-    let w = events::handler_props(w, events::WINDOW_HANDLERS);
+    let mut w = events::handler_props(w, events::WINDOW_HANDLERS);
+    if crate::page::secure_context(cx) && cx.host().devices() {
+        w = events::handler_props(w, &["devicemotion", "deviceorientation", "deviceorientationabsolute"]);
+    }
     w.plain(rt, reg);
     // `window.chrome` como en Chrome fuera de las extensiones (sin `runtime`); `loadTimes`, `csi` y
     // `app` los pone `compat_install`. Algunas paginas lo miran para creerse el agente de usuario.

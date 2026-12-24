@@ -5875,7 +5875,9 @@ fn fakes() -> &'static (Arc<rsm_devices::location::fake::Fake>, Arc<rsm_devices:
 fn fake_devices() -> rsm_devices::Providers {
     let (location, pads) = fakes();
     pads.set(0, Some(rsm_sys::gamepad::Pad { buttons: 0x1000, ..Default::default() }));
-    rsm_devices::Providers { location: Some(location.clone()), gamepads: Some(pads.clone()) }
+    let sensors = rsm_devices::sensors::fake::Fake::default();
+    sensors.set(rsm_devices::sensors::Kind::Accelerometer, rsm_sys::sensors::Reading { z: 9.8, ..Default::default() });
+    rsm_devices::Providers { location: Some(location.clone()), gamepads: Some(pads.clone()), sensors: Some(Arc::new(sensors)) }
 }
 
 /// El renderer hostil de esa prueba: pide sin mirar politica ni permiso y cuenta lo que le llega.
@@ -5890,6 +5892,7 @@ fn hostile_devices(
     use rsm_protocol::devices::DeviceOp;
     let ask = |op| send(&ToBrowser::Device { page, doc, op });
     ask(DeviceOp::WatchPads {});
+    ask(DeviceOp::Sense { kind: 0, interval_ms: 16 });
     ask(DeviceOp::Rumble { slot: 0, delay_ms: 0, duration_ms: 1000, strong: u16::MAX, weak: u16::MAX });
     ask(DeviceOp::Locate { id: if framed { 2 } else { 1 }, high_accuracy: false, watch: true, maximum_age_ms: 0 });
     while let Some(b) = recv() {
@@ -5908,12 +5911,12 @@ fn hostile_devices(
 }
 
 /// Un renderer comprometido pide lo que quiere: sin la politica del documento no sabe nada de los
-/// mandos (ni vibra ninguno), un marco sin la ubicacion delegada no hace preguntar y sin permiso no
+/// mandos (ni vibra ninguno) ni de los sensores, un marco sin la ubicacion delegada no hace preguntar y sin permiso no
 /// hay posicion ni se arranca el proveedor.
 #[test]
 fn hostile_renderers_get_no_device_the_browser_does_not_give() {
     let net = net();
-    for (policy, pads_expected) in [("Permissions-Policy: gamepad=()\r\n", false), ("", true)] {
+    for (policy, pads_expected) in [("Permissions-Policy: gamepad=(), accelerometer=()\r\n", false), ("", true)] {
         let (a, b) = (Site::start("127.0.0.1"), Site::start("127.0.0.2"));
         a.page_with("/", policy, "pestana");
         b.page("/marco", "marco");
@@ -5941,11 +5944,12 @@ fn hostile_renderers_get_no_device_the_browser_does_not_give() {
         assert!(fakes().0.watches().is_empty());
         if pads_expected {
             assert!(console_has(&mut p, &mut seen, page, "aparato Pads"), "{:#?}", p.console(page));
+            assert!(console_has(&mut p, &mut seen, page, "aparato Sensed"), "{:#?}", p.console(page));
         } else {
             // Solo da tiempo a que llegue lo que no debe llegar.
             pump_progress(&mut p, &mut seen, page, Duration::from_secs(2), |_, _| false);
             let console = p.console(page).join("\n");
-            assert!(!console.contains("aparato Pads"), "{console}");
+            assert!(!console.contains("aparato Pads") && !console.contains("aparato Sensed"), "{console}");
             assert!(fakes().1.rumbles().is_empty());
         }
     }

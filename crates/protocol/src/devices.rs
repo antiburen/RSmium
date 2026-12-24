@@ -56,6 +56,9 @@ wire_enum! {
         WatchPads = 3 {},
         /// Vibrar el mando del puesto `slot`: a los `delay_ms`, durante `duration_ms`.
         Rumble = 4 { slot: u8, delay_ms: u32, duration_ms: u32, strong: u16, weak: u16 },
+        /// El documento quiere el sensor `kind` (acelerometro, giroscopo, orientacion absoluta y
+        /// relativa) cada `interval_ms`; 0, deja de quererlo.
+        Sense = 5 { kind: u8, interval_ms: u32 },
     }
 }
 
@@ -67,5 +70,7 @@ wire_enum! {
         LocationFailed = 3 { id: u32, error: LocationError },
         /// Los mandos conectados, cuando algo cambia en ellos.
         Pads = 4 { pads: Vec<PadState> },
+        /// Una lectura, ya redondeada; sin `available`, el equipo no tiene el sensor.
+        Sensed = 5 { kind: u8, available: bool, x: f64, y: f64, z: f64, w: f64 },
     }
 }

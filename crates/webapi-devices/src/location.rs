@@ -112,7 +112,7 @@ pub(crate) fn deliver(cx: &Cx, rt: &mut Runtime, ev: DeviceEvent) -> Res<()> {
             let message = rt.string(message).map_err(|e| cx.jerr(e))?;
             ("failed", vec![number(f64::from(id)), number(f64::from(code)), message])
         }
-        DeviceEvent::Pads { .. } => return Ok(()),
+        DeviceEvent::Pads { .. } | DeviceEvent::Sensed { .. } => return Ok(()),
     };
     let f = get(cx, rt, api, name)?;
     call(cx, rt, f, Value::UNDEFINED, &args)?;

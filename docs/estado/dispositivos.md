@@ -49,3 +49,25 @@ Con XInput (`rsm-sys`, `gamepad`); `rsm_devices::gamepad` decide quien sabe de e
 ### Pruebas
 Con mandos de mentira (`rsm_devices::gamepad::fake`, orden `mando` del modo de prueba). Sin probar con un mando
 de verdad.
+
+## Movimiento y orientacion (`DeviceMotionEvent`, `DeviceOrientationEvent`, `Sensor`)
+Con `Windows.Devices.Sensors` (`rsm-sys`, `sensors`); `rsm_devices::sensors` decide quien lee que y lo redondea
+antes de que salga del navegador.
+
+### Soportado
+- `devicemotion`, `deviceorientation`, `deviceorientationabsolute` y sus manejadores en la ventana.
+- `Sensor`, `Accelerometer`, `LinearAccelerationSensor`, `GravitySensor`, `Gyroscope`, `OrientationSensor`,
+  `AbsoluteOrientationSensor`, `RelativeOrientationSensor` y `SensorErrorEvent`.
+- Solo en contextos seguros, con la politica `accelerometer`, `gyroscope` y `magnetometer` (por omision, el propio
+  origen), sin aviso, como Chrome.
+- Como mucho 60 lecturas por segundo, redondeadas (0,1 m/s^2; 0,1 grados), y solo con la pagina a la vista.
+- En un equipo sin el sensor: un suceso con todo nulo, o el error `NotReadableError` en `Sensor`, como Chrome.
+
+### No soportado
+- `AmbientLightSensor`, `Magnetometer` y el aviso `compassneedscalibration`.
+- En el documento en blanco de un marco no hay sensores.
+- `referenceFrame: 'screen'` se admite pero las lecturas son las del aparato.
+
+### Pruebas
+Con sensores de mentira (`rsm_devices::sensors::fake`, orden `sensor` del modo de prueba). Sin probar con un equipo
+que tenga sensores.

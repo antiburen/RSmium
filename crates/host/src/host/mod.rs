@@ -347,16 +347,8 @@ pub(crate) enum HostMsg {
         token: u64,
         result: Result<passkeys::Outcome, rsm_sys::webauthn::Failure>,
     },
-    /// El proveedor de ubicacion dice algo (ver [`crate::devices`]).
-    Location {
-        generation: u64,
-        result: Result<rsm_sys::location::Fix, rsm_sys::location::Failure>,
-    },
-    /// El hilo de los mandos dice lo que hay.
-    Pads {
-        generation: u64,
-        snapshot: rsm_devices::gamepad::Snapshot,
-    },
+    /// Los hilos de los aparatos del equipo dicen algo.
+    Device(rsm_devices::Report),
     /// La respuesta a las consultas de disponibilidad.
     PasskeyAvailable {
         private: bool,
@@ -616,9 +608,8 @@ pub struct Processes {
     passkeys: passkeys::Passkeys,
     /// Dispositivos de captura y lo decidido sobre los permisos (ver [`capture`]).
     pub(crate) captures: capture::Captures,
-    /// Las peticiones de `navigator.geolocation` (ver [`location`]).
-    pub(crate) location: rsm_devices::location::Location,
-    pub(crate) gamepads: rsm_devices::gamepad::Gamepads,
+    /// Lo que las paginas tienen en marcha de los aparatos del equipo.
+    pub(crate) devices: rsm_devices::Devices,
     /// Cache Storage de los dos perfiles.
     pub cache: crate::cache::CacheHub,
     /// WebSocket de las paginas (ver [`sockets`]).
@@ -727,8 +718,7 @@ impl Processes {
             coord: crate::coord::CoordHub::new(),
             passkeys: passkeys::Passkeys::default(),
             captures: Default::default(),
-            location: Default::default(),
-            gamepads: Default::default(),
+            devices: Default::default(),
             sockets: sockets::Sockets::default(),
             accounts: Default::default(),
             gl: webgl::GlRoutes::default(),
@@ -1596,8 +1586,7 @@ impl Processes {
         self.update_priority(host);
         self.tab_changed(page);
         self.sw_focus(page);
-        self.location_update();
-        self.gamepads_update();
+        self.devices_update();
     }
 
     pub fn find(&mut self, page: PageId, find_id: u32, text: &str, forward: bool, match_case: bool, find_next: bool) {
@@ -1820,8 +1809,7 @@ impl Processes {
                 HostMsg::Passkey { token, result } => self.on_passkey_done(token, result),
                 HostMsg::Files(done) => self.files_done(done, out),
                 HostMsg::PasskeyAvailable { private, available } => self.on_passkey_available(private, available),
-                HostMsg::Location { generation, result } => self.on_location(generation, result),
-                HostMsg::Pads { generation, snapshot } => self.on_pads(generation, snapshot),
+                HostMsg::Device(report) => self.on_device_report(report),
                 HostMsg::FetchDone { page, request, id } => {
                     if let Some(p) = self.pages.get_mut(&page)
                         && p.fetches.get(&request).is_some_and(|f| f.id == id)

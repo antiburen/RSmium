@@ -1833,6 +1833,8 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     wasm_register: crate::wasm::register,
     uadata_register: crate::uadata::register,
     permissions_register: crate::permissions::register,
+    device_listen: rsm_webapi_devices::listen,
+    device_event: rsm_webapi_devices::create_event,
     credentials_register: rsm_webapi_credentials::register,
     capture_register: rsm_webapi_capture::register,
     stream_play: rsm_webapi_audio::play,

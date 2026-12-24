@@ -151,7 +151,9 @@ the tab's origin, is the only process that talks to Windows, and answers only do
 visible. Location (`rsm_devices::location`, `rsm_sys::location`) runs the system provider only while a granted
 request is in a visible tab. Game pads need no permission: a document that may use them (`Permissions-Policy:
 gamepad`) hears of them only after a button is pressed while it is visible, and they are read only while one of
-those documents is on screen (`rsm_devices::gamepad`, XInput in `rsm_sys::gamepad`).
+those documents is on screen (`rsm_devices::gamepad`, XInput in `rsm_sys::gamepad`). Motion sensors need no
+permission either: only secure contexts, `accelerometer`, `gyroscope` and `magnetometer`, read while a page that
+wants them is on screen, rounded and at most 60 times a second (`rsm_devices::sensors`, `rsm_sys::sensors`).
 
 ## BroadcastChannel and Web Locks
 The browser distributes them (`rsm_coord::CoordHub`). The scope is that of `localStorage`: profile (normal or
@@ -297,7 +299,7 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | webapi-tasks | js, webapi-core | `scheduler` and `TaskController` (`scheduler.js`), `Observable` and `EventTarget.when` (`observable.js`), `ReportingObserver` (`reporting.js`) and `requestAnimationFrame` in dedicated workers (`frames.js`) |
 | webapi-credentials | codec, js, webapi-host, webapi-core | passkeys (WebAuthn) for scripts: `navigator.credentials`, `PublicKeyCredential`; the browser decides and talks to the authenticator |
 | webapi-capture | js, webapi-host, webapi-core | `navigator.mediaDevices` (`enumerateDevices`, `devicechange`) for scripts; the browser decides what each document sees |
-| webapi-devices | js, webapi-host, webapi-core | devices of the machine for scripts: `navigator.geolocation` (`geolocation.js`) and game pads (`gamepad.js`); the browser checks, asks and is the only one that talks to Windows |
+| webapi-devices | js, webapi-host, webapi-core | devices of the machine for scripts: `navigator.geolocation` (`geolocation.js`), game pads (`gamepad.js`) and motion sensors (`sensors.js`); the browser checks, asks and is the only one that talks to Windows |
 | webapi-dom | dom, html, js, webapi-core | Loose DOM for scripts: `TreeWalker` and `NodeIterator`, HTML and XML serialization, `DOMParser` and `XMLSerializer`; `ResizeObserver`, `IntersectionObserver` and `DataTransfer` (`datatransfer.js`) |
 | webapi-ws | js, webapi-host, webapi-core | `WebSocket` and `EventSource` (`eventsource.js`) for scripts |
 | webapi-net | url, html, js, webapi-host, webapi-core | `fetch`, `Request`, `Response`, `Headers`, `XMLHttpRequest` and `navigator.sendBeacon` for scripts (their object data and the requests in flight stay in webapi-core) |

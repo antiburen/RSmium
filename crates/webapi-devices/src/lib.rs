@@ -12,6 +12,7 @@
 #![doc(test(attr(forbid(unsafe_code))))]
 
 mod location;
+mod motion;
 mod pads;
 
 use rsm_js::{CallInfo, Runtime, Value};
@@ -63,7 +64,20 @@ pub fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
         return Ok(());
     }
     location::install(cx, rt)?;
-    pads::install(cx, rt)
+    pads::install(cx, rt)?;
+    motion::install(cx, rt)
+}
+
+/// La pagina escucha en la ventana a `ty` (`devicemotion` o `deviceorientation*`).
+#[doc(hidden)]
+pub fn listen(cx: &Cx, rt: &mut Runtime, ty: &str) -> Res<()> {
+    motion::listen(&cx.self_rc(), rt, ty)
+}
+
+/// `document.createEvent` de los sucesos de movimiento y orientacion.
+#[doc(hidden)]
+pub fn create_event(cx: &Cx, rt: &mut Runtime, name: &str) -> Res<Option<Value>> {
+    motion::create(&cx.self_rc(), rt, name)
 }
 
 type Native = fn(&Rc<Cx>, &mut Runtime, &CallInfo) -> Res<Value>;
@@ -149,6 +163,25 @@ fn send(cx: &Cx, op: DeviceOp) {
     cx.with_host(|h, _| h.device_send(op));
 }
 
+/// Evento de confianza creado aqui (el guion le pone su prototipo y sus datos).
+fn trusted(cx: &Rc<Cx>, rt: &mut Runtime, call: &CallInfo) -> Res<Value> {
+    let ty = rsm_webapi_core::bind::to_str(cx, rt, call.arg(0))?;
+    let (ev, _) = rsm_webapi_core::events::new_trusted_event(cx, rt, "Event", &ty, false, false)?;
+    Ok(ev)
+}
+
+/// Lanza en `target` un evento de `trusted`: nunca marca de confianza otro.
+fn dispatch_on(cx: &Rc<Cx>, rt: &mut Runtime, target: Value, ev: Value) -> Res<Value> {
+    rsm_webapi_core::events::dispatch_trusted(cx, rt, target, ev)?;
+    Ok(Value::UNDEFINED)
+}
+
+/// `dispatch_on` en la ventana.
+fn dispatch(cx: &Rc<Cx>, rt: &mut Runtime, call: &CallInfo) -> Res<Value> {
+    let window = rt.global_object();
+    dispatch_on(cx, rt, window, call.arg(0))
+}
+
 /// Novedad del navegador.
 #[doc(hidden)]
 pub fn receive(cx: &Cx, ev: DeviceEvent) {
@@ -183,6 +216,10 @@ fn drain_inner(cx: &Cx, rt: &mut Runtime) -> Res<()> {
         let r = match ev {
             DeviceEvent::Pads { pads } => match cx.me.borrow().upgrade() {
                 Some(cx) => pads::deliver(&cx, rt, &pads),
+                None => Ok(()),
+            },
+            DeviceEvent::Sensed { kind, available, x, y, z, w } => match cx.me.borrow().upgrade() {
+                Some(cx) => motion::deliver(&cx, rt, kind, available.then_some([x, y, z, w])),
                 None => Ok(()),
             },
             ev => location::deliver(cx, rt, ev),

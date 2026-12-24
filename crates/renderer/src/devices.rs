@@ -9,6 +9,7 @@ pub(crate) fn to_browser(op: w::DeviceOp) -> p::DeviceOp {
         w::DeviceOp::Locate { id, high_accuracy, watch, maximum_age_ms } => p::DeviceOp::Locate { id, high_accuracy, watch, maximum_age_ms },
         w::DeviceOp::StopLocating { id } => p::DeviceOp::StopLocating { id },
         w::DeviceOp::WatchPads {} => p::DeviceOp::WatchPads {},
+        w::DeviceOp::Sense { kind, interval_ms } => p::DeviceOp::Sense { kind, interval_ms },
         w::DeviceOp::Rumble { slot, delay_ms, duration_ms, strong, weak } => p::DeviceOp::Rumble { slot, delay_ms, duration_ms, strong, weak },
     }
 }
@@ -38,6 +39,7 @@ pub(crate) fn to_page(ev: p::DeviceEvent) -> w::DeviceEvent {
                 p::LocationError::Unavailable => w::LocationError::Unavailable,
             },
         },
+        p::DeviceEvent::Sensed { kind, available, x, y, z, w } => w::DeviceEvent::Sensed { kind, available, x, y, z, w },
         p::DeviceEvent::Pads { pads } => w::DeviceEvent::Pads {
             pads: pads
                 .into_iter()

@@ -41,6 +41,9 @@ pub struct PadState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Policy {
     Gamepad,
+    Accelerometer,
+    Gyroscope,
+    Magnetometer,
 }
 
 /// `id` lo elige la API web, unico en su documento.
@@ -67,6 +70,11 @@ pub enum DeviceOp {
         strong: u16,
         weak: u16,
     },
+    /// El documento quiere el sensor `kind` cada `interval_ms`; 0, deja de quererlo.
+    Sense {
+        kind: u8,
+        interval_ms: u32,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -86,5 +94,14 @@ pub enum DeviceEvent {
     /// Los mandos conectados, cuando algo cambia en ellos.
     Pads {
         pads: Vec<PadState>,
+    },
+    /// Una lectura de un sensor; sin `available`, el equipo no lo tiene.
+    Sensed {
+        kind: u8,
+        available: bool,
+        x: f64,
+        y: f64,
+        z: f64,
+        w: f64,
     },
 }

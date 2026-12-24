@@ -1,7 +1,7 @@
 //! Las primitivas de `gamepad.js` y `navigator.getGamepads`. La pagina solo dice que los quiere;
 //! lo que hay en cada puesto lo manda el navegador cuando decide que la pagina puede saberlo.
 
-use crate::{Lazy, Native, load, num, send, with};
+use crate::{Lazy, Native, dispatch, load, num, send, trusted, with};
 use rsm_js::{Runtime, Value};
 use rsm_webapi_core::bind::{call, get};
 use rsm_webapi_core::cx::{Cx, Res};
@@ -83,20 +83,6 @@ fn rumble(cx: &Rc<Cx>, _: &mut Runtime, call: &rsm_js::CallInfo) -> Res<Value> {
 fn later(cx: &Rc<Cx>, rt: &mut Runtime, call: &rsm_js::CallInfo) -> Res<Value> {
     let (ms, f) = (f64::from(num(call.arg(0))), call.arg(1));
     crate::timer(cx, rt, ms, f)?;
-    Ok(Value::UNDEFINED)
-}
-
-/// Evento de confianza creado aqui (`gamepad.js` le pone su prototipo y sus datos).
-fn trusted(cx: &Rc<Cx>, rt: &mut Runtime, call: &rsm_js::CallInfo) -> Res<Value> {
-    let ty = rsm_webapi_core::bind::to_str(cx, rt, call.arg(0))?;
-    let (ev, _) = rsm_webapi_core::events::new_trusted_event(cx, rt, "Event", &ty, false, false)?;
-    Ok(ev)
-}
-
-/// Lanza en la ventana un evento de `trusted`: nunca marca de confianza otro.
-fn dispatch(cx: &Rc<Cx>, rt: &mut Runtime, call: &rsm_js::CallInfo) -> Res<Value> {
-    let window = rt.global_object();
-    rsm_webapi_core::events::dispatch_trusted(cx, rt, window, call.arg(0))?;
     Ok(Value::UNDEFINED)
 }
 
