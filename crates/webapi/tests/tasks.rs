@@ -370,6 +370,61 @@ fn reports_are_kept_before_anything_is_loaded() {
     assert_eq!(out, "100");
 }
 
+/// Pasados los cien, el mas antiguo se descarta sin llamar a nada que la pagina pueda haber
+/// cambiado.
+#[test]
+fn the_report_list_never_reaches_the_page() {
+    let out = fresh(
+        "const m = document.createElement('meta'); m.httpEquiv = 'Content-Security-Policy'; m.content = \"connect-src 'none'\"; document.head.appendChild(m);
+        let taken = 0;
+        for (const name of ['shift', 'push', 'splice', 'slice', 'concat']) {
+            const real = Array.prototype[name];
+            Array.prototype[name] = function (...args) {
+                if (this.length > 0 && typeof this[0] === 'object' && this[0] !== null && this[0].type === 'csp-violation') taken++;
+                return Reflect.apply(real, this, args);
+            };
+        }
+        for (let i = 0; i < 105; i++) fetch('/r' + i).catch(() => {});
+        await new Promise(r => setTimeout(r, 20));
+        const o = new ReportingObserver(() => {}, { buffered: true });
+        o.observe();
+        const all = o.takeRecords();
+        return [taken, all.length, all[0].body.blockedURL, all[99].body.blockedURL].join(' ');",
+    );
+    assert_eq!(out, "0 100 https://example.test/r5 https://example.test/r104");
+}
+
+/// Muchas en una cola, con abortadas entre medias y un cambio de prioridad que las mezcla con
+/// otras: corren las vivas, en el orden en que entraron.
+#[test]
+fn long_queues_keep_their_order_through_aborts_and_priority_changes() {
+    let out = fresh(
+        "const log = [], done = [], mine = new TaskController({ priority: 'background' }), other = new AbortController();
+        let aborted = 0;
+        const add = (name, options) => done.push(scheduler.postTask(() => {
+            log.push(name);
+            if (name === 'v2') { mine.setPriority('user-visible'); other.abort(); }
+        }, options).catch(() => { aborted++; }));
+        for (let i = 0; i < 400; i++) {
+            if (i % 3 === 0) add('c' + i, { signal: mine.signal });
+            else if (i % 3 === 1) add('a' + i, { signal: other.signal, priority: 'background' });
+            else add('v' + i);
+        }
+        await Promise.all(done);
+        const want = ['v2'];
+        for (let i = 0; i < 400; i++) if (i % 3 !== 1 && i !== 2) want.push((i % 3 === 0 ? 'c' : 'v') + i);
+        eq(log.join(), want.join());
+        // Otra tanda con la misma senal, ya recorrida la primera.
+        log.length = 0;
+        for (let i = 0; i < 200; i++) add('d' + i, { signal: mine.signal });
+        mine.setPriority('user-blocking');
+        await Promise.all(done);
+        eq(log.length, 200); eq(log[0], 'd0'); eq(log[199], 'd199');
+        return aborted;",
+    );
+    assert_eq!(out, "133");
+}
+
 /// Todo, con el recolector en cada punto seguro: lo que guardan las colas, las senales y los
 /// informes sigue vivo.
 #[test]

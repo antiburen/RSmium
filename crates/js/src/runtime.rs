@@ -418,7 +418,9 @@ pub struct Runtime {
     /// presupuesto cuenta trabajo y no espera (otro proceso con turno, una respuesta sincrona).
     pub(crate) budget_clock: Option<crate::BudgetClock>,
     pub(crate) budget_start: Option<std::time::Duration>,
-    pub(crate) classes: Vec<crate::api::HostClass>,
+    // Caja a proposito: la tabla guarda punteros y una clase de mas no vuelve a costar la tabla.
+    #[allow(clippy::vec_box)]
+    pub(crate) classes: Vec<Box<crate::api::HostClass>>,
     /// Huecos de `classes` libres, y los que lo seran al acabar la recoleccion en curso.
     pub(crate) free_classes: Vec<u32>,
     pub(crate) dying_classes: Vec<u32>,

@@ -31,61 +31,88 @@
 
   // Por rango: 0 continuaciones `user-blocking`, 1 `user-blocking`, 2 continuaciones
   // `user-visible`, 3 `user-visible`, 4 continuaciones `background`, 5 `background`. Los tres
-  // primeros van antes que las demas tareas, el 3 como ellas y los otros despues.
+  // primeros van antes que las demas tareas, el 3 como ellas y los otros despues. Cada cola va
+  // por orden de entrada y se consume por `head`: ni sacar la primera ni abortar recorren lo que
+  // espera. Las abortadas se quedan, muertas, hasta que les toca.
+  const fifo = () => ({ __proto__: null, items: nil(), head: 0 });
   const queues = nil();
-  for (let i = 0; i < 6; i++) put(queues, nil());
+  for (let i = 0; i < 6; i++) put(queues, fifo());
   let sequence = 0;
   // La tarea del planificador en marcha, de la que hereda `yield()`: vale mientras no acabe la
   // tarea del bucle (con sus microtareas).
   let current = null;
 
-  const insert = item => {
-    const queue = queues[item.rank];
-    let i = queue.length;
-    while (i > 0 && queue[i - 1].seq > item.seq) i--;
-    apply(splice, queue, [i, 0, item]);
-  };
-  const remove = item => {
-    const queue = queues[item.rank];
-    for (let i = 0; i < queue.length; i++) {
-      if (queue[i] === item) {
-        apply(splice, queue, [i, 1]);
-        return true;
-      }
+  // Quita la cabeza. Lo ya consumido se suelta en cuanto es la mayor parte de la lista.
+  const advance = queue => {
+    const items = queue.items;
+    items[queue.head++] = null;
+    if (queue.head === items.length) {
+      items.length = 0;
+      queue.head = 0;
+    } else if (queue.head > 64 && queue.head * 2 > items.length) {
+      const rest = nil();
+      for (let i = queue.head; i < items.length; i++) put(rest, items[i]);
+      queue.items = rest;
+      queue.head = 0;
     }
-    return false;
+  };
+  // La primera entrada viva de una cola.
+  const peek = queue => {
+    while (queue.head < queue.items.length) {
+      const item = queue.items[queue.head];
+      if (!item.dead) return item;
+      advance(queue);
+    }
+    return undefined;
+  };
+  // Junta en `queue` las entradas de `list`, las dos por orden de entrada.
+  const merge = (queue, list) => {
+    const old = queue.items, out = nil();
+    let i = queue.head, j = 0;
+    while (i < old.length || j < list.length) {
+      if (j === list.length || (i < old.length && old[i].seq < list[j].seq)) put(out, old[i++]);
+      else put(out, list[j++]);
+    }
+    queue.items = out;
+    queue.head = 0;
   };
   const start = item => {
-    apply(splice, queues[item.rank], [0, 1]);
-    if (item.wait !== null) drop(item.wait.items, item);
+    advance(queues[item.rank]);
+    item.dead = true;
+    if (item.wait !== null) forget(item.wait);
     current = { __proto__: null, task: N.task(), priority: item.priority, source: item.source, signal: item.signal };
-    item.run();
-  };
-  const drop = (list, value) => {
-    for (let i = 0; i < list.length; i++) {
-      if (list[i] === value) {
-        apply(splice, list, [i, 1]);
-        return;
-      }
-    }
+    const run = item.run;
+    item.run = item.reject = null;
+    run();
   };
   // Cada entrada de una cola tiene su tarea en el bucle; las que sobran (abortadas o que
   // cambiaron de prioridad) no hacen nada.
   const first = () => {
-    for (let r = 0; r < 3; r++) if (queues[r].length !== 0) return start(queues[r][0]);
+    for (let r = 0; r < 3; r++) {
+      const item = peek(queues[r]);
+      if (item !== undefined) return start(item);
+    }
   };
   // Una tarea corriente no adelanta a las que entraron despues que ella.
   const normal = seq => {
-    if (queues[3].length !== 0 && queues[3][0].seq <= seq) start(queues[3][0]);
+    const item = peek(queues[3]);
+    if (item !== undefined && item.seq <= seq) start(item);
   };
   const last = () => {
-    for (let r = 4; r < 6; r++) if (queues[r].length !== 0) return start(queues[r][0]);
+    for (let r = 4; r < 6; r++) {
+      const item = peek(queues[r]);
+      if (item !== undefined) return start(item);
+    }
   };
-  const schedule = item => {
-    insert(item);
+  const wake = item => {
     if (item.rank < 3) N.queue(0, first, item.seq);
     else if (item.rank === 3) N.queue(1, normal, sequence);
     else N.queue(2, last, item.seq);
+  };
+  // Lo que entra lleva el numero mas alto: va al final.
+  const schedule = item => {
+    put(queues[item.rank].items, item);
+    wake(item);
   };
 
   // ---- senales ----
@@ -104,37 +131,57 @@
   const waitOf = signal => {
     let w = apply(wmGet, waits, [signal]);
     if (w === undefined) {
-      w = { __proto__: null, items: nil() };
+      // `gone`: cuantas de `items` ya corrieron.
+      w = { __proto__: null, items: nil(), gone: 0 };
       apply(wmSet, waits, [signal, w]);
       N.onAbort(signal, reason => {
         const items = w.items;
         w.items = nil();
+        w.gone = 0;
         for (let i = 0; i < items.length; i++) {
-          items[i].dead = true;
-          remove(items[i]);
-          items[i].reject(reason);
+          const item = items[i];
+          if (item.dead) continue;
+          item.dead = true;
+          const reject = item.reject;
+          item.run = item.reject = null;
+          reject(reason);
         }
       });
     }
     return w;
   };
+  // Una entrada menos esperando: la lista se rehace cuando mas de la mitad ya corrieron.
+  const forget = w => {
+    if (++w.gone <= 64 || w.gone * 2 <= w.items.length) return;
+    const kept = nil();
+    for (let i = 0; i < w.items.length; i++) if (!w.items[i].dead) put(kept, w.items[i]);
+    w.items = kept;
+    w.gone = 0;
+  };
   // Las entradas en cola que siguen la prioridad de `source` pasan a la suya de ahora.
   const move = (source, priority) => {
     const moved = nil();
     for (let r = 0; r < 6; r++) {
-      const queue = queues[r];
-      for (let i = queue.length - 1; i >= 0; i--) {
-        if (queue[i].source === source) {
-          put(moved, queue[i]);
-          apply(splice, queue, [i, 1]);
-        }
+      const queue = queues[r], kept = nil(), out = nil();
+      for (let i = queue.head; i < queue.items.length; i++) {
+        const item = queue.items[i];
+        if (!item.dead) put(item.source === source ? out : kept, item);
       }
+      put(moved, out);
+      queue.items = kept;
+      queue.head = 0;
     }
-    for (let i = moved.length - 1; i >= 0; i--) {
-      const item = moved[i];
-      item.priority = priority;
-      item.rank = rankOf(priority, item.continuation);
-      schedule(item);
+    // Las tareas del bucle se piden de las colas de atras a las de delante.
+    for (let r = 5; r >= 0; r--) {
+      const list = moved[r];
+      if (list.length === 0) continue;
+      const rank = rankOf(priority, list[0].continuation);
+      for (let i = 0; i < list.length; i++) {
+        list[i].priority = priority;
+        list[i].rank = rank;
+        wake(list[i]);
+      }
+      merge(queues[rank], list);
     }
   };
   const change = (signal, x, priority) => {

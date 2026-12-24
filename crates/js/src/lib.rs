@@ -201,6 +201,7 @@ mod fast;
 mod heap;
 mod host_links;
 mod idl;
+mod intern;
 mod internal;
 mod interp;
 mod intl;

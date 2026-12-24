@@ -12,7 +12,7 @@
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
 
-use rsm_js::{CallInfo, HostResult, Runtime, Value, ValueType};
+use rsm_js::{CallInfo, HostResult, Runtime, Value};
 use rsm_webapi_core::bind::{Cls, Reg, array, call, get};
 use rsm_webapi_core::cx::{Cx, Res};
 use rsm_webapi_core::eventloop::{self, Algo, Lane};
@@ -250,6 +250,22 @@ fn held_reports(cx: &Cx, rt: &mut Runtime) -> HostResult {
     Ok(a)
 }
 
+/// Guarda `record` entre los `MAX_REPORTS` ultimos. No llama a ningun metodo del array: serian
+/// los que la pagina haya puesto y recibirian la lista.
+fn keep_report(cx: &Cx, rt: &mut Runtime, record: Value) -> Res<()> {
+    let held = held_reports(cx, rt)?;
+    let mut list = rsm_webapi_core::bind::own_list(cx, rt, held)?;
+    if list.len() < MAX_REPORTS as usize {
+        return rt.define_property(held, &list.len().to_string(), record, true).map_err(|e| cx.jerr(e));
+    }
+    // Se descarta el mas antiguo y la lista se rehace.
+    list.remove(0);
+    list.push(record);
+    let next = array(rt, &list)?;
+    let g = rt.global_object();
+    cx.slot_set(rt, g, "reports", next)
+}
+
 /// Un informe para `ReportingObserver`: su tipo, la URL del documento y los campos de su cuerpo,
 /// en el orden en que los da `toJSON`. Se guarda para los observadores que aun no existen.
 #[doc(hidden)] // interno de rsm-webapi
@@ -260,17 +276,7 @@ pub fn report(cx: &Cx, rt: &mut Runtime, ty: &str, url: &str, body: &[(&str, Val
         rt.define_property(data, name, v, true).map_err(|e| cx.jerr(e))?;
     }
     let record = rt.object();
-    let held = held_reports(cx, rt)?;
-    let n = get(cx, rt, held, "length")?.as_number().unwrap_or(0.0) as u32;
-    if n >= MAX_REPORTS {
-        // Se descarta el mas antiguo.
-        let shift = get(cx, rt, held, "shift")?;
-        if rt.type_of(shift) == ValueType::Function {
-            call(cx, rt, shift, held, &[])?;
-        }
-    }
-    let n = get(cx, rt, held, "length")?.as_number().unwrap_or(0.0) as u32;
-    rt.define_property(held, &n.to_string(), record, true).map_err(|e| cx.jerr(e))?;
+    keep_report(cx, rt, record)?;
     let t = rt.string(ty)?;
     rt.define_property(record, "type", t, true).map_err(|e| cx.jerr(e))?;
     let u = rt.string(url)?;

@@ -33,6 +33,9 @@
     running = null;
     schedule();
   };
+  const drop = (list, id) => {
+    for (let i = 0; i < list.length; i++) if (list[i].id === id) list[i].f = null;
+  };
   let ids = 0;
   const api = {
     __proto__: null,
@@ -50,10 +53,8 @@
       here(this);
       if (arguments.length < 1) throw fail('cancelAnimationFrame', '1 argument required, but only 0 present.');
       const id = handle >>> 0;
-      for (const list of [waiting, running]) {
-        if (list === null) continue;
-        for (let i = 0; i < list.length; i++) if (list[i].id === id) list[i].f = null;
-      }
+      drop(waiting, id);
+      if (running !== null) drop(running, id);
     } }).cancelAnimationFrame,
   };
   return api;

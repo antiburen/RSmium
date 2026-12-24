@@ -3,6 +3,7 @@
 
 use crate::bigint::Big;
 use crate::bytecode::{Handler, Op, UpDesc};
+use crate::intern::Interns;
 use crate::regexp::Regex;
 use crate::strings::{Str, StrBuf, View};
 use crate::value::*;
@@ -48,8 +49,32 @@ fn pool_cap_for(live: usize, young_budget: usize) -> usize {
 }
 /// Entradas de la cache de datos de funciones sin capturas.
 pub(crate) const SHARED_FNS: usize = 64;
+/// Entre estos tamanos una tabla crece por cuartos: es el que tiene la de una ventana recien
+/// abierta, donde doblar hacia que un elemento de mas costara otra vez la tabla entera. Fuera de
+/// ellos dobla (con menos copias al abrir ventanas y marcos), y al pasar de ellos vuelve a las
+/// potencias de dos: la tabla de una pagina grande mide lo mismo que sin este tramo.
+const QUARTERS_FROM: usize = 192 << 10;
+const QUARTERS_UNTIL: usize = 1 << 20;
 /// Elementos a partir de los cuales una tabla deja de crecer doblando.
 const GENTLE_GROWTH: usize = 64 << 10;
+
+/// Hace sitio para un elemento mas en una tabla que crece mientras vive el runtime.
+fn grow_gently<T>(items: &mut Vec<T>) {
+    let n = items.len();
+    if n != items.capacity() {
+        return;
+    }
+    let bytes = n * std::mem::size_of::<T>();
+    if (QUARTERS_FROM..QUARTERS_UNTIL).contains(&bytes) {
+        items.reserve_exact(n / 4);
+    } else if n >= GENTLE_GROWTH {
+        // Los bloques grandes crecen por mitades: doblando, la tabla de una pagina cargada
+        // dejaba sin usar casi tanta memoria como la que usaba.
+        items.reserve_exact(n / 2);
+    } else if bytes >= QUARTERS_UNTIL && !n.is_power_of_two() {
+        items.reserve_exact((n + n / 4).next_power_of_two() - n);
+    }
+}
 
 pub(crate) const A_W: u8 = 1;
 pub(crate) const A_E: u8 = 2;
@@ -99,12 +124,7 @@ impl<T: Default> Arena<T> {
                 i
             }
             None => {
-                // Los bloques grandes crecen por mitades: doblando, la tabla de una pagina
-                // cargada dejaba sin usar casi tanta memoria como la que usaba.
-                let n = self.items.len();
-                if n == self.items.capacity() && n >= GENTLE_GROWTH {
-                    self.items.reserve_exact(n / 2);
-                }
+                grow_gently(&mut self.items);
                 self.items.push(v);
                 if self.items.len() > self.live.len() * 64 {
                     self.live.push(0);
@@ -1276,7 +1296,7 @@ pub(crate) struct Heap {
     pub cells: Arena<CellData>,
     pub shapes: Arena<Shape>,
     pub codes: Arena<Option<Rc<Code>>>,
-    intern: SeedMap<StrKey, StrId>,
+    intern: Interns,
     /// Ultimos atomos pedidos por las ligaduras, por la direccion de su literal; se vacia en
     /// cuanto se recoge alguna cadena.
     names: [Option<(usize, StrId)>; NAMES],
@@ -1347,57 +1367,6 @@ pub(crate) struct Heap {
     marked_bytes: usize,
     /// Realms con objetos marcados en la completa en curso.
     seen_realms: Vec<u64>,
-}
-
-struct StrKey(Str);
-impl std::hash::Hash for StrKey {
-    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
-        match self.0.view() {
-            View::L1(b) => b.hash(h),
-            View::U16(b) => b.hash(h),
-        }
-    }
-}
-impl PartialEq for StrKey {
-    fn eq(&self, o: &Self) -> bool {
-        self.0 == o.0
-    }
-}
-impl Eq for StrKey {}
-
-/// El contenido de una clave de `intern`, para buscar un texto sin construir antes la cadena.
-/// Se compara y se resume igual que [`StrKey`].
-trait Text {
-    fn text(&self) -> View<'_>;
-}
-impl Text for StrKey {
-    fn text(&self) -> View<'_> {
-        self.0.view()
-    }
-}
-impl Text for &[u8] {
-    fn text(&self) -> View<'_> {
-        View::L1(self)
-    }
-}
-impl std::hash::Hash for dyn Text + '_ {
-    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
-        match self.text() {
-            View::L1(b) => b.hash(h),
-            View::U16(b) => b.hash(h),
-        }
-    }
-}
-impl PartialEq for dyn Text + '_ {
-    fn eq(&self, o: &Self) -> bool {
-        self.text() == o.text()
-    }
-}
-impl Eq for dyn Text + '_ {}
-impl<'a> std::borrow::Borrow<dyn Text + 'a> for StrKey {
-    fn borrow(&self) -> &(dyn Text + 'a) {
-        self
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -1790,7 +1759,7 @@ impl Heap {
             cells: Arena::new(),
             shapes: Arena::new(),
             codes: Arena::new(),
-            intern: SeedMap::default(),
+            intern: Interns::default(),
             names: [None; NAMES],
             cache: vec![NO_CACHE; CACHE_SIZE],
             mega: Vec::new(),
@@ -1937,16 +1906,21 @@ impl Heap {
     }
     /// Cadena canonica con ese contenido.
     pub fn intern(&mut self, s: Str) -> StrId {
-        let key = StrKey(s);
-        if let Some(&id) = self.intern.get(&key) {
+        let hash = self.intern.hash(s.view());
+        if let Some(id) = self.interned(hash, s.view()) {
             return id;
         }
-        let is_key = index_of(key.0.view()).is_none();
-        let id = self.alloc_str(key.0.clone());
+        let is_key = index_of(s.view()).is_none();
+        let id = self.alloc_str(s);
         self.charge(48);
         self.str_flags[id.0 as usize] = 2 | is_key as u8;
-        self.intern.insert(key, id);
+        self.intern.insert(hash, id.0);
         id
+    }
+    /// La cadena internada con ese texto, cuyo resumen es `hash`.
+    fn interned(&self, hash: u32, text: View<'_>) -> Option<StrId> {
+        let strs = &self.strs.items;
+        self.intern.find(hash, |id| strs[id as usize].view() == text).map(StrId)
     }
     /// La clave de propiedad de un nombre de las ligaduras. Los pedidos hace poco se reconocen
     /// sin construir la cadena ni buscarla en la tabla.
@@ -1972,10 +1946,11 @@ impl Heap {
     pub fn intern_str(&mut self, s: &str) -> StrId {
         // Lo ASCII que ya esta (lo comun en los nombres y valores que entrega el anfitrion) se
         // encuentra sin reservar memoria.
-        if s.is_ascii()
-            && let Some(&id) = self.intern.get(&s.as_bytes() as &dyn Text)
-        {
-            return id;
+        if s.is_ascii() {
+            let text = View::L1(s.as_bytes());
+            if let Some(id) = self.interned(self.intern.hash(text), text) {
+                return id;
+            }
         }
         self.intern(Str::from_utf8(s))
     }
@@ -3113,13 +3088,13 @@ impl Heap {
         self.strs.sweep_young(|i, s| {
             freed += 24 + s.ext_bytes();
             if flags.get(i as usize).is_some_and(|f| f & 2 != 0) {
-                dead_keys.push(std::mem::take(s));
+                dead_keys.push((i, std::mem::take(s)));
             }
         });
         self.names = [None; NAMES];
-        for s in dead_keys {
+        for (i, s) in dead_keys {
             freed += 48;
-            self.intern.remove(&StrKey(s));
+            self.intern.remove(self.intern.hash(s.view()), i);
         }
         let mut dead_cells = 0;
         self.cells.sweep_young(|_, _| dead_cells += 1);
@@ -3261,7 +3236,7 @@ impl Heap {
         let mut bytes = 0usize;
         let strs = &self.strs;
         self.names = [None; NAMES];
-        self.intern.retain(|_, id| strs.is_marked(id.0));
+        self.intern.retain(|id| strs.is_marked(id));
         self.strs.sweep(|_, _| {});
         // Las cadenas y los objetos marcados se contaron al marcarlos; las fijas y las de un
         // caracter se marcan sin pasar por ahi.
@@ -3542,6 +3517,34 @@ mod tests {
     }
     fn pool_bytes(rt: &Runtime) -> usize {
         rt.heap.pool.len() * POOL_VEC_BYTES
+    }
+
+    /// En el tamano de la tabla de una ventana, un elemento de mas no puede costar otra vez la
+    /// tabla: crece por cuartos.
+    #[test]
+    fn a_table_the_size_of_a_windows_grows_by_quarters() {
+        let mut items: Vec<[u8; 64]> = Vec::new();
+        let mut growths = 0;
+        for _ in 0..200_000 {
+            let (n, before) = (items.len(), items.capacity());
+            grow_gently(&mut items);
+            items.push([0; 64]);
+            if items.capacity() == before {
+                continue;
+            }
+            if (QUARTERS_FROM..QUARTERS_UNTIL).contains(&(n * 64)) {
+                assert_eq!(items.capacity(), n + n / 4);
+            } else if n >= GENTLE_GROWTH {
+                assert_eq!(items.capacity(), n + n / 2);
+            } else if n * 64 >= QUARTERS_UNTIL {
+                assert!(items.capacity().is_power_of_two());
+            }
+            growths += 1;
+        }
+        // Una tabla grande acaba como si no hubiera pasado por los cuartos.
+        assert_eq!(items.capacity(), GENTLE_GROWTH * 27 / 8);
+        // Pocas copias: el crecimiento sigue siendo proporcional.
+        assert!(growths < 30, "{growths}");
     }
 
     /// Datos compartidos de funciones sin capturas: la cache no retiene el codigo de funciones

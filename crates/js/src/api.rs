@@ -1998,9 +1998,11 @@ impl Runtime {
             error_data: b.error_data,
             generation,
         };
+        // Cada descriptor va aparte: la tabla guarda punteros y una clase de mas cuesta lo que
+        // ocupa, no otra vez la tabla.
         match self.classes.get_mut(idx as usize) {
-            Some(slot) => *slot = entry,
-            None => self.classes.push(entry),
+            Some(slot) => **slot = entry,
+            None => self.classes.push(Box::new(entry)),
         }
         self.publish_class(g, k, id);
         ClassId(id)
@@ -2082,10 +2084,10 @@ impl Runtime {
     }
     /// Clase de un identificador, si sigue siendo la de su hueco.
     pub(crate) fn class_ref(&self, c: u32) -> Option<&HostClass> {
-        self.classes.get((c & CLASS_INDEX_MASK) as usize).filter(|e| e.generation == c >> CLASS_INDEX_BITS)
+        self.classes.get((c & CLASS_INDEX_MASK) as usize).map(|e| &**e).filter(|e| e.generation == c >> CLASS_INDEX_BITS)
     }
     pub(crate) fn class_mut(&mut self, c: u32) -> Option<&mut HostClass> {
-        self.classes.get_mut((c & CLASS_INDEX_MASK) as usize).filter(|e| e.generation == c >> CLASS_INDEX_BITS)
+        self.classes.get_mut((c & CLASS_INDEX_MASK) as usize).map(|e| &mut **e).filter(|e| e.generation == c >> CLASS_INDEX_BITS)
     }
     /// Constructor JS de una clase registrada, que se construye si hace falta.
     pub fn class_constructor(&mut self, class: ClassId) -> Value {
