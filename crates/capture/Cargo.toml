@@ -1,0 +1,18 @@
+[package]
+name = "rsm-capture"
+description = "Camara y microfono del lado del navegador: proveedor de dispositivos, identificadores y que ve cada documento"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+# Proveedor de mentira para las pruebas (lo activa `rsm-host/pruebas`); nunca en el binario.
+pruebas = []
+
+[dependencies]
+rsm-protocol.workspace = true
+rsm-sys.workspace = true
+
+[lints]
+workspace = true

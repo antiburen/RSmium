@@ -105,6 +105,8 @@ pub(crate) struct Queue {
     pub coord: Vec<(u32, w::CoordOp)>,
     /// Peticiones de claves de acceso.
     pub credentials: Vec<w::credentials::CredentialsOp>,
+    /// Lo que pide `navigator.mediaDevices`.
+    pub capture: Vec<w::capture::CaptureOp>,
     /// Navegaciones de otras ventanas: (destino, URL, reemplaza, con gesto).
     pub window_navs: Vec<(w::WindowRef, String, bool, bool)>,
     pub title: Option<String>,
@@ -1428,6 +1430,16 @@ impl w::Host for Bridge {
             q.credentials.push(op);
         }
     }
+    fn capture(&mut self) -> bool {
+        self.services(false, |s| s.capture())
+    }
+    fn capture_send(&mut self, op: w::capture::CaptureOp) {
+        let mut q = self.q.borrow_mut();
+        // La API no deja mas peticiones sin contestar que estas.
+        if q.capture.len() < MAX_QUEUED {
+            q.capture.push(op);
+        }
+    }
     fn fullscreen(&mut self, id: u32, on: bool) {
         let mut q = self.q.borrow_mut();
         if q.fullscreen.len() < MAX_QUEUED {
@@ -1469,6 +1481,9 @@ impl w::Host for Bridge {
     }
     fn permission_state(&mut self, what: rsm_webapi::Permission) -> Option<bool> {
         self.services(None, |s| s.permission_state(what))
+    }
+    fn permission_allowed(&mut self, what: rsm_webapi::Permission) -> Option<bool> {
+        self.services(None, |s| s.permission_allowed(what))
     }
     fn request_permission(&mut self, what: rsm_webapi::Permission, id: u32) -> Option<bool> {
         self.services(Some(false), |s| s.request_permission(what, id))

@@ -74,6 +74,10 @@ pub(crate) fn finish_realm(cx: &Cx, rt: &mut Runtime) -> Res<()> {
     if !rt.has_property(g, "MediaSession").map_err(|e| cx.jerr(e))? {
         gone.push("mediaSession");
     }
+    // Solo en contextos seguros y si el integrador captura.
+    if !rt.has_property(g, "MediaDevices").map_err(|e| cx.jerr(e))? {
+        gone.push("mediaDevices");
+    }
     for class in ["Navigator", "WorkerNavigator"] {
         let ctor = rt.get_property(g, class).map_err(|e| cx.jerr(e))?;
         if !ctor.is_object() {
@@ -184,6 +188,17 @@ fn plain(cx: &Cx, rt: &mut Runtime, class: &str, key: &'static str) -> HostResul
     let o = cx.new_obj(rt, c, ObjData::Plain)?;
     cx.slot_set(rt, g, key, o)?;
     Ok(o)
+}
+
+/// `navigator.mediaDevices`: al crearlo se pide que avisen de `devicechange`.
+fn media_devices(cx: &Cx, rt: &mut Runtime) -> HostResult {
+    let g = rt.global_object();
+    let fresh = !cx.slot_get(rt, g, "mediaDevices")?.is_object();
+    let v = plain(cx, rt, "MediaDevices", "mediaDevices")?;
+    if fresh {
+        cx.host().capture_send(rsm_webapi_host::capture::CaptureOp::Watch);
+    }
+    Ok(v)
 }
 
 // ---- navegacion ----
@@ -738,6 +753,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .getter("mimeTypes", |cx, rt, _| plain(cx, rt, "MimeTypeArray", "mimeTypes"))
         .getter("permissions", |cx, rt, _| plain(cx, rt, "Permissions", "permissions"))
         .getter("credentials", |cx, rt, _| plain(cx, rt, "CredentialsContainer", "credentials"))
+        .getter("mediaDevices", |cx, rt, _| media_devices(cx, rt))
         .method("javaEnabled", 0, |_, _, _| boolean(false))
         .getter("mediaSession", |cx, rt, call| (crate::areas::areas().media_session)(cx, rt, call.this))
         .getter("userActivation", |cx, rt, _| plain(cx, rt, "UserActivation", "userActivation"))
@@ -921,6 +937,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
     (crate::areas::areas().uadata_register)(cx, rt, reg)?;
     (crate::areas::areas().permissions_register)(cx, rt, reg)?;
     (crate::areas::areas().credentials_register)(cx, rt, reg)?;
+    (crate::areas::areas().capture_register)(cx, rt, reg)?;
     (crate::areas::areas().trusted_register)(cx, rt, reg)?;
     (crate::areas::areas().compat_register)(cx, rt, reg)?;
     Cls::new(cx, "Crypto")

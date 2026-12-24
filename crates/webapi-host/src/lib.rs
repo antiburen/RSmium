@@ -16,6 +16,8 @@ use gl_backend::WebGlBackend;
 pub mod canvas_api;
 #[doc(hidden)]
 pub mod canvas_path;
+/// Camara y microfono: los tipos de `Host::capture_send`.
+pub mod capture;
 /// Claves de acceso (WebAuthn): los tipos de `Host::credentials_send`.
 pub mod credentials;
 /// Content Security Policy: politicas y comparacion de fuentes.

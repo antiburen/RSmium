@@ -81,6 +81,7 @@ use crate::app::cmd::{Cmd, MenuItem, PageAction, SettingChange};
 use crate::app::window::{BrowserWindow, Hit, Overlay};
 use crate::host::gpu::GpuWindow;
 use rsm_net::cookies::SiteRule;
+use rsm_protocol::PermissionKind;
 use rsm_sys::window::{EventLoop, HitArea, Image, KeyEvent, Modifiers, MouseButton, WindowEvent, vk};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -1578,6 +1579,26 @@ impl Runner {
                     let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| writeln!(f, "{line}"));
                 }
                 "quitar_ajuste_cookies" => app.exec(el, w, Cmd::Page(PageAction::RemoveCookieSetting(rest.to_string()))),
+                // `permiso_sitio camara permitir`: como haber contestado la pregunta del sitio a la
+                // vista (camara y microfono todavia no la sacan).
+                "permiso_sitio" => {
+                    let (what, how) = rest.split_once(' ').unwrap_or((rest, "bloquear"));
+                    let kind = match what {
+                        "camara" => Some(PermissionKind::Camera),
+                        "microfono" => Some(PermissionKind::Microphone),
+                        "ubicacion" => Some(PermissionKind::Geolocation),
+                        _ => None,
+                    };
+                    let origin = app.windows[w].tab().url().map(|u| u.origin().serialize());
+                    if let (Some(kind), Some(origin)) = (kind, origin) {
+                        let incognito = app.windows[w].incognito;
+                        let (normal, private) = (&mut app.s.profile.settings, &mut app.s.incog_permissions);
+                        app.s.profile.dirty_settings |= crate::permission_policy::remember(normal, private, incognito, &origin, kind as u32, how == "permitir");
+                        app.sync_permissions();
+                    }
+                }
+                #[cfg(feature = "pruebas")]
+                "camaras" => app.s.procs.simulate_cameras(num(0) as u32),
                 // Como escribir el sitio en su campo de los ajustes y pulsar el boton.
                 "regla_cookies" => {
                     let (site, how) = rest.split_once(' ').unwrap_or((rest, "bloquear"));
@@ -1647,7 +1668,7 @@ impl Runner {
 /// Estados de la interfaz que el motor provisional no puede provocar (dialogos, permisos,
 /// pagina que no responde), para revisarlos visualmente.
 fn simulate(app: &mut App, w: usize, what: &str) {
-    use rsm_protocol::{DialogKind, PermissionKind};
+    use rsm_protocol::DialogKind;
     let win = &mut app.windows[w];
     let page = win.tab().page.unwrap_or(0);
     let origin = win.tab().url().map(|u| u.origin()).unwrap_or_else(rsm_url::Origin::new_opaque);

@@ -49,6 +49,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsm-capture"
+version = "0.1.0"
+dependencies = [
+ "rsm-protocol",
+ "rsm-sys",
+]
+
+[[package]]
 name = "rsm-codec"
 version = "0.1.0"
 
@@ -187,6 +195,7 @@ version = "0.1.0"
 dependencies = [
  "rsm-cache",
  "rsm-cache-wire",
+ "rsm-capture",
  "rsm-codec",
  "rsm-coord",
  "rsm-encoding",
@@ -444,6 +453,7 @@ dependencies = [
  "rsm-webapi-audio",
  "rsm-webapi-cache",
  "rsm-webapi-canvas",
+ "rsm-webapi-capture",
  "rsm-webapi-coord",
  "rsm-webapi-core",
  "rsm-webapi-credentials",
@@ -497,6 +507,15 @@ name = "rsm-webapi-canvas"
 version = "0.1.0"
 dependencies = [
  "rsm-css",
+ "rsm-js",
+ "rsm-webapi-core",
+ "rsm-webapi-host",
+]
+
+[[package]]
+name = "rsm-webapi-capture"
+version = "0.1.0"
+dependencies = [
  "rsm-js",
  "rsm-webapi-core",
  "rsm-webapi-host",
@@ -749,6 +768,7 @@ name = "rsmium"
 version = "0.1.0"
 dependencies = [
  "rsm-cache-wire",
+ "rsm-capture",
  "rsm-codec",
  "rsm-engine",
  "rsm-gfx",

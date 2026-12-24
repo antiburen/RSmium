@@ -618,6 +618,23 @@ impl Page {
         self.sync(host);
     }
 
+    /// Respuesta del anfitrion a [`Host::capture_send`], o `devicechange`.
+    pub fn capture_event(&mut self, host: &mut dyn Host, ev: rsm_webapi::capture::CaptureEvent) {
+        if let Some(d) = &mut self.doc {
+            d.js(|w| w.capture_event(ev));
+        }
+        self.sync(host);
+    }
+
+    /// Cambio lo que dice [`ScriptServices::permission_state`](crate::host::ScriptServices::permission_state):
+    /// `change` en los `PermissionStatus`.
+    pub fn permissions_changed(&mut self, host: &mut dyn Host) {
+        if let Some(d) = &mut self.doc {
+            d.js(|w| w.permissions_changed());
+        }
+        self.sync(host);
+    }
+
     /// Respuesta del anfitrion a un permiso que pidio la pagina (la peticion `id` de
     /// [`ScriptServices::request_permission`](crate::host::ScriptServices::request_permission)).
     pub fn permission_reply(&mut self, host: &mut dyn Host, id: u32, granted: Option<bool>) {

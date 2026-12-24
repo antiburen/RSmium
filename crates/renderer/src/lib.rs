@@ -11,6 +11,7 @@
 use rsm_strings as strings;
 
 mod area;
+mod capture;
 mod clipboard;
 pub mod compositor;
 pub mod fonts;

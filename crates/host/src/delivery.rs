@@ -125,6 +125,9 @@ fn is_control(m: &ToRenderer) -> bool {
         | R::Broadcast { .. }
         | R::Locks { .. }
         | R::PermissionReply { .. }
+        // Detras de su `ScriptContext`, que dice lo mismo.
+        | R::PermissionStates { .. }
+        | R::Capture { .. }
         | R::CookieReply { .. }
         | R::StorageReply { .. }
         | R::Idb { .. }
@@ -217,6 +220,8 @@ fn page_of(m: &ToRenderer) -> Option<PageId> {
         | R::Broadcast { page, .. }
         | R::Locks { page, .. }
         | R::PermissionReply { page, .. }
+        | R::PermissionStates { page, .. }
+        | R::Capture { page, .. }
         | R::CookieReply { page, .. }
         | R::StorageReply { page, .. }
         | R::Idb { page, .. }

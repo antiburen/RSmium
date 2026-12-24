@@ -1,0 +1,162 @@
+//! `navigator.mediaDevices` y el estado de camara y microfono desde los scripts, con el navegador
+//! de mentira: lo que sale de la ventana y lo que se le contesta a mano. Lo que ve cada documento
+//! se prueba en `rsm-capture` y el recorrido entero en `crates/browser/tests/capture.rs`.
+#![forbid(unsafe_code)]
+
+mod common;
+use common::*;
+use rsm_webapi::capture::*;
+use rsm_webapi::*;
+use std::cell::Cell;
+use std::rc::Rc;
+
+const HTML: &str = "<!DOCTYPE html><html><head></head><body></body></html>";
+
+fn open(url: &str, frame_depth: u8, capture: bool) -> (Window, Rc<Shared>) {
+    let shared = Rc::new(Shared { seed: Cell::new(1), ..Default::default() });
+    shared.capture.set(capture);
+    window_with_shared(HTML, WindowOptions { url: url.into(), frame_depth, ..Default::default() }, shared)
+}
+
+fn page() -> (Window, Rc<Shared>) {
+    open("https://example.test/dir/page.html", 0, true)
+}
+
+fn take(sh: &Shared) -> Vec<CaptureOp> {
+    std::mem::take(&mut *sh.capture_ops.borrow_mut())
+}
+
+fn entry(kind: DeviceKind, id: &str, label: &str, group: &str) -> MediaDevice {
+    MediaDevice { kind, id: id.into(), label: label.into(), group: group.into() }
+}
+
+#[test]
+fn solo_existe_en_documentos_seguros_de_quien_captura() {
+    let (mut w, _) = page();
+    assert_eq!(js(&mut w, "'mediaDevices' in navigator"), "true");
+    assert_eq!(js(&mut w, "navigator.mediaDevices === navigator.mediaDevices"), "true");
+    assert_eq!(js(&mut w, "Object.prototype.toString.call(navigator.mediaDevices)"), "[object MediaDevices]");
+    assert_eq!(js(&mut w, "navigator.mediaDevices instanceof EventTarget"), "true");
+    assert_eq!(js(&mut w, "navigator.mediaDevices.enumerateDevices.length"), "0");
+    assert_eq!(js(&mut w, "'getUserMedia' in navigator.mediaDevices"), "false");
+    for (url, capture) in [("http://example.test/", true), ("https://example.test/", false)] {
+        let (mut w, sh) = open(url, 0, capture);
+        assert_eq!(js(&mut w, "'mediaDevices' in navigator"), "false", "{url} {capture}");
+        assert_eq!(js(&mut w, "typeof MediaDevices + typeof InputDeviceInfo"), "undefinedundefined", "{url}");
+        assert!(take(&sh).is_empty());
+    }
+}
+
+#[test]
+fn enumera_lo_que_manda_el_navegador() {
+    let (mut w, sh) = page();
+    js(
+        &mut w,
+        "self.log = [];
+         navigator.mediaDevices.enumerateDevices().then(l => { self.list = l; log.push(l.length); });
+         navigator.mediaDevices.enumerateDevices().then(l => log.push('second ' + l.length));",
+    );
+    let ops = take(&sh);
+    assert_eq!(ops.first(), Some(&CaptureOp::Watch));
+    let requests: Vec<u32> = ops.iter().filter_map(|o| if let CaptureOp::Enumerate { request } = o { Some(*request) } else { None }).collect();
+    assert_eq!(requests.len(), 2);
+    // En otro orden, y una respuesta de nadie.
+    let answer = |w: &mut Window, request, devices| {
+        w.capture_event(CaptureEvent::Devices { request, devices });
+        w.run_tasks(10);
+    };
+    answer(&mut w, requests[1], Vec::new());
+    answer(&mut w, 999, Vec::new());
+    let devices = vec![
+        entry(DeviceKind::AudioInput, "", "", ""),
+        entry(DeviceKind::VideoInput, "abc", "Camara", "def"),
+        entry(DeviceKind::AudioOutput, "default", "Default - Altavoces", "0"),
+    ];
+    answer(&mut w, requests[0], devices);
+    assert_eq!(js(&mut w, "log.join()"), "second 0,3");
+    assert_eq!(
+        js(&mut w, "list.map(d => d.constructor.name + ' ' + d.kind).join()"),
+        "InputDeviceInfo audioinput,InputDeviceInfo videoinput,MediaDeviceInfo audiooutput"
+    );
+    assert_eq!(js(&mut w, "[list[1].deviceId, list[1].label, list[1].groupId].join()"), "abc,Camara,def");
+    assert_eq!(js(&mut w, "JSON.stringify(list[2])"), r#"{"deviceId":"default","kind":"audiooutput","label":"Default - Altavoces","groupId":"0"}"#);
+    assert_eq!(js(&mut w, "JSON.stringify([list[0].getCapabilities(), list[1].getCapabilities()])"), r#"[{},{"deviceId":"abc","groupId":"def"}]"#);
+    assert_eq!(js(&mut w, "list[1] instanceof MediaDeviceInfo"), "true");
+    assert_eq!(js(&mut w, "'getCapabilities' in list[2]"), "false");
+    assert_eq!(js(&mut w, "try { new MediaDeviceInfo(); 'no' } catch (e) { e.name }"), "TypeError");
+    assert_eq!(js(&mut w, "try { Object.getOwnPropertyDescriptor(MediaDeviceInfo.prototype, 'label').get.call({}); 'no' } catch (e) { e.name }"), "TypeError");
+    js(&mut w, "navigator.mediaDevices.enumerateDevices.call({}).catch(e => log.push(e.name))");
+    w.run_tasks(10);
+    assert_eq!(js(&mut w, "log.at(-1)"), "TypeError");
+}
+
+#[test]
+fn devicechange_por_el_manejador_y_por_oyentes() {
+    let (mut w, _) = page();
+    js(
+        &mut w,
+        "self.log = [];
+         navigator.mediaDevices.ondevicechange = e => log.push('on ' + e.type + ' ' + e.isTrusted);
+         navigator.mediaDevices.addEventListener('devicechange', e => log.push(e.target === navigator.mediaDevices));",
+    );
+    w.capture_event(CaptureEvent::Changed);
+    w.run_tasks(10);
+    assert_eq!(js(&mut w, "log.join()"), "on devicechange true,true");
+}
+
+/// `permissions.query` de camara y microfono: lo decidido, con la politica de permisos, y `change`
+/// cuando cambia.
+#[test]
+fn permisos_de_camara_y_microfono_al_dia() {
+    let (mut w, sh) = page();
+    js(
+        &mut w,
+        "self.log = [];
+         navigator.permissions.query({ name: 'camera' }).then(s => {
+           self.cam = s;
+           s.onchange = () => log.push('cam ' + s.state);
+         });
+         navigator.permissions.query({ name: 'microphone' }).then(s => {
+           self.mic = s;
+           s.addEventListener('change', e => log.push('mic ' + e.target.state));
+         });
+         navigator.permissions.query({ name: 'midi' }).then(s => { self.midi = s; s.onchange = () => log.push('midi') });",
+    );
+    w.run_tasks(10);
+    assert_eq!(js(&mut w, "[cam.state, cam.name, mic.state, mic.name].join()"), "prompt,video_capture,prompt,audio_capture");
+    let changed = |w: &mut Window, saved: Option<bool>| {
+        sh.permission_saved.set(saved);
+        w.permissions_changed();
+        w.run_tasks(10);
+    };
+    changed(&mut w, Some(true));
+    assert_eq!(js(&mut w, "log.join()"), "cam granted,mic granted");
+    assert_eq!(js(&mut w, "cam.state + midi.state"), "grantedprompt");
+    // Sin cambio no hay aviso.
+    changed(&mut w, Some(true));
+    assert_eq!(js(&mut w, "log.length"), "2");
+    changed(&mut w, Some(false));
+    assert_eq!(js(&mut w, "log.join()"), "cam granted,mic granted,cam denied,mic denied");
+    changed(&mut w, None);
+    assert_eq!(js(&mut w, "cam.state"), "prompt");
+}
+
+#[test]
+fn la_politica_de_permisos_y_los_marcos() {
+    let ask = |frame: u8, allowed: Option<bool>, saved: Option<bool>| {
+        let (mut w, sh) = open("https://example.test/", frame, true);
+        sh.capture_allowed.set(allowed);
+        sh.permission_saved.set(saved);
+        js(&mut w, "navigator.permissions.query({ name: 'camera' }).then(s => self.got = s.state)");
+        w.run_tasks(10);
+        js(&mut w, "got")
+    };
+    assert_eq!(ask(0, Some(false), Some(true)), "denied");
+    assert_eq!(ask(1, Some(false), Some(true)), "denied");
+    // Con `allow`, el marco ve lo decidido para la pestana.
+    assert_eq!(ask(1, Some(true), Some(true)), "granted");
+    assert_eq!(ask(1, Some(true), None), "prompt");
+    // Sin saber la politica, un marco se trata como uno sin `allow`.
+    assert_eq!(ask(1, None, Some(true)), "denied");
+    assert_eq!(ask(0, None, Some(true)), "granted");
+}

@@ -379,6 +379,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         },
         launch_args: opts.child_launch.as_ref().map_or_else(|| HostConfig::default().launch_args, |l| l.renderer.clone()),
         passkeys: passkeys::provider(opts.test_script.is_some()),
+        capture: crate::capture::config(opts.test_script.is_some(), profile.dir.as_deref()),
         // El formulario local de las pruebas va por http://127.0.0.1.
         autofill_loopback_http: opts.test_script.is_some(),
         gpu: gpu_config(&opts, &profile),
@@ -1604,16 +1605,11 @@ impl App {
             let (tr, replace) = nav.map_or((Transition::Link, false), |n| (n.transition, n.replace));
             (referrer, tb.length_after(tr, replace))
         };
-        // Lo ya decidido sobre las notificaciones de su origen (y solo del suyo).
+        // Lo ya decidido sobre su origen (y solo sobre el suyo).
         let origin = head.url.origin();
-        let kind = rsm_protocol::PermissionKind::Notifications as u32;
-        let decided =
-            (!origin.is_opaque()).then(|| permissions::saved(&self.s.profile.settings, &self.s.incog_permissions, incog, &origin.serialize(), kind)).flatten();
-        self.s.procs.set_notification_permission(page, decided);
-        let kind = rsm_protocol::PermissionKind::ClipboardRead as u32;
-        let decided =
-            (!origin.is_opaque()).then(|| permissions::saved(&self.s.profile.settings, &self.s.incog_permissions, incog, &origin.serialize(), kind)).flatten();
-        self.s.procs.set_clipboard_permission(page, decided);
+        if !origin.is_opaque() {
+            self.send_site_permissions(incog, &origin.serialize());
+        }
         self.s.procs.tab_page(self.windows[w].tabs[t].id, page);
         self.s.procs.set_session_storage(page, self.windows[w].tabs[t].storage_for_page());
         let kind = self.windows[w].tabs[t].nav.as_ref().map_or(0, |n| match n.transition {
@@ -2594,6 +2590,7 @@ impl App {
                 if !incog {
                     self.s.profile.remove_permissions(&key);
                 }
+                self.sync_permissions();
                 for win in &mut self.windows {
                     win.redraw();
                 }
@@ -2647,6 +2644,10 @@ impl App {
             self.s.procs.forget_retired(incognito);
             if !incognito {
                 self.s.procs.scripts.clear_visited();
+                // Los identificadores de camaras y microfonos cambian, como las cookies.
+                if let Some(key) = crate::capture::new_key(self.s.profile.dir.as_deref()) {
+                    self.s.procs.set_capture_key(key);
+                }
             }
         }
         if flags & 16 != 0 {
@@ -2662,6 +2663,7 @@ impl App {
                 // La preferencia de JavaScript es un ajuste, no un dato de navegacion.
                 self.s.profile.reset_site_settings(crate::host::scripts::ScriptPolicy::reset_site_settings);
             }
+            self.sync_permissions();
         }
         if flags & 4 != 0 {
             ctx.client.cache().clear_matching(&filter);

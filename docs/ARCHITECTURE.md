@@ -72,9 +72,18 @@ and dispatches the mouse with that same data, so whatever the user sees is what 
 `rsm_net::permissions_policy` holds the one policy of the platform: for each document the browser computes which features it
 may use from the parent's policy, the frame element's `allow` and `allowfullscreen` attributes and the `Permissions-Policy`
 header of every document on the way down. Features: `fullscreen`, `picture-in-picture`, `cross-origin-isolated`,
-`clipboard-read`, `clipboard-write`. The result
+`clipboard-read`, `clipboard-write`, `camera`, `microphone`. The result
 travels in the `DocContext` of the page; the browser checks it before granting anything and the renderer only receives the
 bits (`ScriptContext::features`) to answer its scripts.
+
+## Permission decisions and capture devices
+The browser keeps what the user decided per top-level origin and sends each document only what it may see: the tab gets its
+own origin's decisions and a frame only the ones the permissions policy can delegate (geolocation, camera, microphone), in
+`ScriptContext::permissions` and, when they change, `PermissionStates` (`permissions.query` and its `change`). The device
+list is filtered in the browser (`rsm-host`, `host/capture.rs`, with `rsm-capture`): a renderer never receives the name or
+identifier of a device its document may not show. Without permission there is one blank entry per class that is present.
+The system enumeration (`rsm_sys::capture`) is written but not offered to pages yet: only the test mode offers capture,
+with fake devices.
 
 ## Clipboard
 The browser owns the clipboard. `navigator.clipboard` (`rsm-webapi/clipboard.js`) checks what the page can check for itself
@@ -245,6 +254,7 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | coord | sys, url, protocol | `BroadcastChannel` and Web Locks, browser side, without I/O: channels, locks, queues and per-process limits |
 | sw | idb, url | service workers, browser side, without I/O: registrations, job queues, life cycle, clients and messages |
 | cache | sys, idb, cache-wire, protocol | the browser's Cache Storage: caches per partition, queries, batches, quotas and filling, and the thread that serves the renderers (`hub`) |
+| capture | sys, protocol | camera and microphone, browser side: the device provider (and a fake one for tests), per-site identifiers and what each document may see |
 | text | codec | TrueType/CFF, shaping, glyph rasterization |
 | gfx | text | display list and rasterizer |
 | media | - | `HTMLMediaElement` state, formats, fragmented MP4, YUV to BGRA, compositing, shared memory |
@@ -267,6 +277,7 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | webapi-audio | js, webaudio, media, codecs, webapi-host, webapi-core | Web Audio for scripts (`audio.js`, `decodeAudioData`) |
 | webapi-coord | js, webapi-host, webapi-core | `BroadcastChannel` and Web Locks for scripts (`coord.js`); the browser does the distribution |
 | webapi-credentials | codec, js, webapi-host, webapi-core | passkeys (WebAuthn) for scripts: `navigator.credentials`, `PublicKeyCredential`; the browser decides and talks to the authenticator |
+| webapi-capture | js, webapi-host, webapi-core | `navigator.mediaDevices` (`enumerateDevices`, `devicechange`) for scripts; the browser decides what each document sees |
 | webapi-dom | dom, html, js, webapi-core | Loose DOM for scripts: `TreeWalker` and `NodeIterator`, HTML and XML serialization, `DOMParser` and `XMLSerializer`; `ResizeObserver`, `IntersectionObserver` and `DataTransfer` (`datatransfer.js`) |
 | webapi-ws | js, webapi-host, webapi-core | `WebSocket` and `EventSource` (`eventsource.js`) for scripts |
 | webapi-net | url, html, js, webapi-host, webapi-core | `fetch`, `Request`, `Response`, `Headers`, `XMLHttpRequest` and `navigator.sendBeacon` for scripts (their object data and the requests in flight stay in webapi-core) |

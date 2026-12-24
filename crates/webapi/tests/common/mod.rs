@@ -84,6 +84,11 @@ pub struct Shared {
     pub coord: RefCell<Vec<(u32, CoordOp)>>,
     /// Claves de acceso: si se ofrecen, y lo que pidieron las paginas.
     pub passkeys: std::cell::Cell<bool>,
+    /// El integrador captura (`navigator.mediaDevices`), lo que pidio y lo que dice la politica
+    /// de permisos de camara y microfono (`None`: no la sabe).
+    pub capture: std::cell::Cell<bool>,
+    pub capture_ops: RefCell<Vec<rsm_webapi::capture::CaptureOp>>,
+    pub capture_allowed: std::cell::Cell<Option<bool>>,
     pub credentials: RefCell<Vec<rsm_webapi::credentials::CredentialsOp>>,
     /// Error de todos los elementos multimedia (`MediaError`): codigo y mensaje.
     pub media_error: RefCell<Option<(u8, String)>>,
@@ -492,6 +497,15 @@ impl Host for TestHost {
     }
     fn passkeys(&mut self) -> bool {
         self.0.passkeys.get()
+    }
+    fn capture(&mut self) -> bool {
+        self.0.capture.get()
+    }
+    fn capture_send(&mut self, op: rsm_webapi::capture::CaptureOp) {
+        self.0.capture_ops.borrow_mut().push(op);
+    }
+    fn permission_allowed(&mut self, what: Permission) -> Option<bool> {
+        matches!(what, Permission::Camera | Permission::Microphone).then(|| self.0.capture_allowed.get()).flatten()
     }
     fn credentials_send(&mut self, op: rsm_webapi::credentials::CredentialsOp) {
         self.0.credentials.borrow_mut().push(op);

@@ -163,10 +163,9 @@ struct Services {
     session_synced: bool,
     origin: String,
     history: rsm_webapi::HistoryList,
-    /// Lo que el usuario ya decidio sobre las notificaciones del origen del documento.
-    notifications: Option<bool>,
-    /// Y sobre leer el portapapeles (tambien lo dice cada respuesta a una lectura).
-    clipboard_read: Option<bool>,
+    /// Lo que el usuario ya decidio sobre los permisos que ve el documento (ver
+    /// `rsm_protocol::decisions`); el del portapapeles tambien lo dice cada lectura.
+    permissions: u32,
     /// Bits de [`rsm_protocol::frame_features`] que su politica de permisos concede al documento.
     features: u32,
     /// Lo que aun no salio: lo que excede el cupo y lo que no es una escritura.
@@ -420,11 +419,26 @@ impl e::ScriptServices for Services {
         None
     }
     fn permission_state(&mut self, what: e::Permission) -> Option<bool> {
-        match what {
-            e::Permission::Notifications => self.notifications,
-            e::Permission::ClipboardRead => self.clipboard_read,
-            _ => None,
-        }
+        let kind = match what {
+            e::Permission::Notifications => p::PermissionKind::Notifications,
+            e::Permission::ClipboardRead => p::PermissionKind::ClipboardRead,
+            e::Permission::Geolocation => p::PermissionKind::Geolocation,
+            e::Permission::Camera => p::PermissionKind::Camera,
+            e::Permission::Microphone => p::PermissionKind::Microphone,
+            _ => return None,
+        };
+        p::decisions::get(self.permissions, kind)
+    }
+    fn permission_allowed(&mut self, what: e::Permission) -> Option<bool> {
+        let bit = match what {
+            e::Permission::Camera => p::frame_features::CAMERA,
+            e::Permission::Microphone => p::frame_features::MICROPHONE,
+            _ => return None,
+        };
+        Some(self.features & bit != 0)
+    }
+    fn capture(&mut self) -> bool {
+        self.features & p::frame_features::CAPTURE != 0
     }
     fn request_permission(&mut self, what: e::Permission, id: u32) -> Option<bool> {
         self.push(Out::Permission(what, id));
@@ -930,6 +944,9 @@ impl e::Host for Bridge<'_> {
     fn credentials_send(&mut self, op: rsm_webapi::credentials::CredentialsOp) {
         self.0.credentials(op);
     }
+    fn capture_send(&mut self, op: rsm_webapi::capture::CaptureOp) {
+        self.0.capture(op);
+    }
     fn coord_send(&mut self, ctx: u32, op: rsm_webapi::CoordOp) {
         if let Some(m) = coord_msg(op) {
             self.after_writes().coord(ctx, m);
@@ -1172,6 +1189,13 @@ impl PageEngine for Engine {
     fn credentials_event(&mut self, host: &mut dyn EngineHost, ev: rsm_webapi::credentials::CredentialsEvent) {
         self.page.credentials_event(&mut Bridge(host, &self.services), ev);
     }
+    fn capture_event(&mut self, host: &mut dyn EngineHost, ev: rsm_webapi::capture::CaptureEvent) {
+        self.page.capture_event(&mut Bridge(host, &self.services), ev);
+    }
+    fn permission_states(&mut self, host: &mut dyn EngineHost, permissions: u32) {
+        self.services.borrow_mut().permissions = permissions;
+        self.page.permissions_changed(&mut Bridge(host, &self.services));
+    }
     fn set_rendered(&mut self, host: &mut dyn EngineHost, rendered: bool) {
         self.page.set_rendered(&mut Bridge(host, &self.services), rendered);
     }
@@ -1288,8 +1312,7 @@ impl PageEngine for Engine {
             s.session_synced = false;
             (s.third_party, s.access) = (cookies_blocked, false);
             s.jar.set(String::new());
-            s.notifications = ctx.as_ref().and_then(|c| c.notifications);
-            s.clipboard_read = ctx.as_ref().and_then(|c| c.clipboard_read);
+            s.permissions = ctx.as_ref().map_or(0, |c| c.permissions);
             match ctx {
                 Some(c) => {
                     self.page.set_visited_links(c.visited);
@@ -1487,10 +1510,14 @@ impl PageEngine for Engine {
     }
     fn clipboard_reply(&mut self, host: &mut dyn EngineHost, request: u32, outcome: e::ClipboardOutcome) {
         // `permissions.query` cuenta lo que se acaba de decidir: solo una lectura trae contenido.
-        match &outcome {
-            e::ClipboardOutcome::Ok(c) if *c != e::Clipboard::default() => self.services.borrow_mut().clipboard_read = Some(true),
-            e::ClipboardOutcome::Blocked => self.services.borrow_mut().clipboard_read = Some(false),
-            _ => {}
+        let read = match &outcome {
+            e::ClipboardOutcome::Ok(c) if *c != e::Clipboard::default() => Some(true),
+            e::ClipboardOutcome::Blocked => Some(false),
+            _ => None,
+        };
+        if let Some(read) = read {
+            let mut s = self.services.borrow_mut();
+            s.permissions = p::decisions::with(s.permissions, p::PermissionKind::ClipboardRead, Some(read));
         }
         self.page.clipboard_reply(&mut Bridge(host, &self.services), request, &outcome);
     }

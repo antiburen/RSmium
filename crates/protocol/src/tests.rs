@@ -1,4 +1,5 @@
 use super::*;
+use crate::capture::{CaptureEvent, CaptureOp, DeviceKind, MediaDevice};
 use crate::credentials::{
     Assertion, Attachment, Attestation, Conveyance, CreateRequest, CredentialsError, CredentialsEvent, CredentialsOp, Descriptor, GetRequest, Requirement,
 };
@@ -227,8 +228,7 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
             },
             navigation_kind: 1,
             redirects: 2,
-            notifications: Some(true),
-            clipboard_read: Some(false),
+            permissions: decisions::with(decisions::with(0, PermissionKind::Notifications, Some(true)), PermissionKind::ClipboardRead, Some(false)),
             cross_origin_isolated: true,
             data_blocked: true,
             features: frame_features::FULLSCREEN,
@@ -248,6 +248,16 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
             look: FrameLook { no_scrollbars: true, margin: (Some(0), None) },
         },
         ToRenderer::Fullscreen { page: 1, doc: 2, request: 3, on: true },
+        ToRenderer::PermissionStates { page: 1, permissions: decisions::DELEGABLE },
+        ToRenderer::Capture {
+            page: 1,
+            doc: 2,
+            event: CaptureEvent::Devices {
+                request: 3,
+                devices: vec![MediaDevice { kind: DeviceKind::VideoInput, id: "a".repeat(64), label: "Camara".into(), group: "default".into() }],
+            },
+        },
+        ToRenderer::Capture { page: 1, doc: 2, event: CaptureEvent::Changed {} },
         ToRenderer::PointerLock { page: 1, doc: 2, request: 3, result: PointerLockResult::Locked },
         ToRenderer::PictureInPicture { page: 1, doc: 2, player: 3, event: PipEvent::Entered, width: 4, height: 5 },
         ToRenderer::MediaButton { page: 1, button: MediaButton::SeekTo, position_ms: 5_000 },
@@ -522,6 +532,8 @@ fn samples_to_browser() -> Vec<ToBrowser> {
         ToBrowser::Credentials { page: 1, doc: 2, op: CredentialsOp::Get { id: 2, request: get_request() } },
         ToBrowser::Credentials { page: 1, doc: 2, op: CredentialsOp::Abort { id: 2 } },
         ToBrowser::Credentials { page: 1, doc: 2, op: CredentialsOp::Available { id: 3 } },
+        ToBrowser::Capture { page: 1, doc: 2, op: CaptureOp::Enumerate { request: 1 } },
+        ToBrowser::Capture { page: 1, doc: 2, op: CaptureOp::Watch {} },
         ToBrowser::CoordGone { page: 1, doc: 2, ctx: 3 },
         ToBrowser::AudioOpen { page: 1, doc: 2, player: 3, sample_rate: 48_000 },
         ToBrowser::Gl { page: 1, doc: 2, ctx: 1, data: Bytes(vec![1, 2, 3]) },

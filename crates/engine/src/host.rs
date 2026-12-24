@@ -651,6 +651,10 @@ pub trait Host {
     fn credentials_send(&mut self, op: rsm_webapi::credentials::CredentialsOp) {
         let _ = op;
     }
+    /// Lo que pide `navigator.mediaDevices`; se contesta con [`crate::Page::capture_event`].
+    fn capture_send(&mut self, op: rsm_webapi::capture::CaptureOp) {
+        let _ = op;
+    }
     /// El elemento del marco `key` tiene caja en la pagina, o dejo de tenerla.
     fn frame_rendered(&mut self, key: u32, rendered: bool) {
         let _ = (key, rendered);
@@ -871,6 +875,15 @@ pub trait ScriptServices {
     fn permission_state(&mut self, what: Permission) -> Option<bool> {
         let _ = what;
         None
+    }
+    /// Si la politica de permisos del documento concede `what`; `None` si no se sabe.
+    fn permission_allowed(&mut self, what: Permission) -> Option<bool> {
+        let _ = what;
+        None
+    }
+    /// El integrador ofrece camara y microfono a este documento.
+    fn capture(&mut self) -> bool {
+        false
     }
     /// Un permiso que pide la pagina (`Notification.requestPermission()`): `Some` si ya se sabe;
     /// si no, la respuesta llega con `Page::permission_reply(id, ..)`. Sin navegador, denegado.

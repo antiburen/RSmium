@@ -48,6 +48,8 @@ pub struct Areas {
     pub permissions_register: Register,
     /// `navigator.credentials` y `PublicKeyCredential`, si el integrador ofrece claves de acceso.
     pub credentials_register: Register,
+    /// `navigator.mediaDevices`, si el integrador ofrece camara y microfono.
+    pub capture_register: Register,
     /// Trusted Types: sus clases y el getter `trustedTypes` de la ventana.
     pub trusted_register: Register,
     /// Lo que un sumidero hace con un valor (ver [`crate::csp::trusted_text`]).
@@ -269,6 +271,7 @@ static SIN_AREAS: Areas = Areas {
     uadata_register: |_, _, _| Ok(()),
     permissions_register: |_, _, _| Ok(()),
     credentials_register: |_, _, _| Ok(()),
+    capture_register: |_, _, _| Ok(()),
     trusted_register: |_, _, _| Ok(()),
     trusted_value: |_, _, _, _| Ok(None),
     trusted_types: |_, _, _| Ok(Value::UNDEFINED),

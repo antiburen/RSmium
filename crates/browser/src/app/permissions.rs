@@ -83,6 +83,20 @@ impl App {
         }
     }
 
+    /// Manda al motor lo decidido sobre `origin`: lo ven sus documentos (`permissions.query`,
+    /// `Notification.permission`, los dispositivos de captura).
+    pub(super) fn send_site_permissions(&mut self, incognito: bool, origin: &str) {
+        let decided = crate::capture::decided(&self.s.profile.settings, &self.s.incog_permissions, incognito, origin);
+        self.s.procs.set_site_permissions(incognito, origin, decided);
+    }
+
+    /// Lo decidido cambio: se vuelve a mandar lo de los documentos que hay.
+    pub(crate) fn sync_permissions(&mut self) {
+        for (incognito, origin) in self.s.procs.permission_sites() {
+            self.send_site_permissions(incognito, &origin);
+        }
+    }
+
     /// «Restablecer permisos» y borrar los datos del sitio: en la ventana de incognito, solo lo
     /// decidido en ella.
     pub(super) fn forget_site_permissions(&mut self, incognito: bool, origin: &str) {
@@ -91,6 +105,7 @@ impl App {
         } else {
             self.s.profile.remove_permissions(origin);
         }
+        self.sync_permissions();
     }
 
     /// La pregunta de una pagina que no esta en ninguna pestana a la vista se deniega.
@@ -168,6 +183,7 @@ impl App {
             let Some(next) = self.windows[w].tabs[t].permission_queue.pop_front() else { break };
             self.permission_request(w, t, next);
         }
+        self.sync_permissions();
         self.windows[w].redraw();
     }
 

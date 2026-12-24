@@ -7,6 +7,7 @@
 //! malformado o imposible expulsa al renderer.
 
 mod autofill;
+pub mod capture;
 mod clear_on_exit;
 mod clipboard;
 mod coord;
@@ -137,6 +138,8 @@ pub struct HostConfig {
     /// Quien crea y usa las claves de acceso. Sin el, las paginas no ven
     /// `navigator.credentials`; la aplicacion pone el del sistema.
     pub passkeys: Option<Arc<dyn rsm_sys::webauthn::Authenticator>>,
+    /// Camara y microfono. Sin ello, las paginas no ven `navigator.mediaDevices`.
+    pub capture: Option<capture::Config>,
     /// Service workers, con sus plazos (las pruebas los acortan). Sin ellos (por defecto), las
     /// paginas no ven `navigator.serviceWorker`: aun no interceptan peticiones.
     pub service_workers: Option<rsm_sw::Timeouts>,
@@ -178,6 +181,7 @@ impl Default for HostConfig {
             net_log: None,
             first_paint_hold: Duration::from_secs(4),
             passkeys: None,
+            capture: None,
             service_workers: None,
         }
     }
@@ -451,10 +455,6 @@ pub(crate) struct PageState {
     pub(crate) storage_access: Option<DocumentId>,
     /// Pregunta al usuario pendiente de `requestStorageAccess`: (peticion, documento).
     pub(crate) saa_prompt: Option<(RequestId, DocumentId)>,
-    /// Lo decidido sobre las notificaciones del origen del documento que esta por cargarse.
-    notification_permission: Option<bool>,
-    /// Y sobre leer el portapapeles.
-    clipboard_permission: Option<bool>,
     /// Como se llega al proximo documento (ver `ScriptContext::navigation_kind`).
     navigation_kind: u32,
     /// Lo que vera del historial.
@@ -572,6 +572,8 @@ pub struct Processes {
     pub coord: crate::coord::CoordHub,
     /// La peticion de `navigator.credentials` en curso (ver [`passkeys`]).
     passkeys: passkeys::Passkeys,
+    /// Dispositivos de captura y lo decidido sobre los permisos (ver [`capture`]).
+    captures: capture::Captures,
     /// Cache Storage de los dos perfiles.
     pub cache: crate::cache::CacheHub,
     /// WebSocket de las paginas (ver [`sockets`]).
@@ -615,6 +617,7 @@ impl Processes {
         let font_server = fonts::FontServer::new(fonts.source.clone(), fonts.files);
         let mut script_policy = scripts::ScriptPolicy::offering_passkeys(cfg.passkeys.is_some());
         script_policy.service_workers = cfg.service_workers.is_some();
+        script_policy.capture = cfg.capture.is_some();
         let inbox = Inbox::new(waker.clone());
         let uploads = crate::uploads::Uploads::new(cfg.upload_budget, limits::UPLOAD_WINDOW, {
             let inbox = inbox.clone();
@@ -675,6 +678,7 @@ impl Processes {
             cache,
             coord: crate::coord::CoordHub::new(),
             passkeys: passkeys::Passkeys::default(),
+            captures: Default::default(),
             sockets: sockets::Sockets::default(),
             accounts: Default::default(),
             gl: webgl::GlRoutes::default(),
@@ -879,8 +883,6 @@ impl Processes {
                 storage_access: None,
                 data_blocked: false,
                 saa_prompt: None,
-                notification_permission: None,
-                clipboard_permission: None,
                 navigation_kind: 0,
                 history: Default::default(),
                 console: VecDeque::new(),
@@ -1180,22 +1182,6 @@ impl Processes {
         }
     }
 
-    /// Lo que el usuario ya decidio sobre las notificaciones del origen del documento que se va a
-    /// cargar en `page` (`Notification.permission`). Solo vale para el siguiente `load_document`.
-    pub fn set_notification_permission(&mut self, page: PageId, decided: Option<bool>) {
-        if let Some(p) = self.pages.get_mut(&page) {
-            p.notification_permission = decided;
-        }
-    }
-
-    /// Como [`Processes::set_notification_permission`], con la decision sobre leer el
-    /// portapapeles (`permissions.query({name: 'clipboard-read'})`).
-    pub fn set_clipboard_permission(&mut self, page: PageId, decided: Option<bool>) {
-        if let Some(p) = self.pages.get_mut(&page) {
-            p.clipboard_permission = decided;
-        }
-    }
-
     /// Las restricciones `sandbox` de un documento de `page` con esa CSP: las de su directiva y las
     /// que imponga su pestana.
     fn document_sandbox(&self, page: PageId, csp: &[String]) -> u32 {
@@ -1247,8 +1233,6 @@ impl Processes {
         p.holding = (p.shown != 0 && p.tree.link.is_none()).then(Instant::now);
         p.pending_edits.clear();
         p.hints = Default::default();
-        let decided = p.notification_permission.take();
-        let paste_decided = p.clipboard_permission.take();
         let kind = std::mem::take(&mut p.navigation_kind);
         let history = std::mem::take(&mut p.history);
         let url = head.url.clone();
@@ -1260,9 +1244,6 @@ impl Processes {
         let (top_site, top_origin, address_space) = (Site::from_url(&url), url.origin(), head.address_space);
         let shown = origin.clone();
         p.ctx = Some(DocContext { top_site, top_origin, origin, address_space, url, isolation, policy, sandbox });
-        // Con un origen opaco, lo decidido para el del sitio no vale.
-        let opaque = p.ctx.as_ref().is_some_and(|c| c.origin.is_opaque()) && !pdf;
-        let (decided, paste_decided) = if opaque { (Some(false), Some(false)) } else { (decided, paste_decided) };
         // La ventana ya enseña otro documento: se dice antes de cualquier salida de aqui, y antes
         // de que ese documento reciba nada. Primero el grupo, que la politica puede cambiar; luego
         // lo que sabe de su direccion quien la abrio.
@@ -1279,6 +1260,7 @@ impl Processes {
         }
         let response = broker::to_document_head(head);
         // Antes del documento, lo que sus scripts pueden usar con respuesta inmediata.
+        let decided = self.page_permissions(page);
         let p = self.pages.get(&page)?;
         let mut context = self.scripts.context(page, doc, p.ctx.as_ref()?, &p.net, referrer, history_length);
         // El documento de la pestana estrena agente: sus marcos anteriores ya no estan.
@@ -1299,9 +1281,8 @@ impl Processes {
         {
             (session.kept, session.items) = (true, items);
         }
-        if !pdf && let ToRenderer::ScriptContext { notifications, clipboard_read, .. } = &mut context {
-            *clipboard_read = paste_decided;
-            *notifications = decided;
+        if !pdf && let ToRenderer::ScriptContext { permissions, .. } = &mut context {
+            *permissions = decided;
         }
         if !pdf && let ToRenderer::ScriptContext { history: view, .. } = &mut context {
             **view = history;
@@ -1738,6 +1719,7 @@ impl Processes {
     pub fn poll(&mut self, out: &mut Vec<PageEvent>) {
         out.append(&mut self.deferred);
         self.idb.tick();
+        self.tick_capture();
         self.pump_storage(out);
         self.retry_gl(out);
         let msgs = self.inbox.drain(MAX_MESSAGES_PER_POLL);
@@ -2415,6 +2397,7 @@ impl Processes {
             | B::Broadcast { page, doc, .. }
             | B::Locks { page, doc, .. }
             | B::Credentials { page, doc, .. }
+            | B::Capture { page, doc, .. }
             | B::CoordGone { page, doc, .. }
             | B::Cache { page, doc, .. }
             | B::ServiceWorker { page, doc, .. }
@@ -2592,6 +2575,7 @@ impl Processes {
             B::Broadcast { doc, ctx, op, .. } => return self.on_broadcast(host_id, page, doc, ctx, op, credit, out),
             B::Locks { doc, ctx, op, .. } => return self.on_locks(host_id, page, doc, ctx, op, out),
             B::Credentials { doc, op, .. } => return self.on_credentials(host_id, page, doc, op, out),
+            B::Capture { doc, op, .. } => return self.on_capture(page, doc, op),
             B::CoordGone { doc, ctx, .. } => return self.on_coord_gone(host_id, page, doc, ctx),
             B::Cache { doc, ctx, data, .. } => return self.on_cache(host_id, page, doc, ctx, &data.0, out),
             B::ServiceWorker { doc, ctx, data, .. } => return self.on_service_worker(host_id, page, doc, ctx, &data.0, out),
@@ -3155,6 +3139,7 @@ impl Processes {
             | B::Locks { .. }
             | B::CoordGone { .. }
             | B::Credentials { .. }
+            | B::Capture { .. }
             | B::Fullscreen { .. }
             | B::PointerLock { .. }
             | B::PictureInPicture { .. }

@@ -22,6 +22,7 @@ rsm-gpuproc.workspace = true
 rsm-renderer.workspace = true
 rsm-profile.workspace = true
 rsm-host.workspace = true
+rsm-capture.workspace = true
 
 [features]
 # Solo para las pruebas de integracion (las activan con la dependencia de desarrollo de abajo):

@@ -114,7 +114,7 @@ el elemento; `window.nombre` de un marco usa el atributo `name`, no el `window.n
 `document.location` está en el prototipo.
 
 No están, a propósito (no hay funciones vacías): `webkitMediaStream`, `navigator.getUserMedia` y `webkitGetUserMedia`
-(no hay cámara ni micrófono), `webkitRequestFileSystem`, `navigator.webkitTemporaryStorage`; `defaultStatus` tampoco
+(todavía no se captura de cámara ni micrófono; ver «Cámara y micrófono»), `webkitRequestFileSystem`, `navigator.webkitTemporaryStorage`; `defaultStatus` tampoco
 existe en Chrome.
 
 Custom elements: definición, mejora (también de los elementos del parser), reacciones con su pila de colas y la cola de
@@ -474,3 +474,17 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
 - La CSP no restringe `eval`. `innerText` sigue los estilos computados (no el layout): no corta por dónde caen las
   líneas ni conoce el orden visual de `thead` y `tfoot`.
 - Límites: 2 millones de nodos por ventana y 4 096 niveles de profundidad al insertar desde scripts.
+
+## Cámara y micrófono
+
+`navigator.mediaDevices` (`rsm-webapi-capture`) con `enumerateDevices()` y `devicechange`, `MediaDeviceInfo` e
+`InputDeviceInfo`; `Permissions-Policy` `camera` y `microphone`; `permissions.query` de cámara, micrófono,
+ubicación, notificaciones y portapapeles con el estado de ahora y `change`. La lista se filtra en el navegador
+(`rsm-capture`): sin permiso, una entrada en blanco por clase presente, como en Chrome.
+
+Todavía no: `getUserMedia`, `getSupportedConstraints`, `getDisplayMedia` (compartir pantalla no está aprobado) ni
+flujos. Fuera del modo de prueba no se ofrece `navigator.mediaDevices`: la enumeración del sistema
+(`rsm_sys::capture`) está escrita y falta comprobarla en un equipo con el usuario delante. Por comprobar ahí: nombres
+y entradas `default`/`communications` de Chrome en Windows, agrupación (`groupId`) de micrófono y cámara de un mismo
+aparato y el aviso de cambios. Con permiso, `getCapabilities()` solo dice `deviceId` y `groupId` (Chrome da además los
+márgenes de audio y vídeo).

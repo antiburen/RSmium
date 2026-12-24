@@ -352,6 +352,10 @@ pub struct Cx {
     pub coord: RefCell<Option<Box<dyn std::any::Any>>>,
     /// Promesas de claves de acceso en espera; las maneja `rsm-webapi-credentials`.
     pub credentials: RefCell<Option<Box<dyn std::any::Any>>>,
+    /// Estado de `navigator.mediaDevices`; lo maneja `rsm-webapi-capture`.
+    pub capture: RefCell<Option<Box<dyn std::any::Any>>>,
+    /// Los `PermissionStatus` entregados, para su `change`; los maneja `rsm-webapi`.
+    pub permission_statuses: RefCell<Option<Box<dyn std::any::Any>>>,
 }
 
 impl Cx {
@@ -407,6 +411,8 @@ impl Cx {
             coord: RefCell::new(None),
             frames: RefCell::new(None),
             credentials: RefCell::new(None),
+            capture: RefCell::new(None),
+            permission_statuses: RefCell::new(None),
         }
     }
 

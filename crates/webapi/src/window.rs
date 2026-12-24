@@ -1349,6 +1349,15 @@ impl Window {
     pub fn credentials_event(&mut self, ev: crate::credentials::CredentialsEvent) {
         rsm_webapi_credentials::receive(&self.cx, ev);
     }
+    /// Lista de dispositivos pedida, o `devicechange` (ver [`Host::capture_send`]).
+    pub fn capture_event(&mut self, ev: crate::capture::CaptureEvent) {
+        rsm_webapi_capture::receive(&self.cx, ev);
+    }
+    /// Cambio lo decidido sobre los permisos ([`Host::permission_state`]): `change` en los
+    /// `PermissionStatus` cuyo estado cambie.
+    pub fn permissions_changed(&mut self) {
+        crate::permissions::changed(&self.cx);
+    }
     /// Mensaje de otra ventana para un puerto que esta aqui (ver [`Host::port_message`]).
     pub fn port_message(&mut self, port: u64, data: &[u8], ports: &[(u64, u64)]) {
         crate::worker::port_from_window(&self.cx, port, data, ports);
@@ -1766,6 +1775,7 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     uadata_register: crate::uadata::register,
     permissions_register: crate::permissions::register,
     credentials_register: rsm_webapi_credentials::register,
+    capture_register: rsm_webapi_capture::register,
     trusted_register: crate::trusted::register,
     trusted_value: crate::trusted::value,
     trusted_types: crate::trusted::trusted_types,

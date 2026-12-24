@@ -34,6 +34,8 @@ pub struct ScriptPolicy {
     pub languages: Vec<String>,
     /// Hay proveedor de claves de acceso: los documentos ven `navigator.credentials`.
     pub passkeys: bool,
+    /// El integrador captura: los documentos ven `navigator.mediaDevices`.
+    pub(crate) capture: bool,
     /// El navegador ofrece service workers: los documentos ven `navigator.serviceWorker`.
     pub(crate) service_workers: bool,
     /// Preferencia del sistema; las paginas la ven y el desplazamiento la respeta.
@@ -57,6 +59,7 @@ impl Default for ScriptPolicy {
             reduced_motion: rsm_sys::window::prefers_reduced_motion(),
             pdf_viewer: true,
             passkeys: false,
+            capture: false,
             service_workers: false,
             time_zone: zone_table(now - span, now + span, &|t| rsm_sys::time::offsets_at(t).map(|o| o.total_minutes).unwrap_or(0)),
             incognito_sites: HashMap::new(),
@@ -275,12 +278,12 @@ impl ScriptPolicy {
             navigation: crate::timing::no_timing(),
             navigation_kind: 0,
             redirects: 0,
-            // Lo pone quien carga el documento de una pestana; en un marco no hay notificaciones.
-            notifications: None,
-            clipboard_read: None,
+            // Lo pone quien carga el documento (ver `Processes::page_permissions`).
+            permissions: 0,
             cross_origin_isolated: ctx.isolation.capability(&ctx.policy),
             features: ctx.features()
                 | if self.passkeys { rsm_protocol::frame_features::CREDENTIALS } else { 0 }
+                | if self.capture { rsm_protocol::frame_features::CAPTURE } else { 0 }
                 | if self.service_workers { rsm_protocol::frame_features::SERVICE_WORKERS } else { 0 },
             // Lo pone quien conoce el arbol de la pestana (`Processes::set_agent`).
             agent: 0,

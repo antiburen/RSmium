@@ -726,6 +726,9 @@ impl EngineHost for PageCtx {
             self.out.push(ToBrowser::ServiceWorker { page: self.id, doc: self.doc, ctx, data: Bytes(c.to_vec()) });
         }
     }
+    fn capture(&mut self, op: rsm_webapi::capture::CaptureOp) {
+        self.out.push(ToBrowser::Capture { page: self.id, doc: self.doc, op: crate::capture::to_browser(op) });
+    }
     fn credentials(&mut self, op: rsm_webapi::credentials::CredentialsOp) {
         if let Some(op) = passkeys::to_browser(op) {
             self.out.push(ToBrowser::Credentials { page: self.id, doc: self.doc, op });
@@ -1125,6 +1128,8 @@ impl Process {
             | T::Broadcast { page, .. }
             | T::Locks { page, .. }
             | T::Credentials { page, .. }
+            | T::PermissionStates { page, .. }
+            | T::Capture { page, .. }
             | T::FrameRendered { page, .. }
             | T::Fullscreen { page, .. }
             | T::PointerLock { page, .. }
@@ -1266,6 +1271,7 @@ impl Process {
             // La entrega el hilo lector a quien la espera (ver `dialogs`).
             T::DialogReply { .. } => {}
             T::PermissionReply { request, granted, .. } => e.permission_reply(h, request, granted),
+            T::PermissionStates { permissions, .. } => e.permission_states(h, permissions),
             T::StorageReply { request, result, .. } => e.storage_reply(h, request, &result),
             T::MediaEvent { doc, player, event, .. } => media_event(e.as_mut(), h, doc, player, event),
             T::WsOpened { doc, socket, protocol, extensions, .. } if doc == h.doc => e.ws_notice(h, socket, WsNotice::Opened { protocol, extensions }),
@@ -1378,6 +1384,7 @@ impl Process {
             }
             T::Locks { doc, ctx, event, .. } if doc == h.doc => e.coord_event(h, ctx, page::lock_event(event)),
             T::Credentials { doc, event, .. } if doc == h.doc => e.credentials_event(h, passkeys::to_page(event)),
+            T::Capture { doc, event, .. } if doc == h.doc => e.capture_event(h, crate::capture::to_page(event)),
             T::FrameRendered { rendered, .. } => e.set_rendered(h, rendered),
             T::AutofillFill { doc, field, values, .. } if doc == h.doc => e.autofill(h, field, &values),
             T::ScriptContext {
@@ -1396,8 +1403,7 @@ impl Process {
                 navigation,
                 navigation_kind,
                 redirects,
-                notifications,
-                clipboard_read,
+                permissions,
                 cross_origin_isolated,
                 features,
                 agent,
@@ -1421,8 +1427,7 @@ impl Process {
                     navigation,
                     navigation_kind,
                     redirects,
-                    notifications,
-                    clipboard_read,
+                    permissions,
                     cross_origin_isolated,
                     features,
                     sandbox,
@@ -1784,8 +1789,7 @@ mod tests {
                 navigation: rsm_protocol::ResourceTiming { marks: Vec::new(), next_hop_protocol: String::new(), from_cache: false, timing_allow_passed: false },
                 navigation_kind: 0,
                 redirects: 0,
-                notifications: None,
-                clipboard_read: None,
+                permissions: 0,
                 cross_origin_isolated: false,
                 features: rsm_protocol::frame_features::ALL,
                 sandbox: 0,
@@ -2183,8 +2187,7 @@ mod tests {
             navigation: rsm_protocol::ResourceTiming { marks: Vec::new(), next_hop_protocol: String::new(), from_cache: false, timing_allow_passed: false },
             navigation_kind: 0,
             redirects: 0,
-            notifications: None,
-            clipboard_read: None,
+            permissions: 0,
             cross_origin_isolated: isolated,
             features: rsm_protocol::frame_features::ALL,
             agent,

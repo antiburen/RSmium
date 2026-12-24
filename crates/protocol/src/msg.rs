@@ -1,6 +1,7 @@
 //! Mensajes en ambos sentidos, con codificacion versionada y validacion semantica.
 
 use crate::autofill::{AutofillField, FieldRole, SubmittedForm};
+use crate::capture::{CaptureEvent, CaptureOp, MAX_DEVICES};
 use crate::credentials::{CredentialsEvent, CredentialsOp};
 use crate::types::*;
 use crate::wire::{Bytes, DecodeError, Reader, Wire, Writer};
@@ -27,6 +28,7 @@ wire_enum! {
     // rango 600..=609: service workers
     // rango 700..=799: SharedWorker
     // rango 800..=899: subidas y archivos
+    // rango 900..=999: camara y microfono
     /// Del navegador al renderer.
     pub enum ToRenderer {
         /// Primer mensaje tras `Hello`. `font_index` es el indice de caras de `rsm_text::db::encode_index`.
@@ -71,6 +73,11 @@ wire_enum! {
         FontData = 20 { file: u32, shared: Option<(u64, u64)>, frozen: bool },
         DialogReply = 21 { page: PageId, dialog: u32, accepted: bool, text: Option<String> },
         PermissionReply = 22 { page: PageId, request: RequestId, granted: Option<bool> },
+        /// Cambio lo decidido sobre los permisos que ve el documento (ver `decisions`):
+        /// `PermissionStatus.state` y su `change`.
+        PermissionStates = 40 { page: PageId, permissions: u32 },
+        /// Lista de dispositivos y `devicechange` del documento `doc`.
+        Capture = 900 { page: PageId, doc: DocumentId, event: CaptureEvent },
         CookieReply = 23 { page: PageId, request: RequestId, cookies: String },
         StorageReply = 24 { page: PageId, request: RequestId, result: StorageResult },
         /// Recorrido del historial dentro del mismo documento (fragmentos, `pushState`). `index`:
@@ -113,10 +120,9 @@ wire_enum! {
             navigation_kind: u32,
             /// Redirecciones de su peticion (0 si alguna fue a otro origen).
             redirects: u32,
-            /// Lo que el usuario ya decidio sobre las notificaciones del origen del documento.
-            notifications: Option<bool>,
-            /// Lo ya decidido sobre leer el portapapeles en el sitio de la pestana.
-            clipboard_read: Option<bool>,
+            /// Lo que el usuario ya decidio sobre los permisos que el documento puede ver (ver
+            /// `decisions`); en un marco, solo los delegables, de la pestana.
+            permissions: u32,
             /// `crossOriginIsolated` del documento (lo decide el navegador).
             cross_origin_isolated: bool,
             /// El usuario bloqueo las cookies y datos del sitio: acceder al almacenamiento falla
@@ -293,6 +299,7 @@ wire_enum! {
     // rango 600..=609: service workers
     // rango 700..=799: SharedWorker
     // rango 800..=899: subidas y archivos
+    // rango 900..=999: camara y microfono
     /// Del renderer al navegador. Todo se valida como hostil.
     pub enum ToBrowser {
         Hello = 1 { version: u16 },
@@ -495,6 +502,8 @@ wire_enum! {
         Locks = 411 { page: PageId, doc: DocumentId, ctx: u32, op: LockOp },
         /// `navigator.credentials` de un documento (claves de acceso).
         Credentials = 500 { page: PageId, doc: DocumentId, op: CredentialsOp },
+        /// `navigator.mediaDevices` de un documento.
+        Capture = 900 { page: PageId, doc: DocumentId, op: CaptureOp },
         /// Termino el worker `ctx` (nunca 0) del documento: se van sus canales, locks y peticiones.
         CoordGone = 412 { page: PageId, doc: DocumentId, ctx: u32 },
         /// Trozo de la corriente de mensajes de los service workers (`rsm_sw::op`) del documento
@@ -745,6 +754,7 @@ impl ToRenderer {
                 redirects,
                 features,
                 sandbox,
+                permissions,
                 ..
             } => {
                 let session = session.items.iter().map(|i| i.0.len() + i.1.len()).sum::<usize>();
@@ -756,7 +766,8 @@ impl ToRenderer {
                 max_len(referrer, limits::MAX_URL, "referrer")?;
                 check(local.iter().map(|i| i.0.len() + i.1.len()).sum::<usize>() <= limits::MAX_STORAGE_ITEM, "almacenamiento")?;
                 check(visited.iter().all(|u| u.len() <= limits::MAX_VISITED_URL), "visitados")?;
-                check(*features <= crate::frame_features::ALL && *sandbox <= crate::sandbox::ALL, "permisos del documento")?;
+                check(features & !crate::frame_features::ALL == 0 && *sandbox <= crate::sandbox::ALL, "permisos del documento")?;
+                check(permissions & !crate::decisions::ALL == 0, "decisiones de permisos")?;
                 check(*history_length >= 1, "historial")
             }
             Thaw { session, .. } => {
@@ -808,6 +819,10 @@ impl ToRenderer {
             }
             Locks { event, .. } => check(event.is_valid(), "Web Locks"),
             Credentials { event, .. } => check(event.is_valid(), "claves de acceso"),
+            PermissionStates { permissions, .. } => check(permissions & !crate::decisions::ALL == 0, "decisiones de permisos"),
+            Capture { event: CaptureEvent::Devices { devices, .. }, .. } => {
+                check(devices.len() <= MAX_DEVICES && devices.iter().all(|d| d.is_valid()), "dispositivos")
+            }
             Cache { data, .. } => check(data.0.len() <= limits::MAX_CACHE_CHUNK && !data.0.is_empty(), "cache storage"),
             ServiceWorker { data, .. } => check(data.0.len() <= limits::MAX_SW_CHUNK && !data.0.is_empty(), "service worker"),
             PortsArrive { ports, .. } => check(!ports.is_empty() && ports.len() <= limits::MAX_MESSAGE_PORTS, "puertos"),

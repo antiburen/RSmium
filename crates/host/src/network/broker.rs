@@ -87,6 +87,8 @@ impl DocContext {
             | bit(Feature::ClipboardWrite, p::frame_features::CLIPBOARD_WRITE)
             | bit(Feature::PublicKeyCredentialsCreate, p::frame_features::PUBLICKEY_CREATE)
             | bit(Feature::PublicKeyCredentialsGet, p::frame_features::PUBLICKEY_GET)
+            | bit(Feature::Camera, p::frame_features::CAMERA)
+            | bit(Feature::Microphone, p::frame_features::MICROPHONE)
     }
 
     /// URL con la que el documento usa la red, las cookies y las politicas: la suya o, si no

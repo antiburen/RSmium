@@ -74,10 +74,8 @@ pub struct ScriptContext {
     pub navigation_kind: u32,
     /// Redirecciones de su peticion.
     pub redirects: u32,
-    /// Lo que el usuario ya decidio sobre las notificaciones de su origen.
-    pub notifications: Option<bool>,
-    /// Y sobre leer el portapapeles.
-    pub clipboard_read: Option<bool>,
+    /// Lo que el usuario ya decidio sobre los permisos que ve (ver `rsm_protocol::decisions`).
+    pub permissions: u32,
     /// `crossOriginIsolated`, como lo decidio el navegador.
     pub cross_origin_isolated: bool,
     /// Bits de [`rsm_protocol::frame_features`] que su politica de permisos le concede.
@@ -295,6 +293,10 @@ pub trait EngineHost {
     fn credentials(&mut self, op: rsm_webapi::credentials::CredentialsOp) {
         let _ = op;
     }
+    /// Lo que pide `navigator.mediaDevices`.
+    fn capture(&mut self, op: rsm_webapi::capture::CaptureOp) {
+        let _ = op;
+    }
     /// El elemento del marco tiene caja, o dejo de tenerla.
     fn frame_rendered(&mut self, frame: u32, rendered: bool);
     /// Navegacion de otra ventana, por referencia o por nombre.
@@ -497,6 +499,10 @@ pub trait PageEngine {
     fn coord_event(&mut self, host: &mut dyn EngineHost, ctx: u32, ev: rsm_webapi::CoordEvent) {}
     /// Respuesta a una peticion de claves de acceso del documento.
     fn credentials_event(&mut self, host: &mut dyn EngineHost, ev: rsm_webapi::credentials::CredentialsEvent) {}
+    /// Lista de dispositivos pedida, o `devicechange`.
+    fn capture_event(&mut self, host: &mut dyn EngineHost, ev: rsm_webapi::capture::CaptureEvent) {}
+    /// Cambio lo decidido sobre los permisos que ve el documento.
+    fn permission_states(&mut self, host: &mut dyn EngineHost, permissions: u32) {}
     /// Quien contiene a este marco dejo de mostrarlo, o volvio a hacerlo.
     fn set_rendered(&mut self, host: &mut dyn EngineHost, rendered: bool) {}
     /// Llega antes del `load_document` del documento `ctx.doc`.

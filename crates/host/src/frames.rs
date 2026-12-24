@@ -1071,6 +1071,7 @@ impl Processes {
         p.tree.forms.no_store = crate::frame_forms::no_store(headers);
         let agent = self.agent_for(top, page);
         self.set_agent(page, agent);
+        let decided = self.page_permissions(page);
         let p = self.pages.get(&page)?;
         let mut context = self.scripts.context(page, doc, p.ctx.as_ref()?, &p.net, referrer.unwrap_or_default(), 1);
         // Donde las cookies de terceros estan bloqueadas, el documento solo ve y escribe las
@@ -1092,9 +1093,11 @@ impl Processes {
             navigation: timing,
             redirects: hops,
             agent: a,
+            permissions,
             ..
         } = &mut context
         {
+            *permissions = decided;
             *a = agent;
             *hops = redirects;
             *time_origin_ms -= navigation.marks.last().map_or(0, |m| i64::from(*m / 10));

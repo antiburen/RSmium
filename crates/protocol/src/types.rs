@@ -589,7 +589,40 @@ pub mod frame_features {
     pub const PUBLICKEY_GET: u32 = 1 << 6;
     /// El integrador ofrece service workers (opcion apagada): `navigator.serviceWorker` existe.
     pub const SERVICE_WORKERS: u32 = 1 << 7;
-    pub const ALL: u32 = 255;
+    pub const CAMERA: u32 = 1 << 13;
+    pub const MICROPHONE: u32 = 1 << 14;
+    /// El navegador ofrece camara y microfono: `navigator.mediaDevices` existe.
+    pub const CAPTURE: u32 = 1 << 15;
+    pub const ALL: u32 = 255 | CAMERA | MICROPHONE | CAPTURE;
+}
+
+/// Lo que el usuario ya decidio sobre los permisos de un sitio, en una palabra: dos bits por
+/// [`PermissionKind`] (el par decidido y concedido).
+pub mod decisions {
+    use super::PermissionKind;
+
+    /// Todos los bits con significado.
+    pub const ALL: u32 = (1 << (2 * (PermissionKind::StorageAccess as u32 + 1))) - 1;
+    /// Los que un marco puede ver: los de la pestana que la politica de permisos puede delegar.
+    pub const DELEGABLE: u32 = pair(PermissionKind::Geolocation) | pair(PermissionKind::Camera) | pair(PermissionKind::Microphone);
+
+    const fn pair(kind: PermissionKind) -> u32 {
+        3 << (2 * kind as u32)
+    }
+
+    pub fn get(states: u32, kind: PermissionKind) -> Option<bool> {
+        let v = states >> (2 * kind as u32);
+        (v & 1 != 0).then_some(v & 2 != 0)
+    }
+
+    pub fn with(states: u32, kind: PermissionKind, decided: Option<bool>) -> u32 {
+        let bits = match decided {
+            None => 0,
+            Some(false) => 1,
+            Some(true) => 3,
+        };
+        (states & !pair(kind)) | (bits << (2 * kind as u32))
+    }
 }
 
 /// Bits del atributo `sandbox` de un marco y de la directiva `sandbox` de CSP. Sin

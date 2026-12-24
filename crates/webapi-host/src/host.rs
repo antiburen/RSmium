@@ -916,6 +916,10 @@ pub enum Permission {
     Notifications,
     /// `navigator.clipboard.read()` y `readText()` (solo se consulta: se pide al leer).
     ClipboardRead,
+    /// Ubicacion, camara y microfono: por ahora solo se consulta lo decidido.
+    Geolocation,
+    Camera,
+    Microphone,
 }
 
 /// Contenido del portapapeles tal como lo ven los scripts.
@@ -1648,6 +1652,21 @@ pub trait Host {
     fn permission_state(&mut self, what: Permission) -> Option<bool> {
         let _ = what;
         None
+    }
+    /// Si la politica de permisos del documento concede `what`; `None` si el integrador no lo sabe
+    /// (un marco se trata entonces como uno de otro origen sin `allow`).
+    fn permission_allowed(&mut self, what: Permission) -> Option<bool> {
+        let _ = what;
+        None
+    }
+    /// El integrador ofrece camara y microfono a este documento: sin ello,
+    /// `navigator.mediaDevices` no existe.
+    fn capture(&mut self) -> bool {
+        false
+    }
+    /// Lo que pide `navigator.mediaDevices`; contesta con `Window::capture_event`.
+    fn capture_send(&mut self, op: crate::capture::CaptureOp) {
+        let _ = op;
     }
     /// Un permiso que pide la pagina (`Notification.requestPermission()`...). `Some` si la respuesta
     /// ya se sabe; si no, llega despues con `Window::permission_reply(id, ..)`. Sin navegador que

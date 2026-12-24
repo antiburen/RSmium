@@ -1,28 +1,83 @@
-//! `navigator.permissions` (Permissions API), minimo y como en Chrome: `query({name})` resuelve
-//! un `PermissionStatus` nuevo con `name`, `state` y `onchange`.
+//! `navigator.permissions` (Permissions API), como en Chrome: `query({name})` resuelve un
+//! `PermissionStatus` nuevo con `name`, `state` y `onchange`.
 //!
-//! El estado es el que da Chrome con un perfil sin decisiones, salvo el de `notifications`, que se
-//! calcula como `Notification.permission` (la decision guardada del origen del documento, que el
-//! navegador le manda al cargarlo; en un marco, la que ve ahi), y los del portapapeles, que miran
-//! la politica de permisos y, para leer, la decision guardada. El resto no lo pide hoy ninguna
-//! API de la pagina (la de Storage Access se contesta aparte); el que empiece a pedirse tendra
-//! que leer tambien la decision guardada. El documento no recibe decisiones de otros origenes.
+//! El estado es el que da Chrome con un perfil sin decisiones, salvo el de los permisos que leen
+//! lo decidido (`notifications`, el portapapeles, `geolocation`, `camera` y `microphone`): ese es
+//! el de ahora, con la politica de permisos del documento, y `change` avisa cuando cambia. El
+//! integrador manda lo que el documento puede ver: su origen en la ventana superior y, en un
+//! marco, los delegables de la pestana. El documento no recibe decisiones de otros origenes. El
+//! resto no lo pide hoy ninguna API de la pagina (la de Storage Access se contesta aparte); el que
+//! empiece a pedirse se anade a [`live_state`].
 //!
-//! En un marco se contesta como Chrome en uno de otro origen sin atributo `allow` (salvo con el
-//! portapapeles, no se lee la politica de permisos del marco ni si es del mismo origen que la
-//! ventana superior). En los workers no existe todavia.
+//! En un marco cuya politica no conoce el integrador se contesta como Chrome en uno de otro origen
+//! sin atributo `allow`. En los workers no existe todavia.
 
-use rsm_js::{CallInfo, HostResult, Runtime, Value};
+use rsm_js::{CallInfo, HostResult, Rooted, Runtime, Value};
 use rsm_webapi_core::bind::*;
 use rsm_webapi_core::cx::{Cx, Res};
 use rsm_webapi_core::obj::ObjData;
 use rsm_webapi_host::host::Permission;
 use std::rc::Rc;
 
-/// Estado de un `PermissionStatus` (fijo: `change` no llega nunca).
+/// Estado de un `PermissionStatus`: `state` es el que tenia al crearse, y vale para los fijos.
 struct Status {
     name: &'static str,
     state: &'static str,
+}
+
+/// Los `PermissionStatus` que pueden cambiar y el ultimo estado que se conto de cada uno.
+#[derive(Default)]
+struct Tracked(Vec<(Rooted, &'static str, &'static str)>);
+
+/// Cuantos se siguen a la vez: al pasarse, se suelta el mas antiguo sin oyentes.
+const MAX_TRACKED: usize = 64;
+
+fn tracked<R>(cx: &Cx, f: impl FnOnce(&mut Tracked) -> R) -> R {
+    let mut slot = cx.permission_statuses.borrow_mut();
+    let any = slot.get_or_insert_with(|| Box::new(Tracked::default()));
+    match any.downcast_mut::<Tracked>() {
+        Some(t) => f(t),
+        None => f(&mut Tracked::default()),
+    }
+}
+
+/// El estado de ahora del permiso `name` (el que devuelve Chrome) si puede cambiar.
+fn live_state(cx: &Cx, rt: &mut Runtime, name: &str) -> Res<Option<&'static str>> {
+    let secure = rsm_webapi_core::page::secure_context(cx);
+    let (frame, opaque) = {
+        let p = cx.page.borrow();
+        (p.frame.depth > 0, p.origin().is_opaque())
+    };
+    Ok(match name {
+        "notifications" => Some(match crate::compat::notification_state(cx, rt)?.as_str() {
+            "granted" => "granted",
+            "denied" => "denied",
+            _ => "prompt",
+        }),
+        "clipboard_read" | "clipboard_write" if secure => Some(clipboard_state(cx, name == "clipboard_write", frame, opaque)),
+        "geolocation" => Some(device_state(cx, Permission::Geolocation, secure, frame, opaque)),
+        "video_capture" => Some(device_state(cx, Permission::Camera, secure, frame, opaque)),
+        "audio_capture" => Some(device_state(cx, Permission::Microphone, secure, frame, opaque)),
+        _ => None,
+    })
+}
+
+/// Ubicacion, camara y microfono: los rige la politica de permisos, y en un marco vale lo
+/// decidido para la pestana.
+fn device_state(cx: &Cx, what: Permission, secure: bool, frame: bool, opaque: bool) -> &'static str {
+    // Un origen opaco no captura; la ubicacion la puede pedir su ventana superior.
+    if !secure || (opaque && what != Permission::Geolocation) {
+        return "denied";
+    }
+    let allowed = cx.host().permission_allowed(what);
+    if allowed == Some(false) || (allowed.is_none() && frame) {
+        return "denied";
+    }
+    match if opaque { None } else { cx.host().permission_state(what) } {
+        Some(true) => "granted",
+        Some(false) => "denied",
+        None => "prompt",
+    }
 }
 
 const PREFIX: &str = "Failed to execute 'query' on 'Permissions': ";
@@ -180,12 +235,13 @@ fn query(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         let storage_access = frame && !opaque && name == "storage-access" && secure && cx.host().has_storage_access();
         match answer(&name, flag, Context { secure, frame, opaque, storage_access }) {
             Answer::Status(name, state) => {
-                let state = match name {
-                    "clipboard_read" | "clipboard_write" if secure => clipboard_state(cx, name == "clipboard_write", frame, opaque),
-                    _ => state,
-                };
+                let live = live_state(cx, rt, name)?;
                 let c = cx.c().get("PermissionStatus");
-                cx.new_obj(rt, c, ObjData::area_new(Status { name, state }))
+                let status = cx.new_obj(rt, c, ObjData::area_new(Status { name, state: live.unwrap_or(state) }))?;
+                if let Some(now) = live {
+                    track(cx, rt, status, name, now);
+                }
+                Ok(status)
             }
             Answer::TypeError(m) => Err(cx.type_error(rt, &m)),
             Answer::NotSupported(m) => Err(rsm_webapi_core::exc::dom_err(cx, rt, "NotSupportedError", &format!("{PREFIX}{m}"))),
@@ -194,21 +250,55 @@ fn query(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     settle(cx, rt, r)
 }
 
-/// `name` o `state` de un `PermissionStatus`. El estado de las notificaciones es el de ahora, el
-/// mismo que `Notification.permission` ("prompt" donde este dice "default").
+fn track(cx: &Cx, rt: &mut Runtime, status: Value, name: &'static str, now: &'static str) {
+    if tracked(cx, |t| t.0.len()) >= MAX_TRACKED {
+        let held: Vec<Value> = tracked(cx, |t| t.0.iter().map(|(r, _, _)| r.get(rt)).collect());
+        let idle = held.into_iter().position(|v| !rsm_webapi_core::events::has_listeners(cx, rt, v));
+        tracked(cx, |t| drop(t.0.remove(idle.unwrap_or(0))));
+    }
+    let rooted = rt.root(status);
+    tracked(cx, |t| t.0.push((rooted, name, now)));
+}
+
+/// Cambio lo decidido: `change` en los que pasen a decir otra cosa.
+pub(crate) fn changed(cx: &Cx) {
+    rsm_webapi_core::eventloop::queue_task(cx, Box::new(notify));
+}
+
+fn notify(cx: &Cx, rt: &mut Runtime) -> Res<()> {
+    let held: Vec<(Value, &'static str, &'static str)> = tracked(cx, |t| t.0.iter().map(|(r, n, s)| (r.get(rt), *n, *s)).collect());
+    let mut due = Vec::new();
+    for (i, (status, name, last)) in held.into_iter().enumerate() {
+        let Some(now) = live_state(cx, rt, name)? else { continue };
+        if now != last {
+            tracked(cx, |t| {
+                if let Some(e) = t.0.get_mut(i) {
+                    e.2 = now;
+                }
+            });
+            // Con raiz propia: un oyente puede pedir otros y sacarlo de la lista.
+            due.push(rt.root(status));
+        }
+    }
+    for status in due {
+        let status = status.get(rt);
+        rsm_webapi_core::events::fire_at(cx, rt, status, "change", false, false)?;
+    }
+    Ok(())
+}
+
+/// `name` o `state` de un `PermissionStatus`.
 fn field(cx: &Cx, rt: &mut Runtime, call: &CallInfo, state: bool) -> HostResult {
     let v = cx.own_data(rt, call.this).filter(|(c, _)| *c == cx.c().get("PermissionStatus")).and_then(|(_, d)| {
         let s = cx.s.borrow();
-        s.objs.get(d).and_then(ObjData::area::<Status>).map(|s| (if state { s.state } else { s.name }, state && s.name == "notifications"))
+        s.objs.get(d).and_then(ObjData::area::<Status>).map(|s| (s.name, s.state))
     });
-    match v {
-        Some((_, true)) => {
-            let now = crate::compat::notification_state(cx, rt)?;
-            sv(rt, if now == "default" { "prompt" } else { &now })
-        }
-        Some((v, _)) => sv(rt, v),
-        None => Err(cx.type_error(rt, "Illegal invocation")),
+    let Some((name, first)) = v else { return Err(cx.type_error(rt, "Illegal invocation")) };
+    if !state {
+        return sv(rt, name);
     }
+    let now = live_state(cx, rt, name)?;
+    sv(rt, now.unwrap_or(first))
 }
 
 /// Registra `Permissions` y `PermissionStatus`.
