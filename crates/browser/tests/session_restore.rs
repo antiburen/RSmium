@@ -172,6 +172,10 @@ fn options(dir: &Path, script: &str) -> Options {
     }
 }
 
+/// Las pruebas que lanzan otro navegador, de una en una: un arranque busca ventanas de su mismo
+/// ejecutable, y la del que lanzo otra prueba le pareceria una version anterior con el perfil.
+static OTHER_BROWSERS: Mutex<()> = Mutex::new(());
+
 /// La prueba se lanza a si misma para hacer de otro navegador. `sandbox::launch` no sirve: el
 /// navegador tiene que poder lanzar a su vez sus renderers.
 #[allow(clippy::disallowed_methods)]
@@ -306,6 +310,7 @@ fn a_cut_browser_comes_back_as_it_was() {
     if sandbox::is_sandboxed_child() {
         return;
     }
+    let _alone = OTHER_BROWSERS.lock().unwrap_or_else(|p| p.into_inner());
     let b = Browser::new("corte");
     // Nada se guarda a proposito: lo hace solo, y tambien lo que no abre ni cierra nada (cambiar de
     // pestana, moverla).
@@ -389,6 +394,7 @@ fn another_start_hands_over_to_the_running_browser() {
     if sandbox::is_sandboxed_child() {
         return;
     }
+    let _alone = OTHER_BROWSERS.lock().unwrap_or_else(|p| p.into_inner());
     let b = Browser::new("segundo");
     std::fs::write(b.dir.join("segundo.txt"), "salir\n").unwrap();
     // Lo que pide cada arranque y lo que tiene que haber despues en el que ya estaba abierto.
@@ -472,6 +478,7 @@ fn a_hung_browser_is_only_closed_if_the_user_asks() {
     if sandbox::is_sandboxed_child() {
         return;
     }
+    let _alone = OTHER_BROWSERS.lock().unwrap_or_else(|p| p.into_inner());
     let b = Browser::new("colgado");
     std::fs::write(b.dir.join("guion.txt"), [b.tabs(&["a"]), "esperar_sesion 60 a*\ncolgar listo.txt\n".into()].concat()).unwrap();
     std::fs::write(b.dir.join("segundo.txt"), "pestanas pestanas.txt\nsalir\n").unwrap();
@@ -522,6 +529,7 @@ fn the_profile_is_not_shared_with_an_older_browser_left_open() {
     if sandbox::is_sandboxed_child() {
         return;
     }
+    let _alone = OTHER_BROWSERS.lock().unwrap_or_else(|p| p.into_inner());
     let b = Browser::new("anterior");
     std::fs::write(b.dir.join("segundo.txt"), "salir\n").unwrap();
     let mut older = another_process("older_browser_child", &[(OLDER, b.dir.as_os_str())]);
