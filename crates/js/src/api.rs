@@ -336,6 +336,8 @@ const PINNED_KEPT: usize = 1024;
 const TMP_HARD: usize = 1 << 20;
 /// Reservas de la API de hasta este tamano (bytes estimados) que nunca dan error de memoria.
 const API_SMALL: usize = 512;
+/// Desde este tamano, una reserva que no cabe pedida con codigo en marcha recoge antes de fallar.
+const API_COLLECT: usize = 1 << 20;
 /// Cadenas de la API de hasta este tamano que se internan.
 const API_INTERN: usize = 32;
 const CLASS_INDEX_MASK: u32 = (1 << CLASS_INDEX_BITS) - 1;
@@ -826,9 +828,16 @@ impl Runtime {
         if self.may_drop_values() {
             let from = self.tmp.len();
             self.relieve(from, n);
-            if self.heap.fits(n) {
-                return Ok(());
-            }
+        } else if n >= API_COLLECT && self.heap.grown_since_full() {
+            // Con codigo en marcha no se sueltan temporales, pero la basura si se recoge: lo
+            // entregado al anfitrion sigue en ellos. Solo las grandes, y si desde la ultima
+            // completa se ha reservado algo, para que una pagina pegada al tope no recoja en
+            // cada llamada.
+            self.heap.want_full = true;
+            self.gc();
+        }
+        if self.heap.fits(n) {
+            return Ok(());
         }
         let e = self.oom();
         Err(self.to_js_error(e))
@@ -1169,7 +1178,8 @@ impl Runtime {
     /// falla).
     pub fn array(&mut self, items: &[Value]) -> Result<Value, JsError> {
         if !items.is_empty() {
-            self.api_room(items.len() * 8 + 64)?;
+            // Pueden venir de estructuras del anfitrion: sujetos si hay que recoger.
+            self.with_pinned(items.iter().copied(), |rt| rt.api_room(items.len() * 8 + 64))?;
         }
         let v = Value::obj(self.new_array(items.to_vec()));
         Ok(self.api_alloc(v))

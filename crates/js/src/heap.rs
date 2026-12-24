@@ -1302,6 +1302,8 @@ pub(crate) struct Heap {
     pub minor_at: usize,
     /// Bytes al terminar la ultima recoleccion: lo que pase de ahi es nuevo.
     after_gc: usize,
+    /// Bytes en uso al acabar la ultima completa.
+    after_full: usize,
     /// La ultima menor casi no libero: el heap esta creciendo.
     growing: bool,
     /// La siguiente recoleccion sera completa aunque no toque.
@@ -1774,6 +1776,7 @@ impl Heap {
             minor: false,
             minor_at: usize::MAX,
             after_gc: 0,
+            after_full: 0,
             growing: false,
             want_full: false,
             verify: false,
@@ -1791,6 +1794,11 @@ impl Heap {
             h.shapes.alloc(Shape::default());
         }
         h
+    }
+
+    /// Si se ha reservado memoria desde la ultima recoleccion completa.
+    pub fn grown_since_full(&self) -> bool {
+        self.bytes > self.after_full
     }
 
     /// Anota memoria usada. Devuelve false si se supera el limite.
@@ -3309,6 +3317,7 @@ impl Heap {
         self.threshold = bytes + (bytes / 2).clamp(256 << 10, 64 << 20).min(room / 2).max(self.base_limit / 64);
         self.gc_pending = self.stress;
         self.after_gc = bytes;
+        self.after_full = bytes;
         // Las menores vuelven tras cada completa. Si el heap esta creciendo (la ultima menor no
         // libero y esta completa tampoco libero una cuarta parte), con mas espacio para lo nuevo.
         let growing = std::mem::take(&mut self.growing) && bytes > before - before / 4;

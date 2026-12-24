@@ -435,8 +435,9 @@ fn lectura_sin_memoria_rechaza_la_peticion() {
         const t = db.transaction('s', 'readwrite');
         t.objectStore('s').put(big, 1);
         await done(t);
-        // Lo vivo (la cadena y el valor guardado en forma serializada) mas la cadena leida
-        // (12 MiB en UTF-16) no caben en el limite.
+        // Lo vivo (la cadena, el valor guardado en forma serializada y este lastre) mas la
+        // reserva para la cadena leida (12 MiB) no caben en el limite ni recogiendo la basura.
+        self.ballast = 'y'.repeat(5 << 20);
         try {{ const v = await p(db.transaction('s').objectStore('s').get(1)); log.push('leida ' + v.length); }} catch (e) {{ log.push('rechazada ' + e.name); }}"
         ),
         opts,

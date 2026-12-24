@@ -846,3 +846,25 @@ fn monton_con_fondo_comun() {
     drop(rt);
     assert_eq!(pool.0.load(Ordering::SeqCst), 0);
 }
+
+/// Una cadena grande pedida al anfitrion con codigo en marcha: la basura se recoge antes de
+/// fallar, y si aun asi no cabe es un `RangeError` y el script sigue.
+#[test]
+fn una_cadena_grande_desde_el_anfitrion_recoge_antes_de_fallar() {
+    for stress in [false, true] {
+        let mut rt = Runtime::new(Limits { heap_bytes: 32 << 20, ..Limits::default() });
+        rt.set_gc_stress(stress);
+        rt.register_function("grande", 1, |rt, call| {
+            let mib = rt.value_to_number(call.arg(0)).map_err(Value::from)? as usize;
+            rt.string(&"x".repeat(mib << 20)).map_err(Value::from)
+        });
+        // La primera sigue viva durante una recoleccion y despues se suelta: con la segunda no
+        // caben las dos.
+        let src = "(function () { globalThis.a = grande(12); })(); for (var i = 0; i < 20000; i++) ({});
+            a = null; grande(12).length";
+        assert_eq!(ev_in(&mut rt, src), (12 << 20).to_string(), "estres {stress}");
+        // Lo que de verdad no cabe falla, y despues se puede seguir pidiendo.
+        let src = "var e; try { grande(64) } catch (x) { e = x.name } e + ' ' + grande(2).length";
+        assert_eq!(ev_in(&mut rt, src), format!("RangeError {}", 2 << 20), "estres {stress}");
+    }
+}
