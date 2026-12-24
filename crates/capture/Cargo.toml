@@ -10,7 +10,12 @@ license.workspace = true
 rsm-protocol.workspace = true
 rsm-sys.workspace = true
 
+[features]
+# Frenos y plazos para las pruebas de este crate; nunca en el binario.
+pruebas = []
+
 [dev-dependencies]
+rsm-capture = { path = ".", features = ["pruebas"] }
 rsm-captureproc = { workspace = true, features = ["pruebas"] }
 
 [lints]

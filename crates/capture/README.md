@@ -14,13 +14,16 @@ two profiles, never see the same value, and system identifiers never leave the b
 `rsm-protocol`, `rsm-sys`.
 
 ## Public interface
-`broker` (`Broker`, `Source`, `Reading`), `listing` (`Listing`: what is known of the list, who is waiting for it and
+`broker` (`Broker`, `Source`, `Reading`, `Deadlines`; a brake and other deadlines with the `pruebas` feature), `listing` (`Listing`: what is known of the list, who is waiting for it and
 who is told of `devicechange`), `Device`, `IdKey`, `view`.
 
 ## Security invariants
 - Names and identifiers are only produced for a class the caller says is granted and allowed.
 - Drivers are only touched by the capture process: one that crashes or hangs costs that process, which is killed.
-- One read at a time; a process that fails is not relaunched for a few seconds.
+- Creating the process never happens on the caller's thread. Its start is judged by its CPU time, not by the clock;
+  the deadline for the list starts when it greets.
+- One read at a time and one launch at a time; after a failure no other process is launched for a while, twice as long
+  after each one in a row, unless the devices changed.
 - Lists are bounded (`rsm_protocol::capture::MAX_DEVICES`) and names are cut to `MAX_LABEL` bytes.
 
 ## How to test
