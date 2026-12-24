@@ -437,6 +437,8 @@ pub trait PageEngine {
     fn restore_same_document(&mut self, host: &mut dyn EngineHost, url: &str, index: u32, history: rsm_protocol::HistoryView, user: bool, cancelable: bool) {}
     /// El usuario deja el documento desde la interfaz hacia la entrada `key` de su historial.
     fn traversal_leaving(&mut self, host: &mut dyn EngineHost, key: &str) {}
+    /// Cuenta ya lo escrito en sus formularios, si algo cambio.
+    fn report_forms(&mut self, host: &mut dyn EngineHost) {}
     /// Las entradas del historial cambiaron sin recorrerlas.
     fn history_listed(&mut self, host: &mut dyn EngineHost, history: rsm_protocol::HistoryView) {}
     /// Cache de ida y vuelta: `true` si el documento admite quedarse congelado.

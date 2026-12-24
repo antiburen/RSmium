@@ -1588,6 +1588,9 @@ impl PageEngine for Engine {
         }
         self.page.traverse(&mut Bridge(host, &self.services), url, index, Some(crate::history::list(history)), user, cancelable);
     }
+    fn report_forms(&mut self, host: &mut dyn EngineHost) {
+        self.forms.report(&self.page, host, true);
+    }
     fn traversal_leaving(&mut self, host: &mut dyn EngineHost, key: &str) {
         self.forms.report(&self.page, host, true);
         self.page.leaving(&mut Bridge(host, &self.services), key);
