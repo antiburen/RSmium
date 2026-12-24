@@ -532,8 +532,10 @@ impl Color {
             let space = if legacy { ColorSpace::Legacy } else { ColorSpace::Oklab };
             return Self::Abs(a.mix(b, t, space, HueMethod::Shorter));
         }
-        if self == other {
-            return self.clone();
+        // Al final del tramo, el color de llegada como se escribio, sin mezcla alrededor. (Entre
+        // dos fijos no: ahi el resultado va en el espacio de la mezcla, tambien al final.)
+        if self == other || t == 1.0 {
+            return other.clone();
         }
         // Encadenar animaciones interrumpidas no debe anidar mezclas sin fin.
         if self.depth().max(other.depth()) > 32 {

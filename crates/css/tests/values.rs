@@ -878,6 +878,8 @@ fn interpolation() {
     assert_eq!(lerp("width", "10px", "30px", 0.25), "15px");
     assert_eq!(lerp("width", "10%", "30%", 0.5), "20%");
     assert_eq!(lerp("width", "100px", "50%", 0.5), "calc(25% + 50px)");
+    // Un redondeo de `t` no deja un `- 0px`.
+    assert_eq!(lerp("margin-left", "calc(-50% - 5px)", "-10px", -0.999_999_94), "-100%");
     assert_eq!(lerp("width", "auto", "50px", 0.4), "auto");
     assert_eq!(lerp("width", "auto", "50px", 0.6), "50px");
     assert_eq!(lerp("opacity", "0", "1", 0.3), "0.3");

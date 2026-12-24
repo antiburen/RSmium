@@ -264,12 +264,24 @@ impl LengthPercentage {
             (Self::Percent(a), Self::Percent(b)) => return Some(Self::Percent(a + (b - a) * t)),
             _ => {}
         }
+        // Al final del tramo queda el valor de llegada tal cual (`0%`, no `0px`).
+        if t == 1.0 {
+            return Some(other.clone());
+        }
         let (a, b) = (self.node(), other.node());
         // Reanudar transiciones encadenadas no debe hacer crecer el arbol sin fin.
         if a.size() + b.size() > MAX_CALC_NODES || a.depth().max(b.depth()) > 64 {
             return None;
         }
-        Some(Self::from_node(a.scale(1.0 - t).add(b.scale(t))))
+        let mut sum = a.scale(1.0 - t).add(b.scale(t));
+        // Lo que deja el redondeo de `t` de una longitud que se anula no se escribe
+        // (`calc(-100% - 0px)`).
+        if let CalcNode::Linear { px, .. } = &mut sum
+            && px.abs() < 1e-3
+        {
+            *px = 0.0;
+        }
+        Some(Self::from_node(sum))
     }
 
     /// La suma; `None` si el `calc` resultante creceria sin fin.

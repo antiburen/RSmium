@@ -531,3 +531,11 @@ fn registered_custom_properties_compose_and_keep_their_functions() {
     half(&mut t, "{ '--t': ['translateX(200px) scale(3)', 'translateX(300px) scale(4)'] }");
     assert_eq!(t.js(&value("--t")), "translateX(100px) scale(2) translateX(250px) scale(3.5)");
 }
+
+#[test]
+fn an_animation_at_its_very_end_is_still_interpolated() {
+    let mut t = page("<div id=d></div>");
+    t.js("var a = d.animate({ strokeDasharray: ['5px 10px 15px', '1px 2px'] }, { duration: 1000, fill: 'forwards' }); a.pause(); a.currentTime = 1000");
+    // Las dos listas repetidas, como a mitad de camino.
+    assert_eq!(t.js("getComputedStyle(d).strokeDasharray"), "1px, 2px, 1px, 2px, 1px, 2px");
+}

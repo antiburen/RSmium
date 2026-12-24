@@ -1315,9 +1315,10 @@ impl Animation {
     /// recorrida entre los dos.
     fn around<V>(&self, p: f32, find: impl Fn(&Frame) -> Option<V>) -> Option<(V, Option<(V, f32)>)> {
         // Una curva puede sacar `p` de [0, 1]: fuera se prolonga el tramo de ese extremo, salvo
-        // si en el hay dos fotogramas, y entonces vale el de fuera.
+        // si en el hay dos fotogramas, y entonces vale el de fuera. En 1 justo se mezcla entero
+        // el ultimo tramo: dos listas de distinto largo quedan repetidas como en medio.
         let double_end = || self.frames.iter().filter(|f| f.at >= 1.0 && find(f).is_some()).nth(1).is_some();
-        let pick = if p > 1.0 && !double_end() { 1.0f32.next_down() } else { p };
+        let pick = if p >= 1.0 && !double_end() { 1.0f32.next_down() } else { p };
         let mut a: Option<(&Frame, V)> = None;
         let mut b: Option<(&Frame, V)> = None;
         for f in &self.frames {
