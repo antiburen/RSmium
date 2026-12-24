@@ -456,3 +456,26 @@ fn six_digits(v: f32) -> String {
         format!("{}e{}{:02}", trimmed(mantissa), if exponent < 0 { '-' } else { '+' }, exponent.abs())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::values::Easing;
+
+    /// Un giro de 0 grados toma el eje del otro, este en el origen, en el destino o en los dos.
+    #[test]
+    fn a_rotation_of_nothing_takes_the_axis_of_the_other() {
+        let (y, z) = ([0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+        let about_y = |degrees| TransformOp::Rotate(0.0, 1.0, 0.0, degrees);
+        assert_eq!(mix_rotation(y, 900.0, z, 0.0, 0.25), about_y(675.0));
+        assert_eq!(mix_rotation(z, 0.0, y, 900.0, 0.25), about_y(225.0));
+        assert_eq!(mix_rotation(y, 0.0, z, 0.0, 0.5), TransformOp::Rotate(0.0, 0.0, 1.0, 0.0));
+        // Fuera de [0, 1], con la curva que usan las pruebas de la web para llegar a -1: exacto,
+        // o cinco vueltas enteras no se escriben como la matriz plana que son.
+        let t = Easing::CubicBezier(0.0, -1.5, 1.0, -1.5).eval(0.5);
+        assert_eq!(t, -1.0);
+        let turned = mix_rotation(y, 900.0, z, 0.0, t);
+        assert_eq!(turned, about_y(1800.0));
+        assert_eq!(Transform(vec![turned].into()).resolved(100.0, 100.0), "matrix(1, 0, 0, 1, 0, 0)");
+    }
+}

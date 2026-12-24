@@ -1014,17 +1014,18 @@ impl Easing {
                     };
                     return 1.0 + slope * (t - 1.0);
                 }
-                let bez = |a: f32, b: f32, s: f32| {
+                let bez = |a: f32, b: f32, s: f64| {
                     let u = 1.0 - s;
-                    3.0 * u * u * s * a + 3.0 * u * s * s * b + s * s * s
+                    3.0 * u * u * s * f64::from(a) + 3.0 * u * s * s * f64::from(b) + s * s * s
                 };
-                // x(s) es monotona: basta una biseccion.
-                let (mut lo, mut hi) = (0.0f32, 1.0f32);
-                for _ in 0..24 {
+                // x(s) es monotona: basta una biseccion. En doble precision, como Chrome: con
+                // un error de redondeo, varias vueltas enteras ya no dan una matriz plana.
+                let (mut lo, mut hi) = (0.0f64, 1.0f64);
+                for _ in 0..40 {
                     let mid = (lo + hi) / 2.0;
-                    if bez(*x1, *x2, mid) < t { lo = mid } else { hi = mid }
+                    if bez(*x1, *x2, mid) < f64::from(t) { lo = mid } else { hi = mid }
                 }
-                bez(*y1, *y2, (lo + hi) / 2.0)
+                bez(*y1, *y2, (lo + hi) / 2.0) as f32
             }
             Self::Steps(n, pos) => {
                 let n = (*n).max(1) as f32;
