@@ -98,6 +98,9 @@ impl NaturalSize {
     }
 }
 
+/// Alto del contenido de un elemento reemplazado segun su ancho.
+pub type WrappedHeight = Rc<dyn Fn(f32) -> f32>;
+
 /// Texto que el navegador pone por su cuenta en una pagina.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum DefaultText {
@@ -124,6 +127,19 @@ pub trait ReplacedContent {
     /// un `<object>` que muestra su contenido alternativo). Cuando cambie, hay que avisar con
     /// [`Layout::node_changed`].
     fn natural_size(&self, doc: &Document, node: NodeId, style: &ComputedStyle) -> Option<NaturalSize>;
+
+    /// Con `field-sizing: content`, el tamano que pide lo que el control tiene y, si reparte su
+    /// texto en lineas, su alto para cada ancho. `hint` es el estilo de su `::placeholder`. `None`
+    /// si no es un control de esos: vale [`ReplacedContent::natural_size`].
+    fn content_size(
+        &self,
+        _doc: &Document,
+        _node: NodeId,
+        _style: &ComputedStyle,
+        _hint: Option<&ComputedStyle>,
+    ) -> Option<(NaturalSize, Option<WrappedHeight>)> {
+        None
+    }
 
     /// Tamano de una imagen de `content` o `list-style-image`; `None` si no esta disponible.
     fn image_size(&self, _url: &UrlRef) -> Option<NaturalSize> {

@@ -508,6 +508,7 @@ properties! {
         user_select "user-select": UserSelect = UserSelect::Auto;
         resize "resize": Resize = Resize::None;
         appearance "appearance": Appearance = Appearance::None;
+        field_sizing "field-sizing": FieldSizing = FieldSizing::Fixed;
         touch_action "touch-action": TouchAction = TouchAction::AUTO;
         scroll_behavior "scroll-behavior": ScrollBehavior = ScrollBehavior::Auto;
         scroll_padding_top "scroll-padding-top": AutoLength = AutoLength::Auto, scroll_padding;

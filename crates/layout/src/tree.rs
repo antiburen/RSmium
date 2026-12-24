@@ -11,7 +11,7 @@ use crate::geom::Sides;
 use crate::inline::InlineContent;
 use crate::letter::Letter;
 use crate::limits::{CACHE_ENTRIES, MAX_BOX_DEPTH, MAX_GENERATED};
-use crate::{DefaultText, NaturalSize, ReplacedContent};
+use crate::{DefaultText, NaturalSize, ReplacedContent, WrappedHeight};
 use rsm_css::values::*;
 use rsm_css::{ComputedStyle, PseudoElement, StyleEngine};
 use rsm_dom::{Document, NodeData, NodeId};
@@ -229,6 +229,8 @@ pub(crate) struct Tree {
     pub root: u32,
     pub(crate) stamp: u32,
     pub natural: HashMap<u32, NaturalSize>,
+    /// Las que ademas cambian de alto con el ancho.
+    pub wrapped: HashMap<u32, WrappedHeight>,
     /// Bordes colapsados de las celdas y tablas, que deciden sus vecinas.
     pub borders: HashMap<u32, Sides>,
     pub generated: Generated,
@@ -295,6 +297,7 @@ impl Tree {
             root: NONE,
             stamp: 0,
             natural: HashMap::new(),
+            wrapped: HashMap::new(),
             borders: HashMap::new(),
             generated: Generated::default(),
             containers: HashSet::new(),
@@ -526,6 +529,7 @@ impl Tree {
             self.free.clear();
             self.slots.clear();
             self.natural.clear();
+            self.wrapped.clear();
             self.borders.clear();
             self.generated = Generated::default();
             self.containers.clear();
@@ -665,6 +669,7 @@ impl Tree {
                 stack.push(l.bx);
             }
             self.natural.remove(&i);
+            self.wrapped.remove(&i);
             self.borders.remove(&i);
             self.containers.remove(&i);
             self.generated.forget(i);
@@ -829,7 +834,17 @@ impl Tree {
             return;
         }
         let force = force || realigned || (old != NONE && !same_parent);
-        let natural = if maybe_replaced(e) && !plain_toggle(e, &style) { repl.natural_size(doc, node, &style) } else { None };
+        let mut wrapped = None;
+        let natural = if !maybe_replaced(e) || plain_toggle(e, &style) {
+            None
+        } else if style.misc.field_sizing == FieldSizing::Content
+            && let Some((n, w)) = repl.content_size(doc, node, &style, styles.pseudo_style(node, PseudoElement::Placeholder).as_deref())
+        {
+            wrapped = w;
+            Some(n)
+        } else {
+            repl.natural_size(doc, node, &style)
+        };
         let in_flex = up_box != NONE && matches!(self.b(up_box).kind, Kind::Flex | Kind::Grid);
         let (kind, flags) = classify(e, &style, natural.is_some(), in_flex, is_root);
         let spilled = depth >= MAX_BOX_DEPTH;
@@ -857,6 +872,10 @@ impl Tree {
         match natural {
             Some(n) => self.natural.insert(b, n),
             None => self.natural.remove(&b),
+        };
+        match wrapped {
+            Some(w) => self.wrapped.insert(b, w),
+            None => self.wrapped.remove(&b),
         };
         if style.layout.container_type != ContainerType::Normal {
             self.containers.insert(b);

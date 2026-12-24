@@ -602,7 +602,8 @@ impl Layout {
 
     fn scroll_metrics_of(&self, f: &Frag, at: (f32, f32), rtl: bool) -> ScrollMetrics {
         let p = f.padding_box();
-        let o = f.overflow;
+        // Lo de un elemento reemplazado no se desborda: sin esto contaba su borde.
+        let o = if self.tree.b(f.bx).kind == Kind::Replaced { p } else { f.overflow };
         // Hacia el principio de la escritura no se puede desplazar.
         let (left, right) = if rtl { (o.x.min(p.x), p.right()) } else { (p.x, o.right().max(p.right())) };
         let (width, height) = (right - left, (o.bottom() - p.y).max(p.h));

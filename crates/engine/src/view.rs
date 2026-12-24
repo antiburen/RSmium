@@ -16,13 +16,13 @@ use crate::paint::Canvas;
 use crate::selection::{Find, Selection};
 use crate::svg;
 use crate::util::{self, trim};
-use rsm_css::values::{Content, ContentItem, Size, Transform, UrlRef};
+use rsm_css::values::{Content, ContentItem, FieldSizing, Size, Transform, UrlRef};
 use rsm_css::{
     ComputedStyle, DeclarationBlock, Device, ElementState, LengthPercentage, MediaList, ParseOptions, PropertyValue, PseudoElement, StateFlags, StyleEngine,
     StyleSheet,
 };
 use rsm_dom::{Document, Namespace, NodeId};
-use rsm_layout::{Anchor, DefaultText, Layout, NaturalSize, ReplacedContent, ShaperMetrics, StyleChange};
+use rsm_layout::{Anchor, DefaultText, Layout, NaturalSize, ReplacedContent, ShaperMetrics, StyleChange, WrappedHeight};
 use rsm_text::{FontDb, TextShaper};
 use rsm_url::Url;
 use rsm_webapi::{CssAnimation, CssControl, CssKeyframe};
@@ -234,6 +234,10 @@ impl ReplacedContent for Shared {
                 controls::natural_size(doc, n, style, &self.shaper(), &forms)
             }
         }
+    }
+
+    fn content_size(&self, doc: &Document, n: NodeId, style: &ComputedStyle, hint: Option<&ComputedStyle>) -> Option<(NaturalSize, Option<WrappedHeight>)> {
+        controls::content_size(doc, n, style, hint, &self.shaper(), &self.forms.borrow())
     }
 
     fn image_size(&self, u: &UrlRef) -> Option<NaturalSize> {
@@ -1156,6 +1160,10 @@ impl View {
     pub fn control_changed(&mut self, doc: &Document, n: NodeId) {
         self.control_noted(doc, n);
         self.owners_changed(doc, n);
+        // Con `field-sizing: content` lo que tiene es su tamano.
+        if self.styles.style(n).is_some_and(|s| s.misc.field_sizing == FieldSizing::Content) {
+            self.content_resized(doc, n);
+        }
         // Elegir en un `<select>` cambia `:checked` en sus opciones.
         if doc.element(n).is_some_and(|e| e.is_html("select")) {
             for o in doc.descendants(n).filter(|o| doc.element(*o).is_some_and(|e| e.is_html("option"))) {

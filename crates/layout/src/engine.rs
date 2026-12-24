@@ -509,6 +509,12 @@ impl Engine<'_> {
         contained(st).1.then(|| intrinsic_size(st).1)
     }
 
+    /// El alto por ancho de una caja, salvo que la contencion de tamano lo ignore.
+    fn wrapped(&self, b: u32) -> Option<crate::WrappedHeight> {
+        let st = &self.t.b(b).style;
+        self.t.wrapped.get(&b).filter(|_| !contained(st).1).cloned()
+    }
+
     pub fn replaced_ratio(&self, b: u32) -> Option<f32> {
         let n = self.natural_of(b);
         let a = &self.t.b(b).style.layout.aspect_ratio;
@@ -575,6 +581,11 @@ impl Engine<'_> {
             w = (avail - e.hor()).max(0.0);
             h = ratio.map_or(h, |r| w / r);
         }
+        // El texto que se reparte en lineas se estrecha con el sitio que hay.
+        let wrapped = self.wrapped(b);
+        if wrapped.is_some() && auto_w && avail < 1e6 {
+            w = w.min((avail - e.hor()).max(0.0));
+        }
         let inner_w = |en: &mut Self, s: &Size| {
             if open(s) {
                 return None;
@@ -600,6 +611,9 @@ impl Engine<'_> {
                 h = (w / r).clamp(min_h, max_h);
             }
             _ => (w, h) = (w.clamp(min_w, max_w), h.clamp(min_h, max_h)),
+        }
+        if auto_h && let Some(lines) = &wrapped {
+            h = lines(w).clamp(min_h, max_h);
         }
         (snap(w) + e.hor(), snap(h) + e.ver())
     }
@@ -628,6 +642,10 @@ impl Engine<'_> {
         let (rw, rh) = self.replaced_size(b, cb_w, cb_h, w);
         let st = self.st(b);
         let auto = self.height_value(b, &st.layout.height, cb_w, cb_h).is_none();
+        if auto && let Some(lines) = self.wrapped(b) {
+            let e = self.edges(b, cb_w);
+            return self.clamp_height(b, lines((w - e.hor()).max(0.0)) + e.ver(), cb_w, cb_h);
+        }
         match self.replaced_ratio(b) {
             Some(r) if auto && (rw - w).abs() > 0.02 => {
                 let e = self.edges(b, cb_w);

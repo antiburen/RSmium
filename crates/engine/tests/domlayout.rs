@@ -307,3 +307,33 @@ fn percentages_in_a_fieldset_come_from_its_height_less_what_the_legend_sticks_ou
     assert_eq!(t.js("size('l')"), "80px 80px 0px");
     assert_eq!(t.js("size('d')"), "30px 30px 0px");
 }
+
+#[test]
+fn a_content_sized_control_measures_what_it_holds() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><style>input, textarea, select { field-sizing: content; font: 20px Ahem, monospace; border: 0; padding: 0 }
+         textarea { line-height: 20px }</style><body>
+         <input id=i><textarea id=a></textarea><select id=s style='appearance: none'><option>a<option>abcd</select>
+         <select id=l multiple></select><div style='width: 100px'><textarea id=n></textarea></div>",
+    );
+    t.js("window.w = e => e.offsetWidth; window.h = e => e.offsetHeight;
+          window.empty = w(i); i.value = 'mm'; window.two = w(i); i.value = 'mmmm'; window.four = w(i); i.value = '';");
+    assert_eq!(t.js("[empty, four === 2 * two && two > 10, w(i)].join(' ')"), "1 true 1");
+    // La pista, mientras no haya valor.
+    assert_eq!(t.js("i.placeholder = 'mm'; const p = w(i); i.value = 'm'; [p === two, w(i) < p].join(' ')"), "true true");
+    // Un area crece en lineas, y se estrecha con el sitio que hay.
+    assert_eq!(t.js("a.value = 'mm\\nmm\\n'; [w(a) === two, h(a)].join(' ')"), "true 60");
+    assert_eq!(t.js("n.value = 'mmmm mmmm mmmm mmmm mmmm'; [w(n), h(n) > 40, h(n) % 20].join(' ')"), "100 true 0");
+    // Recien insertada se mide lo que trae; el cursor cabe aunque la pista tenga la letra menor.
+    assert_eq!(
+        t.js("const d = document.body.appendChild(document.createElement('div')); d.innerHTML = '<textarea>mm</textarea>';
+                     [w(d.firstChild) === two, h(d.firstChild)].join(' ')"),
+        "true 20"
+    );
+    // Lo de un elemento reemplazado no se desborda.
+    assert_eq!(t.js("[a.scrollWidth - a.clientWidth, i.scrollWidth - i.clientWidth].join(' ')"), "0 0");
+    assert_eq!(t.js("const uno = w(s); s.selectedIndex = 1; [w(s) > uno].join(' ')"), "true");
+    assert_eq!(t.js("const vacia = h(l); l.add(new Option('x')); l.add(new Option('y')); [vacia, h(l) > 20].join(' ')"), "0 true");
+    assert!(t.errors().is_empty(), "{:?}", t.errors());
+}

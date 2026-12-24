@@ -14,10 +14,11 @@ use rsm_css::values::{Appearance, AutoColor, BorderStyle as CssBorder, LineHeigh
 use rsm_css::{ComputedStyle, PseudoElement};
 use rsm_dom::{Document, NodeId};
 use rsm_gfx::{BorderSide, BorderStyle, Color, FillRule, Path, Point, Radii, Rect, Stroke};
-use rsm_layout::{NaturalSize, Rect as LRect};
+use rsm_layout::{NaturalSize, Rect as LRect, WrappedHeight};
 use rsm_text::unicode::segment::grapheme_boundaries;
 use rsm_text::{TextShaper, TextStyle};
 use std::ops::Range;
+use std::rc::Rc;
 
 const ACCENT: Color = Color::rgb(0, 117, 255);
 const EDGE: Color = Color::rgb(118, 118, 118);
@@ -149,6 +150,74 @@ pub(crate) fn natural_size(doc: &Document, n: NodeId, st: &ComputedStyle, shaper
         }
         _ => return None,
     })
+}
+
+/// Lo que mide el contenido de un control con `field-sizing: content` (Chrome): el texto que
+/// ensena, o su pista si esta vacio, y al menos el cursor. Los desplegables, la opcion elegida; las
+/// listas, todas sus filas.
+pub(crate) fn content_size(
+    doc: &Document,
+    n: NodeId,
+    st: &ComputedStyle,
+    hint: Option<&ComputedStyle>,
+    shaper: &Rc<TextShaper>,
+    forms: &Forms,
+) -> Option<(NaturalSize, Option<WrappedHeight>)> {
+    let kind = forms.kind(n).or_else(|| Kind::of(doc, n))?;
+    let fixed = || natural_size(doc, n, st, shaper, forms);
+    let (lh, base) = line(shaper, st);
+    match kind {
+        Kind::Text | Kind::Password | Kind::Area => {
+            let area = kind == Kind::Area;
+            // Al insertarlo puede medirse antes de estar anotado: vale lo que trae el documento.
+            let value = if area && forms.get(n).is_none() { doc.text_content(n).replace("\r\n", "\n") } else { forms.value(doc, n) };
+            let placeholder = doc.attr(n, "placeholder").filter(|h| value.is_empty() && !h.is_empty());
+            let look = placeholder.and(hint).unwrap_or(st);
+            let shown: String = match placeholder {
+                Some(h) if area => h.replace("\r\n", "\n").replace('\r', "\n"),
+                Some(h) => h.replace(['\r', '\n'], ""),
+                None if kind == Kind::Password => DOT.repeat(grapheme_boundaries(&value).len().saturating_sub(1)),
+                None => value,
+            };
+            // La pista puede tener una letra mayor que la del campo.
+            let (look_line, _) = line(shaper, look);
+            let height = lh.max(if placeholder.is_some() { look_line } else { 0.0 });
+            let width = shown.split('\n').map(|l| measure(shaper, look, l)).fold(1.0, f32::max);
+            if area {
+                let (shaper, style, step) = (shaper.clone(), style_of(look), look_line);
+                let wraps = st.text.text_wrap_mode == TextWrapMode::Wrap && doc.attr(n, "wrap") != Some("off");
+                // Nunca menos que una linea del campo: el cursor tiene que caber.
+                let lines: WrappedHeight = Rc::new(move |w| FieldText::new(&shaper, &style, step, &shown, wraps.then_some(w.max(1.0))).height().max(lh));
+                let h = lines(width.ceil());
+                return Some((NaturalSize::control(width.ceil(), h, None), Some(lines)));
+            }
+            // El numero lleva al lado sus flechas, y la busqueda su aspa.
+            let extra = match doc.attr(n, "type") {
+                Some(t) if t.eq_ignore_ascii_case("number") => 15.0,
+                Some(t) if t.eq_ignore_ascii_case("search") => 13.0,
+                _ => 0.0,
+            };
+            Some((NaturalSize { centered: true, ..NaturalSize::control(width + extra, height, Some(base)) }, None))
+        }
+        Kind::Select => {
+            let list = forms::choices(doc, n);
+            let mut size = fixed()?;
+            let rows = forms::rows(doc, n);
+            if rows > 1 {
+                size.height = Some(list.len().min(2000) as f32 * (lh + 1.0));
+            } else {
+                let picked = forms.selected(doc, n, &list);
+                let label = picked.first().and_then(|i| list.get(*i)).map_or(0.0, |c| measure(shaper, st, &c.label));
+                let arrow = if st.misc.appearance != Appearance::None { 20.0 } else { 0.0 };
+                size.width = Some(label.ceil() + arrow);
+                if list.is_empty() {
+                    size.height = Some(0.0);
+                }
+            }
+            Some((size, None))
+        }
+        _ => None,
+    }
 }
 
 // --- Texto de los campos ---
@@ -424,10 +493,13 @@ fn paint_field(p: &mut Painter, n: NodeId, st: &ComputedStyle, rect: LRect, colo
     let o = f.origin();
     if empty && let Some(hint) = p.doc.attr(n, "placeholder").filter(|h| !h.is_empty()) {
         let own = p.v.styles.pseudo_style(n, PseudoElement::Placeholder);
-        let c = own.map_or(Color::rgb(117, 117, 117), |s| util::color(s.resolve_color(&s.text.color)).with_alpha_f(s.effects.opacity.0));
+        let c = own.as_ref().map_or(Color::rgb(117, 117, 117), |s| util::color(s.resolve_color(&s.text.color)).with_alpha_f(s.effects.opacity.0));
         let shaper = p.v.shared.shaper();
         let hint = crate::view::alt_text(hint);
-        let t = FieldText::new(&shaper, &style_of(st), f.text.line_height, &hint, None);
+        // `::placeholder` puede dar a la pista su propia letra.
+        let look = own.as_deref().unwrap_or(st);
+        let step = if own.is_some() { line(&shaper, look).0 } else { f.text.line_height };
+        let t = FieldText::new(&shaper, &style_of(look), step, &hint, None);
         draw_lines(p, &t, o, c, rect);
     }
     if focused && !sel.is_empty() {

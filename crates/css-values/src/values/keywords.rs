@@ -149,6 +149,7 @@ keywords! {
     OverscrollBehavior { Auto = "auto", Contain = "contain", None = "none" }
     OverflowAnchor { Auto = "auto", None = "none" }
     ContentVisibility { Visible = "visible", Auto = "auto", Hidden = "hidden" }
+    FieldSizing { Fixed = "fixed", Content = "content" }
     BreakBetween { Auto = "auto", Avoid = "avoid", AvoidPage = "avoid-page",
         Page = "page" | "always", Left = "left", Right = "right", Recto = "recto",
         Verso = "verso", AvoidColumn = "avoid-column", Column = "column", All = "all" }
