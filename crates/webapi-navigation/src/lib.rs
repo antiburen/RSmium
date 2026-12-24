@@ -505,7 +505,7 @@ fn natives(cx: &Rc<cx::Cx>, rt: &mut Runtime) -> cx::Res<Value> {
     for &(name, f) in NATIVES {
         let c = cx.clone();
         let v = rt.new_function(name, 1, move |rt, call| f(&c, rt, call));
-        rt.define_property(native, name, v, true).map_err(|e| cx.jerr(e))?;
+        rsm_webapi_core::bind::define_native(cx, rt, native, name, v, true)?;
     }
     drop(keep);
     Ok(native)

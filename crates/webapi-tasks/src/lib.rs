@@ -233,7 +233,7 @@ fn natives(cx: &Rc<Cx>, rt: &mut Runtime) -> HostResult {
     for &(name, arity, f) in LIST {
         let c = cx.clone();
         let v = rt.new_function(name, arity, move |rt, call| f(&c, rt, call));
-        rt.define_property(n, name, v, false).map_err(|e| cx.jerr(e))?;
+        rsm_webapi_core::bind::define_native(cx, rt, n, name, v, false)?;
     }
     drop(keep);
     Ok(n)

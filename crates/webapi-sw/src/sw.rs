@@ -357,7 +357,7 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime, start: Value) -> Res<()> {
     for (name, arity, f) in fns.into_iter().chain(answering()) {
         let c = cx.clone();
         let v = rt.new_function(name, arity, move |rt, call| f(&c, rt, call));
-        rt.define_property(n, name, v, false).map_err(|e| cx.jerr(e))?;
+        rsm_webapi_core::bind::define_native(cx, rt, n, name, v, false)?;
     }
     let originals = cx.misc(rt, "originals");
     let originals = call(cx, rt, originals, Value::UNDEFINED, &[])?;

@@ -193,11 +193,11 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     for (name, arity, f) in fns {
         let c = cx.clone();
         let v = rt.new_function(name, arity, move |rt, call| f(&c, rt, call));
-        rt.define_property(n, name, v, false).map_err(|e| cx.jerr(e))?;
+        rsm_webapi_core::bind::define_native(cx, rt, n, name, v, false)?;
     }
     // Las `DOMStringList` son las de la ventana (hay una sola interfaz).
     let list = cx.misc(rt, "stringList");
-    rt.define_property(n, "stringList", list, false).map_err(|e| cx.jerr(e))?;
+    rsm_webapi_core::bind::define_native(cx, rt, n, "stringList", list, false)?;
     let originals = cx.misc(rt, "originals");
     let originals = call(cx, rt, originals, Value::UNDEFINED, &[])?;
     let api = call(cx, rt, init, Value::UNDEFINED, &[n, originals])?;

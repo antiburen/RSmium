@@ -121,7 +121,7 @@ fn api(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<Value> {
     let natives = rt.object();
     let keep = rt.root(natives);
     let range_at = crate::shadow_selection::raw_get_range_at(cx, rt);
-    rt.define_property(natives, "getRangeAt", range_at, false).map_err(|e| cx.jerr(e))?;
+    rsm_webapi_core::bind::define_native(cx, rt, natives, "getRangeAt", range_at, false)?;
     native(cx, rt, natives, "input", 3, input)?;
     native(cx, rt, natives, "before", 6, before)?;
     native(cx, rt, natives, "composition", 3, composition)?;

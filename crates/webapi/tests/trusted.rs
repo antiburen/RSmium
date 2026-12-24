@@ -6,6 +6,7 @@ mod common;
 use common::*;
 use rsm_idb::tlv::{Item, frame};
 use rsm_webapi::*;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 #[test]
@@ -170,4 +171,32 @@ fn a_worker_receives_requests_and_messages_as_trusted_events_of_their_class() {
     let mut said = worker(script, &events, 2);
     said.sort();
     assert_eq!(said, ["fetch,true,true,true,https://example.test/dir/a,c1,true", "messageerror,true,true,true,c1,https://example.test,"]);
+}
+
+/// Y al reves: un mensaje de su service worker llega a la ventana, de confianza.
+#[test]
+fn a_message_from_the_service_worker_reaches_the_window() {
+    let shared = Rc::new(Shared::default());
+    shared.service_workers.set(true);
+    let opts = WindowOptions { url: "https://example.test/dir/page.html".into(), ..Default::default() };
+    let (mut w, _) = window_with_shared("<!DOCTYPE html>", opts, shared);
+    js(
+        &mut w,
+        r#"
+        self.got = [];
+        const hear = e => got.push([e.type, e.isTrusted, e instanceof MessageEvent, e.target === navigator.serviceWorker, e.origin, e.source.state].join());
+        navigator.serviceWorker.onmessage = hear;
+        navigator.serviceWorker.onmessageerror = hear;
+        "#,
+    );
+    // `rsm_sw::op::MESSAGE`: la version que lo manda y sus datos; unos que no se pueden leer dan
+    // `messageerror`, que se entrega por el mismo camino que `message`.
+    let version = Item::List(vec![Item::Num(1.0), Item::str("https://example.test/dir/w.js"), Item::Num(4.0)]);
+    let mut message = Vec::new();
+    frame(&Item::List(vec![Item::Num(364.0), version, Item::Bytes(vec![0xff, 0xff])]), &mut message);
+    w.sw_message(0, &message);
+    for _ in 0..20 {
+        w.run_tasks(100);
+    }
+    check(&mut w, "eq(got.join(';'), 'messageerror,true,true,true,https://example.test,activated');");
 }

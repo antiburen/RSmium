@@ -1830,31 +1830,31 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, _reg: &mut crate::bind::Reg) -> R
     for (name, f) in list {
         let (c, s) = (cx.clone(), st.clone());
         let nf = rt.new_function(name, 0, move |rt, call| rt.releasing(|rt| f(&c, &s, rt, call)));
-        rt.define_property(natives, name, nf, false).map_err(|e| cx.jerr(e))?;
+        rsm_webapi_core::bind::define_native(cx, rt, natives, name, nf, false)?;
     }
     let (c, s) = (cx.clone(), st.clone());
     let nf = rt.new_function("exnInfo", 0, move |rt, call| rt.releasing(|rt| exn_info(&c, &s, rt, call)));
-    rt.define_property(natives, "exnInfo", nf, false).map_err(|e| cx.jerr(e))?;
+    rsm_webapi_core::bind::define_native(cx, rt, natives, "exnInfo", nf, false)?;
     let (c, s) = (cx.clone(), st.clone());
     let nf = rt.new_function("jsTag", 1, move |rt, call| js_tag_object(&c, &s, rt, call));
-    rt.define_property(natives, "jsTag", nf, false).map_err(|e| cx.jerr(e))?;
+    rsm_webapi_core::bind::define_native(cx, rt, natives, "jsTag", nf, false)?;
     // `validate` no sigue la CSP ni guarda nada.
     let validate =
         rt.new_function("validate", 1, move |rt, call| Ok(Value::boolean(module_bytes(rt, call.arg(0)).is_some_and(|b| rsm_wasm::compile(&b).is_ok()))));
-    rt.define_property(natives, "validate", validate, false).map_err(|e| cx.jerr(e))?;
+    rsm_webapi_core::bind::define_native(cx, rt, natives, "validate", validate, false)?;
     let copy = rt.new_function("copyBytes", 1, |rt, call| {
         let b = module_bytes(rt, call.arg(0)).map(|b| b.into_owned()).unwrap_or_default();
         rt.array_buffer(&b).map_err(|e| rt.new_error(rsm_js::ErrorType::RangeError, &e.message))
     });
-    rt.define_property(natives, "copyBytes", copy, false).map_err(|e| cx.jerr(e))?;
+    rsm_webapi_core::bind::define_native(cx, rt, natives, "copyBytes", copy, false)?;
     let is_buffer = rt.new_function("isBuffer", 1, |rt, call| Ok(Value::boolean(module_bytes(rt, call.arg(0)).is_some())));
-    rt.define_property(natives, "isBuffer", is_buffer, false).map_err(|e| cx.jerr(e))?;
+    rsm_webapi_core::bind::define_native(cx, rt, natives, "isBuffer", is_buffer, false)?;
     let c = cx.clone();
     let set_helpers = rt.new_function("setHelpers", 1, move |rt, call| {
         c.set_misc(rt, "wasmHelpers", call.arg(0));
         Ok(Value::UNDEFINED)
     });
-    rt.define_property(natives, "setHelpers", set_helpers, false).map_err(|e| cx.jerr(e))?;
+    rsm_webapi_core::bind::define_native(cx, rt, natives, "setHelpers", set_helpers, false)?;
     REALMS.with(|m| {
         let mut m = m.borrow_mut();
         m.retain(|_, w| w.strong_count() > 0);

@@ -327,6 +327,13 @@ pub fn get(cx: &Cx, rt: &mut Runtime, o: Value, name: &str) -> Res<Value> {
 pub fn define(cx: &Cx, rt: &mut Runtime, o: Value, name: &str, v: Value) -> Res<()> {
     rt.define_property(o, name, v, true).map_err(|e| cx.jerr(e))
 }
+/// Pone el nativo `name` en `natives`, el objeto que recibe un guion interno. Todos pasan por aqui: otro
+/// con el mismo nombre taparia al primero sin que nada lo dijera, y con `debug_assertions` es un fallo.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn define_native(cx: &Cx, rt: &mut Runtime, natives: Value, name: &str, f: Value, enumerable: bool) -> Res<()> {
+    debug_assert!(rt.own_data_property(natives, name).is_none(), "nativo repetido: `{name}`");
+    rt.define_property(natives, name, f, enumerable).map_err(|e| cx.jerr(e))
+}
 #[doc(hidden)] // interno de rsm-webapi
 pub fn call(cx: &Cx, rt: &mut Runtime, f: Value, this: Value, args: &[Value]) -> Res<Value> {
     let r = rt.call_raw(f, this, args);

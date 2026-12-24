@@ -138,7 +138,7 @@ fn load(cx: &Rc<cx::Cx>, rt: &mut Runtime) -> cx::Res<Value> {
     let native = rt.object();
     let add = |rt: &mut Runtime, name: &str, f: NativeFn| {
         let f = rt.new_function(name, 1, move |rt, call| f(rt, call));
-        rt.define_property(native, name, f, true).map_err(|e| cx.jerr(e))
+        rsm_webapi_core::bind::define_native(cx, rt, native, name, f, true)
     };
     let shared = cx.clone();
     add(rt, "react", Box::new(move |rt, call| rt.react(call.arg(0), call.arg(1), call.arg(2)).map_err(|e| shared.jerr(e))))?;

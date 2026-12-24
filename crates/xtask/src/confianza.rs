@@ -7,7 +7,9 @@
 /// Quien pone la marca.
 const COMUN: &str = "crates/webapi-core/src/events.rs";
 
-/// Las funciones que dan o lanzan un evento de confianza sobre un objeto que se les pasa.
+/// Las funciones que dan o lanzan un evento de confianza sobre un objeto que se les pasa. `events::fire` no
+/// esta: solo alcanza nodos y la ventana, con un `Event` sin datos, y ningun nativo da a un guion a la vez el
+/// tipo y el destino.
 const FUNCIONES: &[&str] = &["new_trusted_event", "new_event_by", "dispatch_trusted", "fire_at"];
 
 /// Los archivos que las usan.

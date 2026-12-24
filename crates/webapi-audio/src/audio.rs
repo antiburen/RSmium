@@ -356,7 +356,7 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime, primordials: Value) -> Res<()> {
             deliver(&c, &s);
             r
         });
-        rt.define_property(n, name, v, false).map_err(|e| cx.jerr(e))?;
+        rsm_webapi_core::bind::define_native(cx, rt, n, name, v, false)?;
     }
     let streams = rt.eval_internal(include_str!("stream.js"), "rsm:audio-stream").map_err(|e| cx.jerr(e))?;
     let play = call(cx, rt, init, Value::UNDEFINED, &[n, primordials, streams])?;
