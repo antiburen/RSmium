@@ -9,6 +9,7 @@ ClassBuilder:: fn getter(mut self, name: &str, get: impl Fn(&mut Runtime, &CallI
 ClassBuilder:: fn indexed_getter(mut self, f: impl Fn(&mut Runtime, u64, u32) -> Result<Option<Value>, Value> + 'static) -> Self
 ClassBuilder:: fn indexed_length(mut self, f: impl Fn(&mut Runtime, u64) -> u32 + 'static) -> Self
 ClassBuilder:: fn indexed_setter(mut self, f: impl Fn(&mut Runtime, u64, u32, Value) -> Result<bool, Value> + 'static) -> Self
+ClassBuilder:: fn legacy_caller(mut self, f: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Self
 ClassBuilder:: fn method(mut self, name: &str, arity: u32, f: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Self
 ClassBuilder:: fn movable(mut self) -> Self
 ClassBuilder:: fn named_as_data(mut self) -> Self

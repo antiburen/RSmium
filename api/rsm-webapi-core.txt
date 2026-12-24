@@ -12,6 +12,7 @@ Cls:: fn finalizer(mut self, f: impl FnMut(u64) + 'static) -> Self
 Cls:: fn getter(mut self, name: &str, f: impl Hf) -> Self
 Cls:: fn indexed(mut self, get: impl Fn(&Cx, &mut Runtime, u64, u32) -> Result<Option<Value>, Value> + 'static, len: impl Fn(&Cx, &mut Runtime, u64) -> u32 + 'static) -> Self
 Cls:: fn indexed_setter(mut self, f: impl Fn(&Cx, &mut Runtime, u64, u32, Value) -> Result<bool, Value> + 'static) -> Self
+Cls:: fn legacy_caller(mut self, f: impl Hf) -> Self
 Cls:: fn method(mut self, name: &str, arity: u32, f: impl Hf) -> Self
 Cls:: fn movable(mut self) -> Self
 Cls:: fn named_as_data(mut self) -> Self
@@ -415,6 +416,7 @@ classes: fn constants(rt: &mut Runtime, class: ClassId, list: &[(&str, u16)]) ->
 classes: struct Classes
 collections: CollData.kind: CollKind
 collections: CollData.root: NodeId
+collections: CollKind::AllNamed(Rc<str>)
 collections: CollKind::Anchors
 collections: CollKind::Areas
 collections: CollKind::Bodies
@@ -440,6 +442,12 @@ collections: CollKind::Tag(Rc<str>)
 collections: CollKind::TagNs(Option<Rc<str>>, Rc<str>)
 collections: CollKind::WindowNamed(Rc<str>)
 collections: enum CollKind
+collections: fn all_names(e: &rsm_dom::Element, name: &str) -> bool
+collections: fn collection(cx: &Cx, rt: &mut Runtime, root: NodeId, kind: CollKind) -> Res<Value>
+collections: fn item(cx: &Cx, data: u64, i: u32) -> Option<NodeId>
+collections: fn length(cx: &Cx, data: u64) -> u32
+collections: fn names(cx: &Cx, data: u64) -> Vec<String>
+collections: fn with_items<R>(cx: &Cx, data: u64, f: impl FnOnce(&Document, &[NodeId]) -> R) -> Option<R>
 collections: struct CollData
 csp: Trusted::Html
 csp: Trusted::Script
