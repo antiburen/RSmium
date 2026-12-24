@@ -17,7 +17,8 @@
 //! - Sin tope de tiempo por tarea (como Chrome): un worker puede calcular minutos sin bloquear la
 //!   pagina.
 //! - Limites por pagina: [`MAX_WORKERS`] vivos, [`WORKER_HEAP_BYTES`] de heap cada uno y
-//!   [`WORKERS_TOTAL_HEAP_BYTES`] entre todos; colas de mensajes acotadas en bytes.
+//!   [`WORKERS_TOTAL_HEAP_BYTES`] entre todos, contados segun se usan (ver [`Pool`]); colas de
+//!   mensajes acotadas en bytes.
 //!
 //! - `SharedWorker` ([`shared`]): los guarda el navegador; los de service workers, en [`service`].
 //!
@@ -31,6 +32,7 @@ use crate::exc::dom_err;
 use crate::host::{ConsoleLevel, Destination, FetchRequest, Host, Priority, RequestId, ResponseHead, ThreadServices};
 use crate::obj::ObjData;
 use rsm_js::{CallInfo, HostResult, InterruptHandle, Rooted, Runtime, Value, ValueType};
+pub use rsm_shmem::pool::{Pool, also_in_pool, drop_held, hold_outside, set_thread_pool, sweep_held, thread_pool};
 use rsm_sys::wait;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -47,15 +49,16 @@ mod shared;
 pub use shared::fire_connect;
 
 /// Workers vivos por pagina como maximo.
-pub const MAX_WORKERS: usize = 16;
+pub const MAX_WORKERS: usize = 64;
 /// Heap de JavaScript de cada worker. Los programas de Emscripten sin WebAssembly reservan de
 /// entrada una memoria de 32 MiB (`INITIAL_MEMORY`) ademas de su codigo: con 32 MiB no arrancaban.
 pub const WORKER_HEAP_BYTES: usize = 64 << 20;
-/// Heap de todos los workers de una pagina juntos (los heaps se reservan al arrancar y se
-/// liberan al terminar el hilo).
-pub const WORKERS_TOTAL_HEAP_BYTES: usize = MAX_WORKERS * WORKER_HEAP_BYTES;
-/// Heap minimo con el que se arranca un worker cuando el total ya esta casi agotado.
-const MIN_WORKER_HEAP: usize = 16 << 20;
+/// Memoria de todos los workers de una pagina juntos, contada segun la usan: el monton de cada uno
+/// (con sus `ArrayBuffer`) y lo que tienen fuera de el (`SharedArrayBuffer`, lienzos, `ImageBitmap`
+/// y `Blob`). La memoria de WebAssembly no: tiene su tope, el del proceso.
+pub const WORKERS_TOTAL_HEAP_BYTES: usize = 768 << 20;
+/// Lo que tiene que quedar del total para arrancar otro.
+const WORKER_START_BYTES: usize = 8 << 20;
 /// Pila del hilo de cada worker.
 pub const WORKER_STACK_BYTES: usize = 4 << 20;
 /// Bytes maximos de un mensaje.
@@ -1077,17 +1080,40 @@ pub struct PageBudget {
 }
 
 impl PageBudget {
+    /// Lo que usan ahora sus workers, en bytes.
+    pub fn worker_bytes(&self) -> usize {
+        self.workers.pool.used()
+    }
     /// Algun documento lo sigue usando ademas de quien pregunta.
     pub fn shared(&self) -> bool {
         Arc::strong_count(&self.workers) > 1
     }
 }
 
-#[derive(Default)]
 #[doc(hidden)] // interno de rsm-webapi
 pub struct Budget {
     live: AtomicUsize,
-    heap: AtomicUsize,
+    pub pool: Arc<Pool>,
+}
+impl Default for Budget {
+    fn default() -> Budget {
+        Budget { live: AtomicUsize::new(0), pool: Arc::new(Pool::new(WORKERS_TOTAL_HEAP_BYTES)) }
+    }
+}
+
+/// En un worker, cuenta en su fondo `len` bytes de fuera del monton; antes de fallar recoge lo que sobra.
+pub(crate) fn hold(cx: &Cx, rt: &mut Runtime, at: usize, len: usize, alive: impl Fn() -> bool + Clone + 'static) -> Res<()> {
+    if thread_pool().is_some() {
+        if !hold_outside(at, len, alive.clone()) {
+            rt.collect_garbage();
+            cx.collect(rt);
+            if !hold_outside(at, len, alive) {
+                return Err(cx.range_error(rt, "Out of memory"));
+            }
+        }
+        rt.external_pressure(len);
+    }
+    Ok(())
 }
 
 /// Lo que la ventana sabe de un worker.
@@ -1280,7 +1306,6 @@ pub struct Init {
     pub service: Option<Vec<u8>>,
     /// Es el de un `SharedWorker`.
     pub shared_worker: bool,
-    pub heap: usize,
     pub up: Sender<(u32, Up)>,
     pub down: wait::Receiver<Down>,
     /// Para despertar al propio worker cuando otro hilo atiende su `Atomics.waitAsync`.
@@ -1370,9 +1395,7 @@ fn worker_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let mut slot = cx.wk.parent.borrow_mut();
     let p = slot.get_or_insert_with(|| new_parent(cx, services.clone()));
     // Limites de la pagina.
-    let used = p.budget.heap.load(Ordering::SeqCst);
-    let heap = WORKER_HEAP_BYTES.min(WORKERS_TOTAL_HEAP_BYTES.saturating_sub(used));
-    if p.budget.live.load(Ordering::SeqCst) >= MAX_WORKERS || heap < MIN_WORKER_HEAP {
+    if p.budget.live.load(Ordering::SeqCst) >= MAX_WORKERS || !p.budget.pool.has_room(WORKER_START_BYTES) {
         drop(slot);
         cx.console(ConsoleLevel::Error, &format!("The worker '{}' was not started: the page has too many workers.", url.as_str()));
         queue_error_event(cx, rt, obj)?;
@@ -1407,7 +1430,6 @@ fn worker_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         source,
         service: None,
         shared_worker: false,
-        heap,
         up: p.tx.clone(),
         down: drx,
         wake: dtx.clone(),
@@ -1424,12 +1446,10 @@ fn worker_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let now = cx.host().now();
     let init = Init { time_origin: init.time_origin + now, ..init };
     p.budget.live.fetch_add(1, Ordering::SeqCst);
-    p.budget.heap.fetch_add(heap, Ordering::SeqCst);
     let budget = p.budget.clone();
     let spawned = std::thread::Builder::new().name("rsm-worker".into()).stack_size(WORKER_STACK_BYTES).spawn(move || (crate::areas::areas().worker_main)(init));
     if spawned.is_err() {
         budget.live.fetch_sub(1, Ordering::SeqCst);
-        budget.heap.fetch_sub(heap, Ordering::SeqCst);
         drop(slot);
         cx.console(ConsoleLevel::Error, "The worker could not be started.");
         queue_error_event(cx, rt, obj)?;
@@ -2079,7 +2099,6 @@ impl Host for WorkerHost {
 #[doc(hidden)] // interno de rsm-webapi
 pub struct ExitGuard {
     pub id: u32,
-    pub heap: usize,
     pub budget: Arc<Budget>,
     pub pending: Arc<AtomicUsize>,
     pub up: Sender<(u32, Up)>,
@@ -2087,8 +2106,8 @@ pub struct ExitGuard {
 }
 impl Drop for ExitGuard {
     fn drop(&mut self) {
+        drop_held();
         self.budget.live.fetch_sub(1, Ordering::SeqCst);
-        self.budget.heap.fetch_sub(self.heap, Ordering::SeqCst);
         self.pending.fetch_add(1, Ordering::SeqCst);
         if self.up.send((self.id, Up::Exited)).is_err() {
             self.pending.fetch_sub(1, Ordering::SeqCst);

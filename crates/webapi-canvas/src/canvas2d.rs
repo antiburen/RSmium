@@ -1553,6 +1553,9 @@ fn create_image_bitmap_inner(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<
         }
         _ => None,
     };
+    if let Some(s) = &straight {
+        hold_pixels(cx, rt, s, s.len())?;
+    }
     let o = new_bitmap(cx, rt, Some(out), clean)?;
     if let Some(d) = cx.obj_data(rt, o)
         && let Some(ObjData::Bitmap(b)) = cx.s.borrow_mut().objs.get_mut(d)

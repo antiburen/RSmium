@@ -16,6 +16,9 @@ use std::time::{Duration, Instant};
 /// anfitrion (p. ej. el tiempo de CPU del hilo); `None` si no puede, y entonces manda el de pared.
 pub type BudgetClock = fn() -> Option<Duration>;
 
+/// Memoria de fuera del heap que, acumulada, adelanta una recoleccion.
+const EXTERNAL_STEP: usize = 16 << 20;
+
 /// Resultado de una funcion del anfitrion: `Err` lleva el valor JS lanzado.
 pub type HostResult = Result<Value, Value>;
 
@@ -566,7 +569,7 @@ impl Runtime {
             // Si el script anterior agoto la memoria, se recolecta y se concede un
             // margen para que el anfitrion (o la pagina) pueda soltar datos.
             let base = self.heap.base_limit;
-            self.heap.limit = base;
+            self.heap.limit = self.heap.entry_limit(base);
             // No se repite mientras lo retenido no crezca: si la anterior no libero nada, otra
             // tampoco (y cada entrada pagaria una completa).
             if self.heap.bytes > base - base / 8 {
@@ -575,7 +578,12 @@ impl Runtime {
                     self.gc();
                     self.pressure_floor = self.heap.bytes + base / 16;
                 }
-                self.heap.limit = (self.heap.bytes + base / 8).clamp(base, base + base / 2);
+                let margin = (self.heap.bytes + base / 8).clamp(base, base + base / 2);
+                if self.heap.lease.is_none() {
+                    self.heap.limit = margin;
+                } else {
+                    self.heap.lease_to(margin, base + base / 2);
+                }
             } else {
                 self.pressure_floor = 0;
             }
@@ -710,7 +718,7 @@ impl Runtime {
             let n = from.min(self.tmp.len());
             self.tmp.drain(..n);
         }
-        let over = self.heap.bytes.saturating_add(need) > self.heap.limit && self.heap.bytes >= self.pressure_floor;
+        let over = self.heap.bytes.saturating_add(need) > self.heap.cap() && self.heap.bytes >= self.pressure_floor;
         if many || over {
             self.heap.want_full |= over;
             self.gc();
@@ -765,7 +773,7 @@ impl Runtime {
     /// Reserva de la API fuera de `enter` (cadenas, objetos y arrays nuevos): como `leave` sin
     /// codigo, conservando el valor recien creado.
     fn api_alloc(&mut self, v: Value) -> Value {
-        if self.may_drop_values() && (self.heap.bytes > self.heap.limit || self.tmp.len() > TMP_SOFT) {
+        if self.may_drop_values() && (self.heap.bytes > self.heap.cap() || self.tmp.len() > TMP_SOFT) {
             let from = self.tmp.len().saturating_sub(1);
             self.relieve(from, 0);
         }
@@ -776,13 +784,13 @@ impl Runtime {
     fn api_room(&mut self, n: usize) -> Result<(), JsError> {
         // Las pequenas (nombres, tipos, constantes) no fallan: su crecimiento lo acota el tope de
         // temporales.
-        if n <= API_SMALL || self.heap.bytes.saturating_add(n) <= self.heap.limit {
+        if n <= API_SMALL || self.heap.fits(n) {
             return Ok(());
         }
         if self.may_drop_values() {
             let from = self.tmp.len();
             self.relieve(from, n);
-            if self.heap.bytes.saturating_add(n) <= self.heap.limit {
+            if self.heap.fits(n) {
                 return Ok(());
             }
         }
@@ -1782,8 +1790,29 @@ impl Runtime {
     pub fn set_heap_limit(&mut self, bytes: usize) {
         self.limits.heap_bytes = bytes;
         self.heap.base_limit = bytes;
-        self.heap.limit = bytes;
+        self.heap.limit = self.heap.entry_limit(bytes);
         self.pressure_floor = 0;
+    }
+
+    /// Memoria que el anfitrion ha tomado fuera del heap para el script y no cuenta en el (pixeles,
+    /// bytes de un `Blob`): cuando se acumula, adelanta una recoleccion completa, para que lo que ya
+    /// nadie alcanza la devuelva pronto.
+    pub fn external_pressure(&mut self, bytes: usize) {
+        self.heap.external = self.heap.external.saturating_add(bytes);
+        if self.heap.external > EXTERNAL_STEP.max(self.heap.bytes / 2) {
+            self.heap.external = 0;
+            self.heap.want_full = true;
+            self.heap.gc_pending = true;
+        }
+    }
+
+    /// Hace que este monton tome su memoria de un fondo comun con otros (los de los workers de una
+    /// pagina), en trozos y segun la usa, sin pasar de su limite; la devuelve al soltarse. `false`
+    /// si no cabe ni lo que ya usa.
+    pub fn set_heap_pool(&mut self, pool: std::sync::Arc<dyn rsm_shmem::Budget>) -> bool {
+        self.heap.lease = Some(Box::new(Lease::new(pool)));
+        self.heap.limit = 0;
+        self.heap.fits(0)
     }
 
     // ---- raices ----
@@ -2082,7 +2111,7 @@ impl Runtime {
             self.heap.charge(new - old)
         } else {
             self.heap.bytes = self.heap.bytes.saturating_sub(old - new);
-            self.heap.bytes <= self.heap.limit
+            self.heap.fits(0)
         }
     }
 

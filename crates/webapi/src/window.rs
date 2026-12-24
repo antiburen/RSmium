@@ -145,8 +145,8 @@ impl Window {
         crate::areas::install(AREAS);
         let mut rt = Runtime::new(o.limits.clone());
         // Un worker dedicado no tiene tope por tarea, como en Chrome: no bloquea la pagina y puede
-        // calcular minutos (un AVIF grande). Lo paran `terminate()`, que la pagina se cierre o
-        // navegue y que lo recoja el GC, con la interrupcion de su runtime.
+        // calcular minutos (un AVIF grande). Lo paran `terminate()` y que la pagina se cierre o
+        // navegue, con la interrupcion de su runtime.
         rt.set_time_budget(if worker.is_some() { None } else { Some(o.task_time_limit) });
         if let Some(clock) = o.budget_clock {
             rt.set_budget_clock(clock);

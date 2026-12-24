@@ -337,7 +337,7 @@ impl Runtime {
                     };
                     if free {
                         self.heap.add_prop(o, key, A_WEC, v);
-                        if self.heap.bytes > self.heap.limit {
+                        if !self.heap.fits(0) {
                             return Err(self.oom());
                         }
                         let next = self.heap.obj(o).shape;
@@ -667,7 +667,7 @@ impl Runtime {
                     if self.heap.gc_pending {
                         sync!();
                         self.gc();
-                        if self.heap.bytes > self.heap.limit {
+                        if !self.heap.fits(0) {
                             break 'run Exit::Throw(self.oom());
                         }
                         reload!();
@@ -887,7 +887,7 @@ impl Runtime {
                             };
                             if let (Some(p), Some(q)) = (x.as_str(), y.as_str()) {
                                 match self.heap.concat(p, q) {
-                                    Some(s) if self.heap.bytes <= self.heap.limit => Value::str(s),
+                                    Some(s) if self.heap.fits(0) => Value::str(s),
                                     _ => slow!(),
                                 }
                             } else if let Some((s, n, left)) = str_num {
@@ -897,7 +897,7 @@ impl Runtime {
                                 let Some(t) = t.as_str() else { slow!() };
                                 let (p, q) = if left { (s, t) } else { (t, s) };
                                 match self.heap.concat(p, q) {
-                                    Some(r) if self.heap.bytes <= self.heap.limit => Value::str(r),
+                                    Some(r) if self.heap.fits(0) => Value::str(r),
                                     _ => slow!(),
                                 }
                             } else if let (Some(p), Some(q)) = (plain_num(x), plain_num(y)) {
@@ -1007,7 +1007,7 @@ impl Runtime {
                     for i in 1..n {
                         let (Some(x), Some(y)) = (acc.as_str(), reg!(first + i).as_str()) else { continue };
                         acc = match self.heap.concat(x, y) {
-                            Some(s) if self.heap.bytes <= self.heap.limit => Value::str(s),
+                            Some(s) if self.heap.fits(0) => Value::str(s),
                             _ => slow!(),
                         };
                     }

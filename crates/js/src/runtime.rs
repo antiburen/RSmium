@@ -1067,6 +1067,9 @@ impl Runtime {
             self.ticks = 1;
         }
         // Limpieza de los `FinalizationRegistry` con objetivos recogidos: en una tarea aparte.
+        if full {
+            self.heap.trim_lease();
+        }
         for r in std::mem::take(&mut self.heap.fin_ready) {
             crate::builtins::schedule_cleanup(self, r);
         }
@@ -1108,7 +1111,9 @@ impl Runtime {
         // Se deja margen para poder construir el propio error subiendo el limite hasta lo usado
         // (como mucho un 50 % sobre el configurado; `enter` lo repone), sin falsear la cuenta.
         let cap = self.heap.base_limit + self.heap.base_limit / 2;
-        self.heap.limit = self.heap.limit.max(self.heap.bytes.min(cap));
+        // Con un fondo comun, hasta lo tomado de el (la reserva) y no mas.
+        let upto = self.heap.taken().unwrap_or(self.heap.bytes);
+        self.heap.limit = self.heap.limit.max(upto.min(cap));
         self.heap.gc_pending = true;
         self.err(ErrKind::Range, "Out of memory")
     }
@@ -1207,7 +1212,7 @@ impl Runtime {
     pub(crate) fn concat(&mut self, a: StrId, b: StrId) -> Res<Value> {
         match self.heap.concat(a, b) {
             Some(s) => {
-                if self.heap.bytes > self.heap.limit {
+                if !self.heap.fits(0) {
                     return Err(self.oom());
                 }
                 Ok(self.keep(Value::str(s)))
@@ -1227,7 +1232,7 @@ impl Runtime {
         if len > MAX_STR_LEN {
             return Err(self.err(ErrKind::Range, "Invalid string length"));
         }
-        if self.heap.bytes.saturating_add(len) > self.heap.limit {
+        if !self.heap.fits(len) {
             return Err(self.oom());
         }
         Ok(())
@@ -1638,7 +1643,7 @@ impl Runtime {
     }
     /// Descuenta `n` pasos de trabajo nativo.
     pub(crate) fn work(&mut self, n: usize) -> Res<()> {
-        if self.heap.bytes > self.heap.limit {
+        if !self.heap.fits(0) {
             return Err(self.oom());
         }
         let n = (n / 64 + 1) as u32;

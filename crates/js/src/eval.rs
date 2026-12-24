@@ -523,7 +523,7 @@ impl Runtime {
             ids.push(id);
             last = Some((id, code));
         }
-        if self.heap.bytes > self.heap.limit {
+        if !self.heap.fits(0) {
             return Err(self.oom());
         }
         last.ok_or_else(|| self.type_err("empty unit"))

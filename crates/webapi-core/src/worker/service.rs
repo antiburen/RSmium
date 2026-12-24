@@ -81,7 +81,6 @@ fn start_hidden(cx: &Cx, rt: &mut Runtime, start: Start) -> bool {
         busy: AtomicBool::new(true),
     });
     let page = cx.page.borrow();
-    let heap = WORKER_HEAP_BYTES;
     let init = Init {
         id,
         url: start.url.to_string(),
@@ -98,7 +97,6 @@ fn start_hidden(cx: &Cx, rt: &mut Runtime, start: Start) -> bool {
         source: start.source,
         service: start.service,
         shared_worker,
-        heap,
         up: p.tx.clone(),
         down: drx,
         wake: dtx.clone(),
@@ -113,13 +111,11 @@ fn start_hidden(cx: &Cx, rt: &mut Runtime, start: Start) -> bool {
     };
     drop(page);
     p.budget.live.fetch_add(1, Ordering::SeqCst);
-    p.budget.heap.fetch_add(heap, Ordering::SeqCst);
     let budget = p.budget.clone();
     let spawned =
         std::thread::Builder::new().name("rsm-hidden-worker".into()).stack_size(WORKER_STACK_BYTES).spawn(move || (crate::areas::areas().worker_main)(init));
     if spawned.is_err() {
         budget.live.fetch_sub(1, Ordering::SeqCst);
-        budget.heap.fetch_sub(heap, Ordering::SeqCst);
         return false;
     }
     // Sin objeto `Worker`: nada de lo suyo se entrega a un script de la pagina ni lo recoge el GC.

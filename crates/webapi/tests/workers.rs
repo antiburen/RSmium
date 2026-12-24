@@ -796,3 +796,82 @@ fn las_excepciones_viajan_por_su_marca() {
     );
     assert_eq!(js(&mut w, "String(kept())"), "8");
 }
+
+/// Una ventana con su presupuesto a la vista y la forma de arrancar workers con un guion largo.
+fn budgeted() -> (Window, std::rc::Rc<Shared>, PageBudget) {
+    let budget = PageBudget::default();
+    let (mut w, sh) = window_with("<!DOCTYPE html><body>", WindowOptions { url: "https://example.test/".into(), budget: budget.clone(), ..Default::default() });
+    js(
+        &mut w,
+        "window.log = []; window.start = src => { const x = new Worker(URL.createObjectURL(new Blob([src]))); x.onmessage = e => log.push(e.data); x.onerror = () => log.push('error'); return x; };",
+    );
+    (w, sh, budget)
+}
+
+/// Sesenta y cuatro workers llenando su memoria a la vez: entre todos no pasan del total de la
+/// pagina, a cada uno se le acaba con `RangeError` y al terminarlos lo devuelven todo.
+#[test]
+fn sesenta_y_cuatro_workers_llenando_a_la_vez() {
+    let (mut w, sh, budget) = budgeted();
+    let (net, mut served) = (Net::new(), 0);
+    js(
+        &mut w,
+        "window.ws = []; for (let i = 0; i < 64; i++) ws.push(start(`
+             const keep = [];
+             onmessage = () => { try { for (;;) keep.push(new Uint8Array(1 << 20).fill(1)); } catch (e) { postMessage(e.name + ' ' + keep.length); } };
+             postMessage('listo');`));",
+    );
+    wait_log(&mut w, &sh, &net, &mut served, 64);
+    assert_eq!(w.worker_threads(), MAX_WORKERS);
+    js(&mut w, "log.length = 0; ws.forEach(x => x.postMessage(0));");
+    wait_log(&mut w, &sh, &net, &mut served, 64);
+    let held = js(&mut w, "String(log.reduce((n, l) => n + (l.startsWith('RangeError ') ? Number(l.slice(11)) : NaN), 0))");
+    let held: usize = held.parse().unwrap_or_else(|_| panic!("{}", js(&mut w, "log.join()")));
+    let total = WORKERS_TOTAL_HEAP_BYTES >> 20;
+    assert!((total / 2..total).contains(&held), "{held} MiB en {total}");
+    assert!(budget.worker_bytes() <= WORKERS_TOTAL_HEAP_BYTES);
+    // La pagina sigue; uno mas no arranca porque no queda sitio.
+    js(&mut w, "log.length = 0; start('postMessage(1)');");
+    assert_eq!(wait_log(&mut w, &sh, &net, &mut served, 1), "error");
+    js(&mut w, "ws.forEach(x => x.terminate()); ws = null;");
+    pump(&mut w, &sh, &net, &mut served, |w| w.worker_threads() == 0);
+    assert_eq!(budget.worker_bytes(), 0);
+    js(&mut w, "log.length = 0; start('postMessage(1)');");
+    assert_eq!(wait_log(&mut w, &sh, &net, &mut served, 1), "1");
+}
+
+/// Lo que un worker tiene fuera de su monton (WebAssembly, `Blob`) cuenta en el
+/// total de la pagina, y lo recupera al soltarlo.
+#[test]
+fn la_memoria_de_fuera_del_monton_cuenta_en_el_total() {
+    let (mut w, sh, budget) = budgeted();
+    let (net, mut served) = (Net::new(), 0);
+    // Los `Blob` que se descartan se recuperan: muchas veces el total, sin guardar ninguno.
+    js(
+        &mut w,
+        "window.x = start(`const data = new Uint8Array(16 << 20);
+             const keep = [];
+             try { for (let i = 0; i < 200; i++) new Blob([data]); postMessage('descartados'); } catch (e) { postMessage(e.name); }
+             try { for (;;) keep.push(new Blob([data])); } catch (e) { postMessage(e.name + ' ' + keep.length); }`);",
+    );
+    let got = wait_log(&mut w, &sh, &net, &mut served, 2);
+    let kept: usize = got.strip_prefix("descartados|RangeError ").and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("{got}"));
+    assert!((24..48).contains(&kept), "{got}");
+    assert!(budget.worker_bytes() > WORKERS_TOTAL_HEAP_BYTES / 2, "{}", budget.worker_bytes());
+    js(&mut w, "x.terminate()");
+    pump(&mut w, &sh, &net, &mut served, |w| w.worker_threads() == 1);
+}
+
+/// La memoria de WebAssembly no cuenta en el total de los workers: un worker tiene la del proceso
+/// entera aunque otro tenga lleno su monton.
+#[test]
+fn la_memoria_de_webassembly_de_un_worker_no_cuenta_en_el_total() {
+    set_wasm_memory_cap(2 << 30);
+    let (mut w, sh, budget) = budgeted();
+    let (net, mut served) = (Net::new(), 0);
+    js(&mut w, "window.lleno = start(`const keep = []; try { for (;;) keep.push(new Uint8Array(1 << 20)); } catch (e) { postMessage(e.name); }`);");
+    assert_eq!(wait_log(&mut w, &sh, &net, &mut served, 1), "RangeError");
+    js(&mut w, "start(`const m = new WebAssembly.Memory({initial: 16384}); postMessage(m.buffer.byteLength);`);");
+    assert_eq!(wait_log(&mut w, &sh, &net, &mut served, 2), "RangeError|1073741824");
+    assert!(budget.worker_bytes() < 128 << 20, "{}", budget.worker_bytes());
+}

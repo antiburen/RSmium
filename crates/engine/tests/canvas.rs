@@ -215,6 +215,31 @@ fn offscreen_en_worker_y_placeholder() {
     }
 }
 
+/// Los `ImageBitmap` de un worker cuentan en el total de los de su pagina: los descartados se
+/// recuperan y, guardandolos, se acaban con `RangeError`.
+#[test]
+fn bitmaps_de_un_worker_cuentan_en_el_total() {
+    let mut t = page(
+        "<script>
+         const src = `onmessage = async () => { const data = new ImageData(2048, 2048); const keep = [];
+           let i = 0; try { for (; i < 100; i++) await createImageBitmap(data); postMessage('descartados'); } catch (e) { postMessage(e.name + ' i=' + i + ' ' + e.message); }
+           try { for (;;) keep.push(await createImageBitmap(data)); } catch (e) { postMessage(e.name + ' ' + keep.length); } };`;
+         const got = []; const w = new Worker(URL.createObjectURL(new Blob([src])));
+         w.onmessage = e => { got.push(e.data); if (got.length === 2) document.title = got.join('|'); }; w.postMessage(0);
+         </script>",
+    );
+    let end = Instant::now() + Duration::from_secs(60);
+    while t.host.titles.last().is_none_or(|t| !t.contains('|')) {
+        assert!(Instant::now() < end, "{:?} {:?}", t.host.titles, t.host.console);
+        t.tick(0);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let got = t.host.titles.last().cloned().unwrap_or_default();
+    let kept: usize = got.strip_prefix("descartados|RangeError ").and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("{got}"));
+    // 768 MiB entre fotogramas de 16 MiB, menos lo que ocupa el propio worker.
+    assert!((30..48).contains(&kept), "{got}");
+}
+
 fn hostil() -> Test {
     page("<canvas id=c width=100 height=100></canvas><script>window.x = c.getContext('2d');</script>")
 }

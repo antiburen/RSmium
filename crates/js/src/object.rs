@@ -355,7 +355,7 @@ impl Runtime {
             }
         }
         self.heap.add_prop(o, key, attrs, v);
-        if self.heap.bytes > self.heap.limit {
+        if !self.heap.fits(0) {
             return Err(self.oom());
         }
         Ok(true)
@@ -1175,7 +1175,7 @@ impl Runtime {
         if self.heap.push_elem(arr, v) {
             return Ok(());
         }
-        if self.heap.bytes > self.heap.limit {
+        if !self.heap.fits(0) {
             return Err(self.oom());
         }
         let ob = self.heap.obj(arr);

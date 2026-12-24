@@ -33,9 +33,16 @@ pub fn blob_of(cx: &Cx, rt: &Runtime, v: Value) -> Option<BlobData> {
 }
 #[doc(hidden)] // interno de rsm-webapi
 pub fn new_blob(cx: &Cx, rt: &mut Runtime, b: BlobData) -> HostResult {
+    hold_blob(cx, rt, &b.bytes)?;
     let class = if b.file.is_some() { "File" } else { "Blob" };
     let c = cx.c().get(class);
     cx.new_obj(rt, c, ObjData::Blob(Box::new(b)))
+}
+
+/// En un worker cuentan en su fondo, los tenga quien los tenga (un `blob:` los sujeta sin el objeto).
+fn hold_blob(cx: &Cx, rt: &mut Runtime, bytes: &Rc<[u8]>) -> Res<()> {
+    let weak = Rc::downgrade(bytes);
+    crate::worker::hold(cx, rt, Rc::as_ptr(bytes).cast::<u8>() as usize, bytes.len(), move || weak.strong_count() > 0)
 }
 
 /// Un `BufferSource` sin `[AllowShared]`: `TypeError` si `v` es un SharedArrayBuffer o una vista sobre
@@ -555,9 +562,10 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .ctor(|cx, rt, call| {
             let endings = dict_str(cx, rt, call.arg(1), "endings")?;
             let ty = dict_str(cx, rt, call.arg(1), "type")?.unwrap_or_default();
-            let bytes = blob_parts(cx, rt, call.arg(0), endings.as_deref() == Some("native"))?;
+            let bytes: Rc<[u8]> = blob_parts(cx, rt, call.arg(0), endings.as_deref() == Some("native"))?.into();
+            hold_blob(cx, rt, &bytes)?;
             let c = cx.c().get("Blob");
-            cx.new_obj_for(rt, call, c, ObjData::Blob(Box::new(BlobData { bytes: bytes.into(), ty: normalize_type(&ty), file: None })))
+            cx.new_obj_for(rt, call, c, ObjData::Blob(Box::new(BlobData { bytes, ty: normalize_type(&ty), file: None })))
         })
         .getter("size", |cx, rt, call| {
             let b = this_blob(cx, rt, call)?;
@@ -613,8 +621,10 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let bytes = blob_parts(cx, rt, call.arg(0), endings.as_deref() == Some("native"))?;
             let name = arg_str(cx, rt, call, 1)?;
             let lm = lm.unwrap_or_else(|| (cx.page.borrow().time_origin + cx.now()).floor());
+            let bytes: Rc<[u8]> = bytes.into();
+            hold_blob(cx, rt, &bytes)?;
             let c = cx.c().get("File");
-            cx.new_obj_for(rt, call, c, ObjData::Blob(Box::new(BlobData { bytes: bytes.into(), ty: normalize_type(&ty), file: Some((name, lm.trunc())) })))
+            cx.new_obj_for(rt, call, c, ObjData::Blob(Box::new(BlobData { bytes, ty: normalize_type(&ty), file: Some((name, lm.trunc())) })))
         })
         .getter("name", |cx, rt, call| {
             let b = this_blob(cx, rt, call)?;

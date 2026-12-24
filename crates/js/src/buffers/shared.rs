@@ -27,7 +27,7 @@ impl Runtime {
     /// un ArrayBuffer: se suman a la cuenta hasta la proxima completa (que no los cuenta), sin llevarla
     /// nunca a un punto en que falle otra reserva. Sin esto, los muertos se quedan con el presupuesto.
     pub(crate) fn press_gc(&mut self, len: usize) {
-        let room = (self.heap.limit / 4 * 3).saturating_sub(self.heap.bytes);
+        let room = (self.heap.cap() / 4 * 3).saturating_sub(self.heap.bytes);
         self.heap.charge(len.min(room));
     }
     /// SharedArrayBuffer nuevo de `len` bytes a cero, cobrado al presupuesto compartido; con `max`,

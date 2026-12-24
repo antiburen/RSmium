@@ -154,7 +154,7 @@ los que fallan por la red se pueden reintentar. Límites por página: 10 000 mó
 Workers dedicados (`new Worker(url, {type, name, credentials})`, clásicos y de módulo, desde URL del mismo origen,
 `blob:` y `data:`; el script principal se pide en modo `same-origin`, asi que no sigue una redirección a otro origen,
 y un worker `data:` nunca está aislado): cada uno con su `Runtime`, su hilo (4 MiB de pila, comprobado en el sandbox real), su bucle de eventos,
-64 MiB de heap y sin tope de tiempo por tarea, como Chrome (no bloquea la página; lo paran `terminate()`, el GC y que
+64 MiB de heap y sin tope de tiempo por tarea, como Chrome (no bloquea la página; lo paran `terminate()` y que
 la página se cierre o navegue, también en un bucle de WebAssembly). Chrome tampoco lo pone a los `SharedWorker`; a los
 service workers sí (los para tras unos minutos con un evento sin acabar; ver `service-workers.md`). Dentro hay `self`, `WorkerGlobalScope`, `WorkerNavigator` (los mismos valores genéricos
 que la ventana, con `mediaCapabilities`), `WorkerLocation`, `importScripts`, `fetch`, XHR, temporizadores, `crypto`, `performance`, `Blob`, `URL`,
@@ -165,7 +165,12 @@ viajan a los workers dedicados de la página (la misma memoria, sin copia) y a `
 agentes (otra ventana de otro proceso, IndexedDB, `history.pushState`) dan `DataCloneError`; `Atomics.wait` solo en los
 workers; errores sin capturar llegan al `Worker` como `ErrorEvent`; `terminate()` corta también un bucle infinito o
 una espera de red (y aborta sus peticiones); CSP `worker-src` (con `child-src`, `script-src` y `default-src` de respaldo).
-Límites por página: 16 workers vivos y 1 GiB de heap entre todos (los que pasan del límite reciben `error`); colas de
+Límites por página: 64 workers vivos, 64 MiB de heap cada uno y 768 MiB entre todos, contados según se usan: su montón
+(con los `ArrayBuffer`), sus `SharedArrayBuffer`, sus lienzos, sus `ImageBitmap` y los bytes de sus `Blob` (la memoria de
+WebAssembly no: va contra el tope de WebAssembly del proceso, como en la ventana). Cuando se acaban,
+la reserva falla con `RangeError` sin tirar la página, y un worker nuevo que no cabe recibe `error`; al acabar un hilo,
+de la forma que sea, se devuelve lo suyo. No cuentan los cuerpos de respuesta sin leer de su red ni los mensajes en
+cola; el `SharedWorker` y el service worker van en su propia página oculta, con su propio total. Colas de
 mensajes del worker sin leer de 64 MiB o 65 536 mensajes (el worker espera; lo que la página manda al worker no tiene tope ni se descarta: es memoria suya, como en los navegadores). Medido: 8 workers
 arrancan y responden en 13 ms; cada uno parte de unos 2 MiB de heap. Como en Chrome, el recolector no termina nunca un
 worker: un `Worker` que nadie escucha ni alcanza se recoge y su hilo sigue (ocioso no gasta CPU, pero cuenta para el

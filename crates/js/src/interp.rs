@@ -699,7 +699,7 @@ impl Runtime {
                         if self.heap.gc_pending {
                             sync!();
                             self.gc();
-                            if self.heap.bytes > self.heap.limit {
+                            if !self.heap.fits(0) {
                                 throw!(self.oom());
                             }
                         }
@@ -2217,7 +2217,7 @@ impl Runtime {
         let from = self.to_object(src)?;
         if let Some(props) = self.heap.plain_props(from) {
             // Los slots se cargan al crearlos, por capacidad; aqui solo se mira el limite.
-            if self.heap.bytes.saturating_add(props.len() * 8) > self.heap.limit {
+            if !self.heap.fits(props.len() * 8) {
                 return Err(self.oom());
             }
             let (a, b) = (self.heap.obj(from), self.heap.obj(dst));

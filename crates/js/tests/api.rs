@@ -8,6 +8,8 @@ use rsm_js::{ClassBuilder, ErrorKind, ErrorType, Limits, Runtime, Value, ValueTy
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[test]
 fn funciones_con_estado() {
@@ -787,4 +789,60 @@ fn aplazar_no_se_nota() {
     assert!(eager.0.contains("at lanza"), "{}", eager.0);
     assert_eq!(eager.0, lazy.0);
     assert!(lazy.1 < eager.1, "{} {}", lazy.1, eager.1);
+}
+
+/// Un fondo comun de memoria: el monton toma lo que usa, no pasa de lo que queda ni de su limite,
+/// el script puede atender el error y todo se devuelve al soltar.
+#[test]
+fn monton_con_fondo_comun() {
+    struct Pool(AtomicU64, u64);
+    impl rsm_shmem::Budget for Pool {
+        fn try_charge(&self, n: u64) -> bool {
+            self.0.try_update(Ordering::SeqCst, Ordering::SeqCst, |u| Some(u + n).filter(|t| *t <= self.1)).is_ok()
+        }
+        fn release(&self, n: u64) {
+            self.0.fetch_sub(n, Ordering::SeqCst);
+        }
+    }
+    const MIB: u64 = 1 << 20;
+    const FILL: &str = "var keep = []; try { for (;;) keep.push(new Uint8Array(1 << 20)); } catch (e) { e.name + ' ' + keep.length }";
+    let filled = |rt: &mut Runtime| ev_in(rt, FILL).strip_prefix("RangeError ").and_then(|n| n.parse::<u64>().ok()).expect("RangeError");
+    let with = |pool: &Arc<Pool>, heap: u64| {
+        let mut rt = Runtime::new(Limits { heap_bytes: heap as usize, ..Limits::default() });
+        assert!(rt.set_heap_pool(pool.clone()));
+        rt
+    };
+
+    // Manda el fondo.
+    let pool = Arc::new(Pool(AtomicU64::new(0), 16 * MIB));
+    let mut rt = with(&pool, 64 * MIB);
+    let used = || pool.0.load(Ordering::SeqCst);
+    assert!(used() > 0 && used() <= 4 * MIB, "{}", used());
+    let n = filled(&mut rt);
+    assert!((8..16).contains(&n), "{n}");
+    assert!(used() <= 16 * MIB, "{}", used());
+    // Agotado el fondo, el script sigue pudiendo responder.
+    assert_eq!(ev_in(&mut rt, "'quedan ' + [keep.length > 0, 2].join()"), "quedan true,2");
+    // Lo soltado vuelve al fondo y se puede volver a usar.
+    ev_in(&mut rt, "keep = null");
+    rt.collect_garbage();
+    assert!(used() <= 6 * MIB, "{}", used());
+    assert_eq!(ev_in(&mut rt, "new Uint8Array(8 << 20).length"), (8 * MIB).to_string());
+    // Otro monton solo tiene lo que queda.
+    let mut other = with(&pool, 64 * MIB);
+    ev_in(&mut rt, "var big = new Uint8Array(6 << 20)");
+    let m = filled(&mut other);
+    assert!(m < 8, "{m}");
+    drop(other);
+    drop(rt);
+    assert_eq!(used(), 0);
+
+    // Manda el limite propio.
+    let pool = Arc::new(Pool(AtomicU64::new(0), 1 << 30));
+    let mut rt = with(&pool, 8 * MIB);
+    let n = filled(&mut rt);
+    assert!(n < 8, "{n}");
+    assert!(pool.0.load(Ordering::SeqCst) <= 10 * MIB);
+    drop(rt);
+    assert_eq!(pool.0.load(Ordering::SeqCst), 0);
 }

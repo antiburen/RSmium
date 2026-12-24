@@ -49,6 +49,8 @@ pub struct Surface {
     pub dirty: bool,
     pub bytes: usize,
     pub budget: Arc<AtomicUsize>,
+    /// Sus pixeles en el fondo de los workers, si es de uno.
+    pub charge: rsm_shmem::pool::Charge,
     pub placeholder: Option<Arc<Placeholder>>,
     /// Ya no tiene pixeles: se transfirio.
     pub detached: bool,
@@ -62,7 +64,8 @@ impl Drop for Surface {
 
 impl Surface {
     pub fn new(budget: Arc<AtomicUsize>, node: Option<NodeId>) -> Surface {
-        Surface { backend: None, width: 0, height: 0, origin_clean: true, node, dirty: false, bytes: 0, budget, placeholder: None, detached: false }
+        let charge = Default::default();
+        Surface { backend: None, width: 0, height: 0, origin_clean: true, node, dirty: false, bytes: 0, budget, placeholder: None, detached: false, charge }
     }
     /// Cambia el tamano (y borra), dentro del presupuesto.
     pub fn resize(&mut self, cx: &Cx, w: u32, h: u32) {
@@ -71,8 +74,12 @@ impl Surface {
         self.dirty = true;
         self.budget.fetch_sub(self.bytes, Ordering::SeqCst);
         self.bytes = 0;
+        self.charge = Default::default();
         let need = w as usize * h as usize * 4;
-        if w == 0 || h == 0 || w > MAX_CANVAS_SIDE || h > MAX_CANVAS_SIDE || self.budget.load(Ordering::SeqCst) + need > MAX_CANVAS_BYTES {
+        let fits = w != 0 && h != 0 && w <= MAX_CANVAS_SIDE && h <= MAX_CANVAS_SIDE && self.budget.load(Ordering::SeqCst) + need <= MAX_CANVAS_BYTES;
+        if let Some(charge) = fits.then(|| rsm_shmem::pool::Charge::take(need)).flatten() {
+            self.charge = charge;
+        } else {
             if need > 0 && w <= MAX_CANVAS_SIDE && h <= MAX_CANVAS_SIDE {
                 cx.console(crate::host::ConsoleLevel::Warn, "A canvas was not allocated: the page uses too much canvas memory.");
             }
@@ -475,8 +482,18 @@ pub fn bitmap_from(cx: &Cx, rt: &mut Runtime, img: Option<Bitmap>, clean: bool) 
 }
 
 pub fn new_bitmap(cx: &Cx, rt: &mut Runtime, img: Option<Bitmap>, clean: bool) -> HostResult {
+    if let Some(i) = &img {
+        hold_pixels(cx, rt, &i.data, i.data.len())?;
+    }
     let c = cx.c().get("ImageBitmap");
     cx.new_obj(rt, c, ObjData::Bitmap(Box::new(BitmapData { image: img, clean, premul: None, straight: None })))
+}
+
+/// Los pixeles de un `ImageBitmap` en un worker cuentan en el fondo de los de su pagina.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn hold_pixels<T: ?Sized + Send + Sync + 'static>(cx: &Cx, rt: &mut Runtime, data: &Arc<T>, len: usize) -> Res<()> {
+    let weak = Arc::downgrade(data);
+    crate::worker::hold(cx, rt, Arc::as_ptr(data).cast::<u8>() as usize, len, move || weak.strong_count() > 0)
 }
 
 /// Saca la superficie de un `OffscreenCanvas` para transferirlo a otro hilo.
@@ -495,6 +512,7 @@ pub fn take_offscreen(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<(Option<Box<dy
     b.height = 0;
     b.budget.fetch_sub(b.bytes, Ordering::SeqCst);
     b.bytes = 0;
+    b.charge = Default::default();
     Ok(out)
 }
 
@@ -517,6 +535,8 @@ pub fn adopt_offscreen(
     if backend.is_some() {
         s.bytes = need;
         s.budget.fetch_add(need, Ordering::SeqCst);
+        // Ya existe: si no cabe en el fondo se queda sin contar, que el de la pagina ya lo cuenta.
+        s.charge = rsm_shmem::pool::Charge::take(need).unwrap_or_default();
     }
     s.backend = backend;
     new_offscreen(cx, rt, Rc::new(RefCell::new(s)), None)

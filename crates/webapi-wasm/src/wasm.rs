@@ -1344,8 +1344,9 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, _reg: &mut crate::bind::Reg) -> R
     let st: S = Rc::new(RefCell::new(St::new()));
     let threads = cx.page.borrow().cross_origin_isolated;
     st.borrow_mut().threads = threads;
-    // Los `SharedArrayBuffer` de JS se cobran al mismo presupuesto que las memorias.
-    rt.set_shared_budget(budget());
+    // Los `SharedArrayBuffer` de JS se cobran al mismo presupuesto que las memorias y, en un worker,
+    // tambien a su fondo (son memoria de script, como sus `ArrayBuffer`; las memorias de WebAssembly no).
+    rt.set_shared_budget(rsm_webapi_core::worker::also_in_pool(budget()));
     let natives = rt.object();
     TEST_NATIVES.with(|n| {
         if let Some(v) = n.borrow_mut().as_mut() {

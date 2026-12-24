@@ -324,7 +324,7 @@ impl Parser<'_> {
                 }
             }
             rt.work(64)?;
-            if rt.heap.bytes > rt.heap.limit {
+            if !rt.heap.fits(0) {
                 return Err(rt.oom());
             }
         }
@@ -366,7 +366,7 @@ impl Parser<'_> {
             rt.keep(v);
         }
         *bytes += 2 * std::mem::size_of::<Source>();
-        if rt.heap.bytes.saturating_add(*bytes) > rt.heap.limit {
+        if !rt.heap.fits(*bytes) {
             return Err(rt.oom());
         }
         rt.work(64)?;
@@ -858,7 +858,7 @@ impl Ser {
             StrBuf::L1(v) => v.len(),
             StrBuf::U16(v) => v.len() * 2,
         };
-        if rt.heap.bytes.saturating_add(bytes) > rt.heap.limit { Err(rt.oom()) } else { Ok(()) }
+        if !rt.heap.fits(bytes) { Err(rt.oom()) } else { Ok(()) }
     }
     fn close(&mut self, o: ObjId, any: bool) {
         if any {

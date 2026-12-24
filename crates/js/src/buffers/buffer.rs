@@ -10,7 +10,7 @@ use crate::builtins::*;
 
 impl Runtime {
     pub(crate) fn new_buffer(&mut self, len: usize, proto: Value) -> Res<ObjId> {
-        if len > MAX_BUFFER || self.heap.bytes.saturating_add(len) > self.heap.limit {
+        if len > MAX_BUFFER || !self.heap.fits(len) {
             return Err(self.range_err("Array buffer allocation failed"));
         }
         self.buffer_owning(vec![0; len], proto)
@@ -19,7 +19,7 @@ impl Runtime {
     /// recolectarlo, con el mismo limite que [`Self::new_buffer`].
     pub(crate) fn buffer_owning(&mut self, data: Vec<u8>, proto: Value) -> Res<ObjId> {
         let n = data.capacity();
-        if data.len() > MAX_BUFFER || self.heap.bytes.saturating_add(n) > self.heap.limit {
+        if data.len() > MAX_BUFFER || !self.heap.fits(n) {
             return Err(self.range_err("Array buffer allocation failed"));
         }
         self.charge(n)?;
@@ -29,7 +29,7 @@ impl Runtime {
     fn resize_bytes(&mut self, b: ObjId, len: usize) -> Res<()> {
         let Kind::Buffer(d) = &self.heap.obj(b).kind else { return Ok(()) };
         let old = d.data.capacity();
-        if len > old && self.heap.bytes.saturating_add(len - old) > self.heap.limit {
+        if len > old && !self.heap.fits(len - old) {
             return Err(self.range_err("Array buffer allocation failed"));
         }
         let Kind::Buffer(d) = &mut self.heap.obj_mut(b).kind else { return Ok(()) };
@@ -139,7 +139,7 @@ fn buffer_transfer(rt: &mut Runtime, a: Args) -> Res<Value> {
     if new_max.is_some_and(|m| new_len > m) {
         return Err(rt.range_err("ArrayBuffer.prototype.transfer: the new length exceeds maxByteLength"));
     }
-    if new_len > MAX_BUFFER || rt.heap.bytes.saturating_add(new_len.saturating_sub(len)) > rt.heap.limit {
+    if new_len > MAX_BUFFER || !rt.heap.fits(new_len.saturating_sub(len)) {
         return Err(rt.range_err("Array buffer allocation failed"));
     }
     let proto = Value::obj(rt.proto(P::ArrayBuffer));

@@ -530,6 +530,19 @@ onactivate = e => {
 };
 ";
 
+/// 64 workers que se llenan a la vez hasta que no cabe mas, y uno de sobra.
+const LLENO: &str = "<script>run(async () => {
+  const src = 'onmessage = () => { const keep = []; try { for (;;) keep.push(new Uint8Array(1 << 20).fill(1)); } catch (e) { self.keep = keep; postMessage([e.name, keep.length]); } }; postMessage(0);';
+  const url = URL.createObjectURL(new Blob([src]));
+  const next = w => new Promise(res => { w.onmessage = e => res(e.data); w.onerror = () => res('error'); });
+  self.ws = Array.from({ length: 64 }, () => new Worker(url));
+  await Promise.all(ws.map(next));
+  const full = ws.map(next);
+  ws.forEach(w => w.postMessage(1));
+  const got = await Promise.all(full);
+  return [got.every(g => g[0] === 'RangeError'), got.reduce((s, g) => s + g[1], 0), await next(new Worker(url))].join('|');
+});</script>";
+
 /// Lo que se sirve y lo que se pidio.
 #[derive(Default)]
 struct Served {
@@ -608,6 +621,7 @@ fn route(path: &str, state: &Mutex<Served>) -> (&'static str, &'static str, &'st
         "/sw/prototipo" => page(PROTOTIPO),
         "/sw/rondas" => page(RONDAS),
         "/sw/inunda" => page(INUNDA),
+        "/sw/lleno" => page(LLENO),
         "/sw/prototipo.js" => js(SW_PROTOTIPO),
         "/sw/inunda.js" => js(SW_INUNDA),
         "/sw/clientes.js" => js(SW_CLIENTES),
@@ -823,6 +837,27 @@ fn register_install_activate_ready_and_unregister() {
     assert!(log.contains(&("/sw/dep.js".to_string(), false)), "la peticion del propio hilo: {log:?}");
     // Sin eventos, el hilo se para solo.
     t.idle();
+    t.clean();
+}
+
+/// Los workers de una pagina, todos llenando a la vez, se quedan en su total y el renderer sigue
+/// vivo, por debajo de la memoria a partir de la cual el navegador lo cierra.
+#[test]
+fn full_workers_do_not_take_the_renderer_down() {
+    let (port, _) = server();
+    let mut t = Tabs::new(None);
+    let got = t.result(&net(false), &format!("http://127.0.0.1:{port}/sw/lleno"));
+    let parts: Vec<&str> = got.split('|').collect();
+    assert_eq!((parts[0], parts[2]), ("true", "error"), "{got}");
+    assert!((384..768).contains(&parts[1].parse::<u32>().unwrap()), "{got}");
+    // El navegador mira la memoria cada 2 s.
+    let end = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < end {
+        t.pump();
+    }
+    let used = t.p.memory_report().iter().map(|p| p.private_bytes).max().unwrap();
+    println!("renderer: {} MiB", used >> 20);
+    assert!(used > 384 << 20 && used < HostConfig::default().soft_memory_limit, "{used}");
     t.clean();
 }
 

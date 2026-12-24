@@ -1223,6 +1223,28 @@ impl NamespaceData {
     }
 }
 
+/// Trozos en los que se toma memoria de un fondo comun.
+const LEASE_CHUNK: usize = 1 << 20;
+/// Lo que se toma de mas y queda sin usar hasta que falta memoria: con ello el script todavia puede
+/// atender el error cuando el fondo se ha agotado, sin pasar de lo tomado.
+const LEASE_RESERVE: usize = 1 << 20;
+
+/// La parte de un fondo comun que tiene este heap; se devuelve al soltarlo.
+pub(crate) struct Lease {
+    pool: Arc<dyn rsm_shmem::Budget>,
+    taken: usize,
+}
+impl Lease {
+    pub fn new(pool: Arc<dyn rsm_shmem::Budget>) -> Lease {
+        Lease { pool, taken: 0 }
+    }
+}
+impl Drop for Lease {
+    fn drop(&mut self) {
+        self.pool.release(self.taken as u64);
+    }
+}
+
 pub(crate) struct Heap {
     pub strs: Arena<Str>,
     /// Bit 0: clave canonica no indice; bit 1: esta en la tabla de internado.
@@ -1246,6 +1268,11 @@ pub(crate) struct Heap {
     /// Limite vigente: el configurado mas un margen si la pagina ya lo habia agotado.
     pub limit: usize,
     pub base_limit: usize,
+    /// Lo tomado de un fondo comun (ver `Runtime::set_heap_pool`): mientras lo haya, `limit` sigue
+    /// a lo tomado.
+    pub lease: Option<Box<Lease>>,
+    /// Memoria tomada fuera del heap desde la ultima vez que adelanto una completa.
+    pub external: usize,
     pub gc_pending: bool,
     pub stress: bool,
     pub gc_count: u64,
@@ -1728,6 +1755,8 @@ impl Heap {
             threshold: (limit / 8).clamp(64 << 10, 4 << 20),
             limit,
             base_limit: limit,
+            lease: None,
+            external: 0,
             gc_pending: false,
             stress: false,
             gc_count: 0,
@@ -1771,7 +1800,59 @@ impl Heap {
         if self.bytes > self.threshold || self.bytes > self.minor_at {
             self.gc_pending = true;
         }
-        self.bytes <= self.limit
+        self.bytes <= self.limit || self.lease_to(self.bytes, self.base_limit)
+    }
+
+    /// Si caben `more` bytes mas de los que hay, tomando antes del fondo comun si hace falta.
+    #[inline]
+    pub fn fits(&mut self, more: usize) -> bool {
+        let need = self.bytes.saturating_add(more);
+        need <= self.limit || self.lease_to(need, self.base_limit)
+    }
+
+    /// Con un fondo comun, toma de el hasta que quepan `need` bytes (y la reserva), sin pasar de
+    /// `most`.
+    #[cold]
+    pub fn lease_to(&mut self, need: usize, most: usize) -> bool {
+        let Some(l) = &mut self.lease else { return false };
+        if need > most {
+            return false;
+        }
+        let want = (need + LEASE_RESERVE).next_multiple_of(LEASE_CHUNK).min(most + LEASE_RESERVE);
+        if want > l.taken {
+            if !l.pool.try_charge((want - l.taken) as u64) {
+                return false;
+            }
+            l.taken = want;
+        }
+        self.limit = (l.taken - LEASE_RESERVE).min(most);
+        true
+    }
+
+    /// Lo tomado del fondo comun, si lo hay.
+    pub fn taken(&self) -> Option<usize> {
+        self.lease.as_ref().map(|l| l.taken)
+    }
+
+    /// Tras una completa, devuelve al fondo lo que sobra.
+    pub fn trim_lease(&mut self) {
+        let Some(l) = &mut self.lease else { return };
+        let want = (self.bytes + LEASE_RESERVE).next_multiple_of(LEASE_CHUNK).min(self.base_limit + LEASE_RESERVE);
+        if want < l.taken {
+            l.pool.release((l.taken - want) as u64);
+            l.taken = want;
+            self.limit = self.limit.min(want - LEASE_RESERVE);
+        }
+    }
+
+    /// El limite al entrar en el runtime: `base`, o lo tomado del fondo sin pasar de el.
+    pub fn entry_limit(&self, base: usize) -> usize {
+        self.lease.as_ref().map_or(base, |l| l.taken.min(base))
+    }
+
+    /// Hasta donde puede llegar el heap: con un fondo comun, `limit` es solo lo ya tomado.
+    pub fn cap(&self) -> usize {
+        if self.lease.is_some() { self.limit.max(self.base_limit) } else { self.limit }
     }
 
     // ---- cadenas ----
@@ -3224,7 +3305,7 @@ impl Heap {
             }
         }
         self.bytes = bytes;
-        let room = self.limit.saturating_sub(bytes);
+        let room = self.cap().saturating_sub(bytes);
         self.threshold = bytes + (bytes / 2).clamp(256 << 10, 64 << 20).min(room / 2).max(self.base_limit / 64);
         self.gc_pending = self.stress;
         self.after_gc = bytes;

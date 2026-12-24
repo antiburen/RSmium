@@ -13,14 +13,9 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
 pub(crate) fn thread_main(init: Init) {
-    let _guard = ExitGuard {
-        id: init.id,
-        heap: init.heap,
-        budget: init.budget.clone(),
-        pending: init.pending.clone(),
-        up: init.up.clone(),
-        services: init.services.clone(),
-    };
+    let pool = init.budget.pool.clone();
+    set_thread_pool(pool.clone());
+    let _guard = ExitGuard { id: init.id, budget: init.budget.clone(), pending: init.pending.clone(), up: init.up.clone(), services: init.services.clone() };
     let child = Rc::new(Child {
         id: init.id,
         up: init.up,
@@ -51,7 +46,7 @@ pub(crate) fn thread_main(init: Init) {
         content_type: "text/html".into(),
         charset: "UTF-8".into(),
         languages: init.languages,
-        limits: rsm_js::Limits { heap_bytes: init.heap, ..rsm_js::Limits::default() },
+        limits: rsm_js::Limits { heap_bytes: WORKER_HEAP_BYTES, ..rsm_js::Limits::default() },
         csp: Vec::new(),
         cookies_allowed: false,
         data_blocked: init.data_blocked,
@@ -71,6 +66,11 @@ pub(crate) fn thread_main(init: Init) {
             return;
         }
     };
+    // Desde aqui su monton sale del fondo comun, segun lo usa.
+    if !w.runtime().set_heap_pool(pool) {
+        child.send(Up::LoadError("The worker could not be started: the page's workers use too much memory.".into()));
+        return;
+    }
     w.runtime().set_timezone(&init.time_zone);
     // `Atomics.waitAsync`: el `notify` de otro hilo despierta la espera del canal. El envio
     // tambien mantiene abierto el canal, que la ventana cierra con `Terminate`.
@@ -155,6 +155,7 @@ fn service_evaluated(w: &mut crate::Window, child: &Child) {
 fn event_loop(w: &mut crate::Window, child: &Rc<Child>, net_module: bool) {
     let mut held: VecDeque<Down> = VecDeque::new();
     let mut own_csp = None;
+    let mut swept = 0;
     loop {
         if child.closing() {
             return;
@@ -260,6 +261,12 @@ fn event_loop(w: &mut crate::Window, child: &Rc<Child>, net_module: bool) {
         }
         if child.closing() {
             return;
+        }
+        // Lo que se haya recogido suelta lo que sujetaba fuera del monton.
+        let gcs = w.runtime().gc_count();
+        if gcs != swept {
+            swept = gcs;
+            sweep_held();
         }
         // Espera hasta el proximo temporizador o mensaje.
         let wait = match w.next_wakeup() {
