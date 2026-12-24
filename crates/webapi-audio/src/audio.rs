@@ -1368,8 +1368,7 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
             Box::new(|cx, rt, c, _| {
                 // Evento de confianza creado aqui (`audio.js` le pone su prototipo y sus datos).
                 let ty = to_str(cx, rt, c.arg(0))?;
-                let (ev, d) = crate::events::new_event(cx, rt, "Event", &ty, false, false)?;
-                crate::events::with_event(cx, d, |e| e.trusted = true);
+                let (ev, _) = crate::events::new_trusted_event(cx, rt, "Event", &ty, false, false)?;
                 Ok(ev)
             }),
         ),
@@ -1380,7 +1379,7 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
                 // Solo los de `trusted`: nunca marca de confianza un evento que no lo sea.
                 let (target, ev) = (c.arg(0), c.arg(1));
                 let Some(d) = cx.obj_data(rt, ev) else { return Ok(Value::UNDEFINED) };
-                if crate::events::with_event(cx, d, |e| e.trusted) != Some(true) || !crate::events::own_object(cx, rt, target) {
+                if crate::events::with_event(cx, d, |e| e.is_trusted()) != Some(true) || !crate::events::own_object(cx, rt, target) {
                     return Ok(Value::UNDEFINED);
                 }
                 let keep = rt.root(ev);

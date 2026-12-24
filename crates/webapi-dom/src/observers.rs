@@ -197,11 +197,8 @@ pub fn run_resize(cx: &Cx, rt: &mut Runtime) -> Res<()> {
         rounds += 1;
         if rounds >= MAX_RESIZE_ROUNDS {
             // Observadores que se realimentan: se corta y se avisa como los navegadores.
-            let (ev, d) = rsm_webapi_core::events::new_event(cx, rt, "ErrorEvent", "error", false, true)?;
-            rsm_webapi_core::events::with_event(cx, d, |e| {
-                e.trusted = true;
-                e.set_str("message", Some("ResizeObserver loop completed with undelivered notifications.".into()))
-            });
+            let (ev, d) = rsm_webapi_core::events::new_trusted_event(cx, rt, "ErrorEvent", "error", false, true)?;
+            rsm_webapi_core::events::with_event(cx, d, |e| e.set_str("message", Some("ResizeObserver loop completed with undelivered notifications.".into())));
             let g = rt.global_object();
             if rsm_webapi_core::events::dispatch(cx, rt, rsm_webapi_core::events::Tgt::Window, g, ev, d)? {
                 cx.console(rsm_webapi_host::host::ConsoleLevel::Error, "ResizeObserver loop completed with undelivered notifications.");

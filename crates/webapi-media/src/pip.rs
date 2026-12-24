@@ -153,8 +153,7 @@ fn fire(cx: &Cx, rt: &mut Runtime, n: NodeId, name: &'static str, window: &Roote
     let w = cx.wrap(rt, n)?;
     let target = rt.root(w);
     let window = window.get(rt);
-    let (ev, data) = events::new_event(cx, rt, "PictureInPictureEvent", name, true, false)?;
-    events::with_event(cx, data, |e| e.trusted = true);
+    let (ev, data) = events::new_trusted_event(cx, rt, "PictureInPictureEvent", name, true, false)?;
     cx.slot_set(rt, ev, "pictureInPictureWindow", window)?;
     let at = target.get(rt);
     if let Some(node) = cx.node_of(rt, at) {
@@ -258,8 +257,7 @@ pub fn notice(cx: &Cx, rt: &mut Runtime, n: NodeId, what: PipNotice) -> Res<()> 
             };
             let Some(window) = window else { return Ok(()) };
             let target = events::target_of(cx, rt, window)?;
-            let (ev, data) = events::new_event(cx, rt, "Event", "resize", false, false)?;
-            events::with_event(cx, data, |e| e.trusted = true);
+            let (ev, data) = events::new_trusted_event(cx, rt, "Event", "resize", false, false)?;
             events::dispatch(cx, rt, target, window, ev, data)?;
             Ok(())
         }

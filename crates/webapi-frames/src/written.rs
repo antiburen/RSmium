@@ -204,8 +204,7 @@ fn finish(cx: &Cx, rt: &mut Runtime) -> Res<()> {
     let g = rt.global_object();
     let root = cx.doc().root();
     let document: Value = cx.wrap(rt, root)?;
-    let (ev, d) = events::new_event(cx, rt, "Event", "load", false, false)?;
-    events::with_event(cx, d, |e| e.trusted = true);
+    let (ev, d) = events::new_trusted_event(cx, rt, "Event", "load", false, false)?;
     events::set_event_target(cx, rt, ev, document);
     events::dispatch(cx, rt, Tgt::Window, g, ev, d)?;
     if element_load
@@ -217,8 +216,7 @@ fn finish(cx: &Cx, rt: &mut Runtime) -> Res<()> {
     if cx.page.borrow().scripts.reopened {
         return Ok(());
     }
-    let (ev, d) = events::new_event(cx, rt, "PageTransitionEvent", "pageshow", false, false)?;
-    events::with_event(cx, d, |e| e.trusted = true);
+    let (ev, d) = events::new_trusted_event(cx, rt, "PageTransitionEvent", "pageshow", false, false)?;
     events::dispatch(cx, rt, Tgt::Window, g, ev, d)?;
     Ok(())
 }

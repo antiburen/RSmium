@@ -7,7 +7,8 @@
 #![doc(test(attr(forbid(unsafe_code))))]
 
 use rsm_js::{CallInfo, HostResult, Runtime, Value};
-use rsm_webapi_core::events::{self, Tgt};
+use rsm_webapi_core::bind::arg_str;
+use rsm_webapi_core::events;
 use rsm_webapi_core::{HistoryCommand, HistoryScroll, NavigationRequest, bind, cx, page};
 use std::rc::Rc;
 
@@ -52,7 +53,6 @@ const VALUES: &[(&str, &str)] = &[
     ("toStringTag", "Symbol.toStringTag"),
     ("EventTarget", "EventTarget"),
     ("Event", "Event"),
-    ("ErrorEvent", "ErrorEvent"),
     ("listen", "EventTarget.prototype.addEventListener"),
     ("preventDefault", "Event.prototype.preventDefault"),
     ("AbortController", "AbortController"),
@@ -465,18 +465,37 @@ const NATIVES: &[(&str, Native)] = &[
     ("react", |cx, rt, call| rt.react(call.arg(0), call.arg(1), call.arg(2)).map_err(|e| cx.jerr(e))),
     // Una promesa ya cumplida o rechazada.
     ("settled", |_, rt, call| Ok(Value::boolean(rt.promise_state(call.arg(0)).is_some()))),
-    ("trust", |cx, rt, call| {
-        if let Some(d) = cx.obj_data(rt, call.arg(0)) {
-            events::with_event(cx, d, |e| e.trusted = true);
-        }
-        Ok(Value::UNDEFINED)
+    // Los eventos de la navegacion nacen aqui, de confianza: (tipo, cancelable). El guion les pone
+    // despues su prototipo y sus datos; nunca pasa un objeto suyo para que se marque.
+    ("event", |cx, rt, call| {
+        let ty = arg_str(cx, rt, call, 0)?;
+        let cancelable = rt.to_boolean(call.arg(1));
+        let (ev, _) = events::new_trusted_event(cx, rt, "Event", &ty, false, cancelable)?;
+        Ok(ev)
     }),
+    // `navigateerror`: (error, mensaje, fichero, linea, columna).
+    ("errorEvent", |cx, rt, call| {
+        let message = arg_str(cx, rt, call, 1)?;
+        let file = arg_str(cx, rt, call, 2)?;
+        let (line, column) = (call.arg(3).as_number().unwrap_or(0.0), call.arg(4).as_number().unwrap_or(0.0));
+        let (ev, d) = events::new_trusted_event(cx, rt, "ErrorEvent", "navigateerror", false, false)?;
+        events::with_event(cx, d, |e| {
+            e.set_str("message", Some(message.as_str().into()));
+            e.set_str("filename", Some(file.as_str().into()));
+            e.set_num("lineno", line);
+            e.set_num("colno", column);
+        });
+        cx.slot_set(rt, ev, "error", call.arg(0))?;
+        Ok(ev)
+    }),
+    // Despacha en la navegacion o en una de sus entradas un evento de `event` o `errorEvent`.
+    // Falso si algun oyente lo cancelo.
     ("dispatch", |cx, rt, call| {
-        let (target, event) = (call.arg(0), call.arg(1));
-        let t = events::target_of(cx, rt, target)?;
-        let Some(d) = cx.obj_data(rt, event) else { return Ok(Value::TRUE) };
-        debug_assert!(!matches!(t, Tgt::Node(_)));
-        Ok(Value::boolean(events::dispatch(cx, rt, t, target, event, d)?))
+        let target = call.arg(0);
+        if !events::own_object(cx, rt, target) {
+            return Ok(Value::TRUE);
+        }
+        Ok(Value::boolean(events::dispatch_trusted(cx, rt, target, call.arg(1))?))
     }),
 ];
 

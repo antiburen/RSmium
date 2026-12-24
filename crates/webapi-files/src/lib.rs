@@ -207,11 +207,8 @@ fn deliver(cx: &Cx, rt: &mut Runtime, c: Choosing, cancelled: bool) -> Res<()> {
     files::set_picked(cx, rt, n, Some(Picked { files: files.into(), list: keep }));
     // `input` cruza las raices en la sombra; `change`, no.
     let w = cx.wrap(rt, n)?;
-    let (ev, d) = events::new_event(cx, rt, "Event", "input", true, false)?;
-    events::with_event(cx, d, |e| {
-        e.trusted = true;
-        e.composed = true;
-    });
+    let (ev, d) = events::new_trusted_event(cx, rt, "Event", "input", true, false)?;
+    events::with_event(cx, d, |e| e.composed = true);
     events::dispatch(cx, rt, Tgt::Node(n), w, ev, d)?;
     events::fire(cx, rt, Tgt::Node(n), "change", true, false, true)?;
     Ok(())

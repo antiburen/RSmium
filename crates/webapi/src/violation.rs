@@ -25,11 +25,10 @@ fn source_file(name: &str) -> String {
 /// `SecurityPolicyViolationEvent` (que sube y atraviesa sombras) en el documento o, en un worker,
 /// en su global.
 pub(crate) fn fire(cx: &Cx, rt: &mut Runtime, v: &Violation) -> Res<()> {
-    use crate::events::{Tgt, dispatch, new_event, with_event};
+    use crate::events::{Tgt, dispatch, new_trusted_event, with_event};
     let doc_url = cx.page.borrow().url.as_str().to_string();
-    let (ev, d) = new_event(cx, rt, "SecurityPolicyViolationEvent", "securitypolicyviolation", true, false)?;
+    let (ev, d) = new_trusted_event(cx, rt, "SecurityPolicyViolationEvent", "securitypolicyviolation", true, false)?;
     with_event(cx, d, |e| {
-        e.trusted = true;
         e.composed = true;
         let s = |v: &str| Some(std::rc::Rc::<str>::from(v));
         e.set_str("documentURI", s(&doc_url));

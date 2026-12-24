@@ -1872,9 +1872,8 @@ pub fn pump(cx: &Cx) -> bool {
                 cx,
                 Box::new(move |cx, rt| {
                     let Some(obj) = live_object(cx, rt, id) else { return Ok(()) };
-                    let (ev, d) = crate::events::new_event(cx, rt, "ErrorEvent", "error", false, true)?;
+                    let (ev, d) = crate::events::new_trusted_event(cx, rt, "ErrorEvent", "error", false, true)?;
                     crate::events::with_event(cx, d, |e| {
-                        e.trusted = true;
                         e.set_str("message", Some(msg.as_str().into()));
                         e.set_str("filename", Some(src.as_str().into()));
                         e.set_num("lineno", line as f64);

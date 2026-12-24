@@ -715,9 +715,8 @@ pub fn read_result(cx: &Cx, rt: &mut Runtime, ty: &str, bytes: &[u8], how: u8, e
     })
 }
 fn reader_event(cx: &Cx, rt: &mut Runtime, v: Value, ty: &str, b: &BlobData, loaded: usize) -> Res<()> {
-    let (ev, d) = crate::events::new_event(cx, rt, "ProgressEvent", ty, false, false)?;
+    let (ev, d) = crate::events::new_trusted_event(cx, rt, "ProgressEvent", ty, false, false)?;
     crate::events::with_event(cx, d, |e| {
-        e.trusted = true;
         e.set_num("lengthComputable", 1.0);
         e.set_num("loaded", loaded as f64);
         e.set_num("total", b.bytes.len() as f64);

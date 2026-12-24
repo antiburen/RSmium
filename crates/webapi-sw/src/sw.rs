@@ -318,17 +318,39 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime, start: Value) -> Res<()> {
                 rt.string(&origin).map_err(|e| cx.jerr(e))
             }),
         ),
+        // Los eventos de confianza nacen aqui: el guion no pasa uno suyo para que se marque (con
+        // `super()` cambiado, la pagina elegiria que objeto es).
         (
             "fire",
             2,
             Box::new(|cx, rt, call| {
-                let (target, event) = (call.arg(0), call.arg(1));
-                let Some(d) = cx.obj_data(rt, event) else { return Err(cx.type_error(rt, "Illegal invocation")) };
-                crate::events::with_event(cx, d, |e| e.trusted = true);
-                let t = crate::events::target_of(cx, rt, target)?;
-                // Falso si algun oyente lo cancelo.
-                let kept = crate::events::dispatch(cx, rt, t, target, event, d)?;
-                Ok(Value::boolean(kept))
+                let target = call.arg(0);
+                let ty = arg_str(cx, rt, call, 1)?;
+                if crate::events::own_object(cx, rt, target) {
+                    crate::events::fire_at(cx, rt, target, &ty, false, false)?;
+                }
+                Ok(Value::UNDEFINED)
+            }),
+        ),
+        // Uno para las clases escritas en el guion, que le pone su prototipo y sus datos:
+        // (tipo, cancelable).
+        (
+            "event",
+            2,
+            Box::new(|cx, rt, call| {
+                let ty = arg_str(cx, rt, call, 0)?;
+                let cancelable = rt.to_boolean(call.arg(1));
+                let (ev, _) = crate::events::new_trusted_event(cx, rt, "Event", &ty, false, cancelable)?;
+                Ok(ev)
+            }),
+        ),
+        // El de `event`, en el global del service worker. Falso si algun oyente lo cancelo.
+        (
+            "deliver",
+            1,
+            Box::new(|cx, rt, call| {
+                let g = rt.global_object();
+                Ok(Value::boolean(crate::events::dispatch_trusted(cx, rt, g, call.arg(0))?))
             }),
         ),
     ];
@@ -368,10 +390,9 @@ fn deliver(cx: &Cx, rt: &mut Runtime, target: Value, data: &[u8], ports: &[(u64,
     let origin = cx.page.borrow().origin().serialize();
     let value = decode(cx, rt, data, ports)?;
     let Some((v, ports)) = value else {
-        let (ev, d) = crate::events::new_event(cx, rt, "MessageEvent", "messageerror", false, false)?;
+        let (ev, d) = crate::events::new_trusted_event(cx, rt, "MessageEvent", "messageerror", false, false)?;
         let keep = rt.root(ev);
         crate::events::with_event(cx, d, |e| {
-            e.trusted = true;
             e.set_str("origin", Some(origin.as_str().into()));
         });
         cx.slot_set(rt, ev, "source", source)?;

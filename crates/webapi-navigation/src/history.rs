@@ -357,10 +357,7 @@ pub fn leaving(cx: &Cx, rt: &mut Runtime, key: &str) -> Res<()> {
 
 /// Despacha `popstate` con ese estado.
 pub fn popstate(cx: &Cx, rt: &mut Runtime, state: Value) -> Res<()> {
-    let (ev, d) = events::new_event(cx, rt, "PopStateEvent", "popstate", false, false)?;
-    events::with_event(cx, d, |e| {
-        e.trusted = true;
-    });
+    let (ev, d) = events::new_trusted_event(cx, rt, "PopStateEvent", "popstate", false, false)?;
     cx.slot_set(rt, ev, "state", state)?;
     let g = rt.global_object();
     events::dispatch(cx, rt, Tgt::Window, g, ev, d)?;
@@ -376,9 +373,8 @@ pub fn hash_changed(cx: &Cx, old: &Url, new: &Url) {
     eventloop::queue_task(
         cx,
         Box::new(move |cx, rt| {
-            let (ev, d) = events::new_event(cx, rt, "HashChangeEvent", "hashchange", false, false)?;
+            let (ev, d) = events::new_trusted_event(cx, rt, "HashChangeEvent", "hashchange", false, false)?;
             events::with_event(cx, d, |e| {
-                e.trusted = true;
                 e.set_str("oldURL", Some(r.0.as_str().into()));
                 e.set_str("newURL", Some(r.1.as_str().into()));
             });

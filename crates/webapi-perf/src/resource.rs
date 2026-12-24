@@ -251,8 +251,7 @@ fn buffer_full(cx: &Cx, rt: &mut Runtime) -> Res<()> {
         if len(cx, rt, buf)? >= limit(cx, rt)? {
             let perf = perf_obj(cx, rt)?;
             let t = events::target_of(cx, rt, perf)?;
-            let (ev, d) = events::new_event(cx, rt, "Event", "resourcetimingbufferfull", false, false)?;
-            events::with_event(cx, d, |e| e.trusted = true);
+            let (ev, d) = events::new_trusted_event(cx, rt, "Event", "resourcetimingbufferfull", false, false)?;
             events::dispatch(cx, rt, t, perf, ev, d)?;
         }
         // Lo que quepa del secundario pasa al bufer, en orden.

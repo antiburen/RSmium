@@ -145,7 +145,11 @@
     try {
       x.priority = priority;
       move(x, priority);
-      N.fire(signal, new TaskPriorityChangeEvent('prioritychange', { __proto__: null, previousPriority: previous }));
+      // Creado en Rust, no con el constructor: la pagina no puede cambiar lo que devuelve `super()`.
+      const event = N.event();
+      setProto(event, TaskPriorityChangeEvent.prototype);
+      apply(wmSet, previousOf, [event, previous]);
+      N.fire(signal, event);
       for (let i = 0; i < x.followers.length; i++) change(x.followers[i].signal, x.followers[i], priority);
     } finally {
       x.changing = false;

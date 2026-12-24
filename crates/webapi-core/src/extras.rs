@@ -85,8 +85,7 @@ pub fn on_resize(cx: &Cx, rt: &mut Runtime) -> Res<()> {
     let v = cx.slot_get(rt, g, "visualViewport")?;
     if v.is_object() {
         let t = events::target_of(cx, rt, v)?;
-        let (ev, d) = events::new_event(cx, rt, "Event", "resize", false, false)?;
-        events::with_event(cx, d, |e| e.trusted = true);
+        let (ev, d) = events::new_trusted_event(cx, rt, "Event", "resize", false, false)?;
         events::dispatch(cx, rt, t, v, ev, d)?;
     }
     Ok(())

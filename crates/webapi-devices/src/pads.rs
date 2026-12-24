@@ -89,21 +89,14 @@ fn later(cx: &Rc<Cx>, rt: &mut Runtime, call: &rsm_js::CallInfo) -> Res<Value> {
 /// Evento de confianza creado aqui (`gamepad.js` le pone su prototipo y sus datos).
 fn trusted(cx: &Rc<Cx>, rt: &mut Runtime, call: &rsm_js::CallInfo) -> Res<Value> {
     let ty = rsm_webapi_core::bind::to_str(cx, rt, call.arg(0))?;
-    let (ev, d) = rsm_webapi_core::events::new_event(cx, rt, "Event", &ty, false, false)?;
-    rsm_webapi_core::events::with_event(cx, d, |e| e.trusted = true);
+    let (ev, _) = rsm_webapi_core::events::new_trusted_event(cx, rt, "Event", &ty, false, false)?;
     Ok(ev)
 }
 
 /// Lanza en la ventana un evento de `trusted`: nunca marca de confianza otro.
 fn dispatch(cx: &Rc<Cx>, rt: &mut Runtime, call: &rsm_js::CallInfo) -> Res<Value> {
-    let ev = call.arg(0);
-    let Some(d) = rsm_webapi_core::events::event_data(cx, rt, ev) else { return Ok(Value::UNDEFINED) };
-    if rsm_webapi_core::events::with_event(cx, d, |e| e.trusted) == Some(true) {
-        let window = rt.global_object();
-        let keep = rt.root(ev);
-        rsm_webapi_core::events::dispatch_along(cx, rt, &[window], ev, d)?;
-        drop(keep);
-    }
+    let window = rt.global_object();
+    rsm_webapi_core::events::dispatch_trusted(cx, rt, window, call.arg(0))?;
     Ok(Value::UNDEFINED)
 }
 

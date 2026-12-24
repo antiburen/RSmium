@@ -4,16 +4,16 @@
 // restablece sola tras `retry` milisegundos cuando el servidor la corta.
 (lazy, ran, refused) => {
   'use strict';
-  const g = globalThis, P = Promise, apply = Reflect.apply, dp = Object.defineProperty, gopd = Object.getOwnPropertyDescriptor;
+  const g = globalThis, P = Promise, apply = Reflect.apply, construct = Reflect.construct, dp = Object.defineProperty, gopd = Object.getOwnPropertyDescriptor;
   // Todo lo que se llama despues de que la pagina haya corrido se toma ahora.
   const call = f => (o, ...a) => apply(f, o, a), read = (C, k) => call(gopd(C.prototype, k).get);
   const Str = String, TE = TypeError, WM = WeakMap, toInt = parseInt, encode = encodeURIComponent, decodeEscapes = unescape;
   const split = call(Str.prototype.split), trim = call(Str.prototype.trim), lower = call(Str.prototype.toLowerCase), codeAt = call(Str.prototype.charCodeAt);
   const slice = call(Str.prototype.slice), find = call(Str.prototype.indexOf), endsWith = call(Str.prototype.endsWith), exec = call(RegExp.prototype.exec);
   const getState = call(WeakMap.prototype.get), setState = call(WeakMap.prototype.set);
-  const href = read(g.URL, 'href'), originOf = read(g.URL, 'origin'), protocolOf = read(g.URL, 'protocol');
+  const href = read(g.URL, 'href'), protocolOf = read(g.URL, 'protocol');
   const signalOf = read(g.AbortController, 'signal'), abort = call(g.AbortController.prototype.abort), decode = call(g.TextDecoder.prototype.decode);
-  const statusOf = read(g.Response, 'status'), headersOf = read(g.Response, 'headers'), bodyOf = read(g.Response, 'body'), urlOf = read(g.Response, 'url');
+  const statusOf = read(g.Response, 'status'), headersOf = read(g.Response, 'headers'), bodyOf = read(g.Response, 'body');
   const header = call(g.Headers.prototype.get);
   // Para esperar una promesa sin que se consulte `Promise.prototype.constructor` de la pagina.
   const plain = p => dp(p, 'constructor', { __proto__: null, value: P });
@@ -23,6 +23,9 @@
   const gopn = Object.getOwnPropertyDescriptor, setProto = Object.setPrototypeOf, toStringTag = Symbol.toStringTag;
   // El cuerpo se lee con un enganche de los flujos: tomar aqui sus metodos cargaria su modulo.
   const nativeFire = g.__rsm_fire, nativeResolve = g.__rsm_resolve, nativeReader = g.__rsm_reader, nativeStops = g.__rsm_stops;
+  const nativeSource = g.__rsm_source, nativeOpen = g.__rsm_open;
+  delete g.__rsm_source;
+  delete g.__rsm_open;
   delete g.__rsm_stops;
   delete g.__rsm_reader;
   delete g.__rsm_fire;
@@ -67,7 +70,7 @@
       s.data = '';
       s.type = '';
       if (s.ready === CLOSED) return;
-      try { nativeFire(es, 'message', type, data, s.origin, s.lastId); } catch (e) { /* los oyentes no rompen la conexion */ }
+      try { nativeFire(es, 'message', type, data, s.lastId); } catch (e) { /* los oyentes no rompen la conexion */ }
     };
 
     const line = (es, s, l) => {
@@ -157,9 +160,11 @@
         fail(es, s);
         return;
       }
-      // El origen de los eventos es el de la URL final, tras las redirecciones.
-      const url = urlOf(resp);
-      if (url !== '') { try { s.origin = originOf(new URLc(url)); } catch (e) { /* se queda el de la URL pedida */ } }
+      // El origen de los eventos es el de la URL final, tras las redirecciones: lo lee Rust de la
+      // respuesta, y sin una venida de la red no se abre.
+      let opened = false;
+      try { opened = nativeOpen(es, resp); } catch (e) { /* no es una respuesta */ }
+      if (!opened) { fail(es, s); return; }
       s.ready = OPEN;
       fire(es, s, 'open');
       if (s.ready === CLOSED) return;
@@ -169,7 +174,9 @@
     class EventSource extends ET {
       constructor(url, init) {
         if (arguments.length < 1) throw new TE("Failed to construct 'EventSource': 1 argument required, but only 0 present.");
-        super();
+        // Sin `super()`: la pagina puede cambiar el prototipo de la clase y elegir que objeto
+        // devuelve, y ese recibiria eventos de confianza.
+        const es = construct(ET, [], new.target);
         let creds = false;
         if (init !== undefined && init !== null) {
           if (typeof init !== 'object' && typeof init !== 'function') throw new TE("Failed to construct 'EventSource': The provided value is not of type 'EventSourceInit'.");
@@ -180,14 +187,16 @@
         let u;
         try { u = new URLc(resolved === null ? Str(url) : resolved); } catch (e) { throw new DE("Failed to construct 'EventSource': Cannot parse URL '" + Str(url) + "'.", 'SyntaxError'); }
         const scheme = protocolOf(u);
-        const s = { url: href(u), origin: originOf(u), creds, ready: CONNECTING, retry: DEFAULT_RETRY, lastId: '', idBuf: '', ac: null, stops: 0, timer: null, buf: '', data: '', type: '', skipLF: false, handlers: { __proto__: null, open: null, message: null, error: null }, wired: { __proto__: null } };
-        setState(ST, this, s);
+        const s = { url: href(u), creds, ready: CONNECTING, retry: DEFAULT_RETRY, lastId: '', idBuf: '', ac: null, stops: 0, timer: null, buf: '', data: '', type: '', skipLF: false, handlers: { __proto__: null, open: null, message: null, error: null }, wired: { __proto__: null } };
+        setState(ST, es, s);
+        nativeSource(es);
         // Solo http(s), data y blob se piden; lo demas es un error de red, sin reintentos.
         if (scheme !== 'http:' && scheme !== 'https:' && scheme !== 'data:' && scheme !== 'blob:') {
-          s.timer = setT(() => { s.timer = null; fail(this, s); }, 0);
+          s.timer = setT(() => { s.timer = null; fail(es, s); }, 0);
         } else {
-          connect(this, s);
+          connect(es, s);
         }
+        return es;
       }
       get url() { return st(this).url; }
       get withCredentials() { return st(this).creds; }

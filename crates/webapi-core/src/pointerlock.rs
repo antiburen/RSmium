@@ -74,8 +74,7 @@ fn connected(cx: &Cx, n: NodeId) -> bool {
 fn fire(cx: &Cx, rt: &mut Runtime, name: &str) -> Res<()> {
     let root = cx.doc().root();
     let target = cx.wrap(rt, root)?;
-    let (ev, d) = events::new_event(cx, rt, "Event", name, false, false)?;
-    events::with_event(cx, d, |e| e.trusted = true);
+    let (ev, d) = events::new_trusted_event(cx, rt, "Event", name, false, false)?;
     events::dispatch(cx, rt, Tgt::Node(root), target, ev, d)?;
     Ok(())
 }

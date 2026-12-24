@@ -193,7 +193,7 @@ fn run(cx: &Rc<Cx>, rt: &mut Runtime, call_: &CallInfo, name: &str, function: &s
     let keep_value = rt.root(args[1]);
     let api = api(cx, rt)?;
     let f = get(cx, rt, api, function)?;
-    let out = call(cx, rt, f, Value::UNDEFINED, &args);
+    let out = if function == "exec" { edit_command(cx, rt, |rt| call(cx, rt, f, Value::UNDEFINED, &args)) } else { call(cx, rt, f, Value::UNDEFINED, &args) };
     drop((keep, keep_value));
     out.map_err(|e| own_error(cx, rt, e))
 }
@@ -217,6 +217,19 @@ fn text(cx: &Cx, rt: &mut Runtime, s: Option<&str>) -> Res<Value> {
     }
 }
 
+/// Corre `f` como una orden de edicion: mientras dura, y solo entonces, las nativas de
+/// `editing.js` despachan eventos de confianza. Se cierra tambien si la orden lanza.
+fn edit_command<R>(cx: &Cx, rt: &mut Runtime, f: impl FnOnce(&mut Runtime) -> R) -> R {
+    cx.page.borrow_mut().editing += 1;
+    let out = f(rt);
+    cx.page.borrow_mut().editing -= 1;
+    out
+}
+
+fn editing(cx: &Cx) -> bool {
+    cx.page.borrow().editing > 0
+}
+
 /// Una edicion del usuario (teclado, pegar, deshacer).
 pub(crate) fn user(cx: &Rc<Cx>, rt: &mut Runtime, edit: &UserEdit) -> Res<()> {
     let api = api(cx, rt)?;
@@ -233,7 +246,7 @@ pub(crate) fn user(cx: &Rc<Cx>, rt: &mut Runtime, edit: &UserEdit) -> Res<()> {
         target = rt.array(&[first, Value::number(f64::from(a.1)), second, Value::number(f64::from(z.1))]).map_err(|e| cx.jerr(e))?;
     }
     let keep_target = rt.root(target);
-    call(cx, rt, f, Value::UNDEFINED, &[kind, data, html, target]).map_err(|e| own_error(cx, rt, e))?;
+    edit_command(cx, rt, |rt| call(cx, rt, f, Value::UNDEFINED, &[kind, data, html, target])).map_err(|e| own_error(cx, rt, e))?;
     drop((keep_kind, keep_data, keep_html, keep_target));
     Ok(())
 }
@@ -244,7 +257,7 @@ pub(crate) fn compose(cx: &Rc<Cx>, rt: &mut Runtime, value: &str, done: bool) ->
     let f = get(cx, rt, api, "compose")?;
     let value = rt.string(value).map_err(|e| cx.jerr(e))?;
     let keep = rt.root(value);
-    call(cx, rt, f, Value::UNDEFINED, &[value, Value::boolean(done)]).map_err(|e| own_error(cx, rt, e))?;
+    edit_command(cx, rt, |rt| call(cx, rt, f, Value::UNDEFINED, &[value, Value::boolean(done)])).map_err(|e| own_error(cx, rt, e))?;
     drop(keep);
     Ok(())
 }
@@ -265,12 +278,15 @@ fn before(cx: &Cx, rt: &mut Runtime, call_: &CallInfo) -> rsm_js::HostResult {
 
 /// Un `InputEvent` de confianza. Devuelve `false` si lo cancelaron.
 fn input_event(cx: &Cx, rt: &mut Runtime, call_: &CallInfo, name: &str, cancelable: bool, composing: bool, transfer: Value) -> rsm_js::HostResult {
+    // Fuera de una orden, como cancelado: no se toca nada.
+    if !editing(cx) {
+        return boolean(false);
+    }
     let Some(n) = cx.node_of(rt, call_.arg(0)) else { return boolean(true) };
     let kind = arg_str(cx, rt, call_, 1)?;
     let data = if call_.arg(2).is_null() || call_.arg(2).is_undefined() { None } else { Some(arg_str(cx, rt, call_, 2)?) };
-    let (ev, d) = events::new_event(cx, rt, "InputEvent", name, true, cancelable)?;
+    let (ev, d) = events::new_trusted_event(cx, rt, "InputEvent", name, true, cancelable)?;
     events::with_event(cx, d, |e| {
-        e.trusted = true;
         e.composed = true;
         e.set_str("inputType", Some(kind.as_str().into()));
         e.set_str("data", data.as_deref().map(Into::into));
@@ -289,12 +305,14 @@ fn input_event(cx: &Cx, rt: &mut Runtime, call_: &CallInfo, name: &str, cancelab
 
 /// Un evento de composicion: (nodo, nombre, `data`).
 fn composition(cx: &Cx, rt: &mut Runtime, call_: &CallInfo) -> rsm_js::HostResult {
+    if !editing(cx) {
+        return Ok(Value::UNDEFINED);
+    }
     let Some(n) = cx.node_of(rt, call_.arg(0)) else { return Ok(Value::UNDEFINED) };
     let name = arg_str(cx, rt, call_, 1)?;
     let value = arg_str(cx, rt, call_, 2)?;
-    let (ev, d) = events::new_event(cx, rt, "CompositionEvent", &name, true, name == "compositionstart")?;
+    let (ev, d) = events::new_trusted_event(cx, rt, "CompositionEvent", &name, true, name == "compositionstart")?;
     events::with_event(cx, d, |e| {
-        e.trusted = true;
         e.composed = true;
         e.set_str("data", Some(value.as_str().into()));
     });
@@ -313,6 +331,9 @@ fn transfer(cx: &Cx, rt: &mut Runtime, call_: &CallInfo) -> rsm_js::HostResult {
 /// `execCommand('copy'|'cut')`: el evento en `target` y, segun lo que hagan sus oyentes, lo que se
 /// escribe. Devuelve si lo cancelaron (no se borra nada al cortar).
 fn copy(cx: &Cx, rt: &mut Runtime, call_: &CallInfo) -> rsm_js::HostResult {
+    if !editing(cx) {
+        return boolean(true);
+    }
     let kind = if arg_str(cx, rt, call_, 0)? == "cut" { "cut" } else { "copy" };
     let target = cx.node_of(rt, call_.arg(1));
     let selected = arg_str(cx, rt, call_, 2)?;

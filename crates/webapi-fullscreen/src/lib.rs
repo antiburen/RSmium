@@ -349,9 +349,8 @@ pub fn run_events(cx: &Cx, rt: &mut Runtime) -> Res<()> {
         let (name, legacy) = if error { ("fullscreenerror", "webkitfullscreenerror") } else { ("fullscreenchange", "webkitfullscreenchange") };
         // Como Blink, el nombre antiguo solo si nadie escucha el nuevo.
         let listened = cx.s.borrow().listeners.values().flatten().any(|l| &*l.ty == name);
-        let (ev, d) = events::new_event(cx, rt, "Event", if listened { name } else { legacy }, true, false)?;
+        let (ev, d) = events::new_trusted_event(cx, rt, "Event", if listened { name } else { legacy }, true, false)?;
         events::with_event(cx, d, |e| {
-            e.trusted = true;
             e.composed = true;
         });
         events::dispatch(cx, rt, target, value, ev, d)?;

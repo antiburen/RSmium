@@ -633,9 +633,8 @@ pub fn evaluate_media(cx: &Cx, rt: &mut Runtime) -> Res<()> {
             _ => false,
         };
         if changed {
-            let (ev, ed) = events::new_event(cx, rt, "MediaQueryListEvent", "change", false, false)?;
+            let (ev, ed) = events::new_trusted_event(cx, rt, "MediaQueryListEvent", "change", false, false)?;
             events::with_event(cx, ed, |e| {
-                e.trusted = true;
                 e.set_str("media", Some(media.as_str().into()));
                 e.set_num("matches", if now { 1.0 } else { 0.0 });
             });

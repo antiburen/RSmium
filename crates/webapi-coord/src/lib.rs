@@ -345,10 +345,9 @@ fn deliver(cx: &Cx, rt: &mut Runtime, api: Value, ch: u32, data: &[u8]) -> Res<(
 
 fn message_error(cx: &Cx, rt: &mut Runtime, target: Value, origin: &str) -> Res<()> {
     use rsm_webapi_core::events;
-    let (ev, d) = events::new_event(cx, rt, "MessageEvent", "messageerror", false, false)?;
+    let (ev, d) = events::new_trusted_event(cx, rt, "MessageEvent", "messageerror", false, false)?;
     let keep = rt.root(ev);
     events::with_event(cx, d, |e| {
-        e.trusted = true;
         e.set_str("origin", Some(origin.into()));
         e.set_str("lastEventId", Some("".into()));
     });

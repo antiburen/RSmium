@@ -324,9 +324,8 @@ pub(crate) fn queue_toggle(cx: &Cx, rt: &mut Runtime, el: NodeId, old: &str, new
         Box::new(move |cx, rt| {
             let w = r.get(rt);
             let Some(n) = cx.node_of(rt, w) else { return Ok(()) };
-            let (ev, d) = events::new_event(cx, rt, "ToggleEvent", "toggle", false, false)?;
+            let (ev, d) = events::new_trusted_event(cx, rt, "ToggleEvent", "toggle", false, false)?;
             events::with_event(cx, d, |e| {
-                e.trusted = true;
                 e.set_str("oldState", Some(old.as_str().into()));
                 e.set_str("newState", Some(new.as_str().into()));
             });
@@ -648,9 +647,8 @@ pub(crate) fn deliver_event_ports(
     ports: &[Value],
 ) -> Res<()> {
     let t = events::target_of(cx, rt, target)?;
-    let (ev, d) = events::new_event(cx, rt, "MessageEvent", ty, false, false)?;
+    let (ev, d) = events::new_trusted_event(cx, rt, "MessageEvent", ty, false, false)?;
     events::with_event(cx, d, |e| {
-        e.trusted = true;
         e.set_str("origin", Some(origin.into()));
         e.set_str("lastEventId", Some("".into()));
     });

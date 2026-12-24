@@ -387,8 +387,7 @@ fn queue_on(cx: &Cx, rt: &mut Runtime, on: Value, ty: &'static str, track: Optio
             let on = r.get(rt);
             let target = crate::events::target_of(cx, rt, on)?;
             let class = if t.is_some() { "TrackEvent" } else { "Event" };
-            let (ev, ed) = crate::events::new_event(cx, rt, class, ty, false, false)?;
-            crate::events::with_event(cx, ed, |e| e.trusted = true);
+            let (ev, ed) = crate::events::new_trusted_event(cx, rt, class, ty, false, false)?;
             if let Some(t) = &t {
                 let t = t.get(rt);
                 cx.slot_set(rt, ev, "track", t)?;

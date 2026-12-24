@@ -63,9 +63,8 @@ fn fire_plain(cx: &Cx, rt: &mut Runtime, obj: Value, ty: &str) -> Res<()> {
 }
 
 fn fire_close(cx: &Cx, rt: &mut Runtime, obj: Value, code: u16, reason: &str, clean: bool) -> Res<()> {
-    let (ev, d) = events::new_event(cx, rt, "CloseEvent", "close", false, false)?;
+    let (ev, d) = events::new_trusted_event(cx, rt, "CloseEvent", "close", false, false)?;
     events::with_event(cx, d, |e| {
-        e.trusted = true;
         e.set_num("wasClean", clean as u8 as f64);
         e.set_num("code", code as f64);
         e.set_str("reason", Some(reason.into()));
@@ -76,9 +75,8 @@ fn fire_close(cx: &Cx, rt: &mut Runtime, obj: Value, code: u16, reason: &str, cl
 }
 
 pub(crate) fn fire_message(cx: &Cx, rt: &mut Runtime, obj: Value, ty: &str, data: Value, origin: &str, last_id: &str) -> Res<()> {
-    let (ev, d) = events::new_event(cx, rt, "MessageEvent", ty, false, false)?;
+    let (ev, d) = events::new_trusted_event(cx, rt, "MessageEvent", ty, false, false)?;
     events::with_event(cx, d, |e| {
-        e.trusted = true;
         e.set_str("origin", Some(origin.into()));
         e.set_str("lastEventId", Some(last_id.into()));
     });

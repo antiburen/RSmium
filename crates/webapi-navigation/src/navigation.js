@@ -364,22 +364,26 @@ class NavigationCurrentEntryChangeEvent extends W.Event {
   get navigationType() { return data(this, 'change').navigationType; }
   get from() { return data(this, 'change').from; }
 }
+// Los eventos de la navegacion los crea Rust, ya de confianza; aqui se les pone la clase y sus datos.
+const trusted = (C, type, cancelable, data) => {
+  const event = N.event(type, cancelable);
+  setPrototypeOf(event, C.prototype);
+  apply(W.wmSet, slots, [event, data]);
+  return event;
+};
 const changeEvent = (from, navigationType) =>
-  make(NavigationCurrentEntryChangeEvent, W.Event, setPrototypeOf(['currententrychange'], null), { __proto__: null, of: 'change', from, navigationType });
+  trusted(NavigationCurrentEntryChangeEvent, 'currententrychange', false, { __proto__: null, of: 'change', from, navigationType });
 idl(NavigationCurrentEntryChangeEvent, 'NavigationCurrentEntryChangeEvent');
 
 let navigation = null;
 const owns = v => v === navigation;
 
-function send(target, event) {
-  N.trust(event);
-  return N.dispatch(target, event);
-}
+const send = (target, event) => N.dispatch(target, event);
 
 // `own`: el error lo pone el navegador (la navegacion se abandona), no la pagina.
 function fireError(error, own) {
   const at = N.describe(error, own);
-  send(navigation, new W.ErrorEvent('navigateerror', { __proto__: null, error, message: at[0], filename: at[1], lineno: at[2], colno: at[3] }));
+  send(navigation, N.errorEvent(error, at[0], at[1], at[2], at[3]));
 }
 
 function endTransition(o, error) {
@@ -432,7 +436,7 @@ function success(o) {
     if (o.scroll !== 'manual' && !o.scrolled) N.scroll(o.kind);
   }
   ongoing = null;
-  send(navigation, new W.Event('navigatesuccess'));
+  send(navigation, N.event('navigatesuccess', false));
   if (o.api !== null) o.api.finished.resolve(o.entry);
   endTransition(o);
 }
@@ -518,11 +522,8 @@ function announce(p) {
     info: api === null ? undefined : api.info,
     sourceElement: p.source,
   };
-  const args = list_();
-  args[0] = 'navigate';
-  args[1] = init;
   const eventData = navigateData(init);
-  const event = make(NavigateEvent, W.Event, args, eventData);
+  const event = trusted(NavigateEvent, 'navigate', p.cancelable, eventData);
   const o = {
     __proto__: null,
     api, controller, event, destination,
@@ -595,7 +596,7 @@ function changed(kind) {
     o.entry = now;
   }
   if (before !== null) send(navigation, changeEvent(before, KINDS[kind]));
-  for (let i = 0; i < gone.length; i++) send(gone[i], new W.Event('dispose'));
+  for (let i = 0; i < gone.length; i++) send(gone[i], N.event('dispose', false));
   if (o === null) return;
   if (ongoing !== o) return o.intercepted;
   if (o.api !== null) o.api.committed.resolve(now);

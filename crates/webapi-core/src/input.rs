@@ -168,13 +168,12 @@ pub fn dispatch_trusted(cx: &Cx, rt: &mut Runtime, target: Option<NodeId>, ev: &
         TrustedEvent::Transition { kind, .. } => ("TransitionEvent", kind.clone(), true, false),
         TrustedEvent::Simple { kind, bubbles, cancelable } => ("Event", kind.clone(), *bubbles, *cancelable),
     };
-    let (v, d) = events::new_event(cx, rt, class, &ty, bubbles, cancelable)?;
+    let (v, d) = events::new_trusted_event(cx, rt, class, &ty, bubbles, cancelable)?;
     let related = match ev {
         TrustedEvent::Mouse { data, .. } | TrustedEvent::Pointer { data, .. } | TrustedEvent::Wheel { data, .. } => data.related,
         _ => None,
     };
     events::with_event(cx, d, |e| {
-        e.trusted = true;
         // Los de entrar y salir se mandan a cada elemento: no atraviesan las raices de sombra.
         e.composed = !matches!(ev, TrustedEvent::Simple { .. } | TrustedEvent::Animation { .. } | TrustedEvent::Transition { .. })
             && !matches!(&*ty, "mouseenter" | "mouseleave" | "pointerenter" | "pointerleave");

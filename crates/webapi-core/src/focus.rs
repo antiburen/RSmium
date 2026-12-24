@@ -67,11 +67,8 @@ pub fn set_focus(cx: &Cx, rt: &mut Runtime, new: Option<NodeId>, trusted: bool) 
 }
 fn fire_focus(cx: &Cx, rt: &mut Runtime, n: NodeId, ty: &str, bubbles: bool, related: Option<NodeId>, trusted: bool) -> Res<()> {
     let w = cx.wrap(rt, n)?;
-    let (ev, d) = events::new_event(cx, rt, "FocusEvent", ty, bubbles, false)?;
-    events::with_event(cx, d, |e| {
-        e.trusted = trusted;
-        e.composed = true
-    });
+    let (ev, d) = events::new_event_by(cx, rt, "FocusEvent", ty, bubbles, false, trusted)?;
+    events::with_event(cx, d, |e| e.composed = true);
     let r = cx.wrap_opt(rt, related)?;
     cx.slot_set(rt, ev, "relatedTarget", r)?;
     let g = rt.global_object();
@@ -83,11 +80,8 @@ fn fire_focus(cx: &Cx, rt: &mut Runtime, n: NodeId, ty: &str, bubbles: bool, rel
 /// `focus` o `blur` de la propia ventana: su documento gana o pierde el foco.
 #[doc(hidden)] // interno de rsm-webapi
 pub fn window_focus_event(cx: &Cx, rt: &mut Runtime, on: bool) -> Res<()> {
-    let (ev, d) = events::new_event(cx, rt, "FocusEvent", if on { "focus" } else { "blur" }, false, false)?;
-    events::with_event(cx, d, |e| {
-        e.trusted = true;
-        e.composed = true
-    });
+    let (ev, d) = events::new_trusted_event(cx, rt, "FocusEvent", if on { "focus" } else { "blur" }, false, false)?;
+    events::with_event(cx, d, |e| e.composed = true);
     let g = rt.global_object();
     cx.slot_set(rt, ev, "view", g)?;
     events::dispatch(cx, rt, Tgt::Window, g, ev, d)?;

@@ -289,9 +289,8 @@ fn dispatch(cx: &Rc<Cx>, rt: &mut Runtime, call: &rsm_js::CallInfo) -> Res<Value
     if !path.iter().all(|&v| crate::events::own_object(cx, rt, v)) || !crate::events::anyone_listens(cx, rt, &path, &ty) {
         return Ok(Value::number(0.0));
     }
-    let (ev, d) = crate::events::new_event(cx, rt, class, &ty, bubbles, cancelable)?;
+    let (ev, d) = crate::events::new_trusted_event(cx, rt, class, &ty, bubbles, cancelable)?;
     let keep = rt.root(ev);
-    crate::events::with_event(cx, d, |e| e.trusted = true);
     if class == "IDBVersionChangeEvent" {
         let old = call.arg(6).as_number().unwrap_or(0.0);
         crate::events::with_event(cx, d, |e| e.set_num("oldVersion", old));

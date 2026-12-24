@@ -40,6 +40,9 @@ pub struct PageState {
     pub charset: String,
     /// Se esta atendiendo un gesto de verdad del usuario (tecla o clic).
     pub user_activation: bool,
+    /// Ordenes de edicion en curso (`execCommand`, o lo que escribe el usuario): solo dentro de
+    /// una despachan las nativas de `editing.js` sus eventos de confianza.
+    pub editing: u32,
     /// Activacion transitoria: cuando empezo el ultimo gesto, mientras no se haya consumido (ver
     /// [`transient_activation`]).
     pub last_activation: Option<std::time::Instant>,
@@ -119,6 +122,7 @@ impl PageState {
             content_type: "text/html".into(),
             charset: "UTF-8".into(),
             user_activation: false,
+            editing: 0,
             last_activation: None,
             has_been_active: false,
             languages: vec!["en-US".into(), "en".into()],

@@ -177,13 +177,17 @@ fn natives(cx: &Rc<Cx>, rt: &mut Runtime) -> HostResult {
             Ok(Value::UNDEFINED)
         }),
         ("report", 1, |cx, rt, c| events::report_exception(cx, rt, c.arg(0)).map(|()| Value::UNDEFINED)),
-        // Un evento del navegador (`isTrusted`) ya construido.
+        // `prioritychange`, creado aqui y de confianza; `scheduler.js` le pone su prototipo y la
+        // prioridad anterior. El guion nunca pasa un objeto suyo para que se marque.
+        ("event", 0, |cx, rt, _| {
+            let (ev, _) = events::new_trusted_event(cx, rt, "Event", "prioritychange", false, false)?;
+            Ok(ev)
+        }),
+        // Despacha el de `event` en su senal.
         ("fire", 2, |cx, rt, c| {
-            let (target, ev) = (c.arg(0), c.arg(1));
-            let t = events::target_of(cx, rt, target)?;
-            let Some(d) = cx.obj_data(rt, ev) else { return Ok(Value::UNDEFINED) };
-            events::with_event(cx, d, |e| e.trusted = true);
-            events::dispatch(cx, rt, t, target, ev, d)?;
+            if events::own_object(cx, rt, c.arg(0)) {
+                events::dispatch_trusted(cx, rt, c.arg(0), c.arg(1))?;
+            }
             Ok(Value::UNDEFINED)
         }),
         // Una tarea que llama a `f(numero)`: 0 antes que las demas, 1 como ellas, 2 despues.

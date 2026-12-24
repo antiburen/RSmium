@@ -1144,8 +1144,7 @@ fn fire_formdata(cx: &Cx, rt: &mut Runtime, form: NodeId, list: Vec<(String, Ent
     let keep = rt.root(fd);
     let out = (|| {
         let fw = cx.wrap(rt, form)?;
-        let (ev, d) = events::new_event(cx, rt, "FormDataEvent", "formdata", true, false)?;
-        events::with_event(cx, d, |e| e.trusted = true);
+        let (ev, d) = events::new_trusted_event(cx, rt, "FormDataEvent", "formdata", true, false)?;
         cx.slot_set(rt, ev, "formData", keep.get(rt))?;
         events::dispatch(cx, rt, Tgt::Node(form), fw, ev, d)?;
         let v = keep.get(rt);
@@ -1239,8 +1238,7 @@ fn submit_form(cx: &Cx, rt: &mut Runtime, form: NodeId, submitter: Option<NodeId
             return Ok(());
         }
         let fw = cx.wrap(rt, form)?;
-        let (ev, d) = events::new_event(cx, rt, "SubmitEvent", "submit", true, true)?;
-        events::with_event(cx, d, |e| e.trusted = true);
+        let (ev, d) = events::new_trusted_event(cx, rt, "SubmitEvent", "submit", true, true)?;
         let sv_ = cx.wrap_opt(rt, submitter)?;
         cx.slot_set(rt, ev, "submitter", sv_)?;
         if !events::dispatch(cx, rt, Tgt::Node(form), fw, ev, d)? {
@@ -1427,9 +1425,8 @@ pub(crate) fn click_method(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostRe
 /// del despacho y se restauran si se cancela). Devuelve si no se cancelo.
 pub(crate) fn synthetic_click(cx: &Cx, rt: &mut Runtime, n: NodeId, trusted: bool) -> Res<bool> {
     let w = cx.wrap(rt, n)?;
-    let (ev, d) = events::new_event(cx, rt, "PointerEvent", "click", true, true)?;
+    let (ev, d) = events::new_event_by(cx, rt, "PointerEvent", "click", true, true, trusted)?;
     events::with_event(cx, d, |e| {
-        e.trusted = trusted;
         e.composed = true;
         e.set_num("detail", if trusted { 1.0 } else { 0.0 });
         e.set_str("pointerType", Some("".into()));

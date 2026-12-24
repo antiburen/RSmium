@@ -140,9 +140,8 @@ pub(crate) fn event(cx: &Cx, rt: &mut Runtime, target: Option<rsm_dom::NodeId>, 
     let make = cx.misc(rt, "clipMake");
     let transfer = call(cx, rt, make, Value::UNDEFINED, &args)?;
     keep.push(rt.root(transfer));
-    let (ev, d) = events::new_event(cx, rt, "ClipboardEvent", kind, true, true)?;
+    let (ev, d) = events::new_trusted_event(cx, rt, "ClipboardEvent", kind, true, true)?;
     events::with_event(cx, d, |e| {
-        e.trusted = true;
         e.composed = true;
     });
     cx.slot_set(rt, ev, "clipboardData", transfer)?;

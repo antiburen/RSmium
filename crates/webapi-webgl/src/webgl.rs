@@ -562,8 +562,7 @@ fn lose(cx: &Cx, _rt: &mut Runtime, d: u64, by_ext: bool) {
         cx,
         Box::new(move |cx, rt| {
             let Some((t, tv)) = event_target(cx, rt, d)? else { return Ok(()) };
-            let (ev, ed) = crate::events::new_event(cx, rt, "WebGLContextEvent", "webglcontextlost", false, true)?;
-            crate::events::with_event(cx, ed, |e| e.trusted = true);
+            let (ev, ed) = crate::events::new_trusted_event(cx, rt, "WebGLContextEvent", "webglcontextlost", false, true)?;
             let go_on = crate::events::dispatch(cx, rt, t, tv, ev, ed)?;
             // Cancelado: la pagina quiere que se restaure.
             let auto = with(cx, d, |g| {
@@ -606,8 +605,7 @@ fn restore(cx: &Cx, d: u64) {
             if ok.is_some()
                 && let Some((t, tv)) = event_target(cx, rt, d)?
             {
-                let (ev, ed) = crate::events::new_event(cx, rt, "WebGLContextEvent", "webglcontextrestored", false, true)?;
-                crate::events::with_event(cx, ed, |e| e.trusted = true);
+                let (ev, ed) = crate::events::new_trusted_event(cx, rt, "WebGLContextEvent", "webglcontextrestored", false, true)?;
                 crate::events::dispatch(cx, rt, t, tv, ev, ed)?;
             }
             Ok(())

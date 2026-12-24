@@ -1152,9 +1152,8 @@ fn this_xhr(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<u64> {
     }
 }
 fn xhr_progress(cx: &Cx, rt: &mut Runtime, x: Value, ty: &str, loaded: usize, total: usize) -> Res<()> {
-    let (ev, d) = events::new_event(cx, rt, "ProgressEvent", ty, false, false)?;
+    let (ev, d) = events::new_trusted_event(cx, rt, "ProgressEvent", ty, false, false)?;
     events::with_event(cx, d, |e| {
-        e.trusted = true;
         e.set_num("loaded", loaded as f64);
         e.set_num("total", total as f64);
         e.set_num("lengthComputable", (total > 0) as u8 as f64);

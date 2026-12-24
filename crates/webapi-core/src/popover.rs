@@ -102,9 +102,8 @@ fn hide_until(cx: &Cx, rt: &mut Runtime, keep: Option<NodeId>, events: bool) -> 
 
 fn toggle_event(cx: &Cx, rt: &mut Runtime, n: NodeId, old: &str, new: &str, cancelable: bool) -> Res<bool> {
     let w = cx.wrap(rt, n)?;
-    let (ev, d) = events::new_event(cx, rt, "ToggleEvent", "beforetoggle", false, cancelable)?;
+    let (ev, d) = events::new_trusted_event(cx, rt, "ToggleEvent", "beforetoggle", false, cancelable)?;
     events::with_event(cx, d, |e| {
-        e.trusted = true;
         e.set_str("oldState", Some(old.into()));
         e.set_str("newState", Some(new.into()));
     });
@@ -179,9 +178,8 @@ fn queue_toggle(cx: &Cx, rt: &mut Runtime, n: NodeId, old: &'static str, new: &'
                 }
                 x.popover_toggle.1 = None;
             }
-            let (ev, d) = events::new_event(cx, rt, "ToggleEvent", "toggle", false, false)?;
+            let (ev, d) = events::new_trusted_event(cx, rt, "ToggleEvent", "toggle", false, false)?;
             events::with_event(cx, d, |e| {
-                e.trusted = true;
                 e.set_str("oldState", Some(old.into()));
                 e.set_str("newState", Some(new.into()));
             });
