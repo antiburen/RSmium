@@ -504,6 +504,11 @@ impl Doc {
                 self.js(move |w| w.element_loaded(n, ok));
             }
         }
+        // Las promesas `finished` de las animaciones que un script tiene en la mano se resuelven
+        // antes que los eventos de CSS.
+        if !self.view.anims.events.is_empty() {
+            self.js(|w| w.update_css_animations());
+        }
         for e in std::mem::take(&mut self.view.anims.events) {
             if self.dom.doc().is_connected(e.node) {
                 self.dispatch(e.node, DomEvent::Anim { kind: e.kind, name: e.name, elapsed: e.elapsed, pseudo: e.pseudo });

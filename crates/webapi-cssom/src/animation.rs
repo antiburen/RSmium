@@ -1,11 +1,12 @@
 //! Web Animations (`Element.animate()` y compania). La API y el reloj estan en
 //! `animations.js`; aqui solo se pasa al integrador lo que hay que pintar.
 
-use rsm_css::values::{AnimationDirection, AnimationFillMode};
+use rsm_css::PseudoElement;
+use rsm_css::values::{AnimationDirection, AnimationFillMode, CssValue};
 use rsm_js::{CallInfo, HostResult, Runtime, Value};
 use rsm_webapi_core::bind::*;
 use rsm_webapi_core::cx::{Cx, Res, UNDEF};
-use rsm_webapi_host::host::ScriptAnimation;
+use rsm_webapi_host::host::{CssAnimation, CssControl, ScriptAnimation};
 use std::rc::Rc;
 
 /// Fotogramas clave por animacion y bytes de declaraciones por fotograma como maximo.
@@ -19,6 +20,12 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
         .static_method("frameTime", 0, frame_time)
         .static_method("onFrame", 1, on_frame)
         .static_method("task", 0, task)
+        .static_method("list", 2, css_list)
+        .static_method("get", 1, css_get)
+        .static_method("frames", 1, css_frames)
+        .static_method("control", 7, css_control)
+        .static_method("onCss", 1, on_css)
+        .static_method("pseudo", 1, pseudo_selector)
         .plain(rt, reg);
     let setup = rt.eval_internal(include_str!("animations.js"), "rsm:animations").map_err(|e| cx.jerr(e))?;
     let natives = rsm_webapi_core::deferred::helpers(cx, rt);
@@ -67,6 +74,143 @@ fn on_frame(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     UNDEF
 }
 
+/// El pseudoelemento que nombra un `pseudoElement`; los antiguos valen tambien con un solo `:`.
+fn pseudo_of(text: &str) -> Option<PseudoElement> {
+    let (name, short) = match text.strip_prefix("::") {
+        Some(name) => (name, false),
+        None => (text.strip_prefix(':')?, true),
+    };
+    let p = PseudoElement::from_name(name)?;
+    let old = matches!(p, PseudoElement::Before | PseudoElement::After | PseudoElement::FirstLine | PseudoElement::FirstLetter);
+    (p != PseudoElement::Unknown && (!short || old)).then_some(p)
+}
+
+/// `RsmAnimHost.pseudo(texto)`: el `pseudoElement` normalizado, o `null` si no lo es.
+fn pseudo_selector(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    let text = to_str(cx, rt, call.arg(0))?;
+    match pseudo_of(&text) {
+        Some(p) => Ok(rt.string(&format!("::{}", p.name()))?),
+        None => Ok(Value::NULL),
+    }
+}
+
+fn number(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<f32> {
+    let n = to_num(cx, rt, v)? as f32;
+    Ok(if n.is_nan() { 0.0 } else { n })
+}
+
+/// Los campos de una transicion o animacion, en el orden en que los lee `animations.js`. Los
+/// tiempos, en ms.
+fn record(cx: &Cx, rt: &mut Runtime, a: &CssAnimation) -> Res<Value> {
+    let ms = |s: f32| Value::number(f64::from(s) * 1000.0);
+    let items = [
+        Value::number(a.id as f64),
+        cx.wrap(rt, a.node)?,
+        match a.pseudo {
+            Some(p) => rt.string(&format!("::{}", p.name()))?,
+            None => Value::NULL,
+        },
+        Value::boolean(a.transition),
+        rt.string(&a.name)?,
+        ms(a.time),
+        Value::boolean(a.paused),
+        Value::number(f64::from(a.rate)),
+        Value::number(f64::from(a.rev)),
+        ms(a.delay),
+        ms(a.duration),
+        Value::number(f64::from(a.count)),
+        rt.string(&a.direction.to_css())?,
+        rt.string(&a.fill.to_css())?,
+        rt.string(&a.easing.to_css())?,
+        Value::boolean(a.finished),
+        Value::boolean(a.cancelled),
+    ];
+    array(rt, &items)
+}
+
+/// `RsmAnimHost.list(elemento | null, subtree)`.
+fn css_list(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    let target = cx.node_of(rt, call.arg(0));
+    if target.is_none() && !call.arg(0).is_nullish() {
+        return array(rt, &[]);
+    }
+    let subtree = rt.to_boolean(call.arg(1));
+    let list = cx.with_host(|h, d| h.css_animations(d, target, subtree));
+    let mut out = Vec::with_capacity(list.len());
+    for a in &list {
+        out.push(record(cx, rt, a)?);
+    }
+    array(rt, &out)
+}
+
+/// `RsmAnimHost.get(id)`: como esta ahora, o `null` si ya no existe.
+fn css_get(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    let id = to_num(cx, rt, call.arg(0))? as u64;
+    match cx.with_host(|h, d| h.css_animation(d, id)) {
+        Some(a) => Ok(record(cx, rt, &a)?),
+        None => Ok(Value::NULL),
+    }
+}
+
+/// `RsmAnimHost.frames(id)`: `[posicion, curva, [[propiedad, valor]...]]` por fotograma.
+fn css_frames(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    let id = to_num(cx, rt, call.arg(0))? as u64;
+    let frames = cx.with_host(|h, d| h.css_keyframes(d, id));
+    let mut out = Vec::with_capacity(frames.len());
+    for f in frames {
+        let mut values = Vec::with_capacity(f.values.len());
+        for (name, value) in &f.values {
+            let pair = [rt.string(name)?, rt.string(value)?];
+            values.push(array(rt, &pair)?);
+        }
+        let item = [Value::number(f64::from(f.offset)), rt.string(&f.easing.to_css())?, array(rt, &values)?];
+        out.push(array(rt, &item)?);
+    }
+    array(rt, &out)
+}
+
+/// `RsmAnimHost.control(id, orden, ...)`. Devuelve la revision, o `null` si ya no existe.
+fn css_control(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    let id = to_num(cx, rt, call.arg(0))? as u64;
+    let what = to_str(cx, rt, call.arg(1))?;
+    let control = match &*what {
+        "cancel" => CssControl::Cancel,
+        "detach" => CssControl::Detach,
+        "playback" => CssControl::Playback {
+            time: number(cx, rt, call.arg(2))? / 1000.0,
+            rate: number(cx, rt, call.arg(3))?,
+            paused: rt.to_boolean(call.arg(4)),
+            own: rt.to_boolean(call.arg(5)),
+        },
+        _ => {
+            // `null` es que el script no lo dio.
+            let given = |cx: &Cx, rt: &mut Runtime, i: usize| -> Res<Option<f32>> {
+                if call.arg(i).is_nullish() { Ok(None) } else { number(cx, rt, call.arg(i)).map(Some) }
+            };
+            let direction = opt_str(cx, rt, call.arg(5))?;
+            let fill = opt_str(cx, rt, call.arg(6))?;
+            CssControl::Timing {
+                delay: given(cx, rt, 2)?.map(|v| v / 1000.0),
+                duration: given(cx, rt, 3)?.map(|v| v / 1000.0),
+                count: given(cx, rt, 4)?,
+                direction: direction.and_then(|d| AnimationDirection::from_keyword(&d)),
+                fill: fill.and_then(|f| AnimationFillMode::from_keyword(&f)),
+            }
+        }
+    };
+    Ok(cx.with_host(|h, d| h.css_control(d, id, control)).map_or(Value::NULL, |rev| Value::number(f64::from(rev))))
+}
+
+/// `RsmAnimHost.onCss(f)`: ver `Ev::css_anim_hook`.
+fn on_css(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    let f = call.arg(0);
+    if rt.type_of(f) == rsm_js::ValueType::Function {
+        let r = rt.root(f);
+        cx.page.borrow_mut().ev.css_anim_hook = Some(r);
+    }
+    UNDEF
+}
+
 /// `RsmAnimHost.set(elemento, id, descripcion | null)`, solo para `animations.js`.
 fn set(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let Some(node) = cx.node_of(rt, call.arg(0)) else { return UNDEF };
@@ -96,7 +240,9 @@ fn set(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         keyframes.push((at, easing, css));
     }
     let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
+    let pseudo = prop_str(cx, rt, spec, "pe")?;
     let anim = ScriptAnimation {
+        pseudo: pseudo_of(&pseudo),
         keyframes,
         duration: finite(prop_num(cx, rt, spec, "d")?),
         delay: finite(prop_num(cx, rt, spec, "de")?),

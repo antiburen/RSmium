@@ -1,19 +1,23 @@
 // Web Animations: `Element.animate()`, `Animation`, `KeyframeEffect`, `DocumentTimeline` y
-// `getAnimations()`. El reloj y los estados se llevan aqui; el motor solo muestrea los fotogramas
-// clave con el tiempo local que se le da en cada cambio (`RsmAnimHost.set`).
+// `getAnimations()`. El reloj y los estados de las animaciones de scripts se llevan aqui; el motor
+// solo muestrea los fotogramas clave con el tiempo local que se le da en cada cambio
+// (`RsmAnimHost.set`). Las de CSS (`CSSAnimation`, `CSSTransition`) las lleva el motor: su objeto
+// copia aqui su estado antes de leerlo (`get`) y le envia lo que el script cambia (`control`).
 // No soportado: composicion distinta de `replace`, `iterationStart` en el pintado, linea de tiempo
-// distinta de la del documento y animaciones de CSS en `getAnimations()`.
+// distinta de la del documento y el estado "pendiente" (`pending`).
 (later, ran) => {
   'use strict';
   const g = globalThis, H = g.RsmAnimHost;
   delete g.RsmAnimHost;
+  const hostList = H.list, hostGet = H.get, hostFrames = H.frames, hostControl = H.control, hostOnCss = H.onCss, hostPseudo = H.pseudo;
+  const construct = Reflect.construct;
   const hostSet = H.set, hostFrame = H.frameTime, hostTask = H.task, apply = Reflect.apply, TE = TypeError, P = Promise, DE = g.DOMException;
   // Lo que se llama cuando ya ha corrido la pagina se toma antes de que corra: ni recibe las
   // funciones de aqui ni los estados de animaciones que no tiene (las de una sombra cerrada).
   const call = f => (o, ...a) => apply(f, o, a);
   const O = Object, create = O.create, dp = O.defineProperty, gopd = O.getOwnPropertyDescriptor, keysOf = O.keys, setProto = O.setPrototypeOf, isArray = Array.isArray;
   const Num = Number, Str = String, isFin = Number.isFinite, { floor, max, min } = Math;
-  const MapC = Map, mapGet = call(Map.prototype.get), mapSet = call(Map.prototype.set), mapEach = call(Map.prototype.forEach), mapSize = call(gopd(Map.prototype, 'size').get);
+  const MapC = Map, mapGet = call(Map.prototype.get), mapSet = call(Map.prototype.set), mapEach = call(Map.prototype.forEach), mapSize = call(gopd(Map.prototype, 'size').get), mapDelete = call(Map.prototype.delete);
   const SetC = Set, setAdd = call(Set.prototype.add), setHas = call(Set.prototype.has), setEach = call(Set.prototype.forEach);
   const Sym = Symbol;
   const lower = call(Str.prototype.toLowerCase), upper = call(Str.prototype.toUpperCase), trim = call(Str.prototype.trim), codeAt = call(Str.prototype.charCodeAt), slice = call(Str.prototype.slice);
@@ -21,7 +25,7 @@
   const each = (a, f) => { for (let i = 0; i < a.length; i++) f(a[i], i); };
   const bare = () => setProto([], null);
   const def = (o, k, v) => dp(o, k, { __proto__: null, value: v, writable: true, configurable: true, enumerable: typeof k === 'number' });
-  const own = (o, k, v) => dp(o, k, { __proto__: null, value: v, writable: true, configurable: true, enumerable: true });
+  const own_ = (o, k, v) => dp(o, k, { __proto__: null, value: v, writable: true, configurable: true, enumerable: true });
   const tag = (C, name) => dp(C.prototype, Sym.toStringTag, { __proto__: null, value: name, configurable: true });
   // Los globales de la ventana no existen aun: el anfitrion llama a lo que devuelve este guion
   // cuando estan, antes de la pagina.
@@ -229,7 +233,25 @@
     const endTime = t => max(t.delay + activeDuration(t) + t.endDelay, 0);
 
     // ---- KeyframeEffect ----
-    const props = s => { const out = new SetC(); each(s.frames, f => mapEach(f.props, (v, k) => setAdd(out, k))); return out; };
+    // Los de una animacion de CSS cambian con sus reglas: se piden cada vez.
+    const framesOf = s => s.frames || cssFrames(s.css);
+    const cssFrames = id => {
+      const out = bare();
+      each(apply(hostFrames, H, [id]), f => {
+        const frame = frameOf(f[0], f[1], 'auto');
+        frame.computed = f[0];
+        each(f[2], pair => mapSet(frame.props, pair[0], pair[1]));
+        push(out, frame);
+      });
+      return out;
+    };
+    const pseudoOf = v => {
+      if (v === null || v === undefined) return null;
+      const p = apply(hostPseudo, H, [Str(v)]);
+      if (p === null) throw new DE('The pseudoElement is not a valid pseudo-element selector.', 'SyntaxError');
+      return p;
+    };
+    const props = s => { const out = new SetC(); each(framesOf(s), f => mapEach(f.props, (v, k) => setAdd(out, k))); return out; };
     class AnimationEffect {
       constructor() { throw new TE('Illegal constructor'); }
     }
@@ -260,31 +282,46 @@
         const self = create(new.target.prototype);
         if (target instanceof KeyframeEffect && arguments.length === 1) {
           const o = ef(target);
-          E.set(self, { __proto__: null, target: o.target, frames: o.frames, timing: { __proto__: null, ...o.timing }, anim: null });
+          E.set(self, { __proto__: null, target: o.target, pseudo: o.pseudo, frames: framesOf(o), timing: { __proto__: null, ...o.timing }, anim: null, css: 0 });
           return self;
         }
         if (target !== null && !(target instanceof El)) throw new TE("Failed to construct 'KeyframeEffect': parameter 1 is not of type 'Element'.");
-        E.set(self, { __proto__: null, target, frames: parseFrames(keyframes), timing: timing(options), anim: null });
+        const pseudo = options !== null && typeof options === 'object' ? pseudoOf(options.pseudoElement) : null;
+        E.set(self, { __proto__: null, target, pseudo, frames: parseFrames(keyframes), timing: timing(options), anim: null, css: 0 });
         return self;
       }
       get target() { return ef(this).target; }
-      set target(v) { const s = ef(this); if (v !== null && !(v instanceof El)) throw new TE("Failed to set the 'target' property: The provided value is not of type 'Element'."); if (s.anim) sync(s.anim, true); s.target = v; if (s.anim) sync(s.anim); }
-      get pseudoElement() { ef(this); return null; }
+      set target(v) { const s = ef(this); if (v !== null && !(v instanceof El)) throw new TE("Failed to set the 'target' property: The provided value is not of type 'Element'."); own(s); if (s.anim) sync(s.anim, true); s.target = v; if (s.anim) sync(s.anim); }
+      get pseudoElement() { return ef(this).pseudo; }
+      set pseudoElement(v) { const s = ef(this), p = pseudoOf(v); own(s); if (s.anim) sync(s.anim, true); s.pseudo = p; if (s.anim) sync(s.anim); }
       get composite() { ef(this); return 'replace'; }
       set composite(v) { ef(this); }
       getKeyframes() {
         const s = ef(this), out = [];
-        each(s.frames, (f, i) => {
+        each(framesOf(s), (f, i) => {
           const o = { offset: f.offset, computedOffset: f.computed, easing: f.easing, composite: f.composite };
-          mapEach(f.props, (v, k) => own(o, jsName(k), v));
-          own(out, i, o);
+          mapEach(f.props, (v, k) => own_(o, jsName(k), v));
+          own_(out, i, o);
         });
         return out;
       }
-      setKeyframes(kf) { const s = ef(this); s.frames = parseFrames(kf); if (s.anim) sync(s.anim); }
-      getTiming() { const t = ef(this).timing; return { ...t }; }
-      getComputedTiming() { const s = ef(this); return computedTiming(s, s.anim ? currentTime(st(s.anim)) : null); }
-      updateTiming(o) { const s = ef(this); s.timing = timing(o, s.timing); if (s.anim) { const a = st(s.anim); update(a, false); sync(s.anim); } }
+      setKeyframes(kf) { const s = ef(this), frames = parseFrames(kf); own(s); s.frames = frames; if (s.anim) sync(s.anim); }
+      getTiming() { const s = ef(this); if (s.anim) st(s.anim); return { ...s.timing }; }
+      getComputedTiming() { const s = ef(this); const a = s.anim ? st(s.anim) : null; return computedTiming(s, a ? currentTime(a) : null); }
+      updateTiming(o) {
+        const s = ef(this);
+        if (s.anim) st(s.anim);
+        s.timing = timing(o, s.timing);
+        if (!s.anim) return;
+        const a = A.get(s.anim), t = s.timing;
+        // Las de CSS siguen en sus manos, y sus propiedades ya no cambian estos tiempos.
+        if (a.css) {
+          const given = (key, v) => (o !== null && typeof o === 'object' && key in o ? v : null);
+          apply(hostControl, H, [a.css.id, 'timing', given('delay', t.delay), given('duration', dur(t)), given('iterations', t.iterations), given('direction', t.direction), given('fill', fill(t))]);
+        }
+        update(a, false);
+        sync(s.anim);
+      }
     }
     tag(AnimationEffect, 'AnimationEffect');
     tag(KeyframeEffect, 'KeyframeEffect');
@@ -310,7 +347,8 @@
     // ---- Animation ----
     const all = () => { const out = bare(); live.forEach(o => { out[out.length] = o; }); return out; };
     let seq = 0;
-    const st = o => { const s = A.get(o); if (!s) throw new TE('Illegal invocation'); return s; };
+    // De las de CSS, antes de leer nada, como esta ahora en el motor.
+    const st = o => { const s = A.get(o); if (!s) throw new TE('Illegal invocation'); if (s.css) refresh(s); return s; };
     const effEnd = s => s.effect ? endTime(E.get(s.effect).timing) : 0;
     // Tiempo de inicio que da el tiempo actual `v` ahora. Mientras el reloj no avance se devuelve
     // `v` tal cual: restar y volver a sumar el reloj perdia el ultimo bit y una lectura exacta justo
@@ -358,7 +396,7 @@
       const others = all();
       for (let i = 0; i < others.length; i++) {
         const o = others[i], x = A.get(o);
-        if (x === s || x.n > s.n || x.replace !== 'active' || playState(x) !== 'finished') continue;
+        if (x === s || x.css || x.n > s.n || x.replace !== 'active' || playState(x) !== 'finished') continue;
         const xe = x.effect && E.get(x.effect);
         if (!xe || xe.target !== e.target) continue;
         let covered = true;
@@ -394,33 +432,35 @@
           const e = s.effect && E.get(s.effect);
           const fm = e ? fill(e.timing) : 'none';
           if (fm === 'none' || fm === 'backwards') live.delete(s.self);
-          else replaced(s);
+          else if (!s.css) replaced(s);
         }
       } else {
         if (s.notified && s.finished.done) s.finished = deferred();
         s.notified = false;
         if (state === 'running' && s.rate !== 0) {
           const ct = currentTime(s), left = s.rate > 0 ? (effEnd(s) - ct) / s.rate : ct / -s.rate;
-          if (isFin(left)) s.timer = sT(() => { s.timer = 0; update(s, false); sync(s.self); }, max(0, left) + 1);
+          if (isFin(left)) s.timer = sT(() => { s.timer = 0; if (s.css) { refresh(s); return; } update(s, false); sync(s.self); }, max(0, left) + 1);
         }
       }
     };
     // Lo que el motor tiene que pintar.
     const sync = (o, remove) => {
       const s = A.get(o), e = s.effect && E.get(s.effect);
+      // De las de CSS solo va al motor lo que un script acaba de cambiar.
+      if (s.css) { send(s); return; }
       if (!e || !e.target) return;
       const ct = currentTime(s);
       if (remove || ct === null || s.replace === 'removed') { hostSet(e.target, s.id, null); return; }
       const t = e.timing;
       const frames = [];
       let count = 0;
-      each(e.frames, f => {
+      each(framesOf(e), f => {
         if (!mapSize(f.props)) return;
         let css = '';
         mapEach(f.props, (v, k) => { css += (css === '' ? '' : ';') + k + ':' + v; });
-        own(frames, count++, [f.computed, f.easing === 'linear' ? null : f.easing, css]);
+        own_(frames, count++, [f.computed, f.easing === 'linear' ? null : f.easing, css]);
       });
-      hostSet(e.target, s.id, { __proto__: null, k: frames, d: dur(t) / 1000, de: t.delay / 1000, it: t.iterations, dir: t.direction, fill: fill(t), e: t.easing, t: ct / 1000, r: s.rate, p: s.paused || s.hold !== null || s.start === null });
+      hostSet(e.target, s.id, { __proto__: null, pe: e.pseudo || '', k: frames, d: dur(t) / 1000, de: t.delay / 1000, it: t.iterations, dir: t.direction, fill: fill(t), e: t.easing, t: ct / 1000, r: s.rate, p: s.paused || s.hold !== null || s.start === null });
     };
     const track = o => {
       if (live.has(o)) return;
@@ -435,15 +475,131 @@
       else { startFor(s, v); s.hold = null; }
     };
     const EVENTS = ['finish', 'cancel', 'remove'];
+    // Lo que hace el constructor de `Animation` con el objeto ya creado.
+    const init = (self, effect) => {
+      const s = { __proto__: null, self, n: ++seq, id: seq, name: '', effect: null, start: null, hold: null, exact: null, rate: 1, paused: false, notified: false, timer: 0, replace: 'active', finished: deferred(), handlers: { __proto__: null }, css: null, cssName: '' };
+      quiet(s.finished.p);
+      A.set(self, s);
+      // Un efecto que pasa a otra animacion deja a la anterior sin el; la de CSS deja de serlo.
+      if (effect) { const e = E.get(effect); if (e.anim) { const o = A.get(e.anim); detach(o); o.effect = null; } e.anim = self; s.effect = effect; }
+      each(EVENTS, type => apply(addListener, self, [type, ev => { const h = s.handlers[type]; if (typeof h === 'function') apply(h, self, [ev]); }]));
+      return s;
+    };
+    // Marca que el script cambia una de CSS; con `takes`, su pausa ya no la manda el CSS.
+    const mark = (s, takes) => { if (s.css) { s.css.dirty = true; if (takes) s.css.own = true; } };
+    const send = s => {
+      const c = s.css;
+      if (!c.dirty) return;
+      c.dirty = false;
+      const ct = currentTime(s);
+      if (ct === null) return;
+      const rev = apply(hostControl, H, [c.id, 'playback', ct, s.rate, s.paused, c.own]);
+      if (rev !== null) c.rev = rev;
+    };
+    // El script sustituye algo que era del CSS: desde aqui es una animacion suya.
+    const detach = s => {
+      const c = s.css;
+      if (!c) return;
+      const e = s.effect && E.get(s.effect);
+      if (e) { e.frames = framesOf(e); e.css = 0; }
+      apply(hostControl, H, [c.id, 'detach']);
+      mapDelete(cssMap, c.id);
+      s.css = null;
+      track(s.self);
+    };
+    // Antes de cambiar el efecto de una de CSS.
+    const own = e => { if (e.anim) detach(st(e.anim)); };
+    const doCancel = s => {
+      if (playState(s) !== 'idle') {
+        sync(s.self, true);
+        if (!s.finished.done) s.finished.rej(new DE('The user aborted a request.', 'AbortError'));
+        s.finished = deferred();
+        quiet(s.finished.p);
+        s.hold = null; s.start = null; s.paused = false; s.notified = false;
+        fire(s, 'cancel');
+      }
+      cT(s.timer);
+      s.timer = 0;
+      live.delete(s.self);
+    };
+
+    // ---- las de CSS ----
+    const cssMap = new MapC();
+    // Los campos de `record`, en `animation.rs`.
+    const cssTiming = r => ({ __proto__: null, delay: r[9], endDelay: 0, fill: r[13], iterationStart: 0, iterations: r[11], duration: r[10], direction: r[12], easing: r[14] });
+    const take = (s, r) => {
+      const c = s.css, e = E.get(s.effect);
+      e.target = r[1];
+      e.pseudo = r[2];
+      e.timing = cssTiming(r);
+      // Cancelada por el script: queda como la dejo.
+      if (r[16]) return;
+      if (r[8] !== c.rev) {
+        c.rev = r[8];
+        s.rate = r[7];
+        if (r[6]) { s.hold = r[5]; s.start = null; s.paused = true; }
+        else {
+          s.paused = false;
+          if (s.rate !== 0) { startFor(s, r[5]); s.hold = null; }
+          else { s.start = now(); s.hold = r[5]; }
+        }
+        track(s.self);
+      }
+      const done = r[15], last = endTime(e.timing);
+      if (done) {
+        const end = s.rate > 0 ? last : 0;
+        s.paused = false;
+        startFor(s, end);
+        s.hold = end;
+      } else if (!r[6] && s.rate > 0 && r[5] >= last && currentTime(s) < last) {
+        // El motor llega al final antes que el reloj de la pagina: `finished` se cumple antes de
+        // que llegue `animationend`.
+        startFor(s, r[5]);
+      }
+      update(s, false);
+      // El motor ya no la tiene: se queda terminada.
+      if (done) { mapDelete(cssMap, c.id); s.css = null; }
+    };
+    // Ya no la pide el estilo: se cancela.
+    const gone = s => {
+      const c = s.css, e = E.get(s.effect);
+      if (e.css) { e.frames = bare(); e.css = 0; }
+      mapDelete(cssMap, c.id);
+      s.css = null;
+      doCancel(s);
+    };
+    const refresh = s => {
+      const r = apply(hostGet, H, [s.css.id]);
+      if (r === null) gone(s); else take(s, r);
+    };
+    let hooked = false;
+    // El objeto de una de CSS, el mismo en cada llamada.
+    const adopt = r => {
+      let o = mapGet(cssMap, r[0]);
+      if (!o) {
+        const transition = r[3];
+        o = construct(ETarget, [], transition ? CSSTransition : CSSAnimation);
+        const effect = create(KeyframeEffect.prototype);
+        // Las transiciones no cambian de fotogramas, y el motor las olvida al acabar.
+        E.set(effect, { __proto__: null, target: r[1], pseudo: r[2], frames: transition ? cssFrames(r[0]) : null, timing: cssTiming(r), anim: null, css: transition ? 0 : r[0] });
+        const s = init(o, effect);
+        s.css = { __proto__: null, id: r[0], rev: -1, own: false, dirty: false, transition };
+        s.cssName = r[4];
+        mapSet(cssMap, r[0], o);
+        if (!hooked) {
+          hooked = true;
+          apply(hostOnCss, H, [() => mapEach(cssMap, a => { const s = A.get(a); if (s.css) refresh(s); })]);
+        }
+      }
+      take(A.get(o), r);
+      return o;
+    };
+
     class Animation extends ETarget {
       constructor(effect, tl) {
         super();
         if (effect !== undefined && effect !== null && !(effect instanceof AnimationEffect)) throw new TE("Failed to construct 'Animation': parameter 1 is not of type 'AnimationEffect'.");
-        const s = { __proto__: null, self: this, n: ++seq, id: seq, name: '', effect: null, start: null, hold: null, exact: null, rate: 1, paused: false, notified: false, timer: 0, replace: 'active', finished: deferred(), handlers: { __proto__: null } };
-        quiet(s.finished.p);
-        A.set(this, s);
-        if (effect) { const e = E.get(effect); if (e.anim) A.get(e.anim).effect = null; e.anim = this; s.effect = effect; }
-        each(EVENTS, type => apply(addListener, this, [type, ev => { const h = s.handlers[type]; if (typeof h === 'function') apply(h, this, [ev]); }]));
+        init(this, effect);
         void tl;
       }
       get id() { return st(this).name; }
@@ -452,10 +608,11 @@
       set effect(v) {
         const s = st(this);
         if (v !== null && !(v instanceof AnimationEffect)) throw new TE("Failed to set the 'effect' property: The provided value is not of type 'AnimationEffect'.");
+        detach(s);
         sync(this, true);
         if (s.effect) E.get(s.effect).anim = null;
         s.effect = v;
-        if (v) { const e = E.get(v); if (e.anim && e.anim !== this) { sync(e.anim, true); A.get(e.anim).effect = null; } e.anim = this; }
+        if (v) { const e = E.get(v); if (e.anim && e.anim !== this) { const o = A.get(e.anim); detach(o); sync(e.anim, true); o.effect = null; } e.anim = this; }
         update(s, false);
         sync(this);
       }
@@ -463,10 +620,11 @@
       set timeline(v) { st(this); }
       get startTime() { const s = st(this); return s.paused ? null : s.start; }
       set startTime(v) {
-        const s = st(this);
-        if (v === null) { s.hold = currentTime(s); s.start = null; }
+        const s = st(this), was = playState(s) === 'paused';
+        if (v === null) { s.hold = currentTime(s); s.start = null; if (s.css) s.paused = s.hold !== null; }
         else { s.start = Num(v); s.hold = null; s.paused = false; track(this); }
         update(s, true);
+        mark(s, was !== (playState(s) === 'paused'));
         sync(this);
       }
       get currentTime() { return currentTime(st(this)); }
@@ -476,10 +634,11 @@
         setCurrent(s, Num(v));
         track(this);
         update(s, true);
+        mark(s);
         sync(this);
       }
       get playbackRate() { return st(this).rate; }
-      set playbackRate(v) { const s = st(this), ct = currentTime(s); s.rate = Num(v); if (ct !== null) setCurrent(s, ct); update(s, true); sync(this); }
+      set playbackRate(v) { const s = st(this), ct = currentTime(s); s.rate = Num(v); if (ct !== null) setCurrent(s, ct); update(s, true); mark(s); sync(this); }
       updatePlaybackRate(v) { setRate(this, v); }
       get playState() { return playState(st(this)); }
       get pending() { st(this); return false; }
@@ -492,25 +651,10 @@
       set oncancel(v) { st(this).handlers.cancel = v; }
       get onremove() { return st(this).handlers.remove ?? null; }
       set onremove(v) { st(this).handlers.remove = v; }
-      play() {
-        const s = st(this), ct = currentTime(s), end = effEnd(s);
-        let at = null;
-        if (s.rate > 0 && (ct === null || ct < 0 || ct >= end)) at = 0;
-        else if (s.rate < 0 && (ct === null || ct <= 0 || ct > end)) {
-          if (end === Infinity) throw new DE("Failed to execute 'play' on 'Animation': Cannot play reversed Animation with infinite target effect end.", 'InvalidStateError');
-          at = end;
-        } else if (s.rate === 0 && ct === null) at = 0;
-        const t = at === null ? ct : at;
-        s.paused = false;
-        if (s.rate !== 0) { startFor(s, t); s.hold = null; }
-        else { s.start = now(); s.hold = t; }
-        track(this);
-        update(s, at !== null);
-        sync(this);
-      }
+      play() { start(st(this), true); }
       pause() {
         const s = st(this);
-        if (s.paused) return;
+        if (s.paused) { mark(s, true); sync(this); return; }
         let ct = currentTime(s);
         if (ct === null) {
           if (s.rate < 0 && effEnd(s) === Infinity) throw new DE("Failed to execute 'pause' on 'Animation': Cannot pause reversed Animation with infinite target effect end.", 'InvalidStateError');
@@ -521,21 +665,17 @@
         s.paused = true;
         track(this);
         update(s, false);
+        mark(s, true);
         sync(this);
       }
       cancel() {
-        const s = st(this);
-        if (playState(s) !== 'idle') {
-          sync(this, true);
-          if (!s.finished.done) s.finished.rej(new DE('The user aborted a request.', 'AbortError'));
-          s.finished = deferred();
-          quiet(s.finished.p);
-          s.hold = null; s.start = null; s.paused = false; s.notified = false;
-          fire(s, 'cancel');
-        }
-        cT(s.timer);
-        s.timer = 0;
-        live.delete(this);
+        const s = st(this), c = s.css;
+        // El motor deja de tener una transicion cancelada: `play()` la repite como suya.
+        const e = c && c.transition && s.effect && E.get(s.effect);
+        doCancel(s);
+        if (!c) return;
+        apply(hostControl, H, [c.id, 'cancel']);
+        if (e) { mapDelete(cssMap, c.id); s.css = null; }
       }
       finish() {
         const s = st(this), end = effEnd(s);
@@ -546,12 +686,13 @@
         s.hold = limit;
         track(this);
         update(s, true);
+        mark(s);
         sync(this);
       }
       reverse() {
-        const s = st(this);
+        const s = st(this), was = playState(s) === 'paused';
         s.rate = -s.rate;
-        try { play(this); } catch (e) { s.rate = -s.rate; throw e; }
+        try { start(s, was); } catch (e) { s.rate = -s.rate; throw e; }
       }
       persist() { const s = st(this); if (s.replace === 'removed') track(this); s.replace = 'persisted'; sync(this); }
       commitStyles() {
@@ -567,6 +708,34 @@
         setText(style, getText(done));
       }
     }
+    class CSSAnimation extends Animation {
+      constructor() { throw new TE('Illegal constructor'); }
+      get animationName() { return st(this).cssName; }
+    }
+    class CSSTransition extends Animation {
+      constructor() { throw new TE('Illegal constructor'); }
+      get transitionProperty() { return st(this).cssName; }
+    }
+    tag(CSSAnimation, 'CSSAnimation');
+    tag(CSSTransition, 'CSSTransition');
+    // `play()`; con `takes`, la pausa de una de CSS ya no la manda el CSS.
+    const start = (s, takes) => {
+      const ct = currentTime(s), end = effEnd(s);
+      let at = null;
+      if (s.rate > 0 && (ct === null || ct < 0 || ct >= end)) at = 0;
+      else if (s.rate < 0 && (ct === null || ct <= 0 || ct > end)) {
+        if (end === Infinity) throw new DE("Failed to execute 'play' on 'Animation': Cannot play reversed Animation with infinite target effect end.", 'InvalidStateError');
+        at = end;
+      } else if (s.rate === 0 && ct === null) at = 0;
+      const t = at === null ? ct : at;
+      s.paused = false;
+      if (s.rate !== 0) { startFor(s, t); s.hold = null; }
+      else { s.start = now(); s.hold = t; }
+      track(s.self);
+      update(s, at !== null);
+      mark(s, takes);
+      sync(s.self);
+    };
     // Los metodos publicos que se usan por dentro: una subclase o la pagina pueden cambiarlos.
     const play = call(Animation.prototype.play);
     const setRate = call(gopd(Animation.prototype, 'playbackRate').set), setId = call(gopd(Animation.prototype, 'id').set);
@@ -591,15 +760,22 @@
       const f = fill(E.get(s.effect).timing);
       return f === 'forwards' || f === 'both';
     };
-    // Las que pasan `keep`, en el orden en que se crearon, en un array nuevo para la pagina.
-    const list = keep => {
-      const each = all(), out = [];
+    // Las que pasan `keep`, en un array nuevo para la pagina: las de CSS (`css`, que ya llegan en
+    // su orden) y despues las de scripts en el que se crearon.
+    const list = (css, keep) => {
+      const out = [];
       let n = 0;
-      for (let i = 0; i < each.length; i++) {
-        const o = each[i], s = A.get(o);
-        if (!(s.effect && E.get(s.effect).target && relevant(s) && keep(E.get(s.effect).target))) continue;
+      each(css, r => {
+        if (!keep(r[1], r[2])) return;
+        const o = adopt(r);
+        if (relevant(A.get(o))) def(out, n++, o);
+      });
+      const first = n, others = all();
+      for (let i = 0; i < others.length; i++) {
+        const o = others[i], s = A.get(o), e = !s.css && s.effect && E.get(s.effect);
+        if (!(e && e.target && relevant(s) && keep(e.target, e.pseudo))) continue;
         let at = n++;
-        for (; at > 0 && A.get(out[at - 1]).n > s.n; at--) def(out, at, out[at - 1]);
+        for (; at > first && A.get(out[at - 1]).n > s.n; at--) def(out, at, out[at - 1]);
         def(out, at, o);
       }
       return out;
@@ -612,7 +788,7 @@
       play(a);
       return a;
     };
-    const classes = { __proto__: null, Animation, AnimationEffect, KeyframeEffect, AnimationTimeline, DocumentTimeline, AnimationPlaybackEvent };
+    const classes = { __proto__: null, Animation, CSSAnimation, CSSTransition, AnimationEffect, KeyframeEffect, AnimationTimeline, DocumentTimeline, AnimationPlaybackEvent };
     ran('animations', classes);
     return { __proto__: null, classes, timeline, list, animate };
   };
@@ -625,16 +801,22 @@
     if (!(this instanceof El)) throw new TE('Illegal invocation');
     return loaded().animate(this, keyframes, options);
   });
-  // Sin el guion cargado no hay ninguna animacion que dar.
+  // Sin el guion cargado ni animaciones de CSS no hay nada que dar.
   def(EP, 'getAnimations', function getAnimations(options) {
     if (!(this instanceof El)) throw new TE('Illegal invocation');
     const sub = !!(options && options.subtree);
-    return built ? built.list(t => t === this || (sub && apply(contains, this, [t]))) : [];
+    const css = apply(hostList, H, [this, sub]);
+    if (!built && !css.length) return [];
+    return loaded().list(css, (t, pseudo) => (sub ? t === this || apply(contains, this, [t]) : t === this && !pseudo));
   });
   const DP = g.Document.prototype;
-  def(DP, 'getAnimations', function getAnimations() { return built ? built.list(t => apply(rootNode, t, []) === this) : []; });
+  def(DP, 'getAnimations', function getAnimations() {
+    const css = apply(hostList, H, [null, false]);
+    if (!built && !css.length) return [];
+    return loaded().list(css, t => apply(rootNode, t, []) === this);
+  });
   dp(DP, 'timeline', { get() { return loaded().timeline; }, configurable: true, enumerable: true });
-  const NAMES = ['Animation', 'AnimationEffect', 'KeyframeEffect', 'AnimationTimeline', 'DocumentTimeline', 'AnimationPlaybackEvent'];
+  const NAMES = ['Animation', 'CSSAnimation', 'CSSTransition', 'AnimationEffect', 'KeyframeEffect', 'AnimationTimeline', 'DocumentTimeline', 'AnimationPlaybackEvent'];
   each(NAMES, name => later(g, name, () => loaded().classes[name]));
   return bind;
 }

@@ -109,6 +109,9 @@ pub struct LoopState {
     /// Paso "actualizar animaciones y enviar eventos" de Web Animations: corre al empezar cada
     /// fotograma, antes de los callbacks de `requestAnimationFrame`.
     pub anim_hook: Option<Rooted>,
+    /// Pone al dia las transiciones y animaciones CSS que la pagina tiene en la mano, antes de
+    /// que lleguen sus eventos. Solo si pidio alguna.
+    pub css_anim_hook: Option<Rooted>,
     pub next_frame: u32,
     pub idle: Vec<(u32, Rooted, Option<f64>)>,
     pub next_idle: u32,

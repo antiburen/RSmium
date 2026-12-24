@@ -14,8 +14,10 @@
 //! Las propiedades personalizadas registradas se interpolan segun su sintaxis; las demas
 //! cambian de golpe a la mitad.
 //!
-//! No soportado: `animation-composition` distinto de `replace` ni transiciones en
-//! pseudoelementos.
+//! Para `getAnimations()`, cada una tiene un numero con el que un script la para, la mueve o
+//! la cancela ([`Animations::css_control`]).
+//!
+//! No soportado: `animation-composition` distinto de `replace`.
 
 use crate::limits::MAX_ANIMATIONS;
 use rsm_css::values::{
@@ -26,15 +28,68 @@ use rsm_css::{
     PseudoElement, Registry, StyleEngine, interpolate,
 };
 use rsm_dom::{Document, NodeId};
-use rsm_webapi_host::host::ScriptAnimation;
+use rsm_webapi_host::host::{CssAnimation, CssControl, ScriptAnimation};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+/// Reloj de una transicion o animacion: su tiempo actual avanza desde `offset` a `rate` veces
+/// el del documento.
+#[derive(Clone, Copy)]
+struct Clock {
+    start: Instant,
+    offset: f32,
+    rate: f32,
+    /// Instante en el que se detuvo.
+    paused: Option<Instant>,
+}
+
+impl Clock {
+    fn new(now: Instant) -> Clock {
+        Clock { start: now, offset: 0.0, rate: 1.0, paused: None }
+    }
+
+    fn time(&self, now: Instant) -> f32 {
+        self.offset + self.paused.unwrap_or(now).saturating_duration_since(self.start).as_secs_f32() * self.rate
+    }
+
+    /// Detiene o reanuda; `true` si no lo estaba ya.
+    fn set_paused(&mut self, paused: bool, now: Instant) -> bool {
+        match (paused, self.paused) {
+            (true, None) => self.paused = Some(now),
+            (false, Some(p)) => {
+                self.start += now.saturating_duration_since(p);
+                self.paused = None;
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn shift(&mut self, by: Duration) {
+        if self.paused.is_none() {
+            self.start += by;
+        }
+    }
+}
+
+/// Por lo que un script conoce una transicion o animacion de CSS.
+#[derive(Clone, Copy, Default)]
+struct Handle {
+    id: u64,
+    /// Cambia cada vez que lo hace su reloj.
+    rev: u32,
+    /// Ya se dio a un script: al terminar hay que recordarlo para contestarle.
+    seen: bool,
+}
+
 struct Transition<V = PropertyValue> {
     from: V,
     to: V,
-    start: Instant,
+    clock: Clock,
+    handle: Handle,
+    /// Pasada de estilos en la que empezo, para su orden entre las del elemento.
+    generation: u32,
     delay: f32,
     duration: f32,
     easing: Easing,
@@ -57,11 +112,26 @@ struct Frame {
     custom: Vec<AnimatedCustom>,
 }
 
+/// Los tiempos que un script ha cambiado en una animacion de CSS.
+#[derive(Clone, Copy, Default)]
+struct OwnTiming {
+    delay: Option<f32>,
+    duration: Option<f32>,
+    count: Option<f32>,
+    direction: Option<AnimationDirection>,
+    fill: Option<AnimationFillMode>,
+}
+
 struct Animation {
     name: Rc<str>,
-    start: Instant,
-    /// Instante en el que se detuvo con `animation-play-state: paused`.
-    paused: Option<Instant>,
+    clock: Clock,
+    handle: Handle,
+    /// Un script la detuvo o la puso en marcha: `animation-play-state` ya no manda.
+    own_play: bool,
+    /// Un script le puso tiempos (`updateTiming`): las propiedades CSS ya no los cambian.
+    own_timing: OwnTiming,
+    /// Un script la cancelo. Sigue aqui para que su nombre no la vuelva a empezar.
+    cancelled: bool,
     duration: f32,
     delay: f32,
     count: f32,
@@ -73,9 +143,6 @@ struct Animation {
     /// Ya empezo su fase activa (se aviso con `animationstart`) y vuelta en la que va.
     started: bool,
     turn: f32,
-    /// Velocidad y tiempo local en `start` (solo distintos de 1 y 0 en las de scripts).
-    rate: f32,
-    offset: f32,
     /// Curva del progreso de cada vuelta (la `easing` de `Element.animate()`).
     progress_easing: Option<Easing>,
     /// Regla `@keyframes` y estilo del elemento con que se resolvieron `frames` (las de CSS):
@@ -86,12 +153,13 @@ struct Animation {
 
 struct Scripted {
     node: NodeId,
+    pseudo: Option<PseudoElement>,
     id: u64,
     anim: Animation,
 }
 
 /// Lo que se anima: un elemento o uno de sus pseudoelementos.
-type Key = (NodeId, Option<PseudoElement>);
+pub type Key = (NodeId, Option<PseudoElement>);
 
 struct Before {
     style: Rc<ComputedStyle>,
@@ -125,6 +193,16 @@ pub struct Event {
     pub elapsed: f32,
 }
 
+/// Fotograma clave de una transicion o animacion de CSS, con sus valores calculados.
+#[derive(Clone, Debug, PartialEq)]
+#[doc(hidden)] // interno de rsm-engine
+pub struct CssFrame {
+    pub offset: f32,
+    pub easing: Easing,
+    pub values: Vec<PropertyValue>,
+    pub custom: Vec<AnimatedCustom>,
+}
+
 #[derive(Default)]
 #[doc(hidden)] // interno de rsm-engine
 pub struct Animations {
@@ -147,15 +225,21 @@ pub struct Animations {
     pub events: Vec<Event>,
     /// Animaciones de scripts, en orden de creacion.
     scripted: Vec<Scripted>,
+    /// Identificador de la ultima transicion o animacion de CSS y pasadas de deteccion.
+    last_id: u64,
+    pass: u32,
+    /// Transiciones terminadas que un script conocia y aun no ha preguntado por ellas.
+    done: HashMap<u64, CssAnimation>,
 }
 
 impl Animations {
     /// Hay algo que avanza con el tiempo.
     pub fn running(&self) -> bool {
-        self.targets
-            .values()
-            .any(|t| !t.transitions.is_empty() || !t.custom_transitions.is_empty() || t.animations.iter().any(|a| !a.over && a.paused.is_none()))
-            || self.scripted.iter().any(|s| s.anim.paused.is_none() && !s.anim.over)
+        self.targets.values().any(|t| {
+            t.transitions.values().any(|x| x.clock.paused.is_none())
+                || t.custom_transitions.values().any(|x| x.clock.paused.is_none())
+                || t.animations.iter().any(Animation::moving)
+        }) || self.scripted.iter().any(|s| s.anim.moving())
     }
 
     /// Los estilos son los verdaderos, recien calculados: inicia y retira lo que proceda.
@@ -187,6 +271,10 @@ impl Animations {
             }
         };
         self.checked = nodes.len();
+        self.pass = self.pass.wrapping_add(1);
+        // La primera regla que mueve un pseudoelemento puede llegar con el cambio que ha de
+        // transicionar: el estilo de antes lo guardo entonces el motor de estilos.
+        let prior = styles.take_prior_pseudos();
         // Sin reglas que las muevan, los pseudoelementos no se miran: la mayoria de las paginas
         // no paga nada por ellos.
         let track = styles.animates_pseudos();
@@ -216,7 +304,8 @@ impl Animations {
             let was_shown = prev.as_ref().is_some_and(|p| p.layout.display != Display::None);
             self.consider(doc, styles, state, ((n, None), &st), (prev, true), now);
             for (p, st) in &pseudos {
-                let prev = prev_pseudos.iter().find(|x| x.0 == *p && was_shown).map(|x| x.1.clone());
+                let prev = prev_pseudos.iter().find(|x| x.0 == *p).map(|x| x.1.clone()).or_else(|| prior.as_ref()?.get(&(n, *p)).cloned());
+                let prev = prev.filter(|_| was_shown);
                 self.consider(doc, styles, state, ((n, Some(*p)), st), (prev, element_shown), now);
             }
             // El estilo anterior se guarda de todos: una transicion puede declararse en el
@@ -232,7 +321,7 @@ impl Animations {
                 for (name, x) in &t.custom_transitions {
                     events.push(Event { node, pseudo, kind: "transitioncancel", name: name.clone(), elapsed: x.active(now) });
                 }
-                for a in t.animations.iter().filter(|a| !a.over) {
+                for a in t.animations.iter().filter(|a| !a.over && !a.cancelled) {
                     events.push(Event { node, pseudo, kind: "animationcancel", name: a.name.clone(), elapsed: a.active(now) });
                 }
                 return false;
@@ -282,9 +371,14 @@ impl Animations {
             }
             self.animated.insert(key);
         }
-        if a.animation_name.iter().any(|x| *x != AnimationName::None) {
-            self.animate(doc, styles, state, key, st, now);
-            self.animated.insert(key);
+        // Sin nombres tambien se pasa si tenia alguna: se queda el elemento (por sus
+        // transiciones) pero no sus animaciones. Lo que no se muestra no tiene ninguna.
+        let named = visible && a.animation_name.iter().any(|x| *x != AnimationName::None);
+        if named || self.targets.get(&key).is_some_and(|t| !t.animations.is_empty()) {
+            self.animate(doc, styles, state, (key, st, named), now);
+            if named {
+                self.animated.insert(key);
+            }
         }
     }
 
@@ -331,7 +425,11 @@ impl Animations {
             return;
         }
         // Los fotogramas se resuelven sin los valores animados que tenga ahora.
-        let Some(base) = styles.base_style(n) else { return };
+        let base = match spec.pseudo {
+            None => styles.base_style(n),
+            Some(p) => styles.base_pseudo_style(n, p),
+        };
+        let Some(base) = base else { return };
         let opts = ParseOptions::default();
         let block = |css: &str| Rc::new(DeclarationBlock::parse(css, &opts));
         let rule = KeyframesRule {
@@ -349,7 +447,7 @@ impl Animations {
                 })
                 .collect(),
         };
-        let mut frames = frames(doc, styles, state, (n, None), &base, &rule);
+        let mut frames = frames(doc, styles, state, (n, spec.pseudo), &base, &rule);
         // Sin curva propia, cada tramo es lineal (en CSS seria la de la animacion).
         let linear = Easing::Linear;
         for f in &mut frames {
@@ -361,8 +459,11 @@ impl Animations {
             .filter(|e| *e != Easing::Linear);
         let anim = Animation {
             name: "".into(),
-            start: now,
-            paused: spec.paused.then_some(now),
+            clock: Clock { start: now, offset: spec.current_time, rate: spec.rate, paused: spec.paused.then_some(now) },
+            handle: Handle::default(),
+            own_play: false,
+            own_timing: OwnTiming::default(),
+            cancelled: false,
             duration: spec.duration.max(0.0),
             delay: spec.delay,
             count: spec.iterations.max(0.0),
@@ -373,14 +474,15 @@ impl Animations {
             over: false,
             started: false,
             turn: 0.0,
-            rate: spec.rate,
-            offset: spec.current_time,
             progress_easing,
             source: None,
         };
         match pos {
-            Some(i) => self.scripted[i].anim = anim,
-            None => self.scripted.push(Scripted { node: n, id, anim }),
+            Some(i) => {
+                self.scripted[i].anim = anim;
+                self.scripted[i].pseudo = spec.pseudo;
+            }
+            None => self.scripted.push(Scripted { node: n, pseudo: spec.pseudo, id, anim }),
         }
     }
 
@@ -406,8 +508,15 @@ impl Animations {
         let t = self.targets.entry(key).or_default();
         // Lo que ya no cambia de destino sigue su curso; lo demas se cancela desde donde iba.
         let mut cancelled: HashMap<LonghandId, Transition> = HashMap::new();
+        let listed = |id: LonghandId| {
+            a.transition_property.iter().enumerate().rev().find(|(_, p)| match p {
+                TransitionProperty::All => true,
+                TransitionProperty::None => false,
+                TransitionProperty::Named(name) => PropertyId::parse(&name.0).is_some_and(|p| p.longhands().contains(&id)),
+            })
+        };
         for (id, x) in std::mem::take(&mut t.transitions) {
-            if new.get(id) == x.to {
+            if new.get(id) == x.to && listed(id).is_some() {
                 t.transitions.insert(id, x);
             } else {
                 self.events.push(Event { node, pseudo, kind: "transitioncancel", name: id.name().into(), elapsed: x.active(now) });
@@ -418,12 +527,7 @@ impl Animations {
             if (LonghandId::transition_property.index()..=LonghandId::animation_composition.index()).contains(&id.index()) {
                 continue;
             }
-            let found = a.transition_property.iter().enumerate().rev().find(|(_, p)| match p {
-                TransitionProperty::All => true,
-                TransitionProperty::None => false,
-                TransitionProperty::Named(name) => PropertyId::parse(&name.0).is_some_and(|p| p.longhands().contains(&id)),
-            });
-            let Some((i, _)) = found else { continue };
+            let Some((i, _)) = listed(id) else { continue };
             let duration = a.transition_duration.cycle(i).map_or(0.0, |d| d.0).max(0.0);
             let delay = a.transition_delay.cycle(i).map_or(0.0, |d| d.0);
             let to = new.get(id);
@@ -439,7 +543,20 @@ impl Animations {
                 continue;
             }
             let easing = a.transition_timing_function.cycle(i).cloned().unwrap_or(Easing::EASE);
-            let mut x = Transition { reverse_from: from.clone(), from, to, start: now, delay, duration, easing, started: false, shortening: 1.0 };
+            self.last_id += 1;
+            let mut x = Transition {
+                reverse_from: from.clone(),
+                from,
+                to,
+                clock: Clock::new(now),
+                handle: Handle { id: self.last_id, ..Handle::default() },
+                generation: self.pass,
+                delay,
+                duration,
+                easing,
+                started: false,
+                shortening: 1.0,
+            };
             x.reverse(running, now);
             self.events.push(Event { node, pseudo, kind: "transitionrun", name: id.name().into(), elapsed: (-x.delay).clamp(0.0, x.duration) });
             t.transitions.insert(id, x);
@@ -492,20 +609,33 @@ impl Animations {
                 continue;
             }
             let easing = a.transition_timing_function.cycle(i).cloned().unwrap_or(Easing::EASE);
-            let mut x = Transition { reverse_from: from.clone(), from, to, start: now, delay, duration, easing, started: false, shortening: 1.0 };
+            self.last_id += 1;
+            let mut x = Transition {
+                reverse_from: from.clone(),
+                from,
+                to,
+                clock: Clock::new(now),
+                handle: Handle { id: self.last_id, ..Handle::default() },
+                generation: self.pass,
+                delay,
+                duration,
+                easing,
+                started: false,
+                shortening: 1.0,
+            };
             x.reverse(running, now);
             self.events.push(Event { node, pseudo, kind: "transitionrun", name: name.clone(), elapsed: (-x.delay).clamp(0.0, x.duration) });
             t.custom_transitions.insert(name, x);
         }
     }
 
-    fn animate(&mut self, doc: &Document, styles: &mut StyleEngine, state: &dyn ElementState, key: Key, st: &Rc<ComputedStyle>, now: Instant) {
+    fn animate(&mut self, doc: &Document, styles: &mut StyleEngine, state: &dyn ElementState, (key, st, named): (Key, &Rc<ComputedStyle>, bool), now: Instant) {
         let (node, pseudo) = key;
         let a = st.animation.clone();
         let room = MAX_ANIMATIONS.saturating_sub(self.total());
         let mut old = std::mem::take(&mut self.targets.entry(key).or_default().animations);
         let mut list = Vec::new();
-        for (i, name) in a.animation_name.iter().enumerate().take(room.min(64)) {
+        for (i, name) in a.animation_name.iter().enumerate().take(if named { room.min(64) } else { 0 }).rev() {
             let AnimationName::Name(name) = name else { continue };
             let Some(rule) = styles.keyframes(&name.0) else {
                 if self.waiting.len() < MAX_ANIMATIONS || self.waiting.contains_key(&key) {
@@ -513,20 +643,31 @@ impl Animations {
                 }
                 continue;
             };
-            let mut kept = old.iter().position(|o| o.name == name.0).map(|k| old.remove(k));
+            let mut kept = old.iter().rposition(|o| o.name == name.0).map(|k| old.remove(k));
             let same = |o: &Animation| o.source.as_ref().is_some_and(|(r, b)| Rc::ptr_eq(r, &rule) && (Rc::ptr_eq(b, st) || **b == **st));
             let reuse = kept.as_mut().filter(|o| same(o)).map(|o| std::mem::take(&mut o.frames));
-            let (start, mut paused, over, started, turn) = kept.map_or((now, None, false, false, 0.0), |o| (o.start, o.paused, o.over, o.started, o.turn));
-            let mut start = start;
             let stop = a.animation_play_state.cycle(i) == Some(&AnimationPlayState::Paused);
-            match (stop, paused) {
-                (true, None) => paused = Some(now),
-                (false, Some(p)) => {
-                    start += now.saturating_duration_since(p);
-                    paused = None;
+            let mut run = match &kept {
+                Some(o) => (o.clock, o.handle, o.own_play, o.own_timing, o.cancelled, o.over, o.started, o.turn),
+                None => {
+                    self.last_id += 1;
+                    (Clock::new(now), Handle { id: self.last_id, ..Handle::default() }, false, OwnTiming::default(), false, false, false, 0.0)
                 }
-                _ => {}
+            };
+            if !run.2 && run.0.set_paused(stop, now) && kept.is_some() {
+                run.1.rev = run.1.rev.wrapping_add(1);
             }
+            let (clock, handle, own_play, own_timing, cancelled, over, started, turn) = run;
+            // Lo que dio un script con `updateTiming` manda sobre el estilo.
+            let duration = own_timing.duration.unwrap_or_else(|| a.animation_duration.cycle(i).map_or(0.0, |d| d.0).max(0.0));
+            let delay = own_timing.delay.unwrap_or_else(|| a.animation_delay.cycle(i).map_or(0.0, |d| d.0));
+            let count = own_timing.count.unwrap_or_else(|| match a.animation_iteration_count.cycle(i) {
+                Some(IterationCount::Infinite) => f32::INFINITY,
+                Some(IterationCount::Number(v)) => v.max(0.0),
+                None => 1.0,
+            });
+            let direction = own_timing.direction.or_else(|| a.animation_direction.cycle(i).copied()).unwrap_or(AnimationDirection::Normal);
+            let fill = own_timing.fill.or_else(|| a.animation_fill_mode.cycle(i).copied()).unwrap_or(AnimationFillMode::None);
             let frames = match reuse {
                 Some(f) => f,
                 None => {
@@ -536,30 +677,28 @@ impl Animations {
             };
             list.push(Animation {
                 name: name.0.clone(),
-                start,
-                paused,
-                duration: a.animation_duration.cycle(i).map_or(0.0, |d| d.0).max(0.0),
-                delay: a.animation_delay.cycle(i).map_or(0.0, |d| d.0),
-                count: match a.animation_iteration_count.cycle(i) {
-                    Some(IterationCount::Infinite) => f32::INFINITY,
-                    Some(IterationCount::Number(v)) => v.max(0.0),
-                    None => 1.0,
-                },
-                direction: a.animation_direction.cycle(i).copied().unwrap_or(AnimationDirection::Normal),
-                fill: a.animation_fill_mode.cycle(i).copied().unwrap_or(AnimationFillMode::None),
+                clock,
+                handle,
+                own_play,
+                own_timing,
+                cancelled,
+                duration,
+                delay,
+                count,
+                direction,
+                fill,
                 easing: a.animation_timing_function.cycle(i).cloned().unwrap_or(Easing::EASE),
                 frames,
                 over,
                 started,
                 turn,
-                rate: 1.0,
-                offset: 0.0,
                 progress_easing: None,
                 source: Some((rule.clone(), st.clone())),
             });
         }
+        list.reverse();
         // Las que salieron de `animation-name` sin acabar se cancelan.
-        for o in old.iter().filter(|o| !o.over) {
+        for o in old.iter().filter(|o| !o.over && !o.cancelled) {
             self.events.push(Event { node, pseudo, kind: "animationcancel", name: o.name.clone(), elapsed: o.active(now) });
         }
         if let Some(t) = self.targets.get_mut(&key) {
@@ -573,13 +712,14 @@ impl Animations {
         let mut changed = false;
         let registry = styles.registry();
         // Las de scripts van por encima de las de CSS.
-        let mut scripted: HashMap<NodeId, Sample> = HashMap::new();
+        let mut scripted: HashMap<Key, Sample> = HashMap::new();
         for s in &mut self.scripted {
-            s.anim.sample(now, &registry, scripted.entry(s.node).or_default());
+            s.anim.sample(now, &registry, scripted.entry((s.node, s.pseudo)).or_default());
         }
+        let mut done = Vec::new();
         for (&(node, pseudo), t) in &mut self.targets {
             let mut out = Sample::default();
-            for a in &mut t.animations {
+            for a in t.animations.iter_mut().filter(|a| !a.cancelled) {
                 let was = a.over;
                 a.sample(now, &registry, &mut out);
                 let local = a.local(now);
@@ -606,13 +746,16 @@ impl Animations {
                     x.started = true;
                     self.events.push(Event { node, pseudo, kind: "transitionstart", name: id.name().into(), elapsed: (-x.delay).clamp(0.0, x.duration) });
                 }
-                let done = elapsed >= x.delay + x.duration;
-                if done {
+                let ended = x.ended(elapsed);
+                if ended {
                     self.events.push(Event { node, pseudo, kind: "transitionend", name: id.name().into(), elapsed: x.duration });
+                    if x.handle.seen {
+                        done.push(x.info((node, pseudo), id.name().into(), now));
+                    }
                 } else {
                     out.values.insert(*id, x.value(now));
                 }
-                !done
+                !ended
             });
             t.custom_transitions.retain(|name, x| {
                 let elapsed = x.elapsed(now);
@@ -620,31 +763,43 @@ impl Animations {
                     x.started = true;
                     self.events.push(Event { node, pseudo, kind: "transitionstart", name: name.clone(), elapsed: (-x.delay).clamp(0.0, x.duration) });
                 }
-                let done = elapsed >= x.delay + x.duration;
-                if done {
+                let ended = x.ended(elapsed);
+                if ended {
                     self.events.push(Event { node, pseudo, kind: "transitionend", name: name.clone(), elapsed: x.duration });
+                    if x.handle.seen {
+                        done.push(x.info((node, pseudo), name.clone(), now));
+                    }
                 } else {
                     out.custom.insert(name.clone(), x.custom_value(&registry, name, now));
                 }
-                !done
+                !ended
             });
+            if let Some(s) = scripted.remove(&(node, pseudo)) {
+                out.values.extend(s.values);
+                out.custom.extend(s.custom);
+            }
             match pseudo {
                 None => {
-                    if let Some(s) = scripted.remove(&node) {
-                        out.values.extend(s.values);
-                        out.custom.extend(s.custom);
-                    }
                     changed |= impose(styles, &mut self.applied, node, out.values);
                     changed |= impose_custom(styles, &mut self.applied_custom, node, out.custom);
                 }
                 Some(p) => changed |= impose_pseudo(styles, &mut self.applied_pseudo, (node, p), out),
             }
         }
-        for (n, out) in scripted {
-            changed |= impose(styles, &mut self.applied, n, out.values);
-            changed |= impose_custom(styles, &mut self.applied_custom, n, out.custom);
+        for ((n, pseudo), out) in scripted {
+            match pseudo {
+                None => {
+                    changed |= impose(styles, &mut self.applied, n, out.values);
+                    changed |= impose_custom(styles, &mut self.applied_custom, n, out.custom);
+                }
+                Some(p) => changed |= impose_pseudo(styles, &mut self.applied_pseudo, (n, p), out),
+            }
         }
-        let live: HashSet<NodeId> = self.scripted.iter().map(|s| s.node).collect();
+        if self.done.len() + done.len() > MAX_ANIMATIONS {
+            self.done.clear();
+        }
+        self.done.extend(done.into_iter().map(|i| (i.id, i)));
+        let live: HashSet<NodeId> = self.scripted.iter().filter(|s| s.pseudo.is_none()).map(|s| s.node).collect();
         let gone: Vec<NodeId> = self.applied.iter().copied().filter(|n| !self.targets.contains_key(&(*n, None)) && !live.contains(n)).collect();
         for n in gone {
             self.applied.remove(&n);
@@ -655,7 +810,9 @@ impl Animations {
             self.applied_custom.remove(&n);
             changed |= styles.set_animated_custom(n, None);
         }
-        let gone: Vec<(NodeId, PseudoElement)> = self.applied_pseudo.iter().copied().filter(|k| !self.targets.contains_key(&(k.0, Some(k.1)))).collect();
+        let live: HashSet<(NodeId, PseudoElement)> = self.scripted.iter().filter_map(|s| Some((s.node, s.pseudo?))).collect();
+        let gone: Vec<(NodeId, PseudoElement)> =
+            self.applied_pseudo.iter().copied().filter(|k| !self.targets.contains_key(&(k.0, Some(k.1))) && !live.contains(k)).collect();
         for k in gone {
             self.applied_pseudo.remove(&k);
             changed |= styles.set_animated_pseudo(k.0, k.1, None, None);
@@ -670,11 +827,139 @@ impl Animations {
     /// Tras estar oculta, la pagina retoma las animaciones donde estaban.
     pub fn shift(&mut self, by: Duration) {
         for t in self.targets.values_mut() {
-            t.transitions.values_mut().for_each(|x| x.start += by);
-            t.custom_transitions.values_mut().for_each(|x| x.start += by);
-            t.animations.iter_mut().filter(|a| a.paused.is_none()).for_each(|a| a.start += by);
+            t.transitions.values_mut().for_each(|x| x.clock.shift(by));
+            t.custom_transitions.values_mut().for_each(|x| x.clock.shift(by));
+            t.animations.iter_mut().for_each(|a| a.clock.shift(by));
         }
-        self.scripted.iter_mut().filter(|s| s.anim.paused.is_none()).for_each(|s| s.anim.start += by);
+        self.scripted.iter_mut().for_each(|s| s.anim.clock.shift(by));
+    }
+
+    /// Las transiciones y animaciones de CSS de lo que `want` elija, sin orden. Las canceladas
+    /// no salen.
+    pub fn css_list(&mut self, want: impl Fn(NodeId, Option<PseudoElement>) -> bool, now: Instant) -> Vec<CssAnimation> {
+        let mut out = Vec::new();
+        for (&key, t) in self.targets.iter_mut().filter(|(k, _)| want(k.0, k.1)) {
+            for (id, x) in &mut t.transitions {
+                x.handle.seen = true;
+                out.push(x.info(key, id.name().into(), now));
+            }
+            for (name, x) in &mut t.custom_transitions {
+                x.handle.seen = true;
+                out.push(x.info(key, name.clone(), now));
+            }
+            for (i, a) in t.animations.iter_mut().enumerate().filter(|(_, a)| !a.cancelled) {
+                a.handle.seen = true;
+                out.push(a.info(key, i, now));
+            }
+        }
+        out
+    }
+
+    /// Como esta ahora la transicion o animacion `id`; `None` si ya no existe. De una transicion
+    /// terminada se contesta una sola vez.
+    pub fn css_info(&mut self, id: u64, now: Instant) -> Option<CssAnimation> {
+        for (&key, t) in &self.targets {
+            if let Some((p, x)) = t.transitions.iter().find(|(_, x)| x.handle.id == id) {
+                return Some(x.info(key, p.name().into(), now));
+            }
+            if let Some((name, x)) = t.custom_transitions.iter().find(|(_, x)| x.handle.id == id) {
+                return Some(x.info(key, name.clone(), now));
+            }
+            if let Some((i, a)) = t.animations.iter().enumerate().find(|(_, a)| a.handle.id == id) {
+                return Some(a.info(key, i, now));
+            }
+        }
+        self.done.remove(&id)
+    }
+
+    /// Los fotogramas clave de `id`, y de quien es.
+    pub fn css_frames(&self, id: u64) -> Option<(Key, Vec<CssFrame>)> {
+        for (&key, t) in &self.targets {
+            if let Some((p, x)) = t.transitions.iter().find(|(_, x)| x.handle.id == id) {
+                let frame = |offset, v: &PropertyValue| CssFrame { offset, easing: Easing::Linear, values: vec![v.clone()], custom: Vec::new() };
+                debug_assert_eq!(x.from.id(), *p);
+                return Some((key, vec![frame(0.0, &x.from), frame(1.0, &x.to)]));
+            }
+            if let Some((name, x)) = t.custom_transitions.iter().find(|(_, x)| x.handle.id == id) {
+                let frame = |offset, v: &Custom| CssFrame { offset, easing: Easing::Linear, values: Vec::new(), custom: vec![(name.clone(), v.clone())] };
+                return Some((key, vec![frame(0.0, &x.from), frame(1.0, &x.to)]));
+            }
+            if let Some(a) = t.animations.iter().find(|a| a.handle.id == id) {
+                let frame = |f: &Frame| CssFrame {
+                    offset: f.at,
+                    easing: f.easing.clone().unwrap_or_else(|| a.easing.clone()),
+                    values: f.values.clone(),
+                    custom: f.custom.clone(),
+                };
+                let empty = a.frames.iter().all(|f| f.values.is_empty() && f.custom.is_empty());
+                return Some((key, if empty { Vec::new() } else { a.frames.iter().map(frame).collect() }));
+            }
+        }
+        None
+    }
+
+    /// Aplica lo que pide un script a `id`. Devuelve su revision, o `None` si no existe.
+    pub fn css_control(&mut self, id: u64, control: CssControl, now: Instant) -> Option<u32> {
+        let events = &mut self.events;
+        for (&(node, pseudo), t) in &mut self.targets {
+            if let Some(a) = t.animations.iter_mut().find(|a| a.handle.id == id) {
+                match control {
+                    CssControl::Playback { time, rate, paused, own } => {
+                        a.clock = Clock { start: now, offset: time, rate, paused: paused.then_some(now) };
+                        a.own_play |= own;
+                        if a.cancelled {
+                            a.cancelled = false;
+                            a.started = false;
+                            a.over = false;
+                        }
+                        a.handle.rev = a.handle.rev.wrapping_add(1);
+                    }
+                    CssControl::Timing { delay, duration, count, direction, fill } => {
+                        let own = &mut a.own_timing;
+                        (own.delay, own.duration, own.count) =
+                            (delay.or(own.delay), duration.map(|d| d.max(0.0)).or(own.duration), count.map(|c| c.max(0.0)).or(own.count));
+                        (own.direction, own.fill) = (direction.or(own.direction), fill.or(own.fill));
+                        a.delay = delay.unwrap_or(a.delay);
+                        a.duration = own.duration.unwrap_or(a.duration);
+                        a.count = own.count.unwrap_or(a.count);
+                        a.direction = direction.unwrap_or(a.direction);
+                        a.fill = fill.unwrap_or(a.fill);
+                    }
+                    CssControl::Cancel | CssControl::Detach => {
+                        if control == CssControl::Cancel && !a.over && !a.cancelled {
+                            events.push(Event { node, pseudo, kind: "animationcancel", name: a.name.clone(), elapsed: a.active(now) });
+                        }
+                        a.cancelled = true;
+                    }
+                }
+                return Some(a.handle.rev);
+            }
+            if let Some(p) = t.transitions.iter().find(|(_, x)| x.handle.id == id).map(|(p, _)| *p) {
+                let x = t.transitions.get_mut(&p)?;
+                if matches!(control, CssControl::Cancel | CssControl::Detach) {
+                    if control == CssControl::Cancel {
+                        events.push(Event { node, pseudo, kind: "transitioncancel", name: p.name().into(), elapsed: x.active(now) });
+                    }
+                    let rev = x.handle.rev;
+                    t.transitions.remove(&p);
+                    return Some(rev);
+                }
+                return Some(x.control(control, now));
+            }
+            if let Some(name) = t.custom_transitions.iter().find(|(_, x)| x.handle.id == id).map(|(n, _)| n.clone()) {
+                let x = t.custom_transitions.get_mut(&name)?;
+                if matches!(control, CssControl::Cancel | CssControl::Detach) {
+                    if control == CssControl::Cancel {
+                        events.push(Event { node, pseudo, kind: "transitioncancel", name: name.clone(), elapsed: x.active(now) });
+                    }
+                    let rev = x.handle.rev;
+                    t.custom_transitions.remove(&name);
+                    return Some(rev);
+                }
+                return Some(x.control(control, now));
+            }
+        }
+        None
     }
 }
 
@@ -715,7 +1000,50 @@ fn impose_pseudo(styles: &mut StyleEngine, applied: &mut HashSet<(NodeId, Pseudo
 
 impl<V: Clone + PartialEq> Transition<V> {
     fn elapsed(&self, now: Instant) -> f32 {
-        now.saturating_duration_since(self.start).as_secs_f32()
+        self.clock.time(now)
+    }
+    /// Acabo: paso su final, o volvio al principio si un script la puso hacia atras. Detenida no
+    /// acaba.
+    fn ended(&self, elapsed: f32) -> bool {
+        self.clock.paused.is_none() && if self.clock.rate < 0.0 { elapsed <= 0.0 } else { elapsed >= self.delay + self.duration }
+    }
+    /// Lo que un script pide, salvo cancelarla.
+    fn control(&mut self, control: CssControl, now: Instant) -> u32 {
+        match control {
+            CssControl::Playback { time, rate, paused, .. } => {
+                self.clock = Clock { start: now, offset: time, rate, paused: paused.then_some(now) };
+                self.handle.rev = self.handle.rev.wrapping_add(1);
+            }
+            CssControl::Timing { delay, duration, .. } => {
+                self.delay = delay.unwrap_or(self.delay);
+                self.duration = duration.map_or(self.duration, |d| d.max(0.0));
+            }
+            CssControl::Cancel | CssControl::Detach => {}
+        }
+        self.handle.rev
+    }
+    fn info(&self, (node, pseudo): Key, name: Rc<str>, now: Instant) -> CssAnimation {
+        let time = self.elapsed(now);
+        CssAnimation {
+            id: self.handle.id,
+            node,
+            pseudo,
+            transition: true,
+            name,
+            order: self.generation,
+            time,
+            paused: self.clock.paused.is_some(),
+            rate: self.clock.rate,
+            rev: self.handle.rev,
+            delay: self.delay,
+            duration: self.duration,
+            count: 1.0,
+            direction: AnimationDirection::Normal,
+            fill: AnimationFillMode::Backwards,
+            easing: self.easing.clone(),
+            cancelled: false,
+            finished: self.ended(time),
+        }
     }
     /// Parte recorrida, de 0 a 1.
     fn progress(&self, now: Instant) -> f32 {
@@ -761,8 +1089,33 @@ impl Transition<Custom> {
 impl Animation {
     /// Tiempo local desde el final del retraso (negativo mientras dura).
     fn local(&self, now: Instant) -> f32 {
-        let now = self.paused.unwrap_or(now);
-        now.saturating_duration_since(self.start).as_secs_f32() * self.rate + self.offset - self.delay
+        self.clock.time(now) - self.delay
+    }
+    /// Avanza con el tiempo.
+    fn moving(&self) -> bool {
+        !self.over && !self.cancelled && self.clock.paused.is_none()
+    }
+    fn info(&self, (node, pseudo): Key, index: usize, now: Instant) -> CssAnimation {
+        CssAnimation {
+            id: self.handle.id,
+            node,
+            pseudo,
+            transition: false,
+            name: self.name.clone(),
+            order: index as u32,
+            time: self.clock.time(now),
+            paused: self.clock.paused.is_some(),
+            rate: self.clock.rate,
+            rev: self.handle.rev,
+            delay: self.delay,
+            duration: self.duration,
+            count: self.count,
+            direction: self.direction,
+            fill: self.fill,
+            easing: Easing::Linear,
+            cancelled: self.cancelled,
+            finished: false,
+        }
     }
     /// Tiempo de la fase activa (para `elapsedTime`).
     fn active(&self, now: Instant) -> f32 {
@@ -773,6 +1126,8 @@ impl Animation {
     fn sample(&mut self, now: Instant, registry: &Registry, out: &mut Sample) {
         let t = self.local(now);
         let active = if self.duration > 0.0 { self.duration * self.count } else { 0.0 };
+        // Un script puede volver atras en una que ya habia acabado.
+        self.over = false;
         let backwards = matches!(self.fill, AnimationFillMode::Backwards | AnimationFillMode::Both);
         let forwards = matches!(self.fill, AnimationFillMode::Forwards | AnimationFillMode::Both);
         let overall = if t < 0.0 {
@@ -1060,6 +1415,73 @@ mod tests {
         assert!((now - 0.25).abs() < 0.01, "{now}");
     }
 
+    /// La regla que mueve el primer pseudoelemento llega con el valor que ha de transicionar.
+    #[test]
+    fn the_first_rule_that_moves_a_pseudo_element_can_bring_the_change() {
+        let (doc, mut s, n, mut a) = setup("#a::after{content:'a';opacity:1}");
+        let t0 = Instant::now();
+        a.detect(&doc, &mut s, &NoState, t0);
+        let sheet = StyleSheet::parse("#a::after{transition:opacity 1s linear;opacity:0}", ParseOptions::default());
+        s.add_sheet(Rc::new(sheet), Origin::Author);
+        s.restyle(&doc, &NoState);
+        a.detect(&doc, &mut s, &NoState, t0);
+        a.apply(&mut s, t0 + Duration::from_millis(250));
+        s.restyle(&doc, &NoState);
+        let now = s.pseudo_style(n, PseudoElement::After).unwrap().effects.opacity.0;
+        assert!((now - 0.75).abs() < 0.01, "{now}");
+    }
+
+    #[test]
+    fn removing_the_name_stops_the_animation_of_an_element_that_keeps_transitions() {
+        let (doc, mut s, n, mut a) = setup("#a{opacity:1;transition:width 1s;animation:o 10s linear}@keyframes o{from{opacity:0}to{opacity:0}}");
+        let t0 = Instant::now();
+        a.detect(&doc, &mut s, &NoState, t0);
+        let sheet = StyleSheet::parse("#a{animation:none}", ParseOptions::default());
+        s.add_sheet(Rc::new(sheet), Origin::Author);
+        s.restyle(&doc, &NoState);
+        a.detect(&doc, &mut s, &NoState, t0);
+        a.apply(&mut s, t0 + Duration::from_secs(1));
+        s.restyle(&doc, &NoState);
+        assert_eq!(s.style(n).unwrap().effects.opacity.0, 1.0);
+        assert!(a.events.iter().any(|e| e.kind == "animationcancel"));
+    }
+
+    #[test]
+    fn scripts_see_and_change_the_animations_of_the_style() {
+        let (doc, mut s, _, mut a) = setup("#a{animation:o 10s 2s, o 20s;transition:width 1s;width:10px}@keyframes o{from{opacity:0}to{opacity:1}}");
+        let t0 = Instant::now();
+        a.detect(&doc, &mut s, &NoState, t0);
+        let both = a.css_list(|_, _| true, t0);
+        assert_eq!(both.iter().map(|x| x.duration).collect::<Vec<_>>(), [10.0, 20.0]);
+
+        // Solo lo que se da; el estilo sigue mandando en lo demas.
+        let only = CssControl::Timing { delay: None, duration: Some(5.0), count: None, direction: None, fill: None };
+        a.css_control(both[0].id, only, t0).unwrap();
+        let restyle = |s: &mut StyleEngine, css: &str| {
+            s.add_sheet(Rc::new(StyleSheet::parse(css, ParseOptions::default())), Origin::Author);
+            s.restyle(&doc, &NoState);
+        };
+        restyle(&mut s, "#a{animation-delay:3s, 0s;animation-duration:30s, 20s}");
+        a.detect(&doc, &mut s, &NoState, t0);
+        let first = a.css_info(both[0].id, t0).unwrap();
+        assert_eq!((first.duration, first.delay), (5.0, 3.0));
+
+        // Con dos del mismo nombre y uno que sobra, se queda la ultima.
+        restyle(&mut s, "#a{animation-name:o}");
+        a.detect(&doc, &mut s, &NoState, t0);
+        let left = a.css_list(|_, _| true, t0);
+        assert_eq!(left.iter().map(|x| x.id).collect::<Vec<_>>(), [both[1].id]);
+
+        // Una propiedad que sale de `transition-property` cancela la suya.
+        restyle(&mut s, "#a{animation:none;width:100px}");
+        a.detect(&doc, &mut s, &NoState, t0);
+        assert_eq!(a.css_list(|_, _| true, t0).len(), 1);
+        restyle(&mut s, "#a{transition-property:height}");
+        a.detect(&doc, &mut s, &NoState, t0);
+        assert!(a.css_list(|_, _| true, t0).is_empty());
+        assert!(a.events.iter().any(|e| e.kind == "transitioncancel"));
+    }
+
     #[test]
     fn keyframes_alternate_and_fill() {
         let (doc, mut s, n, mut a) = setup("@keyframes k{50%{opacity:.5} to{opacity:0}} #a{animation:k 1s linear 2 alternate both}");
@@ -1078,6 +1500,7 @@ mod tests {
         let (doc, mut s, n, mut a) = setup("#a{opacity:1}");
         let t0 = Instant::now();
         let mut spec = ScriptAnimation {
+            pseudo: None,
             keyframes: vec![(0.0, None, "opacity:0".into()), (1.0, None, "opacity:.5".into())],
             duration: 1.0,
             delay: 0.0,

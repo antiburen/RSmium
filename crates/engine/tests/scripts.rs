@@ -2798,3 +2798,58 @@ fn trusted_types_eval_solo_vale_con_la_exigencia() {
         assert_eq!(t.js("out"), out, "{policy}");
     }
 }
+
+/// `getAnimations()` da las de CSS: en su orden, el mismo objeto cada vez, y un script las para,
+/// las mueve y las termina.
+#[test]
+fn css_animations_and_transitions_are_driven_from_scripts() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><style>@keyframes ver{from{opacity:.2}to{opacity:.8}}
+         #d{animation:ver 100s linear;transition:width 100s linear;width:10px} #d.a{width:110px}
+         #d::after{content:'';display:block;animation:ver 100s}</style><div id=d></div>
+         <script>var d = document.getElementById('d'), log = [];
+         for (const k of ['animationend', 'animationcancel', 'transitionend']) d.addEventListener(k, e => log.push(e.type + e.pseudoElement));
+         var label = a => a.constructor.name + ':' + (a.animationName || a.transitionProperty) + (a.effect.pseudoElement || '');
+         var names = o => d.getAnimations(o).map(label).join();</script>",
+    );
+    t.tick(20);
+    t.js("d.className = 'a'");
+    assert_eq!(t.js("names()"), "CSSTransition:width,CSSAnimation:ver");
+    assert_eq!(t.js("names({ subtree: true })"), "CSSTransition:width,CSSAnimation:ver,CSSAnimation:ver::after");
+    assert_eq!(t.js("String(document.getAnimations().length)"), "3");
+    assert_eq!(t.js("var [tr, an] = d.getAnimations(); String(tr === d.getAnimations()[0] && an === d.getAnimations()[1])"), "true");
+    assert_eq!(t.js("var k = an.effect.getKeyframes(); k.map(f => [f.computedOffset, f.opacity, f.easing].join()).join(' ')"), "0,0.2,linear 1,0.8,linear");
+    assert_eq!(
+        t.js("var g = tr.effect.getTiming(); [g.duration, g.easing, g.fill, tr.effect.getKeyframes().map(f => f.width).join()].join(' ')"),
+        "100000 linear backwards 10px,110px"
+    );
+
+    // Parada por el script, `animation-play-state` ya no la mueve.
+    t.js("an.pause(); an.currentTime = 50000");
+    assert_eq!(t.js("getComputedStyle(d).opacity"), "0.5");
+    t.js("d.style.animationPlayState = 'running'");
+    assert_eq!(t.js("an.playState"), "paused");
+
+    t.js("var done = []; tr.finished.then(() => done.push('tr')); an.finished.then(() => done.push('an')); tr.finish()");
+    assert_eq!(t.js("getComputedStyle(d).width"), "110px");
+    t.tick(20).tick(20);
+    assert_eq!(t.js("[done.join(), tr.playState, names(), log.join()].join(' ')"), "tr finished CSSAnimation:ver transitionend");
+    t.js("an.finish()");
+    t.tick(20).tick(20);
+    assert_eq!(t.js("[done.join(), an.playState, names(), log.join()].join(' ')"), "tr,an finished  transitionend,animationend");
+
+    // Las de un pseudoelemento, con `Element.animate()` y quitando su regla.
+    t.js("var x = d.animate([{ height: '5px' }, { height: '5px' }], { duration: 100000, pseudoElement: ':after' })");
+    assert_eq!(t.js("x.effect.pseudoElement + ' ' + getComputedStyle(d, '::after').height"), "::after 5px");
+    assert_eq!(t.js("try { d.animate([], { pseudoElement: 'after' }) } catch (e) { e.name }"), "SyntaxError");
+    t.js("var p = d.getAnimations({ subtree: true }).find(a => a.animationName && a.effect.pseudoElement), gone = ''; p.finished.catch(e => gone = e.name); p.cancel()");
+    t.tick(20).tick(20);
+    assert_eq!(
+        t.js("[gone, p.playState, names({ subtree: true }), log.at(-1)].join(' ')"),
+        "AbortError idle Animation:undefined::after animationcancel::after"
+    );
+    // Lo que el estilo deja de pedir se cancela.
+    t.js("d.style.animation = 'none'; d.getAnimations(); d.style.animation = 'ver 100s'; var q = d.getAnimations()[0]; d.style.animation = 'none'");
+    assert_eq!(t.js("q.playState"), "idle");
+}

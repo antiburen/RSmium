@@ -967,6 +967,20 @@ impl Window {
         let p = self.cx.page.borrow();
         !p.ev.frames.is_empty() || p.fullscreen.has_events()
     }
+    /// Antes de entregar eventos de transiciones y animaciones CSS: las que la pagina tiene en
+    /// la mano se ponen al dia, y se cumplen sus promesas.
+    pub fn update_css_animations(&mut self) {
+        if self.cx.page.borrow().ev.css_anim_hook.is_none() {
+            return;
+        }
+        self.run(|cx, rt| {
+            let hook = cx.page.borrow().ev.css_anim_hook.as_ref().map(|h| h.get(rt));
+            if let Some(h) = hook {
+                let g = rt.global_object();
+                let _ = cx.invoke(rt, h, g, &[]);
+            }
+        });
+    }
     /// Paso "update the rendering": callbacks de `requestAnimationFrame` con la
     /// marca de tiempo del fotograma.
     pub fn run_animation_frame(&mut self, now: f64) {

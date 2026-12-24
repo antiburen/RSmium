@@ -941,6 +941,70 @@ pub struct ScriptAnimation {
     pub current_time: f32,
     pub rate: f32,
     pub paused: bool,
+    /// El `pseudoElement` del efecto, si no es el elemento.
+    pub pseudo: Option<rsm_css::PseudoElement>,
+}
+
+/// Una transicion o animacion de CSS, para `getAnimations()`. Los tiempos, en segundos.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CssAnimation {
+    pub id: u64,
+    pub node: NodeId,
+    pub pseudo: Option<rsm_css::PseudoElement>,
+    pub transition: bool,
+    /// La propiedad que transiciona o el nombre de la animacion.
+    pub name: Rc<str>,
+    /// Orden entre las del mismo elemento: la pasada en que empezo la transicion, o el lugar en
+    /// `animation-name`.
+    pub order: u32,
+    /// Tiempo actual.
+    pub time: f32,
+    pub paused: bool,
+    pub rate: f32,
+    /// Cambia cada vez que el reloj cambia sin que el script lo sepa.
+    pub rev: u32,
+    pub delay: f32,
+    pub duration: f32,
+    pub count: f32,
+    pub direction: rsm_css::values::AnimationDirection,
+    pub fill: rsm_css::values::AnimationFillMode,
+    /// La curva del efecto.
+    pub easing: rsm_css::values::Easing,
+    /// La cancelo el script: `play()` la revive.
+    pub cancelled: bool,
+    /// La transicion termino.
+    pub finished: bool,
+}
+
+/// Fotograma clave de una transicion o animacion de CSS, con los valores serializados.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CssKeyframe {
+    pub offset: f32,
+    pub easing: rsm_css::values::Easing,
+    pub values: Vec<(String, String)>,
+}
+
+/// Lo que un script le pide a una transicion o animacion de CSS.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CssControl {
+    /// Tiempo actual, velocidad y pausa. Con `own`, la pausa deja de mandarla el CSS.
+    Playback {
+        time: f32,
+        rate: f32,
+        paused: bool,
+        own: bool,
+    },
+    /// Solo lo que el script dio: lo demas sigue en manos del estilo.
+    Timing {
+        delay: Option<f32>,
+        duration: Option<f32>,
+        count: Option<f32>,
+        direction: Option<rsm_css::values::AnimationDirection>,
+        fill: Option<rsm_css::values::AnimationFillMode>,
+    },
+    Cancel,
+    /// El script la sustituye por una suya: deja de moverse, sin avisos.
+    Detach,
 }
 
 /// La salida de un `AudioContext` vista desde el hilo de audio: lo mismo que
@@ -1590,6 +1654,26 @@ pub trait Host {
     }
     /// Hay callbacks de `requestAnimationFrame` pendientes: pedir un fotograma.
     fn request_animation_frame(&mut self) {}
+    /// Las transiciones y animaciones de CSS de `target` (con `subtree`, tambien las de sus
+    /// pseudoelementos y descendientes), o de todo el documento, en su orden de composicion.
+    fn css_animations(&mut self, doc: &Document, target: Option<NodeId>, subtree: bool) -> Vec<CssAnimation> {
+        let _ = (doc, target, subtree);
+        Vec::new()
+    }
+    /// Como esta ahora la transicion o animacion `id`; `None` si ya no existe.
+    fn css_animation(&mut self, doc: &Document, id: u64) -> Option<CssAnimation> {
+        let _ = (doc, id);
+        None
+    }
+    fn css_keyframes(&mut self, doc: &Document, id: u64) -> Vec<CssKeyframe> {
+        let _ = (doc, id);
+        Vec::new()
+    }
+    /// Devuelve la revision en que queda, o `None` si ya no existe.
+    fn css_control(&mut self, doc: &Document, id: u64, control: CssControl) -> Option<u32> {
+        let _ = (doc, id, control);
+        None
+    }
     /// Crea, cambia (`Some`) o retira (`None`) la animacion `id` de `Element.animate()` en
     /// `node`. Sin integrador, las animaciones no se ven pero su reloj avanza igual.
     fn script_animation(&mut self, doc: &Document, node: NodeId, id: u64, animation: Option<&ScriptAnimation>) {

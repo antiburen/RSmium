@@ -106,8 +106,8 @@ No soportado o pendiente:
 - Transiciones y animaciones CSS avisan con todos sus eventos (`transitionrun/start/end/cancel`, `animationstart/iteration/end/cancel`)
   con `propertyName` o `animationName` y `elapsedTime`; una transición interrumpida sigue desde el valor que mostraba y, al
   invertirse, se acorta como en la especificación. También en pseudoelementos (`::before`, `::after` y los demás con
-  estilo propio), con `pseudoElement` en sus eventos; `getAnimations()` no da las de CSS, ni las de elementos ni
-  las de pseudoelementos, y `Element.animate()` no admite `pseudoElement`.
+  estilo propio), con `pseudoElement` en sus eventos. `getAnimations()` las da como `CSSTransition` y `CSSAnimation`.
+  Un elemento con `display: none` no tiene animaciones; el que está dentro de otro así, sí (Chrome no).
 - `border-image`, `background-blend-mode`; máscaras de CSS por luminancia en las cajas HTML.
   `backdrop-filter` no se aplica
   dentro de un grupo con opacidad, mezcla o filtro propios, ni a más de dos niveles.

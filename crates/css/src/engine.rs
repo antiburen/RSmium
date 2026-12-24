@@ -46,6 +46,9 @@ pub struct RestyleStats {
 /// Un pseudoelemento y su estilo.
 type PseudoStyle = (PseudoElement, Rc<ComputedStyle>);
 
+/// Los estilos de pseudoelementos de un momento dado, de todo el documento.
+pub type PriorPseudos = Box<FastMap<(NodeId, PseudoElement), Rc<ComputedStyle>>>;
+
 struct ElementData {
     style: Rc<ComputedStyle>,
     /// Con valores animados propios o heredados, el estilo sin ellos (el "base computed style"
@@ -191,6 +194,10 @@ pub struct StyleEngine {
     animated: FastMap<NodeId, Rc<[PropertyValue]>>,
     animated_custom: FastMap<NodeId, Rc<[AnimatedCustom]>>,
     animated_pseudo: FastMap<(NodeId, PseudoElement), Animated>,
+    /// Alguna hoja movia pseudoelementos en la ultima pasada, y los estilos que tenian antes de
+    /// que la primera empezara a hacerlo.
+    moved_pseudos: bool,
+    prior_pseudos: Option<PriorPseudos>,
     /// Atributos de presentacion que pone el motor (los bordes arrastrados de un `<frameset>`).
     extra_hints: FastMap<NodeId, Vec<(&'static str, String)>>,
     /// Con la CSP del documento restringiendo los atributos `style`: el texto admitido de cada
@@ -965,6 +972,8 @@ impl StyleEngine {
             animated: FastMap::default(),
             animated_custom: FastMap::default(),
             animated_pseudo: FastMap::default(),
+            moved_pseudos: false,
+            prior_pseudos: None,
             extra_hints: FastMap::default(),
             style_gate: None,
             gate_sweep: false,
@@ -1854,11 +1863,30 @@ impl StyleEngine {
         Device { width: (self.device.width - x).max(0.0), height: (self.device.height - y).max(0.0), ..self.device.clone() }
     }
 
+    /// La pasada en que la primera regla mueve un pseudoelemento puede traer tambien el cambio
+    /// que ha de transicionar: antes de calcularla se guardan los estilos que tienen.
+    fn keep_prior_pseudos(&mut self, stylist: &Stylist) {
+        let moves = stylist.moves_pseudos || self.scoped.built.values().any(|s| s.moves_pseudos);
+        if moves && !self.moved_pseudos {
+            let all = self.data.iter().flat_map(|(n, d)| d.pseudos.iter().map(|p| ((*n, p.0), p.1.clone())));
+            let all: FastMap<(NodeId, PseudoElement), Rc<ComputedStyle>> = all.collect();
+            self.prior_pseudos = (!all.is_empty()).then(|| Box::new(all));
+        }
+        self.moved_pseudos = moves;
+    }
+
+    /// Los estilos que tenian los pseudoelementos antes de la pasada en que alguna hoja empezo a
+    /// moverlos. Se entregan una vez.
+    pub fn take_prior_pseudos(&mut self) -> Option<PriorPseudos> {
+        self.prior_pseudos.take()
+    }
+
     fn restyle_pass(&mut self, doc: &Document, state: &dyn ElementState) -> RestyleStats {
         let stylist = self.ensure_stylist(doc);
         self.scoped.ensure(doc, &self.device);
         let scoped = self.scoped.built.clone();
         self.resolve_implicit_roots(doc, &stylist);
+        self.keep_prior_pseudos(&stylist);
         for (parent, repeated) in std::mem::take(&mut self.dirty.parents) {
             if repeated {
                 let children: Vec<NodeId> = doc.children(parent).collect();

@@ -1296,6 +1296,18 @@ impl w::Host for Bridge {
     fn request_animation_frame(&mut self) {
         self.q.borrow_mut().frame = true;
     }
+    fn css_animations(&mut self, doc: &Document, target: Option<NodeId>, subtree: bool) -> Vec<w::CssAnimation> {
+        self.view(Vec::new(), |v, now| v.css_animations(doc, target, subtree, now))
+    }
+    fn css_animation(&mut self, doc: &Document, id: u64) -> Option<w::CssAnimation> {
+        self.view(None, |v, now| v.css_animation(doc, id, now))
+    }
+    fn css_keyframes(&mut self, doc: &Document, id: u64) -> Vec<w::CssKeyframe> {
+        self.view(Vec::new(), |v, now| v.css_keyframes(doc, id, now))
+    }
+    fn css_control(&mut self, doc: &Document, id: u64, control: w::CssControl) -> Option<u32> {
+        self.view(None, |v, now| v.css_control(doc, id, control, now))
+    }
     fn script_animation(&mut self, doc: &Document, node: NodeId, id: u64, animation: Option<&w::ScriptAnimation>) {
         self.view((), |v, now| v.script_animation(doc, node, id, animation, now));
     }
@@ -1721,7 +1733,8 @@ pub(crate) fn trusted(e: &DomEvent, m: host::Modifiers, left: bool) -> w::Truste
         DomEvent::Input(input_type) => T::Input { kind: "input".into(), data: None, input_type: (*input_type).into(), is_composing: false },
         // Al milisegundo, como lo dan los demas navegadores (0.1 y no 0.10000000149).
         DomEvent::Anim { kind, name, elapsed, pseudo } => {
-            let elapsed = (f64::from(*elapsed) * 1000.0).round() / 1000.0;
+            // Sin cero negativo.
+            let elapsed = (f64::from(*elapsed) * 1000.0).round() / 1000.0 + 0.0;
             let pseudo = pseudo.map_or_else(String::new, |p| format!("::{}", p.name()));
             match kind.starts_with("transition") {
                 true => T::Transition { kind: (*kind).into(), property: name.to_string(), elapsed, pseudo },

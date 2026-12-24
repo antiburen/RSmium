@@ -17,11 +17,12 @@ use crate::selection::{Find, Selection};
 use crate::svg;
 use crate::util::{self, trim};
 use rsm_css::values::{Content, ContentItem, UrlRef};
-use rsm_css::{ComputedStyle, Device, ElementState, MediaList, ParseOptions, StateFlags, StyleEngine, StyleSheet};
+use rsm_css::{ComputedStyle, Device, ElementState, MediaList, ParseOptions, PseudoElement, StateFlags, StyleEngine, StyleSheet};
 use rsm_dom::{Document, Namespace, NodeId};
 use rsm_layout::{Anchor, DefaultText, Layout, NaturalSize, ReplacedContent, ShaperMetrics, StyleChange};
 use rsm_text::{FontDb, TextShaper};
 use rsm_url::Url;
+use rsm_webapi::{CssAnimation, CssControl, CssKeyframe};
 use std::cell::{Ref, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -1679,6 +1680,96 @@ impl View {
             }
         }
         self.animate = true;
+    }
+
+    /// Las transiciones y animaciones de CSS de `target` (con `subtree`, tambien las de sus
+    /// pseudoelementos y descendientes), o de todo el documento, en orden de composicion:
+    /// primero las transiciones, por el cambio de estilo que las creo, el elemento y la
+    /// propiedad; despues las animaciones, por el elemento y su sitio en `animation-name`.
+    pub fn css_animations(&mut self, doc: &Document, target: Option<NodeId>, subtree: bool, now: Instant) -> Vec<CssAnimation> {
+        self.flush_style(doc, now, target.unwrap_or_else(|| doc.root()));
+        self.install_scripted(doc);
+        let inside = |mut n: NodeId, t: NodeId| loop {
+            if n == t {
+                return true;
+            }
+            let Some(p) = doc.get(n).and_then(|x| x.parent()) else { return false };
+            n = p;
+        };
+        let want = |n: NodeId, pseudo: Option<PseudoElement>| match target {
+            None => true,
+            Some(t) if subtree => inside(n, t),
+            Some(t) => n == t && pseudo.is_none(),
+        };
+        let mut list = self.anims.css_list(want, now);
+        // El orden del arbol solo hay que buscarlo si hay mas de un elemento.
+        let mut order: HashMap<NodeId, usize> = list.iter().map(|a| (a.node, usize::MAX)).collect();
+        if order.len() > 1 {
+            for (i, n) in doc.descendants(target.unwrap_or_else(|| doc.root())).enumerate() {
+                if let Some(at) = order.get_mut(&n) {
+                    *at = i + 1;
+                }
+            }
+            // El propio elemento va delante de sus descendientes.
+            if let Some(at) = target.and_then(|t| order.get_mut(&t)) {
+                *at = 0;
+            }
+        }
+        let pseudo_rank = |p: Option<PseudoElement>| match p {
+            None => 0,
+            Some(PseudoElement::Marker) => 1,
+            Some(PseudoElement::Before) => 2,
+            Some(PseudoElement::After) => 3,
+            Some(_) => 4,
+        };
+        list.sort_by_cached_key(|a| {
+            let (generation, index) = if a.transition { (a.order, 0) } else { (0, a.order) };
+            (!a.transition, generation, order.get(&a.node).copied(), pseudo_rank(a.pseudo), index, a.name.clone())
+        });
+        list
+    }
+
+    /// Como esta ahora la transicion o animacion `id`; ver `Animations::css_info`.
+    pub fn css_animation(&mut self, doc: &Document, id: u64, now: Instant) -> Option<CssAnimation> {
+        self.flush_style(doc, now, doc.root());
+        self.anims.css_info(id, now)
+    }
+
+    /// Los fotogramas clave de `id`, con sus valores como los daria `getComputedStyle`.
+    pub fn css_keyframes(&mut self, doc: &Document, id: u64, now: Instant) -> Vec<CssKeyframe> {
+        self.flush_style(doc, now, doc.root());
+        let Some(((node, pseudo), frames)) = self.anims.css_frames(id) else { return Vec::new() };
+        let style = match pseudo {
+            None => self.styles.base_style(node),
+            Some(p) => self.styles.base_pseudo_style(node, p),
+        };
+        let Some(style) = style else { return Vec::new() };
+        let mut style = (*style).clone();
+        frames
+            .into_iter()
+            .map(|f| {
+                let mut values: Vec<(String, String)> = f
+                    .values
+                    .into_iter()
+                    .map(|v| {
+                        let name = v.id().name();
+                        style.set(v);
+                        (name.to_string(), style.resolved_value(name))
+                    })
+                    .collect();
+                values.extend(f.custom.into_iter().map(|(name, v)| (name.to_string(), v.map_or_else(String::new, |v| v.to_string()))));
+                values.sort();
+                CssKeyframe { offset: f.offset, easing: f.easing, values }
+            })
+            .collect()
+    }
+
+    /// Lo que un script le pide a una transicion o animacion de CSS.
+    pub fn css_control(&mut self, doc: &Document, id: u64, control: CssControl, now: Instant) -> Option<u32> {
+        self.flush_style(doc, now, doc.root());
+        let rev = self.anims.css_control(id, control, now)?;
+        self.animate = true;
+        Some(rev)
     }
 
     /// Crea o cambia las animaciones pedidas por scripts, con los estilos ya al dia.

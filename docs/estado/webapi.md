@@ -338,10 +338,13 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   orígenes binarios (`ArrayBuffer`) no se cargan (la cara queda en `error`), `loaded` de una cara de script se
   resuelve mirando su estado cada 50 ms (como mucho un minuto; después, al volver a pedir el estado), no hay eventos `loading`/`loadingdone` por cara y como mucho hay 128 caras
   de script. `check` responde según haya terminado la carga y `document.fonts.load` no devuelve fuentes.
-- Web Animations: `Element.animate()`, `Animation` (reproducir, pausar, cancelar, terminar, invertir, velocidad, tiempos,
-  `finished`, eventos y retirada de las tapadas), `KeyframeEffect`, `document.timeline` y `getAnimations()`. Falta la
-  composición `add`/`accumulate`, `iterationStart` al pintar, otras líneas de tiempo y que `getAnimations()` incluya las de
-  CSS. El reloj lo lleva la página: `finish` llega con un temporizador y no con el fotograma.
+- Web Animations: `Element.animate()` (también sobre un `pseudoElement`), `Animation` (reproducir, pausar, cancelar,
+  terminar, invertir, velocidad, tiempos, `finished`, eventos y retirada de las tapadas), `KeyframeEffect`,
+  `document.timeline` y `getAnimations()`, que incluye las de CSS (`CSSAnimation`, `CSSTransition`; con `pause()`,
+  `animation-play-state` deja de mandar). Falta la composición `add`/`accumulate`, `iterationStart` al pintar, otras
+  líneas de tiempo y el estado pendiente (`pending` es siempre falso y `ready` ya está cumplida). En las de CSS, dos
+  fotogramas en la misma posición con curvas distintas se dan como uno. El reloj lo lleva la página: `finish` llega con
+  un temporizador y no con el fotograma.
 - Pantalla completa: sin bloqueo del teclado (`navigator.keyboard.lock`, `keyboardLock`), sin elegir pantalla (`screen`),
   `navigationUI` se valida y no cambia nada, sin `:-webkit-full-screen-ancestor`, y no entran `<object>`/`<embed>` ni los
   documentos creados por script.
