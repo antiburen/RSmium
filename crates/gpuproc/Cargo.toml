@@ -6,6 +6,11 @@ edition.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[features]
+# Ganchos de prueba (los activa `rsm-host/pruebas`); nunca en el binario: leer lo que presenta cada
+# ventana (`ReadSurface`).
+pruebas = []
+
 [dependencies]
 rsm-sys.workspace = true
 rsm-media.workspace = true

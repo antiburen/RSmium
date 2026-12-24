@@ -32,3 +32,10 @@
 # minutos): a mano con `cargo test -p rsm-html --release --lib matches_the_full_parser_long -- --ignored`
 # al tocar crates/html/src/fast.rs.
 matches_the_full_parser_long | pasada larga | a mano, al tocar el camino rapido
+
+# Equipo local con la sesion desconectada: Windows no siempre compone lo de la GPU en una ventana nueva
+# hasta que se vuelve a conectar.
+# Las capturas de las pruebas leen lo presentado; solo se omite mirar la ventana compuesta.
+surface_handle_shows_foreign_drawing | sesion desconectada | equipo local con la sesion desconectada
+gpu_sandbox_matrix | sesion desconectada | equipo local con la sesion desconectada
+presents_by_gpu_and_falls_back_on_crash | sesion desconectada | equipo local con la sesion desconectada

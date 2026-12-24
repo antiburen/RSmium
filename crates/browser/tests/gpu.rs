@@ -201,6 +201,12 @@ fn window_pixels(report: &str) -> (u64, u64) {
     (surface.parse().unwrap(), copy.parse().unwrap())
 }
 
+/// Una medida en DIP, en los pixeles de una captura de la ventana de 900 DIP de ancho que usan
+/// estas pruebas (con la pantalla al 200 %, el doble).
+fn dip(img_width: u32, v: usize) -> usize {
+    (v as f64 * f64::from(img_width) / 900.0).round() as usize
+}
+
 /// Parte de la ventana en que dos capturas difieren.
 fn difference(o: &Outcome, a: &str, b: &str) -> f64 {
     let limits = rsm_image::Limits { max_pixels: 1 << 26, max_bytes: 1 << 28, max_dimension: 1 << 14 };
@@ -326,9 +332,16 @@ fn presents_by_gpu_and_falls_back_on_crash() {
         omitida("sin GPU de hardware");
         return;
     };
+    // Ademas de lo que presenta la GPU (`capturar`), que Windows lo componga en la ventana: solo se
+    // puede mirar con la sesion conectada.
+    let composed = !rsm_sys::system::session_disconnected();
+    if !composed {
+        omitida("sesion desconectada: no se comprueba que Windows componga la ventana");
+    }
     let script = "esperar_gpu
 gpu gpu.txt
 capturar gpu.png
+#compuesta
 gpu_matar
 esperar_gdi
 capturar tras-caida.png
@@ -343,7 +356,8 @@ esperar_gpu
 gpu gpu.txt
 salir
 ";
-    let o = run_app("normal", script, None, None, true);
+    let check = if composed { "esperar_compuesta 120\ncapturar_ventana compuesta.png" } else { "" };
+    let o = run_app("normal", &script.replace("#compuesta", check), None, None, true);
     assert_not_hung(&o);
     let r = o.reports();
     println!("{r:#?}");
@@ -365,6 +379,10 @@ salir
     assert_ne!(pid(&r[3], 0), pid(&r[3], 1), "incognito no comparte proceso de GPU");
     for n in ["gpu.png", "tras-caida.png", "relanzado.png"] {
         assert!(o.painted(n), "{n} sin pintar");
+    }
+    if composed {
+        let changed = difference(&o, "gpu.png", "compuesta.png");
+        assert!(changed < 0.02, "la ventana no muestra lo presentado ({changed}): {}", o.dir.display());
     }
 }
 
@@ -1457,16 +1475,28 @@ fn translucent_page_over_gpu_video_blends_with_the_current_frame() {
     for i in 0..12 {
         let name = format!("c{i}.png");
         let img = rsm_image::decode(&std::fs::read(o.dir.join(&name)).unwrap(), &limits).unwrap();
-        // El video empieza en x = 20 del contenido (que va de lado a lado) y en la primera fila
-        // no blanca bajo la barra; la capa, 280 filas mas abajo, de x = 220 a 340.
+        // El video mide 640 DIP, empieza en x = 20 del contenido (que va de lado a lado) y en la
+        // primera fila no blanca bajo la barra; la capa, 280 filas mas abajo, de x = 220 a 340. La
+        // escala de la captura sale del ancho del video (con la pantalla al 200 %, el doble).
         let px = |x: usize, y: usize| img.rgba[(y * img.width as usize + x) * 4 + 1];
-        let x = 280;
-        let Some(top) = (100..img.height as usize - 380).find(|&y| px(x, y) < 230 && px(x, y + 1) < 230) else {
+        let width = img.width as usize;
+        let start = dip(img.width, 100);
+        let Some(top) = (start..img.height as usize / 2).find(|&y| px(width / 4, y) < 230 && px(width / 4, y + 1) < 230) else {
             bad.push((name, "no se encuentra la caja del video".to_string()));
             continue;
         };
-        let (inside, above) = (u32::from(px(x, top + 305)), u32::from(px(x, top + 270)));
-        if inside.abs_diff(above / 2) > 14 {
+        let left = (0..width).find(|&x| px(x, top + 1) < 230).unwrap_or(0);
+        let right = (left..width).find(|&x| px(x, top + 1) >= 230).unwrap_or(width);
+        let at = |v: usize| (v * (right - left) + 320) / 640;
+        if top + at(330) >= img.height as usize {
+            bad.push((name, format!("la caja del video no cabe: {left}..{right} desde {top}")));
+            continue;
+        }
+        let x = left + at(260);
+        let (inside, above) = (u32::from(px(x, top + at(305))), u32::from(px(x, top + at(270))));
+        // Encima tiene que haber video (los grises de [`clip`]): una ventana en blanco o en negro
+        // no vale.
+        if !(40..=220).contains(&above) || inside.abs_diff(above / 2) > 14 {
             bad.push((name, format!("dentro {inside}, encima {above}")));
         }
     }
@@ -1527,21 +1557,22 @@ salir
     let px = |x: usize, y: usize| <[u8; 3]>::try_from(&img.rgba[(y * w + x) * 4..][..3]).unwrap();
     // El fondo del aviso (opaco, #202124): filas de arriba con un buen tramo de ese color.
     let box_color = |p: [u8; 3]| p[0].abs_diff(0x20) <= 3 && p[1].abs_diff(0x21) <= 3 && p[2].abs_diff(0x24) <= 3;
-    let rows: Vec<usize> = (0..140).filter(|&y| (0..w).filter(|&x| box_color(px(x, y))).count() > 150).collect();
+    let at = |v| dip(img.width, v);
+    let rows: Vec<usize> = (0..at(140)).filter(|&y| (0..w).filter(|&x| box_color(px(x, y))).count() > at(150)).collect();
     assert!(rows.len() >= 10, "no se ve el aviso: filas {rows:?} ({})", o.dir.display());
     let (first, last) = (rows[0], rows[rows.len() - 1]);
     // Con su texto, en blanco.
     assert!((first..=last).any(|y| (w / 4..w * 3 / 4).any(|x| px(x, y).iter().all(|&c| c > 220))), "aviso sin texto ({})", o.dir.display());
     // Y el video, gris claro, a sus lados y debajo: el aviso esta encima de el. El video, con sus
     // bandas negras, empieza por dentro de las filas del aviso.
-    let low = last - 4;
-    for (x, y) in [(20, low), (w - 20, low), (w / 2, last + 40)] {
+    let low = last - at(4);
+    for (x, y) in [(at(20), low), (w - at(20), low), (w / 2, last + at(40))] {
         let p = px(x, y);
         assert!((120..=220).contains(&p[1]) && p[0].abs_diff(p[1]) <= 12, "no hay video en ({x}, {y}): {p:?} ({})", o.dir.display());
     }
     // Junto a la caja, el video tal cual: sin restos de otra cosa alrededor del aviso.
     let left = (0..w).find(|&x| box_color(px(x, low))).unwrap();
-    for (near, far) in [((left - 6, low), (left - 40, low)), ((w / 2, last + 6), (w / 2, last + 40))] {
+    for (near, far) in [((left - at(6), low), (left - at(40), low)), ((w / 2, last + at(6)), (w / 2, last + at(40)))] {
         let (a, b) = (px(near.0, near.1), px(far.0, far.1));
         assert!(a[1].abs_diff(b[1]) <= 8, "junto al aviso, en {near:?}, {a:?}; video {b:?} ({})", o.dir.display());
     }

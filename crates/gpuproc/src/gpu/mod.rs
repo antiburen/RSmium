@@ -246,6 +246,9 @@ struct Surface {
     pixels: Option<(SharedMemory, u32, u32)>,
     /// El contenido no se ha subido entero desde que se creo o cambio de tamano.
     stale: bool,
+    /// Se ha presentado algo con este tamano (lo mira `ReadSurface`).
+    #[cfg_attr(not(feature = "pruebas"), allow(dead_code))]
+    shown: bool,
 }
 
 /// Comportamiento de prueba (ver [`ENV_TEST`]).
@@ -307,7 +310,7 @@ impl Gpu {
                         if reply != surface {
                             return vec![FromGpu::SurfaceReady { surface: reply, handle }];
                         }
-                        self.surfaces.insert(surface, Surface { producer, width, height, content, pixels: None, stale: true });
+                        self.surfaces.insert(surface, Surface { producer, width, height, content, pixels: None, stale: true, shown: false });
                         vec![FromGpu::SurfaceReady { surface, handle }]
                     }
                     Err(_) => vec![FromGpu::SurfaceFailed { surface }],
@@ -343,6 +346,11 @@ impl Gpu {
                 self.surfaces.remove(&surface);
                 vec![]
             }
+            // Solo el binario de las pruebas lee lo presentado; el publicado no contesta.
+            #[cfg(feature = "pruebas")]
+            ToGpu::ReadSurface { surface } => self.read_surface(surface),
+            #[cfg(not(feature = "pruebas"))]
+            ToGpu::ReadSurface { .. } => vec![],
             ToGpu::GlCommands { context, data } => {
                 if self.mode == Mode::GlCrash {
                     std::process::exit(9);
@@ -428,6 +436,22 @@ impl Gpu {
         }
     }
 
+    /// Lo presentado en `surface`, en trozos de filas enteras que quepan en un mensaje.
+    #[cfg(feature = "pruebas")]
+    fn read_surface(&mut self, surface: u32) -> Vec<FromGpu> {
+        let read = self.surfaces.get(&surface).filter(|s| s.shown).and_then(|s| {
+            let pixels = s.producer.presented().and_then(|t| self.device.read_back(&t)).ok()?;
+            Some((s.width, s.height, pixels))
+        });
+        let Some((width, height, pixels)) = read else {
+            return vec![FromGpu::SurfacePixels { surface, y: 0, width: 1, height: 1, data: rsm_protocol::Bytes(vec![]) }];
+        };
+        let row = width as usize * 4;
+        let rows = (rsm_protocol::gpu::MAX_GPU_PACKET / row).max(1);
+        let chunk = |(i, c): (usize, &[u8])| FromGpu::SurfacePixels { surface, y: (i * rows) as u32, width, height, data: rsm_protocol::Bytes(c.to_vec()) };
+        pixels.chunks(rows * row).enumerate().map(chunk).collect()
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn present(&mut self, surface: u32, width: u32, height: u32, full: bool, damage: &[Rect], videos: &[VideoLayer], gl: &[GlLayer]) -> std::io::Result<()> {
         let Some(s) = self.surfaces.get_mut(&surface) else { return Ok(()) };
@@ -440,7 +464,7 @@ impl Gpu {
         if (s.width, s.height) != (width, height) {
             s.producer.resize(width, height)?;
             s.content = self.device.create_texture(width, height)?;
-            (s.width, s.height, s.stale) = (width, height, true);
+            (s.width, s.height, s.stale, s.shown) = (width, height, true, false);
         }
         let full = s.stale || full || damage.len() > MAX_GPU_DAMAGE;
         let rects: Vec<Rect> =
@@ -519,6 +543,7 @@ impl Gpu {
         }
         drop(back);
         s.producer.present(true)?;
+        s.shown = true;
         for v in videos {
             self.videos.shown(v.stream, v.frame);
         }

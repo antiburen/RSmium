@@ -44,6 +44,7 @@ GpuWindow:: fn copy_bytes(&self) -> usize
 GpuWindow:: fn draw(&mut self, width: u32, height: u32, changed: &[SRect], videos: &[VideoLayer], gl: &[GlLayer], paint: impl FnOnce(&mut [u8])) -> std::io::Result<()>
 GpuWindow:: fn has_surface(&self, width: u32, height: u32) -> bool
 GpuWindow:: fn pid(&self) -> u32
+GpuWindow:: fn read_back(&self) -> std::io::Result<(u32, u32, Vec<u8>)>
 GpuWindow:: fn release_copy(&mut self)
 GpuWindow:: fn up_to_date(&self) -> bool
 GpuWindow:: fn wants_redraw(&self) -> bool
@@ -362,11 +363,6 @@ graphics::gpu: struct GpuPending
 graphics::gpu: struct GpuWindow
 graphics::gpu: type GlSink = Arc<dyn Fn(u32, Vec<u8>) + Send + Sync>
 graphics::gpu: type VideoSink = Arc<dyn Fn(FromGpu) + Send + Sync>
-host: GoneReason::Crashed(Option<u32>)
-host: GoneReason::Killed(String)
-host: GoneReason::LaunchFailed(String)
-host: GoneReason::OutOfMemory
-host: GoneReason::UserKilled
 host: HostConfig.autofill_loopback_http: bool
 host: HostConfig.first_paint_hold: Duration
 host: HostConfig.frame_load_priority: Duration
@@ -399,63 +395,6 @@ host: HostConfig.user_activation: Duration
 host: NetContext.client: Client
 host: NetContext.incognito: bool
 host: NetContext.storage: Arc<LocalStorage>
-host: PageEvent::Audible { page: PageId, audible: bool }
-host: PageEvent::AutofillFocus { page: PageId, frame: PageId, doc: DocumentId, field: Option<rsm_protocol::autofill::AutofillField>, origin: Origin }
-host: PageEvent::BeforeUnload { page: PageId, ask: bool, frame: bool }
-host: PageEvent::Clipboard { page: PageId, data: rsm_sys::window::clipboard::Contents, reply: Option<(PageId, DocumentId, u32)> }
-host: PageEvent::CloseWindow { page: PageId, window: u32 }
-host: PageEvent::ContextMenu { page: PageId, frame: PageId, info: ContextMenuInfo }
-host: PageEvent::Cursor { page: PageId, cursor: Cursor }
-host: PageEvent::Dialog { page: PageId, dialog: u32, kind: DialogKind, message: String, default_text: String, origin: String, embedded: bool }
-host: PageEvent::Download { page: PageId, url: Url }
-host: PageEvent::Favicon { page: PageId, image: Arc<rsm_gfx::Image> }
-host: PageEvent::FindResult { page: PageId, find_id: u32, matches: u32, active: u32, final_update: bool }
-host: PageEvent::FocusWindow { page: PageId, window: u32 }
-host: PageEvent::Form { page: PageId, state: Box<rsm_protocol::FormState> }
-host: PageEvent::FormSubmitted { page: PageId, origin: Origin, url: Url, form: rsm_protocol::autofill::SubmittedForm, incognito: bool }
-host: PageEvent::Frame { page: PageId, damage: Vec<Rect> }
-host: PageEvent::FrameForm { page: PageId, doc: DocumentId, frame: Box<crate::frame_forms::FrameForm>, fresh: bool }
-host: PageEvent::Frozen { page: PageId, ok: bool }
-host: PageEvent::FullscreenEnded { page: PageId }
-host: PageEvent::FullscreenRequest { page: PageId, origin: String }
-host: PageEvent::GlFrame { page: PageId }
-host: PageEvent::Gone { page: PageId, reason: GoneReason }
-host: PageEvent::HistoryGo { page: PageId, delta: i32 }
-host: PageEvent::HistoryTraverse { page: PageId, key: String }
-host: PageEvent::HistoryTraverseCanceled { page: PageId, key: String }
-host: PageEvent::HoverLink { page: PageId, url: Option<Url> }
-host: PageEvent::LoadState { page: PageId, state: LoadState, progress: f32 }
-host: PageEvent::Navigate { page: PageId, nav: Box<PageNavigation> }
-host: PageEvent::NavigationState { page: PageId, state: Vec<u8> }
-host: PageEvent::PasskeyRequest { page: PageId, token: u64 }
-host: PageEvent::Permission { page: PageId, request: RequestId, kind: PermissionKind, origin: Origin }
-host: PageEvent::PictureInPictureRequest { page: PageId }
-host: PageEvent::PointerLockEnded { page: PageId, by_page: bool }
-host: PageEvent::PointerLockRequest { page: PageId, origin: String, unadjusted: bool }
-host: PageEvent::PopupBlocked { page: PageId, url: Url, sandbox: u32 }
-host: PageEvent::Reload { page: PageId }
-host: PageEvent::SameDocument { page: PageId, url: Url, replace: bool, key: String, id: String, state: Vec<u8>, history_state: Vec<u8> }
-host: PageEvent::Scrolled { page: PageId, x: f32, y: f32 }
-host: PageEvent::StopNavigation { page: PageId }
-host: PageEvent::StorageAccess { page: PageId, frame: PageId, request: RequestId, origin: Origin }
-host: PageEvent::TextInput { page: PageId, editable: bool, caret: Rect }
-host: PageEvent::Title { page: PageId, title: String }
-host: PageEvent::Unresponsive { page: PageId, hung: bool }
-host: PageEvent::VideoFrame { page: PageId }
-host: PageEvent::Window { page: PageId, window: u32, nav: Option<Box<PageNavigation>>, features: Option<rsm_protocol::PopupFeatures> }
-host: PageEvent::ZoomWheel { page: PageId, zoom_in: bool }
-host: PageNavigation.body: Option<rsm_net::Body>
-host: PageNavigation.content_type: Option<String>
-host: PageNavigation.disposition: Disposition
-host: PageNavigation.form_check: Option<rsm_net::RedirectCheck>
-host: PageNavigation.initiator: Origin
-host: PageNavigation.method: String
-host: PageNavigation.referrer: Url
-host: PageNavigation.referrer_policy: Option<rsm_net::ReferrerPolicy>
-host: PageNavigation.replace: bool
-host: PageNavigation.sandbox: u32
-host: PageNavigation.url: Url
-host: PageNavigation.user_gesture: bool
 host: PageOptions.height: u32
 host: PageOptions.key: SiteKey
 host: PageOptions.net: NetContext
@@ -463,11 +402,6 @@ host: PageOptions.scale: f32
 host: PageOptions.visible: bool
 host: PageOptions.width: u32
 host: PageOptions.zoom: f32
-host: ProcessInfo.pages: usize
-host: ProcessInfo.pid: u32
-host: ProcessInfo.private_bytes: u64
-host: ProcessInfo.site: String
-host: ProcessInfo.working_set: u64
 host: Processes.cache: crate::cache::CacheHub
 host: Processes.coord: crate::coord::CoordHub
 host: Processes.gpu: gpu::GpuHost
@@ -481,24 +415,18 @@ host: SiteKey.isolated: bool
 host: SiteKey.sandboxed: bool
 host: SiteKey.site: String
 host: SiteKey.within: Option<String>
-host: Traversal.cancelable: bool
-host: Traversal.user: bool
-host: enum GoneReason
-host: enum PageEvent
 host: struct HostConfig
 host: struct NetContext
-host: struct PageNavigation
 host: struct PageOptions
-host: struct ProcessInfo
 host: struct Processes
 host: struct SiteKey
-host: struct Traversal
 host: use crate::delivery::TestDelivery
 host: use crate::embed
 host: use crate::frames::pip::PipVideo
 host: use crate::frames::storage_access
 host: use crate::graphics::gpu
 host: use crate::network::{broker, scripts}
+host: use crate::page_events::{GoneReason, PageEvent, PageNavigation, ProcessInfo, Traversal}
 host: use crate::playback::{gpu_memory, media, mixer}
 host: use crate::service_workers::Asker
 host: use media_panel::{MediaPanelSource, clean_shown}
@@ -563,6 +491,7 @@ mod host::passkeys::fake
 mod idb
 mod inbox
 mod netlog
+mod page_events
 mod timing
 netlog: struct Entry
 netlog: struct NetLog
@@ -612,6 +541,80 @@ network::scripts: fn set_webm_allowed(permissions: &mut Vec<(String, u32)>, on: 
 network::scripts: fn webm_allowed(permissions: &[(String, u32)]) -> bool
 network::scripts: fn zone_table(from: i64, to: i64, offset: &dyn Fn(i64) -> i32) -> Vec<(i64, i32)>
 network::scripts: struct ScriptPolicy
+page_events: GoneReason::Crashed(Option<u32>)
+page_events: GoneReason::Killed(String)
+page_events: GoneReason::LaunchFailed(String)
+page_events: GoneReason::OutOfMemory
+page_events: GoneReason::UserKilled
+page_events: PageEvent::Audible { page: PageId, audible: bool }
+page_events: PageEvent::AutofillFocus { page: PageId, frame: PageId, doc: DocumentId, field: Option<rsm_protocol::autofill::AutofillField>, origin: Origin }
+page_events: PageEvent::BeforeUnload { page: PageId, ask: bool, frame: bool }
+page_events: PageEvent::Clipboard { page: PageId, data: rsm_sys::window::clipboard::Contents, reply: Option<(PageId, DocumentId, u32)> }
+page_events: PageEvent::CloseWindow { page: PageId, window: u32 }
+page_events: PageEvent::ContextMenu { page: PageId, frame: PageId, info: ContextMenuInfo }
+page_events: PageEvent::Cursor { page: PageId, cursor: Cursor }
+page_events: PageEvent::Dialog { page: PageId, dialog: u32, kind: DialogKind, message: String, default_text: String, origin: String, embedded: bool }
+page_events: PageEvent::Download { page: PageId, url: Url }
+page_events: PageEvent::Favicon { page: PageId, image: Arc<rsm_gfx::Image> }
+page_events: PageEvent::FindResult { page: PageId, find_id: u32, matches: u32, active: u32, final_update: bool }
+page_events: PageEvent::FocusWindow { page: PageId, window: u32 }
+page_events: PageEvent::Form { page: PageId, state: Box<rsm_protocol::FormState> }
+page_events: PageEvent::FormSubmitted { page: PageId, origin: Origin, url: Url, form: rsm_protocol::autofill::SubmittedForm, incognito: bool }
+page_events: PageEvent::Frame { page: PageId, damage: Vec<Rect> }
+page_events: PageEvent::FrameForm { page: PageId, doc: DocumentId, frame: Box<crate::frame_forms::FrameForm>, fresh: bool }
+page_events: PageEvent::Frozen { page: PageId, ok: bool }
+page_events: PageEvent::FullscreenEnded { page: PageId }
+page_events: PageEvent::FullscreenRequest { page: PageId, origin: String }
+page_events: PageEvent::GlFrame { page: PageId }
+page_events: PageEvent::Gone { page: PageId, reason: GoneReason }
+page_events: PageEvent::HistoryGo { page: PageId, delta: i32 }
+page_events: PageEvent::HistoryTraverse { page: PageId, key: String }
+page_events: PageEvent::HistoryTraverseCanceled { page: PageId, key: String }
+page_events: PageEvent::HoverLink { page: PageId, url: Option<Url> }
+page_events: PageEvent::LoadState { page: PageId, state: LoadState, progress: f32 }
+page_events: PageEvent::Navigate { page: PageId, nav: Box<PageNavigation> }
+page_events: PageEvent::NavigationState { page: PageId, state: Vec<u8> }
+page_events: PageEvent::PasskeyRequest { page: PageId, token: u64 }
+page_events: PageEvent::Permission { page: PageId, request: RequestId, kind: PermissionKind, origin: Origin }
+page_events: PageEvent::PictureInPictureRequest { page: PageId }
+page_events: PageEvent::PointerLockEnded { page: PageId, by_page: bool }
+page_events: PageEvent::PointerLockRequest { page: PageId, origin: String, unadjusted: bool }
+page_events: PageEvent::PopupBlocked { page: PageId, url: Url, sandbox: u32 }
+page_events: PageEvent::Reload { page: PageId }
+page_events: PageEvent::SameDocument { page: PageId, url: Url, replace: bool, key: String, id: String, state: Vec<u8>, history_state: Vec<u8> }
+page_events: PageEvent::Scrolled { page: PageId, x: f32, y: f32 }
+page_events: PageEvent::StopNavigation { page: PageId }
+page_events: PageEvent::StorageAccess { page: PageId, frame: PageId, request: RequestId, origin: Origin }
+page_events: PageEvent::TextInput { page: PageId, editable: bool, caret: Rect }
+page_events: PageEvent::Title { page: PageId, title: String }
+page_events: PageEvent::Unresponsive { page: PageId, hung: bool }
+page_events: PageEvent::VideoFrame { page: PageId }
+page_events: PageEvent::Window { page: PageId, window: u32, nav: Option<Box<PageNavigation>>, features: Option<rsm_protocol::PopupFeatures> }
+page_events: PageEvent::ZoomWheel { page: PageId, zoom_in: bool }
+page_events: PageNavigation.body: Option<rsm_net::Body>
+page_events: PageNavigation.content_type: Option<String>
+page_events: PageNavigation.disposition: Disposition
+page_events: PageNavigation.form_check: Option<rsm_net::RedirectCheck>
+page_events: PageNavigation.initiator: Origin
+page_events: PageNavigation.method: String
+page_events: PageNavigation.referrer: Url
+page_events: PageNavigation.referrer_policy: Option<rsm_net::ReferrerPolicy>
+page_events: PageNavigation.replace: bool
+page_events: PageNavigation.sandbox: u32
+page_events: PageNavigation.url: Url
+page_events: PageNavigation.user_gesture: bool
+page_events: ProcessInfo.pages: usize
+page_events: ProcessInfo.pid: u32
+page_events: ProcessInfo.private_bytes: u64
+page_events: ProcessInfo.site: String
+page_events: ProcessInfo.working_set: u64
+page_events: Traversal.cancelable: bool
+page_events: Traversal.user: bool
+page_events: enum GoneReason
+page_events: enum PageEvent
+page_events: struct PageNavigation
+page_events: struct ProcessInfo
+page_events: struct Traversal
 playback::gpu_memory: fn load(dir: &Path) -> Option<GpuCaps>
 playback::gpu_memory: fn note(media: &MediaHub, gpu: &GpuHost, dir: Option<&Path>)
 playback::media: GpuCaps.decided: bool

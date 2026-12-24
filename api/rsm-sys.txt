@@ -219,6 +219,7 @@ SurfaceProducer:: fn back_buffer(&self) -> io::Result<Texture>
 SurfaceProducer:: fn handle(&self) -> BorrowedHandle<'_>
 SurfaceProducer:: fn new(device: &Device, width: u32, height: u32) -> io::Result<SurfaceProducer>
 SurfaceProducer:: fn present(&self, vsync: bool) -> io::Result<()>
+SurfaceProducer:: fn presented(&self) -> io::Result<Texture>
 SurfaceProducer:: fn resize(&self, width: u32, height: u32) -> io::Result<()>
 SurfaceView:: fn new(window: &Window, surface: BorrowedHandle<'_>) -> io::Result<SurfaceView>
 Texture:: fn desc(&self) -> &TextureDesc
@@ -892,6 +893,7 @@ mod window
 mod window::auth
 mod window::clipboard
 mod window::dialog
+net: fn abort(stream: &TcpStream)
 net: fn is_keepalive_failure(error: &io::Error) -> bool
 net: fn keepalive(stream: &TcpStream) -> io::Result<Option<(Duration, Duration)>>
 net: fn set_keepalive(stream: &TcpStream, idle: Duration, interval: Duration) -> io::Result<()>
@@ -930,6 +932,7 @@ replace: Stored::Unread
 replace: Stored::Value(T)
 replace: enum Bad
 replace: enum Stored<T>
+replace: fn beside(path: &Path) -> PathBuf
 replace: fn exists(path: &Path) -> bool
 replace: fn found(path: &Path)
 replace: fn load<T>(path: &Path, max: u64, parse: impl Fn(&[u8]) -> Result<T, Bad>) -> Stored<T>
@@ -1022,6 +1025,7 @@ system: fn on_fixed_drive(path: &Path) -> bool
 system: fn open_external(url: &str) -> io::Result<()>
 system: fn preferred_languages() -> io::Result<Vec<String>>
 system: fn prefers_dark_theme() -> bool
+system: fn session_disconnected() -> bool
 system: fn system_directory() -> io::Result<PathBuf>
 system: fn validate_external_url(url: &str) -> Result<String, ExternalUrlError>
 system: fn windows_version() -> Option<(u32, u32, u32)>

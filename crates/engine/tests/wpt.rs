@@ -201,6 +201,12 @@ fn serve_cache(t: &mut Test, side: &mut CacheSide) -> usize {
     n
 }
 
+/// Una pagina sin testharness.js (un reftest) no da subpruebas: cargarla solo gasta su plazo sin
+/// resultados.
+fn harnessed(file: &Path) -> bool {
+    file.extension().is_some_and(|e| e == "js") || std::fs::read(file).is_ok_and(|b| b.windows(14).any(|w| w == b"testharness.js"))
+}
+
 fn serve(t: &mut Test, server: &wptserve::Server, served: &mut Served) -> usize {
     // Las respuestas sin fin acaban cuando la pagina las corta o cuando se pide cerrarlas.
     let mut still = Vec::new();
@@ -461,7 +467,7 @@ fn web_platform_tests() {
     for d in dirs.split(',') {
         let mut files = Vec::new();
         collect(&root.join(d.trim()), &mut files);
-        for f in files {
+        for f in files.into_iter().filter(|f| harnessed(f)) {
             jobs.extend(variants(&root, &f));
         }
     }

@@ -328,10 +328,14 @@ fn surface_handle_shows_foreign_drawing() {
     })
     .unwrap();
     el.kill_timer(timer);
-    let img = win.capture().unwrap();
-    let c = img.pixels[(img.height / 2 * img.width + img.width / 2) as usize];
-    println!("captura {}x{}, centro 0x{c:08x}", img.width, img.height);
-    assert!(same_color(c, 0xFF00_7FFF), "no se ve la superficie: 0x{c:08x}");
+    if rsm_sys::system::session_disconnected() {
+        omitida("sesion desconectada: no se comprueba que Windows componga la superficie");
+    } else {
+        let img = win.capture().unwrap();
+        let c = img.pixels[(img.height / 2 * img.width + img.width / 2) as usize];
+        println!("captura {}x{}, centro 0x{c:08x}", img.width, img.height);
+        assert!(same_color(c, 0xFF00_7FFF), "no se ve la superficie: 0x{c:08x}");
+    }
     drop(view);
     drop(win);
 }
@@ -676,6 +680,8 @@ struct Run {
     lines: Vec<String>,
     shared_ok: Option<bool>,
     surface_ok: Option<bool>,
+    /// No se miro la ventana: la sesion esta desconectada.
+    surface_skipped: bool,
     leaked: bool,
 }
 
@@ -707,7 +713,7 @@ fn run_child(data: &[u8], base: SandboxConfig, consumer: Option<&Device>, el: &r
         Err(e) => {
             // Falla cerrado: ni siquiera arranco. Lo decide `run_child_retrying`.
             let _ = std::fs::remove_file(&secret);
-            return Run { lines: vec![format!("canal|lanzamiento: {e}")], shared_ok: None, surface_ok: None, leaked: false };
+            return Run { lines: vec![format!("canal|lanzamiento: {e}")], shared_ok: None, surface_ok: None, surface_skipped: false, leaked: false };
         }
     };
     let shm = SharedMemory::create(data.len()).unwrap();
@@ -715,7 +721,7 @@ fn run_child(data: &[u8], base: SandboxConfig, consumer: Option<&Device>, el: &r
     let h = shm.share_with(child.as_handle(), SharedAccess::ReadOnly).unwrap();
     let params =
         format!("{}\n{}\n{}\n{}\n{}", h.0, data.len(), tcp.local_addr().unwrap(), secret.display(), rsm_sys::system::system_directory().unwrap().display());
-    let mut run = Run { lines: Vec::new(), shared_ok: None, surface_ok: None, leaked: false };
+    let mut run = Run { lines: Vec::new(), shared_ok: None, surface_ok: None, surface_skipped: false, leaked: false };
     let mut view: Option<gpu::SurfaceView> = None;
     // El canal se lee en otro hilo y este atiende los mensajes de la ventana mientras espera: con
     // el equipo cargado el hijo tarda, y una ventana sin atender 5 s pasa a «no responde» y DWM
@@ -787,7 +793,9 @@ fn run_child(data: &[u8], base: SandboxConfig, consumer: Option<&Device>, el: &r
             continue;
         }
         if m == "presentada" {
-            if view.is_some() {
+            // Con la sesion desconectada no se puede saber si se ve: queda sin comprobar.
+            run.surface_skipped = view.is_some() && rsm_sys::system::session_disconnected();
+            if view.is_some() && !run.surface_skipped {
                 let mut last = 0;
                 // DWM tarda unos fotogramas en componer por primera vez una superficie ajena, y
                 // mucho mas con el equipo cargado: hasta 10 s de reloj.
@@ -819,6 +827,11 @@ fn run_child(data: &[u8], base: SandboxConfig, consumer: Option<&Device>, el: &r
     run
 }
 
+/// El padre vio en su ventana la superficie del hijo (o no pudo mirar, y tampoco fallo).
+fn surface_seen(run: &Run) -> bool {
+    run.surface_ok == Some(true) || (run.surface_skipped && run.surface_ok.is_none())
+}
+
 /// Con el equipo muy cargado un hijo puede no llegar a arrancar, perder el canal o tardar mas
 /// de la cuenta en que DWM componga: se repite hasta tres veces. Lo que importa no se relaja:
 /// cada intento que llega al final se comprueba entero (aislamiento incluido), y para el perfil
@@ -828,8 +841,7 @@ fn run_child_retrying(data: &[u8], cfg: &SandboxConfig, consumer: Option<&Device
     for attempt in 1..=3 {
         let run = run_child(data, cfg.clone(), consumer, el);
         let broken = field(&run.lines, "canal|").is_some() || field(&run.lines, "red|").is_none();
-        let incomplete =
-            must_work && consumer.is_some() && (run.shared_ok != Some(true) || run.surface_ok != Some(true) || !ok(&run.lines, "decodificar_dxva"));
+        let incomplete = must_work && consumer.is_some() && (run.shared_ok != Some(true) || !surface_seen(&run) || !ok(&run.lines, "decodificar_dxva"));
         if !broken {
             // Aunque se repita, el aislamiento de este intento debe ser completo.
             for k in ["red|", "archivo|", "listar|", "proceso|"] {
@@ -973,7 +985,10 @@ fn gpu_sandbox_matrix() {
             assert!(ok(&p.lines, s), "perfil propuesto: {s} = {:?}", field(&p.lines, &format!("{s}|")));
         }
         assert_eq!(p.shared_ok, Some(true), "el navegador debe poder leer la textura del proceso de GPU");
-        assert_eq!(p.surface_ok, Some(true), "el navegador debe poder mostrar la superficie del proceso de GPU");
+        if p.surface_skipped {
+            omitida("sesion desconectada: no se comprueba que se vea la superficie del proceso de GPU");
+        }
+        assert!(surface_seen(p), "el navegador debe poder mostrar la superficie del proceso de GPU");
         assert_eq!(field(&p.lines, "registro_usuario|"), Some("bloqueado"));
         assert_eq!(field(&p.lines, "verificado_gpu|"), Some("ok"), "el hijo pasa la verificacion del proceso de GPU tras usar la GPU");
         let parent_has_text = rsm_sys::window::clipboard::get_text().is_ok_and(|t| t.is_some_and(|t| !t.is_empty()));

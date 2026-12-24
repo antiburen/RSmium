@@ -199,6 +199,12 @@ impl SurfaceProducer {
         present(&self.swap, vsync)
     }
 
+    /// Lo ultimo presentado, para leerlo (como [`Presenter::presented`]). Sin ninguna
+    /// presentacion con este tamano, su contenido no esta definido.
+    pub fn presented(&self) -> io::Result<Texture> {
+        buffer(&self.swap, SWAP_BUFFERS - 1)
+    }
+
     /// Cambia el tamano de los buffers; el handle y quien lo muestra siguen igual. No puede
     /// quedar ninguna referencia a un buffer anterior.
     pub fn resize(&self, width: u32, height: u32) -> io::Result<()> {
