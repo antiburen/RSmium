@@ -44,6 +44,8 @@ const CONSOLE_RATE: f32 = 50.0;
 const TASK_SLICE: Duration = Duration::from_millis(12);
 /// Separacion minima entre fotogramas de `requestAnimationFrame`.
 const FRAME: Duration = Duration::from_millis(15);
+/// Sin mas noticias de un gesto en este tiempo, ha terminado.
+const SCROLL_SETTLE: Duration = Duration::from_millis(100);
 /// Vueltas de la cola de peticiones de los scripts en una sola llamada.
 const MAX_DRAIN_ROUNDS: usize = 32;
 
@@ -587,9 +589,14 @@ impl Doc {
             self.scroll_seen = scroll;
             let root = self.dom.doc().root();
             self.dispatch(root, DomEvent::Simple("scroll"));
+            self.expect_scroll_end(root);
         }
-        self.box_scrolls();
-        self.frame_scrolls();
+        self.box_scrolls(now);
+        self.frame_scrolls(now);
+        // Lo que un manejador volvio a mover, y los `scrollend` que esperan, van en el siguiente.
+        if !self.view.moved_boxes.is_empty() || !self.view.scroll_ends.is_empty() || self.view.frames.values().any(|f| f.1.frames_moved()) {
+            host.request_frame();
+        }
         let Some(s) = self.dom.script() else { return };
         let ms = s.now_ms();
         self.video_frame_callbacks(ms);
@@ -931,6 +938,7 @@ impl Doc {
         }
         if q.scrolled {
             self.view.canvas.stale = true;
+            host.request_frame();
         }
     }
 
@@ -1031,24 +1039,57 @@ impl Doc {
     }
 
     /// El `scroll` de los documentos de dentro que se movieron.
-    fn frame_scrolls(&mut self) {
+    fn frame_scrolls(&mut self, now: Instant) {
         for step in self.frame_steps(crate::view::View::frames_moved) {
             self.in_frame(step, |d| {
                 if std::mem::take(&mut d.view.root_moved) {
                     let root = d.dom.doc().root();
                     d.dispatch(root, DomEvent::Simple("scroll"));
+                    d.expect_scroll_end(root);
                 }
-                d.box_scrolls();
-                d.frame_scrolls();
+                d.box_scrolls(now);
+                d.frame_scrolls(now);
             });
         }
     }
 
-    /// `scroll` de las cajas y campos de este documento que se han desplazado.
-    fn box_scrolls(&mut self) {
-        for n in std::mem::take(&mut self.view.moved_boxes) {
-            if self.dom.doc().is_connected(n) {
-                self.dispatch(n, DomEvent::BoxScroll);
+    /// El documento se desplazo: su `scrollend`, si alguien lo oye (puede haberse apuntado al
+    /// oir el `scroll`).
+    fn expect_scroll_end(&mut self, root: NodeId) {
+        if self.dom.script().is_some_and(|s| s.window.listens_to(&["scrollend"])) {
+            self.view.scroll_ends.push(self.dom.doc(), root);
+        }
+    }
+
+    /// `scroll` de las cajas y campos de este documento que se han desplazado, y `scrollend`
+    /// de lo que ya esta quieto.
+    fn box_scrolls(&mut self, now: Instant) {
+        if std::mem::take(&mut self.view.scroll_gesture) {
+            self.view.scroll_hold = Some(now + SCROLL_SETTLE);
+        }
+        let moved = self.view.moved_boxes.take();
+        if !moved.is_empty() {
+            // Sin quien los oiga no se construye ningun evento.
+            let heard = self.dom.script().is_some_and(|s| s.window.listens_to(&["scroll", "scrollend"]));
+            for n in moved {
+                let doc = self.dom.doc();
+                if doc.is_connected(n) && (heard || doc.attr(n, "onscroll").is_some() || doc.attr(n, "onscrollend").is_some()) {
+                    self.dispatch(n, DomEvent::BoxScroll("scroll"));
+                    self.view.scroll_ends.push(self.dom.doc(), n);
+                }
+            }
+        }
+        if self.view.scroll_hold.is_some_and(|t| now < t) || self.dragging_bar() {
+            return;
+        }
+        for n in self.view.scroll_ends.take() {
+            let doc = self.dom.doc();
+            if self.view.gliding_box(doc, n, now) {
+                self.view.scroll_ends.push(doc, n);
+            } else if n == doc.root() {
+                self.dispatch(n, DomEvent::Simple("scrollend"));
+            } else if doc.is_connected(n) {
+                self.dispatch(n, DomEvent::BoxScroll("scrollend"));
             }
         }
     }

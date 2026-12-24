@@ -1960,7 +1960,7 @@ pub(crate) fn trusted(e: &DomEvent, m: host::Modifiers, left: bool) -> w::Truste
                 false => T::Animation { kind: (*kind).into(), name: name.to_string(), elapsed, pseudo, animation: *id },
             }
         }
-        DomEvent::BoxScroll => T::Simple { kind: "scroll".into(), bubbles: false, cancelable: false },
+        DomEvent::BoxScroll(kind) => T::Simple { kind: (*kind).into(), bubbles: false, cancelable: false },
         DomEvent::Simple("input") => T::Input { kind: "input".into(), data: None, input_type: "insertText".into(), is_composing: false },
         DomEvent::Simple(kind) => {
             let bubbles = !matches!(*kind, "load" | "error" | "toggle");

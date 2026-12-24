@@ -428,9 +428,16 @@ fn an_overflowing_text_area_has_a_bar_the_wheel_and_a_drag() {
     // Tirar del pulgar hasta abajo del todo no mueve el cursor.
     t.js("a.focus(); a.setSelectionRange(0, 0); 0");
     let bar = (r[0] + r[2] - 8.0) as i32;
+    t.js("window.told = []; a.onscroll = () => told.push('scroll'); a.onscrollend = () => told.push('end'); 0");
     button(&mut t, true, bar, (r[1] + 6.0) as i32);
     drag(&mut t, bar, 500);
+    t.tick(400);
+    t.tick(16);
+    // Con el pulgar cogido aun no ha terminado.
+    assert_eq!(t.js("told.join()"), "scroll");
     button(&mut t, false, bar, 500);
+    t.tick(16);
+    assert_eq!(t.js("told.join()"), "scroll,end");
     assert_eq!(t.js("[a.scrollTop + a.clientHeight === a.scrollHeight, a.selectionStart].join(' ')"), "true 0");
     // Arrastrar la seleccion por debajo del borde va trayendo el texto.
     t.js("a.scrollTop = 0; 0");
@@ -447,4 +454,81 @@ fn an_overflowing_text_area_has_a_bar_the_wheel_and_a_drag() {
     t.js("a.scrollTop = 0; a.setSelectionRange(0, 0); a.blur(); a.scrollTop = 7; a.focus(); a.scrollIntoView(); 0");
     t.tick(16);
     assert_eq!(t.js("a.scrollTop"), "7");
+}
+
+#[test]
+fn every_way_of_scrolling_a_box_is_told_and_then_its_end() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><body style='margin:0'><div id=d tabindex=0 style='height:40px;overflow:auto' onscroll='attr++'><div style='height:200px'></div><p id=x style='height:40px;margin:0'>x</p><div style='height:200px'></div></div><a id=l href='#x' style='display:block;height:20px'>go</a><div id=host></div>");
+    t.js("window.attr = 0; window.seen = [];\
+          document.addEventListener('scroll', v => seen.push((v.target.id || v.target.nodeName) + ' capture'), true);\
+          d.addEventListener('scroll', () => seen.push('scroll'));\
+          d.onscrollend = () => seen.push('end');\
+          document.addEventListener('scrollend', () => seen.push('document end'));\
+          addEventListener('scrollend', () => seen.push('window end')); 0");
+    let after = |t: &mut Test, ms: u64| {
+        for _ in 0..(ms / 16).max(1) {
+            t.tick(16);
+        }
+        let seen = t.js("seen.join()");
+        t.js("seen.length = 0; 0");
+        seen
+    };
+    let one = "d capture,scroll,end";
+    for code in ["d.scrollTo(0, 20)", "d.scrollBy(0, 5)", "x.scrollIntoView()"] {
+        t.js(&format!("{code}; 0"));
+        assert_eq!(after(&mut t, 16), one, "{code}");
+    }
+    // Suave: un `scroll` por fotograma y un solo final.
+    t.js("d.scrollTo({top: 0, behavior: 'smooth'}); 0");
+    let seen = after(&mut t, 600);
+    assert!(seen.matches("scroll").count() > 2 && seen.matches("end").count() == 1 && seen.ends_with("end"), "{seen}");
+    // El teclado y un ancla.
+    t.js("d.focus(); 0");
+    t.key(Key::Down);
+    let seen = after(&mut t, 600);
+    assert!(seen.starts_with("d capture,scroll") && seen.ends_with("end") && seen.matches("end").count() == 1, "{seen}");
+    t.js("d.scrollTop = 0; 0");
+    after(&mut t, 16);
+    t.click_on("l");
+    assert_eq!(after(&mut t, 600), one);
+    assert_eq!(t.js("d.scrollTop > 100 && attr > 4"), "true");
+    // Lo que un manejador vuelve a mover se cuenta en el fotograma siguiente, sin bucle.
+    t.js("d.scrollTop = 0; 0");
+    after(&mut t, 16);
+    t.js("window.again = 0; d.addEventListener('scroll', () => { if (again < 100) d.scrollTop = ++again; }); d.scrollTop = 50;\
+          requestAnimationFrame(() => seen.push('frame')); 0");
+    t.tick(16);
+    assert_eq!(t.js("[again, seen.join()].join(' ')"), "1 d capture,scroll,end,frame");
+    t.tick(16);
+    assert_eq!(t.js("again"), "2");
+    // Dentro de un arbol de sombra no sale de el.
+    t.js("d.remove(); seen.length = 0; const r = host.attachShadow({mode: 'open'}); r.innerHTML = '<div style=\"height:40px;overflow:auto\"><div style=\"height:99px\"></div></div>';\
+          r.addEventListener('scroll', () => seen.push('root'), true); r.firstChild.scrollTop = 9; 0");
+    assert_eq!(after(&mut t, 16), "root");
+    // El documento: a la ventana tambien, y su final.
+    t.js("document.body.style.height = '3000px'; scrollTo(0, 100); 0");
+    assert_eq!(after(&mut t, 16), "#document capture,document end,window end");
+}
+
+#[test]
+fn hundreds_of_boxes_scrolled_at_once_are_all_told() {
+    let mut t = Test::scripted();
+    // El marco en blanco no llega a "cargado" en este anfitrion: no se espera por el.
+    t.load_pending("<!DOCTYPE html><body style='margin:0'><iframe id=f></iframe>");
+    t.js("window.told = new Set();\
+          document.addEventListener('scroll', v => told.add(v.target), true);\
+          for (let i = 0; i < 500; i++) document.body.insertAdjacentHTML('beforeend', '<div class=b style=\"height:2px;overflow:auto\"><p style=\"height:9px;margin:0\"></p></div>');\
+          const all = document.querySelectorAll('.b'); all.forEach(e => e.scrollTop = 3);\
+          document.body.insertAdjacentHTML('beforeend', '<div id=gone style=\"height:2px;overflow:auto\"><p style=\"height:9px\"></p></div>');\
+          gone.scrollTop = 3; gone.remove(); 0");
+    t.tick(16);
+    assert_eq!(t.js("told.size"), "500");
+    // En el documento de un marco.
+    t.js("const doc = f.contentDocument; doc.body.innerHTML = '<div style=\"height:20px;overflow:auto\"><p style=\"height:99px\"></p></div>';\
+          const e = doc.body.firstChild; window.framed = [];\
+          e.onscroll = () => framed.push('scroll'); e.onscrollend = () => framed.push('end'); e.scrollTop = 7; 0");
+    t.tick(16);
+    t.tick(16);
+    assert_eq!(t.js("framed.join()"), "scroll,end");
 }

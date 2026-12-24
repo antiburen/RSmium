@@ -138,7 +138,9 @@ pub(crate) fn natural_size(doc: &Document, n: NodeId, st: &ComputedStyle, shaper
         }
         // Como en Chrome, un area de texto se apoya en la linea por su borde de abajo.
         Kind::Area => {
-            let bar = if matches!(st.layout.overflow_y, Overflow::Auto | Overflow::Scroll) { BAR } else { 0.0 };
+            // En vertical (aun maquetada en horizontal) no hay hueco que reservar en el ancho.
+            let auto = matches!(st.layout.overflow_y, Overflow::Auto | Overflow::Scroll);
+            let bar = if auto && !st.text.writing_mode.is_vertical() { BAR } else { 0.0 };
             NaturalSize::control((num("cols", 20.0) * average_width(shaper, st)).ceil() + bar, num("rows", 2.0) * lh, None)
         }
         // Sin aspecto nativo no tienen tamano propio (Chrome).
@@ -384,7 +386,7 @@ pub(crate) fn scroll_field(v: &mut View, doc: &Document, n: NodeId, to: (f32, f3
     let to = (to.0.clamp(0.0, width - client_width), to.1.clamp(0.0, height - client.h));
     let moved = v.shared.forms.borrow_mut().get_mut(n).is_some_and(|c| std::mem::replace(&mut c.scroll, to) != to);
     if moved {
-        v.box_scrolled(n);
+        v.box_scrolled(doc, n);
     }
     true
 }

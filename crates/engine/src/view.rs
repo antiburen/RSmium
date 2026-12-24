@@ -52,8 +52,39 @@ const LAZY_MARGIN: f32 = 1250.0;
 const MAX_IMAGE_SCAN: usize = 20_000;
 /// Animaciones de scripts en espera de una pasada de estilos como mucho.
 const MAX_PENDING_ANIMATIONS: usize = 1024;
-/// Cajas desplazadas que esperan su `scroll`.
-const MAX_MOVED_BOXES: usize = 64;
+/// A partir de cuantas cajas a la espera se miran las que ya salieron del documento.
+const PRUNE_MOVED_BOXES: usize = 1024;
+
+/// Cajas desplazadas a la espera de su aviso, en orden de llegada y sin repetir. Caben todas
+/// las del documento: cada una lo recibe.
+#[derive(Default)]
+pub(crate) struct MovedBoxes {
+    order: Vec<NodeId>,
+    seen: HashSet<NodeId>,
+    prune_at: usize,
+}
+
+impl MovedBoxes {
+    pub(crate) fn push(&mut self, doc: &Document, n: NodeId) {
+        if !self.seen.insert(n) {
+            return;
+        }
+        self.order.push(n);
+        // Sin fotogramas (una pestana oculta) lo que ya no esta no se acumula.
+        if self.order.len() >= self.prune_at.max(PRUNE_MOVED_BOXES) {
+            self.order.retain(|n| doc.is_connected(*n));
+            self.seen = self.order.iter().copied().collect();
+            self.prune_at = self.order.len() * 2;
+        }
+    }
+    pub(crate) fn take(&mut self) -> Vec<NodeId> {
+        self.seen.clear();
+        std::mem::take(&mut self.order)
+    }
+    pub(crate) fn is_empty(&self) -> bool {
+        self.order.is_empty()
+    }
+}
 
 /// Entorno de la pagina.
 #[derive(Clone)]
@@ -457,7 +488,13 @@ pub(crate) struct View {
     /// El viewport se movio y aun no se dio su `scroll` (lo usan los documentos de dentro).
     pub(crate) root_moved: bool,
     /// Cajas y campos cuyo contenido se ha desplazado: les toca `scroll` en el proximo fotograma.
-    pub(crate) moved_boxes: Vec<NodeId>,
+    pub(crate) moved_boxes: MovedBoxes,
+    /// Las que aun esperan su `scrollend` (la raiz es el documento).
+    pub(crate) scroll_ends: MovedBoxes,
+    /// Un gesto (panel tactil, el compositor) movio algo desde el ultimo fotograma...
+    pub(crate) scroll_gesture: bool,
+    /// ...y hasta entonces puede seguir: `scrollend` espera.
+    pub(crate) scroll_hold: Option<Instant>,
     hidden_since: Option<Instant>,
     /// Hojas de los arboles de sombra.
     shadow: crate::shadow::ShadowSheets,
@@ -586,7 +623,10 @@ impl View {
             scrolled: HashMap::new(),
             glides: Vec::new(),
             root_moved: false,
-            moved_boxes: Vec::new(),
+            moved_boxes: MovedBoxes::default(),
+            scroll_ends: MovedBoxes::default(),
+            scroll_gesture: false,
+            scroll_hold: None,
             hidden_since: (!env.visible).then(Instant::now),
             shadow: Default::default(),
             style_csp: Vec::new(),
@@ -1174,7 +1214,7 @@ impl View {
             if let Some(c) = self.shared.forms.borrow_mut().get_mut(n) {
                 c.scroll = to;
             }
-            self.box_scrolled(n);
+            self.box_scrolled(doc, n);
         }
         self.control_noted(doc, n);
         self.owners_changed(doc, n);
@@ -1692,7 +1732,7 @@ impl View {
         }
         self.root_moved |= moved && root;
         if moved && !root {
-            self.box_scrolled(n);
+            self.box_scrolled(doc, n);
             self.scroll_gen += 1;
             if at == (0.0, 0.0) {
                 self.scrolled.remove(&n);
@@ -1704,11 +1744,16 @@ impl View {
     }
 
     /// Lo que hay dentro de `n` (no el documento) se ha desplazado.
-    pub(crate) fn box_scrolled(&mut self, n: NodeId) {
-        if self.moved_boxes.len() < MAX_MOVED_BOXES && !self.moved_boxes.contains(&n) {
-            self.moved_boxes.push(n);
-        }
+    pub(crate) fn box_scrolled(&mut self, doc: &Document, n: NodeId) {
+        self.moved_boxes.push(doc, n);
         self.canvas.stale = true;
+    }
+
+    /// `n` (el documento, si es la raiz) aun va de camino.
+    pub(crate) fn gliding_box(&self, doc: &Document, n: NodeId, now: Instant) -> bool {
+        let root = doc.document_element();
+        let n = if n == doc.root() { root } else { Some(n) };
+        self.glides.iter().any(|g| Some(g.node) == n) || (n == root && self.goal.is_some_and(|g| g.1 > now))
     }
 
     /// Zonas donde la rueda no desplaza sin mas el documento: cajas con barra propia, controles
@@ -1983,7 +2028,7 @@ impl View {
 
     /// El viewport de este documento de dentro, o de uno suyo, se movio sin dar su aviso.
     pub(crate) fn frames_moved(&self) -> bool {
-        self.root_moved || !self.moved_boxes.is_empty() || self.frames.values().any(|f| f.1.frames_moved())
+        self.root_moved || !self.moved_boxes.is_empty() || !self.scroll_ends.is_empty() || self.frames.values().any(|f| f.1.frames_moved())
     }
 
     /// La rueda sobre este documento de dentro puede no ser de quien lo contiene: algo suyo, o de

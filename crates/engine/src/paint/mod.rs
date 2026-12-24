@@ -193,6 +193,7 @@ impl View {
         let was = self.root_scroll(doc);
         let at = self.layout.set_scroll(root, to.0 / s, to.1 / s);
         self.scrolls += 1;
+        self.scroll_gesture |= at != was;
         let margin = REFILL * self.env.height as f32;
         if self.canvas.frame.as_ref().is_none_or(|f| f.rigid || !f.covers(to, margin)) {
             self.canvas.stale = true;
