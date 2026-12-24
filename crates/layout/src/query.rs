@@ -6,7 +6,7 @@ use crate::classify::{has_transform, is_scroller};
 use crate::engine::margins;
 use crate::fragment::{Frag, ItemKind, frag_flag};
 use crate::geom::{Affine, Rect};
-use crate::paint::{Anchor, PaintItem, PaintKind, clip_rect, transform_of};
+use crate::paint::{Anchor, PaintItem, PaintKind, clip_rect, reference_box, transform_of};
 use crate::positioned::relative_offset;
 use crate::tree::{Kind, NONE, Part, flag::*};
 use rsm_css::values::*;
@@ -236,7 +236,7 @@ impl Layout {
             if f.flags & (frag_flag::VIEWPORT | frag_flag::TABLE_GRID) == 0 {
                 let st = &self.tree.b(f.bx).style;
                 if has_transform(st) {
-                    m = transform_of(st, Rect::new(0.0, 0.0, f.w, f.h)).then_outer(m);
+                    m = transform_of(st, reference_box(st, f)).then_outer(m);
                 }
             }
             let (dx, dy) = self.offset(g, i);

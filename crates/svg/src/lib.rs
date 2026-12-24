@@ -815,6 +815,14 @@ impl<'a> Renderer<'a> {
     /// Transformacion propia: `translate`, `rotate`, `scale` y `transform`, alrededor de su
     /// origen. Sin `transform` en las hojas vale la del atributo.
     fn own_transform(&self, n: NodeId) -> Transform {
+        let mut budget = MAX_SVG_ITEMS;
+        // Los valores heredados salen del estilo computado, sin pasar por los antecesores.
+        self.transform_in(n, &mut |stroked| self.local_box(n, &self.state_from(n, &State::new(Color::BLACK), true), stroked, 0, &mut budget))
+    }
+
+    /// Como [`Self::own_transform`], con la caja del propio elemento (la de `fill-box` o, con
+    /// `true`, la de `stroke-box`) a cargo de quien llama.
+    fn transform_in(&self, n: NodeId, object: &mut dyn FnMut(bool) -> Option<Rect>) -> Transform {
         let computed = self.computed(n);
         let css = computed.as_deref().map(|s| &s.effects);
         let attribute = match css {
@@ -824,10 +832,12 @@ impl<'a> Renderer<'a> {
         if attribute.is_none() && css.is_none_or(|e| e.transform.is_none() && e.translate.0.is_none() && e.rotate.0.is_none() && e.scale.0.is_none()) {
             return Transform::IDENTITY;
         }
-        // La caja a la que se refieren el origen y los porcentajes: la de la geometria del
-        // elemento o la de la vista.
+        // La caja a la que se refieren el origen y los porcentajes (`transform-box`): la de la
+        // geometria del elemento, con o sin su trazo, o la de la vista. Sin caja CSS,
+        // `content-box` es `fill-box` y `border-box` es `stroke-box`.
         let reference = match css.map(|e| e.transform_box) {
-            Some(TransformBox::FillBox | TransformBox::ContentBox) => self.own_box(n, &self.state(n, &State::new(Color::BLACK))).unwrap_or_default(),
+            Some(TransformBox::FillBox | TransformBox::ContentBox) => object(false).unwrap_or_default(),
+            Some(TransformBox::StrokeBox | TransformBox::BorderBox) => object(true).unwrap_or_default(),
             _ => Rect::new(0.0, 0.0, self.view.0, self.view.1),
         };
         let mut m = IDENTITY;

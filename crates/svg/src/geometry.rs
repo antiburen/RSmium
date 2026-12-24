@@ -7,14 +7,15 @@
 //! de sus caracteres. No soportado: `use` y lo que dibuja `<image>`.
 
 use super::text::CharBox;
-use super::{MAX_DEPTH, Renderer, State, fit, view_box};
+use super::{Ink, MAX_DEPTH, Renderer, State, fit, view_box};
 use crate::Resources;
 use crate::limits::MAX_SVG_ITEMS;
+use crate::props::length;
 use crate::util;
 use rsm_css::StyleEngine;
 use rsm_css::values::Display;
 use rsm_dom::{Document, Namespace, NodeId};
-use rsm_gfx::path::Verb;
+use rsm_gfx::path::{Stroke, Verb, stroke_polygons};
 use rsm_gfx::{Builder, Color, Path, Point, Rect, Transform};
 use rsm_text::TextShaper;
 
@@ -56,7 +57,8 @@ fn chain<'a>(
     let (styles, hidden) = (styles.map(|s| s.0), styles.map(|s| s.1));
     let color = styles.and_then(|s| s.style(nodes[0])).map_or(Color::BLACK, |s| util::color(s.resolve_color(&s.text.color)));
     let pics = super::Pictures::default();
-    let mut r = Renderer { doc, styles, hidden, shaper, out: Builder::new(), items: 0, ids: super::Ids::None, view: viewport, shared, file: None, pics };
+    let ids = super::Ids::around(doc, node);
+    let mut r = Renderer { doc, styles, hidden, shaper, out: Builder::new(), items: 0, ids, view: viewport, shared, file: None, pics };
     let mut st = State::new(color);
     let mut out = Vec::with_capacity(nodes.len());
     for a in nodes {
@@ -111,10 +113,7 @@ pub fn geometry(
     let bbox = match r.doc.element(node).map(|e| e.name.as_str()).as_deref() {
         Some("image") => r.own_box(node, &st),
         // Lo que muestra, que es lo que el apunta.
-        Some("use") => {
-            r.ids = super::Ids::around(doc, node);
-            r.object_box(node, &st, 0)
-        }
+        Some("use") => r.object_box(node, &st, 0),
         _ => {
             let mut bbox = None;
             collect(&mut r, node, &st, Transform::IDENTITY, 0, &mut bbox);
@@ -236,6 +235,98 @@ pub(super) fn collect(r: &mut Renderer, n: NodeId, st: &State, t: Transform, dep
             }
         }
     }
+}
+
+impl Renderer<'_> {
+    /// La caja de un elemento en sus coordenadas, sin su transformacion, para `transform-box`: la
+    /// de su geometria (`fill-box`) o, con `stroked`, la que ocupa ademas su trazo
+    /// (`stroke-box`). La de un grupo es la union de las de sus hijos, cada una con la
+    /// transformacion del hijo. Cada elemento se mira una vez; `budget` acota cuantos.
+    pub(super) fn local_box(&self, n: NodeId, st: &State, stroked: bool, depth: usize, budget: &mut usize) -> Option<Rect> {
+        let e = self.doc.element(n).filter(|e| e.namespace == Namespace::Svg)?;
+        if depth > MAX_DEPTH || *budget == 0 {
+            return None;
+        }
+        *budget -= 1;
+        let outline = stroked && !matches!(st.stroke, Ink::None) && st.width > 0.0;
+        match &*e.name.as_str() {
+            "g" | "a" | "switch" | "svg" => self.children_box(n, st, stroked, depth, budget),
+            "use" => {
+                let target = self.href(n)?;
+                let x = self.len(n, "x", self.view.0, st.font_size);
+                let y = self.len(n, "y", self.view.1, st.font_size);
+                let b = if self.doc.element(target).is_some_and(|t| t.name == *"symbol" || t.name == *"svg") {
+                    let size =
+                        |a: &str, base: f32| self.prop(n, a).or_else(|| self.prop(target, a)).and_then(|v| length(&v, base, st.font_size)).unwrap_or(base);
+                    let (w, h) = (size("width", self.view.0), size("height", self.view.1));
+                    let inner = self.children_box(target, &self.state(target, st), stroked, depth + 1, budget)?;
+                    match view_box(self.doc, target) {
+                        Some(vb) => map(inner, &fit(vb, w, h, self.doc.attr(target, "preserveAspectRatio"))),
+                        None => inner,
+                    }
+                } else {
+                    self.placed_box(target, st, stroked, depth + 1, budget)?
+                };
+                Some(Rect::new(b.x + x, b.y + y, b.w, b.h))
+            }
+            "text" => {
+                let pts: Vec<Point> = self.layout_text(n, st).corners(n).collect();
+                let b = bounds(pts.into_iter(), None)?;
+                let half = if outline { st.width / 2.0 } else { 0.0 };
+                Some(Rect::new(b.x - half, b.y - half, b.w + 2.0 * half, b.h + 2.0 * half))
+            }
+            "foreignObject" => {
+                let (x, y) = (self.len(n, "x", self.view.0, st.font_size), self.len(n, "y", self.view.1, st.font_size));
+                let (w, h) = (self.len(n, "width", self.view.0, st.font_size), self.len(n, "height", self.view.1, st.font_size));
+                Some(Rect::new(x, y, w, h))
+            }
+            "image" => self.own_box(n, st),
+            _ => {
+                let path = self.shape(n, st)?;
+                let fill = path.bounds();
+                if !outline {
+                    return Some(fill);
+                }
+                // Los guiones no cuentan: la caja es la del trazo seguido.
+                let style = Stroke { width: st.width, cap: st.cap, join: st.join, miter_limit: st.miter, dashes: Vec::new(), dash_offset: 0.0 };
+                let polys = stroke_polygons(&path.flatten(&Transform::IDENTITY, 0.1), &style, 0.1);
+                bounds(polys.into_iter().flatten().map(|(x, y)| Point::new(x, y)), Some(fill))
+            }
+        }
+    }
+
+    fn children_box(&self, n: NodeId, st: &State, stroked: bool, depth: usize, budget: &mut usize) -> Option<Rect> {
+        self.doc.children(n).fold(None, |all, c| join(all, self.placed_box(c, st, stroked, depth + 1, budget)))
+    }
+
+    /// La caja de un hijo en las coordenadas del padre, cuyo estado es `up`; `None` si no se
+    /// dibuja.
+    fn placed_box(&self, c: NodeId, up: &State, stroked: bool, depth: usize, budget: &mut usize) -> Option<Rect> {
+        let e = self.doc.element(c).filter(|e| e.namespace == Namespace::Svg)?;
+        if self.prop(c, "display").is_some_and(|v| v.trim() == "none") {
+            return None;
+        }
+        let st = self.state(c, up);
+        let own = self.local_box(c, &st, stroked, depth, budget)?;
+        // La transformacion del hijo puede referirse a su caja: ya calculada si es la misma.
+        let mut t = self.transform_in(c, &mut |s| if s == stroked { Some(own) } else { self.local_box(c, &st, s, depth, budget) });
+        if e.name == *"svg" {
+            let (x, y) = (self.len(c, "x", self.view.0, st.font_size), self.len(c, "y", self.view.1, st.font_size));
+            t = t.pre(&Transform::translate(x, y));
+        }
+        Some(map(own, &t))
+    }
+}
+
+fn join(a: Option<Rect>, b: Option<Rect>) -> Option<Rect> {
+    let corners = |r: Rect| [Point::new(r.x, r.y), Point::new(r.x + r.w, r.y + r.h)];
+    bounds(b.into_iter().flat_map(corners), a)
+}
+
+/// La caja que envuelve a `r` una vez transformada.
+fn map(r: Rect, t: &Transform) -> Rect {
+    let corners = [(r.x, r.y), (r.x + r.w, r.y), (r.x, r.y + r.h), (r.x + r.w, r.y + r.h)];
+    bounds(corners.into_iter().map(|(x, y)| t.apply(Point::new(x, y))), None).unwrap_or_default()
 }
 
 fn bounds(pts: impl Iterator<Item = Point>, start: Option<Rect>) -> Option<Rect> {

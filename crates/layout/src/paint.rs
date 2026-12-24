@@ -18,7 +18,17 @@ fn flat(m: &Matrix) -> Affine {
     Affine { a: m[0], b: m[1], c: m[4], d: m[5], e: m[12], f: m[13] }
 }
 
-/// Transformacion de una caja cuya caja de borde es `r`, en las coordenadas de `r`.
+/// La caja a la que se refieren `transform` y `transform-origin` (`transform-box`), en las
+/// coordenadas de la de borde: la de contenido con `content-box` o `fill-box`, y si no la de
+/// borde (una caja CSS no tiene trazo ni vista).
+pub(crate) fn reference_box(st: &ComputedStyle, f: &Frag) -> Rect {
+    match st.effects.transform_box {
+        TransformBox::ContentBox | TransformBox::FillBox => f.content_box(),
+        TransformBox::BorderBox | TransformBox::StrokeBox | TransformBox::ViewBox => Rect::new(0.0, 0.0, f.w, f.h),
+    }
+}
+
+/// Transformacion de una caja cuya caja de referencia es `r`, en las coordenadas de `r`.
 pub(crate) fn transform_of(st: &ComputedStyle, r: Rect) -> Affine {
     let e = &st.effects;
     let (ox, oy) = (r.x + e.transform_origin.x.resolve(r.w), r.y + e.transform_origin.y.resolve(r.h));
@@ -519,9 +529,9 @@ impl<'a> Painter<'a> {
 
     /// Pinta un fragmento de forma atomica. Con `real` es un contexto de apilamiento.
     fn layer(&mut self, i: u32, real: bool) {
-        let (bx, flags, w, h) = {
+        let (bx, flags) = {
             let f = self.frag(i);
-            (f.bx, f.flags, f.w, f.h)
+            (f.bx, f.flags)
         };
         let viewport = flags & frag_flag::VIEWPORT != 0;
         let st = self.l.tree.b(bx).style.clone();
@@ -535,7 +545,7 @@ impl<'a> Painter<'a> {
             let p = self.l.geo().placed[i as usize];
             let at = self.l.offset(self.l.geo(), i);
             let up = if p.parent == NONE { (0.0, 0.0) } else { self.origin[p.parent as usize] };
-            let m = Affine::translate(up.0 + at.0, up.1 + at.1).then_outer(transform_of(&st, Rect::new(0.0, 0.0, w, h)));
+            let m = Affine::translate(up.0 + at.0, up.1 + at.1).then_outer(transform_of(&st, reference_box(&st, self.frag(i))));
             self.push(PaintKind::PushTransform(m), Rect::default(), bx, i);
         }
         let list = if real { self.collect(i, NONE) } else { Vec::new() };

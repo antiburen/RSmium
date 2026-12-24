@@ -22,7 +22,7 @@ use crate::dom::Loan;
 use crate::hooks::DomEvent;
 use crate::host::{self, ConsoleLevel, Key, ScriptOptions, ScriptServices, StorageOp, StorageReply};
 use crate::view::View;
-use rsm_css::values::{Content, Display};
+use rsm_css::values::{Content, Display, TransformBox};
 use rsm_css::{MediaList, PropertyValue, PseudoElement, StateFlags};
 use rsm_dom::{Document, NodeId};
 use rsm_html::Parser;
@@ -597,7 +597,12 @@ impl Bridge {
 /// en Chrome. `None` deja el valor computado.
 fn resolved_transform(v: &View, doc: &Document, node: NodeId, st: &rsm_css::ComputedStyle) -> Option<String> {
     match v.layout.border_size(node) {
-        Some((w, h)) => Some(st.effects.transform.resolved(w, h)),
+        // Los porcentajes se refieren a la caja que dice `transform-box`.
+        Some((w, h)) => {
+            let content = matches!(st.effects.transform_box, TransformBox::ContentBox | TransformBox::FillBox);
+            let (w, h) = content.then(|| Bridge::content_size(v, node)).flatten().map_or((w, h), |(_, cw, ch)| (cw, ch));
+            Some(st.effects.transform.resolved(w, h))
+        }
         // Las formas de un `<svg>` no tienen caja CSS: queda lo computado.
         None if doc.element(node).is_some_and(|e| e.namespace == rsm_dom::Namespace::Svg) => None,
         None => Some("none".into()),

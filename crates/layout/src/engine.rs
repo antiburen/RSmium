@@ -754,7 +754,7 @@ impl Engine<'_> {
         }
         let st = &self.t.b(f.bx).style;
         if crate::classify::has_transform(st) && self.t.b(f.bx).kind != Kind::Inline {
-            r = crate::paint::transform_of(st, Rect::new(0.0, 0.0, f.w, f.h)).bounds(r);
+            r = crate::paint::transform_of(st, crate::paint::reference_box(st, f)).bounds(r);
         }
         r.shift(k.x, k.y)
     }

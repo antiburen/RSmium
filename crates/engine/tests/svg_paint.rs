@@ -438,3 +438,24 @@ fn svg_takes_individual_transforms_and_reference_box_percentages() {
     assert_eq!(p.at(35, 95), LIME);
     assert_eq!(p.at(15, 85), WHITE);
 }
+
+#[test]
+fn transform_box_takes_the_stroke_and_the_children_of_a_group() {
+    let p = Picture::of(
+        "<style>.t { transform-origin: 0 0; transform: scale(0.5) } .g { transform-box: fill-box; transform-origin: center; transform: rotate(180deg) }</style>\
+         <svg width=40 height=40><rect class=t x=10 y=10 width=10 height=10 fill=red stroke=red stroke-width=10 style='transform-box: stroke-box'/></svg>\
+         <svg width=40 height=40><g stroke=lime stroke-width=10><rect class=t x=10 y=10 width=10 height=10 fill=lime style='transform-box: border-box'/></g></svg>\
+         <svg width=40 height=40><defs><rect id=u width=10 height=10 /></defs>\
+           <g class=g><g transform='translate(10 0)'><rect x=10 width=10 height=10 fill=blue /></g><use href='#u' x=30 y=10 fill=lime /></g></svg>",
+    );
+    // Sobre la esquina del trazo, (5, 5): el cuadrado queda en (5..15).
+    assert_eq!(p.at(6, 6), RED);
+    assert_eq!(p.at(16, 16), WHITE);
+    // El ancho del trazo tambien cuenta si se hereda.
+    assert_eq!(p.at(6, 46), LIME);
+    assert_eq!(p.at(16, 56), WHITE);
+    // La caja del grupo es (20..40, 0..20): al girar sobre su centro los dos cambian de sitio.
+    assert_eq!(p.at(35, 95), BLUE);
+    assert_eq!(p.at(25, 85), LIME);
+    assert_eq!(p.at(25, 95), WHITE);
+}

@@ -3047,3 +3047,16 @@ fn animation_events_give_their_animation() {
     // Los que crea la pagina guardan lo que les dio, y sin nada, null.
     assert_eq!(t.js("String(new AnimationEvent('x').animation) + String(new TransitionEvent('x', { animation: own }).animation === own)"), "nulltrue");
 }
+
+#[test]
+fn transform_box_chooses_the_box_of_a_css_element() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><style>body { margin: 0 } div { width: 20px; height: 20px; border-left: 20px solid; transform-origin: 0 0 }</style>\
+         <div id=a style='transform-box: content-box; transform: scale(0.5)'></div>\
+         <div id=b style='transform: scale(0.5)'></div>\
+         <div id=c style='transform-box: fill-box; transform: translateX(50%)'></div>",
+    );
+    assert_eq!(t.js("[a, b].map(e => e.getBoundingClientRect().x + ' ' + e.getBoundingClientRect().width).join()"), "10 20,0 20");
+    assert_eq!(t.js("getComputedStyle(c).transform"), "matrix(1, 0, 0, 1, 10, 0)");
+}
