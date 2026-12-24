@@ -324,7 +324,7 @@ impl Compositor {
                     let videos = v.composer.videos();
                     let gl = v.composer.gl_layers();
                     if (videos != v.videos || gl != v.gl)
-                        && let ToBrowser::FrameReady { surface, .. } = &m
+                        && let ToBrowser::FrameReady { surface, .. } = &*m
                     {
                         let r = |r: IRect| Rect::new(r.x, r.y, r.w, r.h);
                         let list = videos.iter().take(16).map(|l| rsm_protocol::VideoRect { player: l.player, dest: r(l.dest), area: r(l.area) }).collect();
@@ -406,7 +406,7 @@ enum Painted {
     Blocked,
     /// No cambio ningun pixel.
     Same,
-    Done(ToBrowser),
+    Done(Box<ToBrowser>),
 }
 
 /// Pinta lo que cambio en la copia local y lo lleva a un buffer libre de la superficie.
@@ -446,7 +446,7 @@ fn paint(raster: &rsm_gfx::Renderer, page: PageId, v: &mut View) -> Painted {
     }
     s.busy[buffer] = true;
     v.seq = v.seq.wrapping_add(1);
-    Painted::Done(ToBrowser::FrameReady { page, doc: v.doc, surface: s.id, buffer: buffer as u8, seq: v.seq, damage: copy })
+    Painted::Done(Box::new(ToBrowser::FrameReady { page, doc: v.doc, surface: s.id, buffer: buffer as u8, seq: v.seq, damage: copy }))
 }
 
 /// Recorta las zonas, quita las contenidas en otras y las une si son demasiadas.
