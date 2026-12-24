@@ -1247,7 +1247,7 @@ fn to_blob(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         cx,
         Box::new(move |cx, rt| {
             let blob = match cell.borrow_mut().take() {
-                Some((ty, bytes)) => crate::data::new_blob(cx, rt, crate::data::BlobData { bytes: bytes.into(), ty, file: None })?,
+                Some((ty, bytes)) => crate::data::new_blob(cx, rt, crate::data::BlobData { bytes: bytes.into(), ty, file: None, path: None })?,
                 None => Value::NULL,
             };
             let f = cb.get(rt);
@@ -1364,7 +1364,7 @@ fn convert_to_blob(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     };
     match r {
         Ok(Some((ty, bytes))) => {
-            let blob = crate::data::new_blob(cx, rt, crate::data::BlobData { bytes: bytes.into(), ty, file: None })?;
+            let blob = crate::data::new_blob(cx, rt, crate::data::BlobData { bytes: bytes.into(), ty, file: None, path: None })?;
             rt.fulfill_promise(p, blob).map_err(|e| cx.jerr(e))?;
         }
         Ok(None) => {
@@ -1474,10 +1474,11 @@ fn create_image_bitmap_inner(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<
             None => return Ok(None),
         }
     } else if let Some(b) = crate::data::blob_of(cx, rt, src) {
-        let decoded = match crate::worker::thread_services(cx) {
-            Some(s) => s.decode_image(&b.bytes),
-            None => cx.host().decode_image(&b.bytes),
-        };
+        // Un archivo elegido se lee aqui.
+        let decoded = rsm_webapi_core::files::read_now(cx, &b.bytes).and_then(|x| match crate::worker::thread_services(cx) {
+            Some(s) => s.decode_image(&x),
+            None => cx.host().decode_image(&x),
+        });
         match decoded {
             Some(i) => (i, true),
             None => return Err(dom_err(cx, rt, "InvalidStateError", "Failed to execute 'createImageBitmap': The source image could not be decoded.")),

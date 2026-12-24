@@ -378,6 +378,7 @@ impl Host for TestHost {
     fn window_op(&mut self, op: WindowOp) {
         if let WindowOp::Open { url, name, user_gesture, .. } = op {
             self.0.navigations.borrow_mut().push(NavigationRequest {
+                files: Vec::new(),
                 url,
                 method: "GET".into(),
                 body: None,

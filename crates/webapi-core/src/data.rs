@@ -10,6 +10,7 @@ use crate::limits::MAX_BLOB_BYTES;
 use crate::obj::ObjData;
 use rsm_js::{CallInfo, HostResult, Runtime, Value};
 use rsm_url::{Url, UrlSearchParams};
+use rsm_webapi_host::files::{BlobBytes, Piece};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -18,16 +19,18 @@ use std::sync::Arc;
 #[derive(Clone)]
 #[doc(hidden)] // interno de rsm-webapi
 pub struct BlobData {
-    pub bytes: Arc<[u8]>,
+    pub bytes: BlobBytes,
     pub ty: String,
     /// `Some` para `File`: (nombre, ultima modificacion).
     pub file: Option<(String, f64)>,
+    /// `webkitRelativePath`: solo en lo elegido con `webkitdirectory`.
+    pub path: Option<Arc<str>>,
 }
 
 impl BlobData {
     /// Lo que envia un campo de archivo sin nada elegido.
     pub(crate) fn no_file() -> BlobData {
-        BlobData { bytes: Arc::from(&[][..]), ty: "application/octet-stream".into(), file: Some((String::new(), 0.0)) }
+        BlobData { bytes: BlobBytes::default(), ty: "application/octet-stream".into(), file: Some((String::new(), 0.0)), path: None }
     }
 }
 
@@ -48,9 +51,19 @@ pub fn new_blob(cx: &Cx, rt: &mut Runtime, b: BlobData) -> HostResult {
 }
 
 /// En un worker cuentan en su fondo, los tenga quien los tenga (un `blob:` los sujeta sin el objeto).
-fn hold_blob(cx: &Cx, rt: &mut Runtime, bytes: &Arc<[u8]>) -> Res<()> {
-    let weak = Arc::downgrade(bytes);
-    crate::worker::hold(cx, rt, Arc::as_ptr(bytes).cast::<u8>() as usize, bytes.len(), move || weak.strong_count() > 0)
+fn hold_blob(cx: &Cx, rt: &mut Runtime, bytes: &BlobBytes) -> Res<()> {
+    // Lo que esta en disco no ocupa memoria.
+    let size = bytes.resident();
+    match bytes {
+        BlobBytes::Mem(m) => {
+            let weak = Arc::downgrade(m);
+            crate::worker::hold(cx, rt, Arc::as_ptr(m).cast::<u8>() as usize, size, move || weak.strong_count() > 0)
+        }
+        BlobBytes::Pieces(p) => {
+            let weak = Arc::downgrade(p);
+            crate::worker::hold(cx, rt, Arc::as_ptr(p).cast::<u8>() as usize, size, move || weak.strong_count() > 0)
+        }
+    }
 }
 
 /// Un `BufferSource` sin `[AllowShared]`: `TypeError` si `v` es un SharedArrayBuffer o una vista sobre
@@ -63,13 +76,14 @@ pub fn reject_shared(cx: &Cx, rt: &mut Runtime, v: Value, what: &str) -> Res<()>
 }
 
 /// Bytes de una parte de `Blob` que es un `BufferSource` o un `Blob` (lo demas es texto).
-pub(crate) fn bytes_of(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Option<Vec<u8>>> {
+pub(crate) fn bytes_of(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Option<Vec<Piece>>> {
     reject_shared(cx, rt, v, "Failed to construct 'Blob'")?;
     if let Some(b) = rt.buffer_bytes(v) {
-        return Ok(Some(b.to_vec()));
+        return Ok(Some(vec![Piece::Mem(b.into())]));
     }
     if let Some(b) = blob_of(cx, rt, v) {
-        return Ok(Some(b.bytes.to_vec()));
+        // Lo que esta en disco sigue en disco: aqui no se lee nada.
+        return Ok(Some(b.bytes.pieces()));
     }
     Ok(None)
 }
@@ -78,26 +92,42 @@ fn normalize_type(t: &str) -> String {
     if t.chars().any(|c| !(' '..='~').contains(&c)) { String::new() } else { t.to_ascii_lowercase() }
 }
 
-fn blob_parts(cx: &Cx, rt: &mut Runtime, parts: Value, native_endings: bool) -> Res<Vec<u8>> {
-    let mut out = Vec::new();
+fn blob_parts(cx: &Cx, rt: &mut Runtime, parts: Value, native_endings: bool) -> Res<BlobBytes> {
+    // Lo que va en memoria se junta; los rangos de archivo quedan en su sitio.
+    let (mut pieces, mut out, mut held) = (Vec::new(), Vec::new(), 0usize);
     if parts.is_undefined() {
-        return Ok(out);
+        return Ok(BlobBytes::default());
     }
     let items = list_from(cx, rt, parts, 1 << 20)?;
     for it in items {
         match bytes_of(cx, rt, it)? {
-            Some(b) => out.extend_from_slice(&b),
+            Some(b) => {
+                for p in b {
+                    match p {
+                        Piece::Mem(m) => out.extend_from_slice(&m),
+                        file => {
+                            held += out.len();
+                            pieces.push(Piece::Mem(std::mem::take(&mut out).into()));
+                            pieces.push(file);
+                        }
+                    }
+                }
+            }
             None => {
                 let s = to_str(cx, rt, it)?;
                 let s = if native_endings { s.replace("\r\n", "\n").replace('\r', "\n").replace('\n', "\r\n") } else { s };
                 out.extend_from_slice(s.as_bytes());
             }
         }
-        if out.len() > MAX_BLOB_BYTES {
+        if held + out.len() > MAX_BLOB_BYTES || pieces.len() > 1 << 20 {
             return Err(dom_err(cx, rt, "QuotaExceededError", "Blob too large."));
         }
     }
-    Ok(out)
+    if pieces.is_empty() {
+        return Ok(out.into());
+    }
+    pieces.push(Piece::Mem(out.into()));
+    Ok(BlobBytes::from_pieces(pieces))
 }
 
 fn this_blob(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<BlobData> {
@@ -118,6 +148,81 @@ pub fn resolved(cx: &Cx, rt: &mut Runtime, r: Res<Value>) -> HostResult {
     }
     Ok(p)
 }
+/// El error de un archivo elegido que ya no se puede leer.
+pub fn not_readable(cx: &Cx, rt: &mut Runtime) -> Value {
+    dom_err(
+        cx,
+        rt,
+        "NotReadableError",
+        "The requested file could not be read, typically due to permission problems that have occurred after a reference to a file was acquired.",
+    )
+}
+
+/// Una promesa con lo que `make` saca de los bytes de un `Blob`, leidos antes si estan en disco.
+fn bytes_promise(cx: &Cx, rt: &mut Runtime, b: Res<BlobData>, make: fn(&Cx, &mut Runtime, &[u8]) -> Res<Value>) -> HostResult {
+    match b {
+        Ok(b) => match b.bytes.mem() {
+            Some(m) => {
+                let r = make(cx, rt, m);
+                resolved(cx, rt, r)
+            }
+            None => read_promise(cx, rt, b.bytes, make),
+        },
+        Err(e) => resolved(cx, rt, Err(e)),
+    }
+}
+
+/// Una promesa con lo que `make` saca de `bytes` cuando se hayan leido.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn read_promise(cx: &Cx, rt: &mut Runtime, bytes: BlobBytes, make: impl FnOnce(&Cx, &mut Runtime, &[u8]) -> Res<Value> + 'static) -> HostResult {
+    let p = rt.create_promise();
+    let promise = rt.root(p);
+    crate::files::read(
+        cx,
+        rt,
+        bytes,
+        Box::new(move |cx, rt, bytes| {
+            let r = match bytes {
+                Some(b) => make(cx, rt, &b),
+                None => Err(not_readable(cx, rt)),
+            };
+            let p = promise.get(rt);
+            match r {
+                Ok(v) => rt.fulfill_promise(p, v).map_err(|e| cx.jerr(e)),
+                Err(e) if cx.is_term(e) => Err(e),
+                Err(e) => rt.reject_promise_with(p, e).map_err(|e| cx.jerr(e)),
+            }
+        }),
+    )?;
+    Ok(p)
+}
+
+/// Pone `bytes` en el flujo `s` y lo cierra, cuando se hayan leido.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn fill_stream(cx: &Cx, rt: &mut Runtime, s: Value, bytes: BlobBytes) -> Res<()> {
+    let stream = rt.root(s);
+    crate::files::read(
+        cx,
+        rt,
+        bytes,
+        Box::new(move |cx, rt, bytes| {
+            let s = stream.get(rt);
+            match bytes {
+                Some(b) if !b.is_empty() => {
+                    let chunk = uint8(cx, rt, &b)?;
+                    stream_enqueue(cx, rt, s, chunk)?;
+                }
+                Some(_) => {}
+                None => {
+                    let e = not_readable(cx, rt);
+                    return stream_error(cx, rt, s, e);
+                }
+            }
+            stream_close(cx, rt, s)
+        }),
+    )
+}
+
 /// `Uint8Array` con una copia de los bytes.
 #[doc(hidden)] // interno de rsm-webapi
 pub fn uint8(cx: &Cx, rt: &mut Runtime, bytes: &[u8]) -> HostResult {
@@ -335,7 +440,9 @@ fn url_set(which: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> Host
 pub fn resolve_blob_url(cx: &Cx, url: &str) -> Option<(String, Arc<[u8]>)> {
     let own = cx.page.borrow().blob_urls.get(url).cloned();
     // La pudo crear un documento en blanco de sus marcos, o quien los contiene.
-    own.or_else(|| crate::blank::family(cx).iter().find_map(|w| w.page.borrow().blob_urls.get(url).cloned()))
+    let (ty, bytes) = own.or_else(|| crate::blank::family(cx).iter().find_map(|w| w.page.borrow().blob_urls.get(url).cloned()))?;
+    // Un archivo elegido se lee al usar su direccion.
+    crate::files::read_now(cx, &bytes).map(|b| (ty, b))
 }
 
 // ---- FormData ----
@@ -531,46 +638,81 @@ fn read_as(cx: &Cx, rt: &mut Runtime, call: &CallInfo, how: u8) -> HostResult {
                 return Ok(());
             }
             reader_event(cx, rt, v, "loadstart", &b, 0)?;
-            // Sin memoria para el resultado: estado final con el error, `error` y `loadend`.
-            let result: Res<Value> = (|| -> Res<Value> {
-                Ok(match how {
-                    0 => {
-                        let label = enc.as_deref().unwrap_or("utf-8");
-                        // "Decode": la BOM manda sobre la etiqueta.
-                        let e = rsm_html::encoding::Encoding::for_label(label.as_bytes()).unwrap_or(rsm_html::encoding::Encoding::Utf8);
-                        rt.string(&rsm_html::encoding::decode_bytes(&b.bytes, e).0)?
+            let bytes = b.bytes.clone();
+            let reader = rt.root(v);
+            // Lo que este en disco llega despues; entretanto pudo abortarse.
+            crate::files::read(
+                cx,
+                rt,
+                bytes,
+                Box::new(move |cx, rt, bytes| {
+                    let v = reader.get(rt);
+                    if reader_at(cx, rt, v) != Some((1, generation)) {
+                        return Ok(());
                     }
-                    1 => rt.array_buffer(&b.bytes).map_err(|e| cx.jerr(e))?,
-                    2 => {
-                        let ty = if b.ty.is_empty() { "application/octet-stream".to_string() } else { b.ty.clone() };
-                        rt.string(&format!("data:{ty};base64,{}", crate::window_api::base64_encode(&b.bytes)))?
-                    }
-                    _ => {
-                        let u: Vec<u16> = b.bytes.iter().map(|&x| x as u16).collect();
-                        rt.string_utf16(&u)?
-                    }
-                })
-            })();
-            let (ev, slot, val) = match result {
-                Ok(r) => ("load", "result", r),
-                Err(e) if cx.is_term(e) => return Err(e),
-                Err(e) => ("error", "error", e),
-            };
-            if let Some(d) = cx.obj_data(rt, v)
-                && let Some(ObjData::Reader(r)) = cx.s.borrow_mut().objs.get_mut(d)
-            {
-                r.state = 2;
-            }
-            cx.slot_set(rt, v, slot, val)?;
-            if ev == "load" {
-                reader_event(cx, rt, v, "progress", &b, b.bytes.len())?;
-            }
-            reader_event(cx, rt, v, ev, &b, b.bytes.len())?;
-            reader_event(cx, rt, v, "loadend", &b, b.bytes.len())?;
-            Ok(())
+                    reader_done(cx, rt, v, &b, bytes, how, enc.as_deref())
+                }),
+            )
         }),
     );
     UNDEF
+}
+
+/// Estado y lectura en curso de un `FileReader`.
+fn reader_at(cx: &Cx, rt: &Runtime, v: Value) -> Option<(u8, u32)> {
+    let d = cx.obj_data(rt, v)?;
+    match cx.s.borrow().objs.get(d) {
+        Some(ObjData::Reader(r)) => Some((r.state, r.generation)),
+        _ => None,
+    }
+}
+
+/// El final de una lectura de `FileReader`: su resultado, o el error, y los eventos.
+fn reader_done(cx: &Cx, rt: &mut Runtime, v: Value, b: &BlobData, bytes: Option<Arc<[u8]>>, how: u8, enc: Option<&str>) -> Res<()> {
+    let loaded = bytes.as_ref().map_or(0, |x| x.len());
+    // Sin memoria para el resultado: estado final con el error, `error` y `loadend`.
+    let result: Res<Value> = (|| -> Res<Value> {
+        let Some(bytes) = bytes else { return Err(not_readable(cx, rt)) };
+        read_result(cx, rt, &b.ty, &bytes, how, enc)
+    })();
+    let (ev, slot, val) = match result {
+        Ok(r) => ("load", "result", r),
+        Err(e) if cx.is_term(e) => return Err(e),
+        Err(e) => ("error", "error", e),
+    };
+    if let Some(d) = cx.obj_data(rt, v)
+        && let Some(ObjData::Reader(r)) = cx.s.borrow_mut().objs.get_mut(d)
+    {
+        r.state = 2;
+    }
+    cx.slot_set(rt, v, slot, val)?;
+    if ev == "load" {
+        reader_event(cx, rt, v, "progress", b, loaded)?;
+    }
+    reader_event(cx, rt, v, ev, b, loaded)?;
+    reader_event(cx, rt, v, "loadend", b, loaded)?;
+    Ok(())
+}
+/// Lo que da una lectura de `FileReader` o `FileReaderSync`: texto (0), `ArrayBuffer` (1), URL
+/// `data:` (2) o cadena binaria.
+pub fn read_result(cx: &Cx, rt: &mut Runtime, ty: &str, bytes: &[u8], how: u8, enc: Option<&str>) -> HostResult {
+    Ok(match how {
+        0 => {
+            let label = enc.unwrap_or("utf-8");
+            // "Decode": la BOM manda sobre la etiqueta.
+            let e = rsm_html::encoding::Encoding::for_label(label.as_bytes()).unwrap_or(rsm_html::encoding::Encoding::Utf8);
+            rt.string(&rsm_html::encoding::decode_bytes(bytes, e).0)?
+        }
+        1 => rt.array_buffer(bytes).map_err(|e| cx.jerr(e))?,
+        2 => {
+            let ty = if ty.is_empty() { "application/octet-stream" } else { ty };
+            rt.string(&format!("data:{ty};base64,{}", crate::window_api::base64_encode(bytes)))?
+        }
+        _ => {
+            let u: Vec<u16> = bytes.iter().map(|&x| x as u16).collect();
+            rt.string_utf16(&u)?
+        }
+    })
 }
 fn reader_event(cx: &Cx, rt: &mut Runtime, v: Value, ty: &str, b: &BlobData, loaded: usize) -> Res<()> {
     let (ev, d) = crate::events::new_event(cx, rt, "ProgressEvent", ty, false, false)?;
@@ -590,10 +732,10 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .ctor(|cx, rt, call| {
             let endings = dict_str(cx, rt, call.arg(1), "endings")?;
             let ty = dict_str(cx, rt, call.arg(1), "type")?.unwrap_or_default();
-            let bytes: Arc<[u8]> = blob_parts(cx, rt, call.arg(0), endings.as_deref() == Some("native"))?.into();
+            let bytes = blob_parts(cx, rt, call.arg(0), endings.as_deref() == Some("native"))?;
             hold_blob(cx, rt, &bytes)?;
             let c = cx.c().get("Blob");
-            cx.new_obj_for(rt, call, c, ObjData::Blob(Box::new(BlobData { bytes, ty: normalize_type(&ty), file: None })))
+            cx.new_obj_for(rt, call, c, ObjData::Blob(Box::new(BlobData { bytes, ty: normalize_type(&ty), file: None, path: None })))
         })
         .getter("size", |cx, rt, call| {
             let b = this_blob(cx, rt, call)?;
@@ -605,37 +747,30 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         })
         .method("slice", 0, |cx, rt, call| {
             let b = this_blob(cx, rt, call)?;
-            let len = b.bytes.len() as i64;
+            let len = i64::try_from(b.bytes.len()).unwrap_or(i64::MAX);
             let rel = |v: i64| if v < 0 { (len + v).max(0) } else { v.min(len) };
             let start = if call.arg(0).is_undefined() { 0 } else { rel(to_i64(cx, rt, call.arg(0))?) };
             let end = if call.arg(1).is_undefined() { len } else { rel(to_i64(cx, rt, call.arg(1))?) };
             let ty = opt_str(cx, rt, call.arg(2))?.map(|t| normalize_type(&t)).unwrap_or_default();
-            let bytes: Arc<[u8]> = if end > start { b.bytes[start as usize..end as usize].into() } else { Arc::from(&[][..]) };
-            new_blob(cx, rt, BlobData { bytes, ty, file: None })
+            let bytes = b.bytes.slice(start as u64, end.max(start) as u64);
+            new_blob(cx, rt, BlobData { bytes, ty, file: None, path: None })
         })
         .method("text", 0, |cx, rt, call| {
             let b = this_blob(cx, rt, call);
-            let r = b.and_then(|b| rt.string(&utf8_decode(&b.bytes)).map_err(Value::from));
-            resolved(cx, rt, r)
+            bytes_promise(cx, rt, b, |_, rt, b| rt.string(&utf8_decode(b)).map_err(Value::from))
         })
         .method("arrayBuffer", 0, |cx, rt, call| {
             let b = this_blob(cx, rt, call);
-            let r = b.and_then(|b| rt.array_buffer(&b.bytes).map_err(|e| cx.jerr(e)));
-            resolved(cx, rt, r)
+            bytes_promise(cx, rt, b, |cx, rt, b| rt.array_buffer(b).map_err(|e| cx.jerr(e)))
         })
         .method("bytes", 0, |cx, rt, call| {
             let b = this_blob(cx, rt, call);
-            let r = b.and_then(|b| uint8(cx, rt, &b.bytes));
-            resolved(cx, rt, r)
+            bytes_promise(cx, rt, b, uint8)
         })
         .method("stream", 0, |cx, rt, call| {
             let b = this_blob(cx, rt, call)?;
             let s = host_stream(cx, rt)?;
-            if !b.bytes.is_empty() {
-                let chunk = uint8(cx, rt, &b.bytes)?;
-                stream_enqueue(cx, rt, s, chunk)?;
-            }
-            stream_close(cx, rt, s)?;
+            fill_stream(cx, rt, s, b.bytes)?;
             Ok(s)
         })
         .obj(rt, reg);
@@ -649,10 +784,9 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let bytes = blob_parts(cx, rt, call.arg(0), endings.as_deref() == Some("native"))?;
             let name = arg_str(cx, rt, call, 1)?;
             let lm = lm.unwrap_or_else(|| (cx.page.borrow().time_origin + cx.now()).floor());
-            let bytes: Arc<[u8]> = bytes.into();
             hold_blob(cx, rt, &bytes)?;
             let c = cx.c().get("File");
-            cx.new_obj_for(rt, call, c, ObjData::Blob(Box::new(BlobData { bytes, ty: normalize_type(&ty), file: Some((name, lm.trunc())) })))
+            cx.new_obj_for(rt, call, c, ObjData::Blob(Box::new(BlobData { bytes, ty: normalize_type(&ty), file: Some((name, lm.trunc())), path: None })))
         })
         .getter("name", |cx, rt, call| {
             let b = this_blob(cx, rt, call)?;
@@ -662,7 +796,10 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let b = this_blob(cx, rt, call)?;
             num(b.file.map_or(0.0, |f| f.1))
         })
-        .getter("webkitRelativePath", |_, rt, _| sv(rt, ""))
+        .getter("webkitRelativePath", |cx, rt, call| {
+            let b = this_blob(cx, rt, call)?;
+            sv(rt, b.path.as_deref().unwrap_or_default())
+        })
         .obj(rt, reg);
     let fr = Cls::new(cx, "FileReader")
         .parent(reg.get("EventTarget"))

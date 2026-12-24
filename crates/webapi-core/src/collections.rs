@@ -555,7 +555,7 @@ pub(crate) fn install(rt: &mut Runtime) -> Result<(), rsm_js::JsError> {
     rt.eval_internal(
         "(() => { const A = Array.prototype, d = (o, k, v) => Object.defineProperty(o, k, { value: v, writable: true, configurable: true, enumerable: typeof k === 'string' });\
          for (const C of [NodeList, RadioNodeList]) { const p = C.prototype; d(p, 'forEach', A.forEach); d(p, 'entries', A.entries); d(p, 'keys', A.keys); d(p, 'values', A.values); d(p, Symbol.iterator, A.values); }\
-         for (const C of [HTMLCollection, typeof DOMRectList === 'function' && DOMRectList].filter(Boolean)) d(C.prototype, Symbol.iterator, A.values); })()",
+         for (const C of [HTMLCollection, typeof DOMRectList === 'function' && DOMRectList, typeof FileList === 'function' && FileList].filter(Boolean)) d(C.prototype, Symbol.iterator, A.values); })()",
         "rsm:colecciones",
     )?;
     Ok(())

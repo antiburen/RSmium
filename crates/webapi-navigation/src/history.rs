@@ -144,7 +144,8 @@ pub fn fresh_id(cx: &Cx) -> String {
 /// Serializa un estado para guardarlo en el historial.
 pub fn serialize(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Vec<u8>> {
     let clone = eventloop::structured_clone_for_storage(cx, rt, v)?;
-    let items = worker::serialize(cx, rt, clone, Value::UNDEFINED)?;
+    let mut items = worker::serialize(cx, rt, clone, Value::UNDEFINED)?;
+    message::materialize(cx, &mut items).map_err(|m| dom_err(cx, rt, "DataCloneError", m))?;
     match message::encode(&items, MAX_STATE_BYTES) {
         Ok((bytes, ports)) if ports.is_empty() && bytes.len() <= MAX_STATE_BYTES => Ok(bytes),
         _ => Err(dom_err(cx, rt, "DataCloneError", "The state object is too large or cannot be stored.")),

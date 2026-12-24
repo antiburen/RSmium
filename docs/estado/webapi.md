@@ -166,7 +166,7 @@ agentes (otra ventana de otro proceso, IndexedDB, `history.pushState`) dan `Data
 (`structuredClone`, `postMessage`, `MessageChannel`, `BroadcastChannel`, el historial, IndexedDB y entre una ventana y los
 documentos en blanco de sus marcos, puertos incluidos) se clonan `Blob` y `File` (sin copiar sus bytes dentro del proceso),
 `ImageData`, `ImageBitmap`, `CryptoKey`, `DOMRect`, `DOMPoint` y `DOMMatrix` (y sus versiones de solo lectura),
-`DOMException` y los errores con su `cause`; `DOMQuad`, `FileList` e `input.files` no existen; `Atomics.wait` solo en los
+`DOMException` y los errores con su `cause` (un `FileList` tambien); `DOMQuad` no existe; `Atomics.wait` solo en los
 workers; errores sin capturar llegan al `Worker` como `ErrorEvent`; `terminate()` corta también un bucle infinito o
 una espera de red (y aborta sus peticiones); CSP `worker-src` (con `child-src`, `script-src` y `default-src` de respaldo).
 Límites por página: 64 workers vivos, 64 MiB de heap cada uno y 768 MiB entre todos, contados según se usan: su montón
@@ -486,6 +486,21 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
 - La CSP no restringe `eval`. `innerText` sigue los estilos computados (no el layout): no corta por dónde caen las
   líneas ni conoce el orden visual de `thead` y `tfoot`.
 - Límites: 2 millones de nodos por ventana y 4 096 niveles de profundidad al insertar desde scripts.
+
+## Archivos del equipo (`<input type=file>`)
+
+- El selector solo se abre con una pulsacion reciente (que se gasta), en la pestana a la vista y de uno en uno; el
+  titulo dice que sitio pide. `accept`, `multiple`, `webkitdirectory` (con pregunta antes de dar la carpeta),
+  `showPicker()`, eventos `input`/`change`/`cancel`, `input.files` (tambien asignable), `FileList`,
+  `webkitRelativePath`, `required`, `FormData` y el nombre o el numero de archivos en el campo. `DataTransfer.files`
+  es un `FileList` que se puede poner en un campo.
+- La pagina no conoce rutas: de cada archivo tiene un permiso del navegador, ligado a su documento. Lee por trozos
+  sin bloquear (`text`, `arrayBuffer`, `stream`, `FileReader`); esperan `FileReaderSync`, el XHR sincrono, resolver
+  un `blob:`, `createImageBitmap`, `WebSocket.send` y clonar a otro proceso o a IndexedDB. Un archivo que cambio
+  despues de elegirlo da `NotReadableError` y no se envia.
+- Al enviar, el cuerpo lo arma el navegador en memoria, con tope de 512 MiB; falta enviarlo leyendo del disco.
+- Faltan: arrastrar desde el Explorador, el selector sin JavaScript, y las API de abrir y guardar
+  (`showOpenFilePicker` y compania), `navigator.share` y `window.print`.
 
 ## Cámara y micrófono
 

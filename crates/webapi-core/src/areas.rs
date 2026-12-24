@@ -40,6 +40,11 @@ pub struct Areas {
     pub hide_unsupported: fn(&Cx, &mut Runtime) -> Res<()>,
     /// `PluginArray`, `MimeTypeArray`, `Plugin` y `MimeType` (los del visor de PDF).
     pub plugins_register: Register,
+    /// `FileList` (area de archivos elegidos), y lo que anade a `HTMLInputElement`.
+    pub files_register: Register,
+    pub files_input: fn(Cls) -> Cls,
+    /// Activar un `input type=file`: pide el selector.
+    pub files_choose: fn(&Cx, &mut Runtime, rsm_dom::NodeId) -> Res<()>,
     /// `WebAssembly` (area de WebAssembly).
     pub wasm_register: Register,
     /// `NavigatorUAData`, si el proceso anuncia Client Hints.
@@ -267,6 +272,9 @@ static SIN_AREAS: Areas = Areas {
     crypto_register: |_, _, _| Ok(()),
     hide_unsupported: |_, _| Ok(()),
     plugins_register: |_, _, _| Ok(()),
+    files_register: |_, _, _| Ok(()),
+    files_input: |c| c,
+    files_choose: |_, _, _| Ok(()),
     wasm_register: |_, _, _| Ok(()),
     uadata_register: |_, _, _| Ok(()),
     permissions_register: |_, _, _| Ok(()),

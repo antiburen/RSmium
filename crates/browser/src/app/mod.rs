@@ -3,6 +3,7 @@
 mod bfcache;
 pub use crate::cmdline::{ChildLaunch, Options, parse_args};
 pub use crate::commands as cmd;
+mod files;
 mod legacy;
 pub mod nav;
 mod passkeys;
@@ -125,6 +126,8 @@ pub struct Shared {
     pub clipboard: bool,
     pub(crate) page_clipboard: crate::clipboard::PageClipboard,
     pub test: bool,
+    /// Lo que contestara cada selector de archivos en el modo de prueba (orden `elegir`).
+    pub(crate) test_files: std::collections::VecDeque<Vec<PathBuf>>,
     pub window_size: Option<(u32, u32)>,
     /// Agente de usuario de la red si se pidio uno con `--ua` (si no, el de `rsm_net`).
     pub user_agent: Option<String>,
@@ -445,6 +448,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         clipboard: !test,
         page_clipboard: crate::clipboard::PageClipboard::new(!test),
         test,
+        test_files: Default::default(),
         window_size: opts.window_size,
         user_agent,
         client_hints,
@@ -1727,6 +1731,8 @@ impl App {
             | PageEvent::CloseWindow { page, .. }
             | PageEvent::FocusWindow { page, .. }
             | PageEvent::Dialog { page, .. }
+            | PageEvent::FileChooser { page, .. }
+            | PageEvent::FolderConfirm { page, .. }
             | PageEvent::ContextMenu { page, .. }
             | PageEvent::LoadState { page, .. }
             | PageEvent::FindResult { page, .. }
@@ -1783,6 +1789,10 @@ impl App {
                 self.s.procs.capture_indicator(token, false);
             } else if let PageEvent::Dialog { dialog, .. } = e {
                 self.s.procs.dialog_reply(page, dialog, false, None);
+            } else if let PageEvent::FileChooser { chooser, .. } = e {
+                self.s.procs.files_chosen(chooser, None);
+            } else if let PageEvent::FolderConfirm { chooser, .. } = e {
+                self.s.procs.folder_confirmed(chooser, false);
             }
             if let PageEvent::FullscreenRequest { .. } = e {
                 self.s.procs.fullscreen_reply(page, false);
@@ -1931,6 +1941,10 @@ impl App {
             PageEvent::Dialog { dialog, kind, message, default_text, origin, embedded, .. } => {
                 self.page_dialog(w, t, page, dialog, kind, &message, &default_text, (origin, embedded))
             }
+            PageEvent::FileChooser { chooser, multiple, directory, accept, origin, embedded, .. } => {
+                self.file_chooser(w, t, page, files::Request { chooser, multiple, directory, accept, origin, embedded })
+            }
+            PageEvent::FolderConfirm { chooser, count, origin, .. } => self.folder_confirm(w, t, page, chooser, count, &origin),
             PageEvent::ContextMenu { frame, info, .. } => {
                 if !active {
                     return;

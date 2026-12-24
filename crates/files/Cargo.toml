@@ -1,0 +1,12 @@
+[package]
+name = "rsm-files"
+description = "Los archivos que el usuario elige para una pagina, del lado del navegador: permisos, recorrido de carpetas, tipos y lectura"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

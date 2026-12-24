@@ -229,6 +229,7 @@ impl Doc {
                     url,
                     method: "GET",
                     body: None,
+                    files: Vec::new(),
                     content_type: None,
                     disposition: Disposition::CurrentTab,
                     user_gesture: false,

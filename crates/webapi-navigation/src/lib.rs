@@ -285,6 +285,7 @@ fn request(cx: &cx::Cx, url: String, replace: bool) -> NavigationRequest {
         url,
         method: "GET".into(),
         body: None,
+        files: Vec::new(),
         content_type: None,
         target: String::new(),
         user_gesture: page::transient_activation(cx),

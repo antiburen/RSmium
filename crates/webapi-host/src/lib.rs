@@ -24,6 +24,8 @@ pub mod credentials;
 pub mod csp;
 /// Dispositivos del equipo: los tipos de `Host::device_send`.
 pub mod devices;
+/// Archivos elegidos por el usuario y los bytes de un `Blob`.
+pub mod files;
 #[doc(hidden)]
 pub mod gl_backend;
 /// Historial de sesion como lo ve un documento (`history` y Navigation API).

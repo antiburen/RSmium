@@ -15,6 +15,7 @@ use rsm_css::StateFlags;
 use rsm_dom::{Document, Namespace, NodeId};
 use rsm_html::encoding::Encoding;
 use rsm_js::{CallInfo, HostResult, Runtime, Value};
+use rsm_webapi_host::files::{BlobBytes, Piece};
 use std::rc::Rc;
 
 fn html_is(d: &Document, n: NodeId, name: &str) -> bool {
@@ -250,6 +251,19 @@ pub(crate) fn control_value(cx: &Cx, d: &Document, n: NodeId) -> String {
     let s = cx.s.borrow();
     control_value_in(d, &s, n)
 }
+/// Lo que se pinta en el control: el valor, salvo en un campo de archivo, donde es el nombre del
+/// elegido o cuantos son (vacio sin ninguno).
+fn shown_value_in(d: &Document, s: &State, n: NodeId) -> String {
+    if local(d, n) != "input" || input_type(d, n) != "file" {
+        return control_value_in(d, s, n);
+    }
+    let files = s.node_extra.get(&n).and_then(|x| x.picked.as_ref()).map(|p| &p.files[..]).unwrap_or_default();
+    match files {
+        [] => String::new(),
+        [one] if one.path.is_none() => one.file.as_ref().map_or(String::new(), |f| f.0.to_string()),
+        many => rsm_strings::file_count(many.len()),
+    }
+}
 fn control_value_in(d: &Document, s: &State, n: NodeId) -> String {
     let x = s.node_extra.get(&n);
     match local(d, n).as_str() {
@@ -278,7 +292,11 @@ fn control_value_in(d: &Document, s: &State, n: NodeId) -> String {
                 }
                 Mode::Default => get_attr(d, n, "value").unwrap_or_default(),
                 Mode::DefaultOn => get_attr(d, n, "value").unwrap_or_else(|| "on".into()),
-                Mode::Filename => String::new(),
+                // Como Chrome: nunca la ruta, solo el nombre del primero.
+                Mode::Filename => match x.and_then(|x| x.picked.as_ref()).and_then(|p| p.files.first()) {
+                    Some(f) => format!("C:\\fakepath\\{}", f.file.as_ref().map_or("", |f| f.0.as_str())),
+                    None => String::new(),
+                },
             }
         }
         "textarea" => x.and_then(|x| x.value.clone()).unwrap_or_else(|| textarea_default(d, n)).replace("\r\n", "\n").replace('\r', "\n"),
@@ -336,7 +354,7 @@ pub(crate) fn set_checked(cx: &Cx, rt: &mut Runtime, n: NodeId, v: bool) -> Res<
     Ok(())
 }
 
-fn state_changed(cx: &Cx, _rt: &mut Runtime, n: NodeId) {
+pub(crate) fn state_changed(cx: &Cx, _rt: &mut Runtime, n: NodeId) {
     // El estilo depende de :checked y compania: se avisa como cambio de atributo vacio.
     // Sin `with_host`, que pondria al dia lo pendiente: escribir solo lo apunta.
     cx.host.borrow_mut().attribute_changed(&cx.doc(), n, "", None);
@@ -653,7 +671,8 @@ pub(crate) fn labels_of(_cx: &Cx, d: &Document, ctrl: NodeId) -> Vec<NodeId> {
 
 // ---- deshabilitado y validez ----
 
-pub(crate) fn is_disabled(d: &Document, n: NodeId) -> bool {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn is_disabled(d: &Document, n: NodeId) -> bool {
     let tag = tag(d, n);
     let name = tag.as_deref().unwrap_or_default();
     if matches!(name, "button" | "input" | "select" | "textarea" | "fieldset" | "optgroup") && has_attr(d, n, "disabled") {
@@ -789,7 +808,7 @@ fn validity_of(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<Validity> {
                             let s = cx.s.borrow();
                             !group.iter().any(|&g| checked_in(&d, &s, g))
                         }
-                        "file" => true,
+                        "file" => s.node_extra.get(&n).and_then(|x| x.picked.as_ref()).is_none_or(|p| p.files.is_empty()),
                         _ => value_mode(&t) == Mode::Value && value.is_empty(),
                     };
                 }
@@ -1077,7 +1096,10 @@ pub(crate) fn entry_list(cx: &Cx, form: NodeId, submitter: Option<NodeId>, chars
                     }
                 }
             }
-            "input" if t == "file" => out.push((name.clone(), Entry::File(BlobData::no_file()))),
+            "input" if t == "file" => match s.node_extra.get(&n).and_then(|x| x.picked.as_ref()) {
+                Some(p) if !p.files.is_empty() => out.extend(p.files.iter().map(|f| (name.clone(), Entry::File(f.clone())))),
+                _ => out.push((name.clone(), Entry::File(BlobData::no_file()))),
+            },
             "input" if t == "hidden" && name.eq_ignore_ascii_case("_charset_") => out.push((name.clone(), Entry::Str(charset.into()))),
             "textarea" => out.push((name.clone(), Entry::Str(control_value_in(&d, &s, n).replace('\n', "\r\n")))),
             _ => out.push((name.clone(), Entry::Str(control_value_in(&d, &s, n)))),
@@ -1144,10 +1166,11 @@ fn fire_formdata(cx: &Cx, rt: &mut Runtime, form: NodeId, list: Vec<(String, Ent
 /// que no cabe) y los bytes de cada archivo tal cual. `None` si pasaria de lo que puede ocupar un
 /// `Blob`: la lista puede repetir uno grande tantas veces como se quiera.
 #[doc(hidden)] // interno de rsm-webapi
-pub fn multipart(entries: &[(String, Entry)], boundary: &str, enc: Encoding) -> Option<Vec<u8>> {
+pub fn multipart(entries: &[(String, Entry)], boundary: &str, enc: Encoding) -> Option<BlobBytes> {
     let crlf = |s: &str| s.replace("\r\n", "\n").replace('\r', "\n").replace('\n', "\r\n");
     let esc = |s: &str| s.replace('\n', "%0A").replace('\r', "%0D").replace('"', "%22");
-    let mut out = Vec::new();
+    // Los archivos elegidos quedan como rangos; `held` cuenta lo que ya esta en memoria.
+    let (mut pieces, mut out, mut held) = (Vec::new(), Vec::new(), 0usize);
     for (k, v) in entries {
         out.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
         out.extend_from_slice(b"Content-Disposition: form-data; name=\"");
@@ -1159,22 +1182,34 @@ pub fn multipart(entries: &[(String, Entry)], boundary: &str, enc: Encoding) -> 
             }
             Entry::File(b) => {
                 out.extend_from_slice(b"\"; filename=\"");
-                out.extend_from_slice(&rsm_html::encoding::encode(enc, &esc(entry_str(v))));
+                // De una carpeta elegida, con su ruta dentro de ella, como Chrome.
+                out.extend_from_slice(&rsm_html::encoding::encode(enc, &esc(b.path.as_deref().unwrap_or(entry_str(v)))));
                 let ty = if b.ty.is_empty() || b.ty.contains(['\r', '\n']) { "application/octet-stream" } else { &b.ty };
                 out.extend_from_slice(format!("\"\r\nContent-Type: {ty}\r\n\r\n").as_bytes());
-                if out.len().saturating_add(b.bytes.len()) > crate::limits::MAX_BLOB_BYTES {
-                    return None;
+                for piece in b.bytes.pieces() {
+                    match piece {
+                        Piece::Mem(m) if held + out.len() + m.len() <= crate::limits::MAX_BLOB_BYTES => out.extend_from_slice(&m),
+                        Piece::Mem(_) => return None,
+                        file => {
+                            held += out.len();
+                            pieces.push(Piece::Mem(std::mem::take(&mut out).into()));
+                            pieces.push(file);
+                        }
+                    }
                 }
-                out.extend_from_slice(&b.bytes);
             }
         }
         out.extend_from_slice(b"\r\n");
-        if out.len() > crate::limits::MAX_BLOB_BYTES {
+        if held + out.len() > crate::limits::MAX_BLOB_BYTES {
             return None;
         }
     }
     out.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
-    Some(out)
+    if pieces.is_empty() {
+        return Some(out.into());
+    }
+    pieces.push(Piece::Mem(out.into()));
+    Some(BlobBytes::from_pieces(pieces))
 }
 
 /// El usuario envia el formulario sin pulsar su boton (Intro en un campo).
@@ -1264,14 +1299,16 @@ fn submit_form(cx: &Cx, rt: &mut Runtime, form: NodeId, submitter: Option<NodeId
             }
             "text/plain" => {
                 let text: String = pairs.iter().map(|(k, v)| format!("{k}={v}\r\n")).collect();
-                (rsm_html::encoding::encode(enc, &text).into_owned(), "text/plain".into())
+                (rsm_html::encoding::encode(enc, &text).into_owned().into(), "text/plain".into())
             }
-            _ => (encoded.into_bytes(), "application/x-www-form-urlencoded".into()),
+            _ => (encoded.into_bytes().into(), "application/x-www-form-urlencoded".into()),
         };
+        let (body, files) = body.body();
         crate::host::NavigationRequest {
             url: url.as_str().to_string(),
             method: "POST".into(),
-            body: Some(body),
+            body: Some(body.to_vec()),
+            files,
             content_type: Some(ct),
             target,
             user_gesture,
@@ -1288,6 +1325,7 @@ fn submit_form(cx: &Cx, rt: &mut Runtime, form: NodeId, submitter: Option<NodeId
             url: url.as_str().to_string(),
             method: "GET".into(),
             body: None,
+            files: Vec::new(),
             content_type: None,
             target,
             user_gesture,
@@ -1343,6 +1381,7 @@ fn reset_form(cx: &Cx, rt: &mut Runtime, form: NodeId) -> Res<()> {
             x.checked = None;
             x.dirty_checked = false;
             x.custom_validity.clear();
+            x.picked = None;
         }
         if html_is(&d, c, "select") {
             for o in select_options(&d, c) {
@@ -1544,6 +1583,7 @@ fn activate(cx: &Cx, rt: &mut Runtime, a: NodeId, target: NodeId) -> Res<()> {
                         reset_form(cx, rt, f)?;
                     }
                 }
+                "file" => (crate::areas::areas().files_choose)(cx, rt, a)?,
                 "button" => {
                     crate::popover::invoke(cx, rt, a)?;
                 }
@@ -1850,6 +1890,9 @@ fn set_value(cx: &Cx, rt: &mut Runtime, n: NodeId, v: &str) -> Res<()> {
                         "This input element accepts a filename, which may only be programmatically set to the empty string.",
                     ));
                 }
+                if let Some(x) = cx.s.borrow_mut().node_extra.get_mut(&n) {
+                    x.picked = None;
+                }
             }
         },
         "textarea" => {
@@ -1898,7 +1941,7 @@ pub fn control_state(cx: &Cx, n: NodeId) -> Option<crate::ControlState> {
     }
     let s = cx.s.borrow();
     let selected = if name == "select" { selected_options(&d, &s, n) } else { Vec::new() };
-    let value = control_value_in(&d, &s, n);
+    let value = shown_value_in(&d, &s, n);
     drop(s);
     let selection =
         cx.s.borrow_mut().node_extra.get_mut(&n).and_then(|x| std::mem::take(&mut x.sel_script).then_some((x.sel_start, x.sel_end, x.sel_backward)));
@@ -1934,7 +1977,7 @@ pub(crate) fn sync_controls(cx: &Cx) {
             let s = cx.s.borrow();
             match &*e.name.as_str() {
                 name @ ("input" | "textarea" | "select" | "button") => ControlState {
-                    value: if name == "button" { String::new() } else { control_value_in(&d, &s, n) },
+                    value: if name == "button" { String::new() } else { shown_value_in(&d, &s, n) },
                     checked: name == "input" && checked_in(&d, &s, n),
                     selected: if name == "select" { selected_options(&d, &s, n) } else { Vec::new() },
                     // El cursor lo lleva la cola de cambios al acabar el script.

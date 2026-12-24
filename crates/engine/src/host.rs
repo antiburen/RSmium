@@ -145,6 +145,8 @@ pub struct FetchRequest {
     pub priority: Priority,
     /// Hay quien escucha la subida: se avisa de lo enviado ([`Page::upload_sent`]).
     pub progress: bool,
+    /// Archivos elegidos que van dentro de `body`: el navegador pone ahi sus bytes.
+    pub files: Vec<FileSpan>,
 }
 
 /// Cabecera de una respuesta. Las opacas llegan con `url` vacia y estado 0.
@@ -210,7 +212,11 @@ pub struct NavigationRequest {
     pub opener: bool,
     /// La del documento, o la del enlace o formulario que la pide. `None`: la de por defecto.
     pub referrer_policy: Option<ReferrerPolicy>,
+    /// Como [`FetchRequest::files`].
+    pub files: Vec<FileSpan>,
 }
+
+pub use rsm_webapi::{ChosenFile, FileSpan};
 
 pub use crate::clipboard::{Clipboard, ClipboardImage, ClipboardOutcome};
 pub use rsm_webapi::{FrameSel, FrameTree, NamedBase, PageBudget, Permission, PopupFeatures, WindowOp, WindowRef, WindowState, WsNotice, validate_message};
@@ -839,6 +845,12 @@ pub enum PictureInPictureEvent {
     Toggle,
 }
 
+/// Lectura de un trozo de archivo elegido esperando la respuesta, desde cualquier hilo.
+pub trait ThreadFiles: Send + Sync {
+    /// Los `len` bytes desde `offset`; `None` si no se pueden leer.
+    fn read(&self, file: u64, offset: u64, len: u32) -> Option<Vec<u8>>;
+}
+
 /// Servicios que los scripts necesitan con respuesta inmediata. El motor los llama mientras
 /// corre un script, asi que no pueden esperar al proceso navegador: quien los implementa
 /// responde con lo que ya tiene (una cache que el navegador valida y corrige despues). Salvo
@@ -934,6 +946,21 @@ pub trait ScriptServices {
     }
     /// Criptografia para los workers. Sin ella la pagina no puede crear workers.
     fn thread_crypto(&mut self) -> Option<Arc<dyn ThreadCrypto>> {
+        None
+    }
+    /// Abre el selector de archivos; la respuesta llega con `Page::files_chosen` y el numero
+    /// devuelto. `None`: no hay selector.
+    fn file_choose(&mut self, multiple: bool, directory: bool, accept: &str) -> Option<u32> {
+        let _ = (multiple, directory, accept);
+        None
+    }
+    /// Pide un trozo de archivo sin esperar: llega con `Page::file_data`. `None`: no se puede.
+    fn file_read(&mut self, file: u64, offset: u64, len: u32) -> Option<u32> {
+        let _ = (file, offset, len);
+        None
+    }
+    /// La lectura esperando, para la pagina y sus workers.
+    fn thread_files(&mut self) -> Option<Arc<dyn ThreadFiles>> {
         None
     }
     /// WebGL para los workers. Sin el, `getContext` da null en ellos.

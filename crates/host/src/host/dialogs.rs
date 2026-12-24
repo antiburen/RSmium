@@ -11,7 +11,7 @@ use rsm_url::{Origin, Url};
 /// pagina incrustada, nunca como el sitio de la pestana. Se nombra el origen de la direccion de
 /// red del documento, tambien aislado con `sandbox`; si no vino de la red, el suyo, y si es opaco
 /// (`data:`) no se nombra ninguno.
-fn speaker(top: Option<&Origin>, url: &Url, origin: &Origin) -> (Origin, bool) {
+pub(crate) fn speaker(top: Option<&Origin>, url: &Url, origin: &Origin) -> (Origin, bool) {
     let named = match url.scheme() {
         "http" | "https" => url.origin(),
         _ => origin.clone(),

@@ -91,7 +91,7 @@ pub enum Item {
 pub enum HostItem {
     Blob {
         /// Los mismos bytes, sin copiarlos, mientras el mensaje no salga del proceso.
-        bytes: Arc<[u8]>,
+        bytes: rsm_webapi_host::files::BlobBytes,
         ty: String,
         file: Option<(String, f64)>,
     },
@@ -102,6 +102,8 @@ pub enum HostItem {
         peer: u64,
         pending: Vec<Vec<Item>>,
     },
+    /// Un `FileList`: de cada archivo, sus bytes, tipo, nombre y fecha.
+    FileList(Vec<(rsm_webapi_host::files::BlobBytes, String, Option<(String, f64)>)>),
     ImageData {
         width: u32,
         height: u32,
@@ -199,7 +201,8 @@ impl Item {
         16 + match self {
             Item::Str(s) => s.len() * 2,
             Item::Bytes(b) => b.len(),
-            Item::Host(HostItem::Blob { bytes, ty, file }) => bytes.len() + ty.len() + file.as_ref().map_or(0, |f| f.0.len()),
+            Item::Host(HostItem::FileList(files)) => files.iter().map(|(b, ty, file)| b.resident() + ty.len() + file.as_ref().map_or(0, |f| f.0.len())).sum(),
+            Item::Host(HostItem::Blob { bytes, ty, file }) => bytes.resident() + ty.len() + file.as_ref().map_or(0, |f| f.0.len()),
             Item::Host(HostItem::ImageData { rgba, .. }) => rgba.len(),
             Item::Host(HostItem::Port { pending, .. }) => pending.iter().map(|m| message_size(m)).sum(),
             Item::Host(HostItem::MediaHandle(_)) => 8,
@@ -457,7 +460,7 @@ fn kind_of(cx: &Cx, rt: &Runtime, v: Value) -> i32 {
         return 1;
     }
     let kind = match cx.s.borrow().objs.get(d) {
-        Some(ObjData::Blob(_) | ObjData::ImageData(..)) => 1,
+        Some(ObjData::Blob(_) | ObjData::FileList(_) | ObjData::ImageData(..)) => 1,
         Some(ObjData::Port(_)) => 2,
         Some(ObjData::Bitmap(_)) => 4,
         Some(ObjData::Offscreen(_)) => 5,
@@ -574,6 +577,9 @@ fn host_item(cx: &Cx, rt: &mut Runtime, v: Value, transferred: bool) -> Res<Host
     let cx = other.as_deref().unwrap_or(cx);
     if let Some(b) = crate::data::blob_of(cx, rt, v) {
         return Ok(HostItem::Blob { bytes: b.bytes, ty: b.ty, file: b.file });
+    }
+    if let Some(files) = crate::files::list_of(cx, rt, v) {
+        return Ok(HostItem::FileList(files.iter().map(|b| (b.bytes.clone(), b.ty.clone(), b.file.clone())).collect()));
     }
     if let Some((kind, values)) = crate::geometry::read(cx, rt, v)? {
         return Ok(HostItem::Geometry { kind, values });
@@ -735,7 +741,11 @@ pub fn deserialize_ports(cx: &Cx, rt: &mut Runtime, items: Vec<Item>) -> Res<(Va
 /// El objeto de un [`HostItem`] que no es un puerto, en el realm activo, que es el de `cx`.
 fn build_host(cx: &Cx, rt: &mut Runtime, item: HostItem) -> Res<Value> {
     match item {
-        HostItem::Blob { bytes, ty, file } => crate::data::new_blob(cx, rt, crate::data::BlobData { bytes, ty, file }),
+        HostItem::Blob { bytes, ty, file } => crate::data::new_blob(cx, rt, crate::data::BlobData { bytes, ty, file, path: None }),
+        HostItem::FileList(files) => {
+            let files = files.into_iter().map(|(bytes, ty, file)| crate::data::BlobData { bytes, ty, file, path: None }).collect();
+            crate::files::new_list(cx, rt, files)
+        }
         HostItem::ImageData { width, height, rgba } => crate::canvas::image_data_from(cx, rt, width, height, &rgba),
         HostItem::Bitmap { image, clean } => crate::canvas::bitmap_from(cx, rt, image, clean),
         HostItem::CryptoKey(k) => (crate::areas::areas().crypto_wrap_key)(cx, rt, k),
@@ -794,7 +804,7 @@ fn route_port(cx: &Cx, from: u32, target: u64, items: Vec<Item>) {
         return queue_port_incoming(&other, target, items);
     }
     if cx.wk.outside.borrow().contains(&target) {
-        match export(cx, from, &items, crate::limits::MAX_WINDOW_MESSAGE) {
+        match export(cx, from, items, crate::limits::MAX_WINDOW_MESSAGE) {
             Ok((data, ports)) => cx.host().port_message(target, data, ports),
             Err(why) => cx.console(ConsoleLevel::Warn, &format!("A message to another window was dropped: {why}")),
         }
@@ -859,8 +869,9 @@ fn queue_port_incoming(cx: &Cx, target: u64, items: Vec<Item>) {
 /// Prepara un mensaje que sale hacia otra ventana (`from`: el worker que lo manda, o 0): los
 /// puertos que lleva dejan de estar aqui.
 #[doc(hidden)] // para rsm-webapi-frames
-pub fn export(cx: &Cx, from: u32, items: &[Item], max: usize) -> Result<crate::message::Encoded, &'static str> {
-    let (data, ports) = crate::message::encode(items, max)?;
+pub fn export(cx: &Cx, from: u32, mut items: Vec<Item>, max: usize) -> Result<crate::message::Encoded, &'static str> {
+    crate::message::materialize(cx, &mut items)?;
+    let (data, ports) = crate::message::encode(&items, max)?;
     moved_out(cx, from, &ports);
     Ok((data, ports))
 }
@@ -968,6 +979,7 @@ pub struct NetRequest {
     paced: bool,
     priority: Priority,
     progress: bool,
+    files: Vec<rsm_webapi_host::host::FileSpan>,
 }
 impl From<FetchRequest> for NetRequest {
     fn from(r: FetchRequest) -> Self {
@@ -976,6 +988,7 @@ impl From<FetchRequest> for NetRequest {
             method: r.method,
             headers: r.headers,
             body: r.body.map(|b| b.to_vec()),
+            files: r.files,
             mode: r.mode,
             credentials: r.credentials,
             cache: r.cache,
@@ -998,6 +1011,7 @@ impl From<NetRequest> for FetchRequest {
             method: r.method,
             headers: r.headers,
             body: r.body.map(Arc::from),
+            files: r.files,
             mode: r.mode,
             credentials: r.credentials,
             cache: r.cache,
@@ -2179,6 +2193,10 @@ impl Host for WorkerHost {
     fn webgl2_enabled(&mut self) -> bool {
         self.child.services.webgl2_enabled()
     }
+    // Un worker lee esperando en su hilo (`file_read` sin definir).
+    fn file_read_now(&mut self, file: u64, offset: u64, len: u32) -> Option<Vec<u8>> {
+        self.child.services.file_read_now(file, offset, len)
+    }
 }
 
 /// Libera el presupuesto y avisa a la ventana al salir el hilo, pase lo que pase.
@@ -2232,6 +2250,7 @@ pub fn fetch_sync(
         paced: false,
         priority: Priority::Auto,
         progress: false,
+        files: Vec::new(),
     };
     child.send(Up::Fetch(id, Box::new(req)));
     let (mut status, mut ct, mut bytes, mut too_big) = (0u16, None::<String>, Vec::new(), false);
@@ -2461,6 +2480,8 @@ const WORKER_GLOBALS: &[&str] = &[
     "Blob",
     "File",
     "FileReader",
+    "FileReaderSync",
+    "FileList",
     "MediaSource",
     "MediaSourceHandle",
     "SourceBuffer",
@@ -2542,14 +2563,28 @@ const WORKER_GLOBALS: &[&str] = &[
     "EventSource",
 ];
 /// Lo que un worker tiene y un service worker no (como en Chrome).
-const NOT_IN_SERVICE_WORKERS: &[&str] =
-    &["DedicatedWorkerGlobalScope", "SharedWorkerGlobalScope", "Worker", "XMLHttpRequest", "XMLHttpRequestEventTarget", "XMLHttpRequestUpload"];
+const NOT_IN_SERVICE_WORKERS: &[&str] = &[
+    "DedicatedWorkerGlobalScope",
+    "SharedWorkerGlobalScope",
+    "Worker",
+    "XMLHttpRequest",
+    "XMLHttpRequestEventTarget",
+    "XMLHttpRequestUpload",
+    "FileReaderSync",
+];
 /// Lo que un worker dedicado tiene y uno compartido no.
 const NOT_IN_SHARED_WORKERS: &[&str] = &["DedicatedWorkerGlobalScope", "MediaSource", "MediaSourceHandle", "SourceBuffer", "SourceBufferList", "TimeRanges"];
 
 /// Interfaces que solo existen en los workers.
-const WORKER_ONLY: &[&str] =
-    &["WorkerGlobalScope", "DedicatedWorkerGlobalScope", "SharedWorkerGlobalScope", "WorkerNavigator", "WorkerLocation", "OffscreenCanvasRenderingContext2D"];
+const WORKER_ONLY: &[&str] = &[
+    "WorkerGlobalScope",
+    "DedicatedWorkerGlobalScope",
+    "SharedWorkerGlobalScope",
+    "WorkerNavigator",
+    "WorkerLocation",
+    "OffscreenCanvasRenderingContext2D",
+    "FileReaderSync",
+];
 
 pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
     let et = reg.get("EventTarget");

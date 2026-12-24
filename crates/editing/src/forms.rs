@@ -168,6 +168,7 @@ pub(crate) fn default_value(doc: &Document, n: NodeId, kind: Kind) -> String {
             let v = doc.attr(n, "value").and_then(number).unwrap_or(min + (max - min) / 2.0);
             format_number(snap(doc, n, v))
         }
+        Kind::File => String::new(),
         _ => doc.attr(n, "value").unwrap_or("").to_string(),
     }
 }
@@ -330,7 +331,8 @@ impl Forms {
                 c.selected = Some(picked);
                 changed
             }
-            k if k.is_text() || matches!(k, Kind::Range | Kind::Color) => {
+            // En un campo de archivo, `value` es lo que se pinta: el nombre o cuantos son.
+            k if k.is_text() || matches!(k, Kind::Range | Kind::Color | Kind::File) => {
                 let changed = c.edit.text() != value;
                 if changed {
                     c.edit.set(value.to_string());
@@ -614,7 +616,7 @@ impl Forms {
                 let empty = self.selected(doc, n, &list).iter().all(|i| option_value(doc, list[*i].node).is_empty());
                 return (required && empty).then(|| rsm_strings::FORM_SELECT.into());
             }
-            Kind::File => return required.then(|| rsm_strings::FORM_FILE.into()),
+            Kind::File => return (required && c.edit.text().is_empty()).then(|| rsm_strings::FORM_FILE.into()),
             _ => {}
         }
         let v = c.edit.text();

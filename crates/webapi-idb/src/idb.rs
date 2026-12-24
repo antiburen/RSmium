@@ -104,7 +104,8 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
             "ser",
             1,
             Box::new(|cx, rt, call| {
-                let items = crate::worker::serialize(cx, rt, call.arg(0), Value::UNDEFINED)?;
+                let mut items = crate::worker::serialize(cx, rt, call.arg(0), Value::UNDEFINED)?;
+                crate::message::materialize(cx, &mut items).map_err(|m| dom_err(cx, rt, "DataCloneError", m))?;
                 let (bytes, ports) = crate::message::encode(&items, MAX_VALUE_BYTES).map_err(|m| dom_err(cx, rt, "DataCloneError", m))?;
                 if !ports.is_empty() {
                     return Err(dom_err(cx, rt, "DataCloneError", "The object could not be cloned."));

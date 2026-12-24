@@ -193,6 +193,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsm-files"
+version = "0.1.0"
+
+[[package]]
 name = "rsm-gfx"
 version = "0.1.0"
 dependencies = [
@@ -232,6 +236,7 @@ dependencies = [
  "rsm-coord",
  "rsm-devices",
  "rsm-encoding",
+ "rsm-files",
  "rsm-gfx",
  "rsm-gpuhost",
  "rsm-host-base",
@@ -518,6 +523,7 @@ dependencies = [
  "rsm-webapi-cssom",
  "rsm-webapi-devices",
  "rsm-webapi-dom",
+ "rsm-webapi-files",
  "rsm-webapi-fonts",
  "rsm-webapi-frames",
  "rsm-webapi-fullscreen",
@@ -653,6 +659,16 @@ dependencies = [
  "rsm-html",
  "rsm-js",
  "rsm-js-base",
+ "rsm-webapi-core",
+ "rsm-webapi-host",
+]
+
+[[package]]
+name = "rsm-webapi-files"
+version = "0.1.0"
+dependencies = [
+ "rsm-dom",
+ "rsm-js",
  "rsm-webapi-core",
  "rsm-webapi-host",
 ]

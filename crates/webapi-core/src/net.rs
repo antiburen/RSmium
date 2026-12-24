@@ -7,7 +7,6 @@ use crate::host::{Priority, RequestId};
 use rsm_js::{Rooted, Runtime};
 use rsm_url::Url;
 use std::collections::HashMap;
-use std::sync::Arc;
 
 // ---- cabeceras ----
 
@@ -150,7 +149,7 @@ impl HeadersData {
 #[doc(hidden)] // interno de rsm-webapi
 pub enum Body {
     None,
-    Bytes(Arc<[u8]>),
+    Bytes(rsm_webapi_host::files::BlobBytes),
     /// Llega por la red con este id.
     Pending,
     Failed,

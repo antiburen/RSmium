@@ -1,0 +1,370 @@
+//! Archivos elegidos (`<input type=file>`): el selector, los permisos de lectura y los cuerpos que
+//! llevan archivos. El renderer solo conoce numeros ([`rsm_files`]); lo que toca el disco va en
+//! sus hilos y el resultado vuelve por el buzon ([`FilesDone`]).
+
+use crate::host::{Frozen, HostMsg, PageEvent, Processes, push_console};
+use crate::uploads::Arrived;
+use rsm_files::{Chosen, Part, ReadError, Readers};
+use rsm_protocol::{Bytes, Disposition, DocumentId, FileInfo, FileSpan, NetErrorCode, PageId, RequestId, ToBrowser, ToRenderer, limits};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Lecturas y cuerpos en marcha de un renderer, como mucho.
+const MAX_PENDING: u32 = 4096;
+
+/// Lo que un hilo de lectura termino.
+pub(crate) enum FilesDone {
+    /// Contesto el selector `chooser` desde otro hilo.
+    Picked {
+        chooser: u32,
+        paths: Option<Vec<PathBuf>>,
+    },
+    /// Lo elegido en el selector `chooser`, ya descrito; `None` si no se pudo.
+    Chosen {
+        chooser: u32,
+        files: Option<Vec<Chosen>>,
+    },
+    Read {
+        host: u32,
+        message: ToRenderer,
+    },
+    /// La peticion `message` con su cuerpo ya junto. `ticket`: el de su turno.
+    Body {
+        host: u32,
+        message: ToBrowser,
+        gesture: bool,
+        ticket: u64,
+        body: Result<Vec<u8>, ReadError>,
+    },
+}
+
+/// Un selector abierto.
+struct Chooser {
+    id: u32,
+    page: PageId,
+    doc: DocumentId,
+    request: u32,
+    multiple: bool,
+    directory: bool,
+    origin: String,
+    /// Corta el recorrido de la carpeta.
+    cancel: Arc<AtomicBool>,
+    /// La carpeta recorrida, a la espera de que el usuario la confirme.
+    found: Option<Vec<Chosen>>,
+}
+
+#[derive(Default)]
+pub(crate) struct Files {
+    /// Cada permiso, del documento que pidio elegir.
+    grants: rsm_files::Grants<(PageId, DocumentId)>,
+    readers: Readers,
+    /// Uno por pestana.
+    choosers: HashMap<PageId, Chooser>,
+    last_chooser: u32,
+    pending: HashMap<u32, u32>,
+    /// Peticiones que esperan su cuerpo: las que ya no estan aqui se abandonaron.
+    waiting: HashSet<u64>,
+    /// De ellas, la navegacion de cada pestana y los `fetch` de cada pagina.
+    navigations: HashMap<PageId, u64>,
+    fetches: HashMap<(PageId, RequestId), u64>,
+    ticket: u64,
+}
+
+/// Los rangos de archivo que lleva el cuerpo de la peticion.
+fn spans(m: &ToBrowser) -> &[FileSpan] {
+    match m {
+        ToBrowser::Fetch { files, .. } | ToBrowser::Navigate { files, .. } | ToBrowser::NavigateFrame { files, .. } => files,
+        _ => &[],
+    }
+}
+
+pub(crate) fn has_files(m: &ToBrowser) -> bool {
+    !spans(m).is_empty()
+}
+
+/// Quita de la peticion sus rangos y su cuerpo, y devuelve los dos.
+fn take_body(m: &mut ToBrowser) -> (Vec<FileSpan>, Option<Vec<u8>>) {
+    match m {
+        ToBrowser::Fetch { files, body, .. } => (std::mem::take(files), body.take().map(|b| b.0)),
+        ToBrowser::Navigate { files, body, .. } | ToBrowser::NavigateFrame { files, body, .. } => (std::mem::take(files), body.take().map(|b| b.0)),
+        _ => (Vec::new(), None),
+    }
+}
+
+/// `raw` con cada rango de `files` puesto en su sitio.
+fn parts(raw: &[u8], files: Vec<(FileSpan, Arc<rsm_files::Source>)>) -> Vec<Part> {
+    let (mut out, mut at) = (Vec::new(), 0);
+    for (span, source) in files {
+        let next = usize::try_from(span.at).map_or(raw.len(), |n| n.min(raw.len()));
+        if next > at {
+            out.push(Part::Bytes(raw[at..next].into()));
+            at = next;
+        }
+        out.push(Part::File { source, offset: span.offset, len: span.len });
+    }
+    if raw.len() > at {
+        out.push(Part::Bytes(raw[at..].into()));
+    }
+    out
+}
+
+fn info(id: u64, f: &Chosen) -> FileInfo {
+    FileInfo { id, name: f.name.clone(), relative: f.relative.clone(), size: f.source.size, modified: f.modified_ms() as i64, mime: f.mime().into() }
+}
+
+impl Processes {
+    /// El documento `doc` de `page` pide el selector de archivos.
+    pub(crate) fn on_file_choose(&mut self, m: ToBrowser, out: &mut Vec<PageEvent>) {
+        let ToBrowser::FileChoose { page, doc, request, multiple, directory, accept } = m else { return };
+        let top = self.top_of(page);
+        let shown = self.pages.get(&top).is_some_and(|p| p.visible);
+        let free = !self.files.choosers.contains_key(&top);
+        let above = self.pages.get(&page).and_then(|p| p.tree.link.as_ref()).and_then(|_| self.pages.get(&top)?.ctx.as_ref()).map(|c| c.origin.clone());
+        let activation = self.cfg.user_activation;
+        // Como Chrome: con una pulsacion reciente, que se gasta, y en la pestana que se ve.
+        let allowed = self.pages.get_mut(&page).filter(|p| shown && free && p.frozen == Frozen::No).and_then(|p| {
+            let input = p.last_input.filter(|t| t.elapsed() < activation && p.chooser_input != Some(*t))?;
+            let ctx = p.ctx.as_ref()?;
+            let speaker = crate::host::dialogs::speaker(above.as_ref(), &ctx.url, &ctx.origin);
+            p.chooser_input = Some(input);
+            Some(speaker)
+        });
+        let Some((origin, embedded)) = allowed else {
+            self.send_page(page, ToRenderer::FileChosen { page, doc, request, files: None, more: false });
+            return;
+        };
+        self.files.last_chooser = self.files.last_chooser.wrapping_add(1);
+        let id = self.files.last_chooser;
+        let origin = origin.serialize();
+        let chooser = Chooser { id, page, doc, request, multiple, directory, origin: origin.clone(), cancel: Arc::default(), found: None };
+        self.files.choosers.insert(top, chooser);
+        out.push(PageEvent::FileChooser { page: top, chooser: id, multiple, directory, accept, origin, embedded });
+    }
+
+    fn chooser(&self, id: u32) -> Option<(PageId, &Chooser)> {
+        self.files.choosers.iter().find(|(_, c)| c.id == id).map(|(top, c)| (*top, c))
+    }
+
+    /// Si el selector `chooser` sigue esperando: su documento no se ha ido.
+    pub fn file_chooser_waiting(&self, chooser: u32) -> bool {
+        self.chooser(chooser).is_some()
+    }
+
+    /// Para contestar al selector `chooser` desde otro hilo (como [`Self::files_chosen`]).
+    pub fn file_chooser_reply(&self, chooser: u32) -> impl FnOnce(Option<Vec<PathBuf>>) + Send + 'static {
+        let inbox = self.inbox.clone();
+        move |paths| inbox.push(HostMsg::Files(FilesDone::Picked { chooser, paths }))
+    }
+
+    /// Lo que el usuario eligio en el selector `chooser` (la carpeta, si era de carpeta); `None`
+    /// o nada: se cerro sin elegir.
+    pub fn files_chosen(&mut self, chooser: u32, paths: Option<Vec<PathBuf>>) {
+        let Some((top, c)) = self.chooser(chooser) else { return };
+        let Some(mut paths) = paths.filter(|p| !p.is_empty()) else { return self.close_chooser(top, None) };
+        let (directory, cancel, host) = (c.directory, c.cancel.clone(), self.pages.get(&c.page).map_or(0, |p| p.host));
+        paths.truncate(if c.multiple { rsm_files::MAX_FILES } else { 1 });
+        let inbox = self.inbox.clone();
+        self.files.readers.run(host, move || {
+            let files = if directory { rsm_files::folder(&paths[0], &cancel) } else { Some(paths.iter().filter_map(|p| rsm_files::describe(p)).collect()) };
+            inbox.push(HostMsg::Files(FilesDone::Chosen { chooser, files }));
+        });
+    }
+
+    /// El usuario acepta (o no) subir los archivos de la carpeta que eligio.
+    pub fn folder_confirmed(&mut self, chooser: u32, accepted: bool) {
+        let Some((top, _)) = self.chooser(chooser) else { return };
+        let found = self.files.choosers.get_mut(&top).and_then(|c| c.found.take());
+        self.close_chooser(top, found.filter(|_| accepted));
+    }
+
+    /// Contesta al documento y cierra el selector de la pestana `top`.
+    fn close_chooser(&mut self, top: PageId, files: Option<Vec<Chosen>>) {
+        let Some(c) = self.files.choosers.remove(&top) else { return };
+        c.cancel.store(true, Ordering::Relaxed);
+        let (page, doc, request) = (c.page, c.doc, c.request);
+        if self.pages.get(&page).is_none_or(|p| p.doc != doc) {
+            return;
+        }
+        let Some(files) = files else {
+            self.send_page(page, ToRenderer::FileChosen { page, doc, request, files: None, more: false });
+            return;
+        };
+        // Un nombre o una ruta que no caben en el mensaje: ese archivo no se da.
+        let mut left: Vec<FileInfo> = files
+            .iter()
+            .filter(|f| f.name.len() <= limits::MAX_FILE_NAME && f.relative.len() <= limits::MAX_FILE_NAME)
+            .map(|f| info(self.files.grants.add((page, doc), f), f))
+            .collect();
+        loop {
+            let rest = left.split_off(left.len().min(limits::MAX_CHOSEN_BATCH));
+            let more = !rest.is_empty();
+            self.send_page(page, ToRenderer::FileChosen { page, doc, request, files: Some(left), more });
+            if !more {
+                return;
+            }
+            left = rest;
+        }
+    }
+
+    /// El permiso `file` si lo puede usar el renderer `host`: es de un documento actual suyo.
+    fn granted(&self, host: u32, file: u64) -> Option<Arc<rsm_files::Source>> {
+        self.files.grants.get(file, |(page, doc)| self.pages.get(&page).is_some_and(|p| p.host == host && p.doc == doc))
+    }
+
+    fn file_job(&mut self, host: u32) -> bool {
+        let n = self.files.pending.entry(host).or_default();
+        if *n >= MAX_PENDING {
+            return false;
+        }
+        *n += 1;
+        true
+    }
+
+    fn file_job_done(&mut self, host: u32) {
+        if let Some(n) = self.files.pending.get_mut(&host) {
+            *n = n.saturating_sub(1);
+        }
+    }
+
+    /// Un trozo de archivo. Toda peticion se contesta: el renderer puede estar esperando.
+    pub(crate) fn on_file_read(&mut self, host: u32, m: ToBrowser) {
+        let ToBrowser::FileRead { page, doc, request, file, offset, len } = m else { return };
+        let refused = ToRenderer::FileData { page, doc, request, data: None };
+        let source = self.granted(host, file);
+        let Some(source) = source.filter(|_| self.file_job(host)) else {
+            self.send(host, refused);
+            return;
+        };
+        let inbox = self.inbox.clone();
+        self.files.readers.run(host, move || {
+            let part = Part::File { source, offset, len: u64::from(len) };
+            let data = rsm_files::assemble(&[part]).ok().map(Bytes);
+            inbox.push(HostMsg::Files(FilesDone::Read { host, message: ToRenderer::FileData { page, doc, request, data } }));
+        });
+    }
+
+    /// Junta el cuerpo de una peticion que lleva archivos; despues sigue como las demas.
+    pub(crate) fn file_body(&mut self, host: u32, page: PageId, mut message: ToBrowser) {
+        let arrived = self.arrived.take();
+        let (spans, body) = take_body(&mut message);
+        let fresh = || self.pages.get(&page).is_some_and(|p| p.last_input.is_some_and(|t| t.elapsed() < self.cfg.user_activation));
+        let gesture = arrived.as_ref().map_or_else(fresh, |a| a.gesture);
+        let raw = arrived.map(|a| a.body).or_else(|| body.map(rsm_net::Body::from)).unwrap_or_default();
+        let total = spans.iter().fold(raw.len() as u64, |n, s| n.saturating_add(s.len));
+        let sources: Option<Vec<_>> = spans.iter().map(|s| self.granted(host, s.file).map(|source| (*s, source))).collect();
+        let Some(sources) = sources.filter(|_| total <= crate::uploads::BUDGET) else {
+            return self.file_body_failed(host, page, &message, "archivo no concedido o cuerpo demasiado grande");
+        };
+        if !self.file_job(host) {
+            return self.file_body_failed(host, page, &message, "demasiadas a la vez");
+        }
+        self.files.ticket += 1;
+        let ticket = self.files.ticket;
+        self.files.waiting.insert(ticket);
+        match &message {
+            ToBrowser::Navigate { disposition: Disposition::CurrentTab, .. } => {
+                if let Some(old) = self.files.navigations.insert(page, ticket) {
+                    self.files.waiting.remove(&old);
+                }
+            }
+            ToBrowser::Fetch { request, .. } => {
+                self.files.fetches.insert((page, *request), ticket);
+            }
+            _ => {}
+        }
+        let inbox = self.inbox.clone();
+        self.files.readers.run(host, move || {
+            let body = rsm_files::assemble(&parts(raw.bytes(), sources));
+            inbox.push(HostMsg::Files(FilesDone::Body { host, message, gesture, ticket, body }));
+        });
+    }
+
+    fn file_body_failed(&mut self, host: u32, page: PageId, message: &ToBrowser, why: &str) {
+        if let ToBrowser::Fetch { request, .. } = message {
+            self.send(host, ToRenderer::NetEnd { page, request: *request, error: Some(NetErrorCode::Failed), body: None });
+        }
+        if let Some(p) = self.pages.get_mut(&page) {
+            push_console(p, format!("envio con archivos rechazado: {why}"));
+        }
+    }
+
+    /// Otra navegacion de la pestana (o pararla) sustituye a la que aun junta su cuerpo.
+    pub(crate) fn drop_file_navigation(&mut self, page: PageId) {
+        if let Some(ticket) = self.files.navigations.remove(&page) {
+            self.files.waiting.remove(&ticket);
+        }
+    }
+
+    /// La pagina abandono un `fetch` que aun junta su cuerpo.
+    pub(crate) fn cancel_file_fetch(&mut self, page: PageId, request: RequestId) {
+        if let Some(ticket) = self.files.fetches.remove(&(page, request)) {
+            self.files.waiting.remove(&ticket);
+        }
+    }
+
+    pub(crate) fn files_done(&mut self, done: FilesDone, out: &mut Vec<PageEvent>) {
+        match done {
+            FilesDone::Picked { chooser, paths } => self.files_chosen(chooser, paths),
+            FilesDone::Read { host, message } => {
+                self.file_job_done(host);
+                if self.hosts.contains_key(&host) {
+                    self.send(host, message);
+                }
+            }
+            FilesDone::Chosen { chooser, files } => {
+                let Some((top, c)) = self.chooser(chooser) else { return };
+                let (directory, origin) = (c.directory, c.origin.clone());
+                match files {
+                    // Una carpeta se confirma antes de darla, salvo vacia.
+                    Some(f) if directory && !f.is_empty() => {
+                        out.push(PageEvent::FolderConfirm { page: top, chooser, count: f.len(), origin });
+                        if let Some(c) = self.files.choosers.get_mut(&top) {
+                            c.found = Some(f);
+                        }
+                    }
+                    files => self.close_chooser(top, files),
+                }
+            }
+            FilesDone::Body { host, message, gesture, ticket, body } => {
+                self.file_job_done(host);
+                self.files.navigations.retain(|_, t| *t != ticket);
+                self.files.fetches.retain(|_, t| *t != ticket);
+                let page = match &message {
+                    ToBrowser::Fetch { page, .. } | ToBrowser::Navigate { page, .. } | ToBrowser::NavigateFrame { page, .. } => *page,
+                    _ => return,
+                };
+                // Abandonada, o ya no hay quien la pidio.
+                if !self.files.waiting.remove(&ticket) || self.pages.get(&page).is_none_or(|p| p.host != host) {
+                    return;
+                }
+                match body {
+                    Ok(body) => {
+                        self.arrived = Some(Arrived { body: rsm_net::Body::from(body), gesture });
+                        self.on_page_message(host, message, None, out);
+                        self.arrived = None;
+                    }
+                    Err(ReadError::NotReadable) => self.file_body_failed(host, page, &message, "un archivo cambio o ya no esta"),
+                    Err(ReadError::NoMemory) => self.file_body_failed(host, page, &message, "sin memoria"),
+                }
+            }
+        }
+    }
+
+    /// En cada vuelta: fuera los selectores y permisos de los documentos que ya no estan.
+    pub(crate) fn files_tick(&mut self) {
+        if !self.files.choosers.is_empty() {
+            let gone: Vec<PageId> =
+                self.files.choosers.iter().filter(|(_, c)| self.pages.get(&c.page).is_none_or(|p| p.doc != c.doc)).map(|(top, _)| *top).collect();
+            for top in gone {
+                self.close_chooser(top, None);
+            }
+        }
+        if !self.files.grants.is_empty() {
+            let pages = &self.pages;
+            self.files.grants.retain(|(page, doc)| pages.get(&page).is_some_and(|p| p.doc == doc));
+        }
+        self.files.pending.retain(|host, _| self.hosts.contains_key(host));
+    }
+}

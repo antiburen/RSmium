@@ -142,7 +142,8 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<Value> {
             "ser",
             1,
             Box::new(|cx, rt, call| {
-                let items = rsm_webapi_core::worker::serialize(cx, rt, call.arg(0), Value::UNDEFINED)?;
+                let mut items = rsm_webapi_core::worker::serialize(cx, rt, call.arg(0), Value::UNDEFINED)?;
+                rsm_webapi_core::message::materialize(cx, &mut items).map_err(|m| dom_err(cx, rt, "DataCloneError", m))?;
                 let (bytes, ports) = rsm_webapi_core::message::encode(&items, MAX_MESSAGE).map_err(|m| dom_err(cx, rt, "DataCloneError", m))?;
                 if !ports.is_empty() || bytes.len() > MAX_MESSAGE {
                     return Err(dom_err(cx, rt, "DataCloneError", "The object could not be cloned."));

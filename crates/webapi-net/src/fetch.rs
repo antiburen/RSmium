@@ -15,6 +15,7 @@ use crate::net::*;
 use crate::obj::ObjData;
 use rsm_js::{CallInfo, HostResult, Rooted, Runtime, Value};
 use rsm_url::Url;
+use rsm_webapi_host::files::{BlobBytes, FileSpan};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -71,19 +72,19 @@ fn fill_headers(cx: &Cx, rt: &mut Runtime, h: &mut HeadersData, init: Value) -> 
     Ok(())
 }
 
-fn extract_body(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<(Vec<u8>, Option<String>)> {
+fn extract_body(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<(BlobBytes, Option<String>)> {
     if v.is_string() {
-        return Ok((to_str(cx, rt, v)?.into_bytes(), Some("text/plain;charset=UTF-8".into())));
+        return Ok((to_str(cx, rt, v)?.into_bytes().into(), Some("text/plain;charset=UTF-8".into())));
     }
     if let Some(b) = data::blob_of(cx, rt, v) {
-        return Ok((b.bytes.to_vec(), if b.ty.is_empty() { None } else { Some(b.ty) }));
+        return Ok((b.bytes, if b.ty.is_empty() { None } else { Some(b.ty) }));
     }
     // Como Chrome, que aqui se aparta de Web IDL: de una vista sobre memoria compartida se copian los
     // bytes, y un `SharedArrayBuffer` a secas es un objeto cualquiera (va como texto).
     if (!rt.is_shared_source(v) || rt.typed_array_type(v).is_some())
         && let Some(b) = rt.allow_shared_bytes(v)
     {
-        return Ok((b.into_owned(), None));
+        return Ok((b.into_owned().into(), None));
     }
     if let Some(entries) = data::form_data_entries(cx, rt, v) {
         let mut r = [0u8; 12];
@@ -110,9 +111,18 @@ fn extract_body(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<(Vec<u8>, Option<Str
     let t = call(cx, rt, tag, Value::UNDEFINED, &[v])?;
     if to_str(cx, rt, t)? == "[object URLSearchParams]" {
         let s = to_str(cx, rt, v)?;
-        return Ok((s.into_bytes(), Some("application/x-www-form-urlencoded;charset=UTF-8".into())));
+        return Ok((s.into_bytes().into(), Some("application/x-www-form-urlencoded;charset=UTF-8".into())));
     }
-    Ok((to_str(cx, rt, v)?.into_bytes(), Some("text/plain;charset=UTF-8".into())))
+    Ok((to_str(cx, rt, v)?.into_bytes().into(), Some("text/plain;charset=UTF-8".into())))
+}
+
+/// El cuerpo como viaja: los bytes en memoria y, aparte, los rangos de archivo que el navegador
+/// pone en su sitio.
+fn wire_body(body: Option<BlobBytes>) -> (Option<Arc<[u8]>>, Vec<FileSpan>) {
+    match body.map(|b| b.body()) {
+        Some((bytes, files)) => (Some(bytes), files),
+        None => (None, Vec::new()),
+    }
 }
 
 /// Numero de la peticion por la que llega el cuerpo de una respuesta.
@@ -167,7 +177,7 @@ fn body_value(cx: &Cx, rt: &mut Runtime, this: Value, bytes: &[u8], how: u8) -> 
         3 => {
             let h = cx.slot_get(rt, this, "headers")?;
             let ty = headers_of(cx, rt, h).and_then(|d| with_headers(cx, d, |x| x.get("content-type"))).flatten().unwrap_or_default();
-            data::new_blob(cx, rt, BlobData { bytes: bytes.into(), ty: ty.to_ascii_lowercase(), file: None })
+            data::new_blob(cx, rt, BlobData { bytes: bytes.to_vec().into(), ty: ty.to_ascii_lowercase(), file: None, path: None })
         }
         4 => data::uint8(cx, rt, bytes),
         _ => {
@@ -245,10 +255,19 @@ fn consume(cx: &Cx, rt: &mut Runtime, this: Value, how: u8) -> HostResult {
             let r = body_value(cx, rt, this, &[], how);
             data::resolved(cx, rt, r)
         }
-        Body::Bytes(b) => {
-            let r = body_value(cx, rt, this, &b, how);
-            data::resolved(cx, rt, r)
-        }
+        Body::Bytes(b) => match b.mem() {
+            Some(m) => {
+                let r = body_value(cx, rt, this, m, how);
+                data::resolved(cx, rt, r)
+            }
+            None => {
+                let me = rt.root(this);
+                data::read_promise(cx, rt, b, move |cx, rt, bytes| {
+                    let v = me.get(rt);
+                    body_value(cx, rt, v, bytes, how)
+                })
+            }
+        },
         Body::Failed => {
             let e = cx.type_error(rt, "Failed to fetch");
             data::resolved(cx, rt, Err(e))
@@ -300,13 +319,7 @@ fn body_mixin(c: Cls) -> Cls {
                 }
             }
             match body {
-                Body::Bytes(b) => {
-                    if !b.is_empty() {
-                        let ch = data::uint8(cx, rt, &b)?;
-                        data::stream_enqueue(cx, rt, s, ch)?;
-                    }
-                    data::stream_close(cx, rt, s)?;
-                }
+                Body::Bytes(b) => data::fill_stream(cx, rt, s, b)?,
                 Body::Pending => {
                     let partial = match cx.s.borrow_mut().objs.get_mut(d) {
                         Some(ObjData::Response(r)) => std::mem::take(&mut r.partial),
@@ -490,10 +503,11 @@ fn build_request(cx: &Cx, rt: &mut Runtime, input: Value, init: Value, call_info
                 return Ok(v);
             }
             let (bytes, ct) = extract_body(cx, rt, b)?;
-            if bytes.len() > MAX_BLOB_BYTES {
+            // Lo que esta en disco no pasa por aqui y no cuenta.
+            if bytes.resident() > MAX_BLOB_BYTES {
                 return Err(dom_err(cx, rt, "QuotaExceededError", "Request body too large."));
             }
-            req.body = Body::Bytes(bytes.into());
+            req.body = Body::Bytes(bytes);
             if let Some(ct) = ct
                 && headers.get("content-type").is_none()
             {
@@ -725,17 +739,19 @@ fn start_fetch(cx: &Cx, rt: &mut Runtime, call: &CallInfo, in_box: bool) -> Host
         Body::Bytes(b) => Some(b),
         _ => None,
     };
-    let kept = if keepalive { body.as_ref().map_or(0, |b| b.len()) } else { 0 };
+    let kept = if keepalive { body.as_ref().map_or(0, |b| usize::try_from(b.len()).unwrap_or(usize::MAX)) } else { 0 };
     if keepalive && !cx.page.borrow().net.keepalive_fits(kept) {
         let e = network_error(cx, rt);
         rt.reject_promise_with(p, e).map_err(|e| cx.jerr(e))?;
         return Ok(p);
     }
+    let (body, files) = wire_body(body);
     let id = cx.host().fetch(FetchRequest {
         url,
         method,
         headers,
         body,
+        files,
         mode,
         credentials,
         cache,
@@ -1093,7 +1109,7 @@ fn finish_one(cx: &Cx, rt: &mut Runtime, resp: Value, ok: bool) -> Res<()> {
     let Some(d) = response_of(cx, rt, resp) else { return Ok(()) };
     let bytes: Arc<[u8]> = with_resp(cx, d, |r| {
         let b: Arc<[u8]> = std::mem::take(&mut r.partial).into();
-        r.body = Body::Bytes(b.clone());
+        r.body = Body::Bytes(b.clone().into());
         b
     })
     .unwrap_or_else(|| Arc::from(&[][..]));
@@ -1283,7 +1299,7 @@ fn xhr_send_sync(
     url: String,
     method: String,
     headers: Vec<(String, String)>,
-    body: Option<Arc<[u8]>>,
+    body: Option<BlobBytes>,
     creds: bool,
     timeout: u32,
 ) -> HostResult {
@@ -1322,11 +1338,13 @@ fn xhr_send_sync(
             None => (None, Vec::new(), false),
         }
     } else if u.as_ref().is_some_and(|u| matches!(u.scheme(), "http" | "https")) {
+        let (body, files) = wire_body(body);
         let req = FetchRequest {
             url: url.clone(),
             method,
             headers,
             body,
+            files,
             mode: "cors".into(),
             credentials: if creds { "include".into() } else { "same-origin".into() },
             cache: "default".into(),
@@ -1430,7 +1448,7 @@ fn xhr_send(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
                 let _ = r.headers.append("content-type", &ct);
             }
         });
-        body = Some(Arc::<[u8]>::from(b));
+        body = Some(b);
     }
     let (url, headers, creds, timeout, sync) = with_xhr(cx, d, |r| {
         r.send_flag = true;
@@ -1441,7 +1459,7 @@ fn xhr_send(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         return xhr_send_sync(cx, rt, call.this, d, url, method, headers, body, creds, timeout);
     }
     // Quien escucha `upload` antes de `send` ve avanzar la subida.
-    let length = body.as_ref().map(|b| b.len() as u64);
+    let length = body.as_ref().map(|b| b.len());
     let upload = cx.slot_get(rt, call.this, "upload")?;
     let listening = length.filter(|_| events::has_listeners(cx, rt, upload));
     with_xhr(cx, d, |r| r.upload = listening.map(|total| (total, 0)));
@@ -1489,11 +1507,13 @@ fn xhr_send(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         return UNDEF;
     }
     let id = if u.as_ref().is_some_and(|u| matches!(u.scheme(), "http" | "https")) {
+        let (body, files) = wire_body(body);
         cx.host().fetch(FetchRequest {
             url,
             method,
             headers,
             body,
+            files,
             mode: "cors".into(),
             credentials: if creds { "include".into() } else { "same-origin".into() },
             cache: "default".into(),
@@ -1731,7 +1751,7 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
                         ty: "default".into(),
                         url: String::new(),
                         redirected: false,
-                        body: Body::Bytes(Arc::from([])),
+                        body: Body::Bytes(BlobBytes::default()),
                         used: false,
                         partial: Vec::new(),
                     },
@@ -1751,7 +1771,7 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
                 {
                     let _ = h.append("content-type", &ct);
                 }
-                body = Body::Bytes(b.into());
+                body = Body::Bytes(b);
             }
             new_response(
                 cx,
@@ -2055,7 +2075,7 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
                         with_xhr(cx, d, |r| r.mime_override.clone().or_else(|| r.response_headers.iter().find(|h| h.0 == "content-type").map(|h| h.1.clone())))
                             .flatten()
                             .unwrap_or_default();
-                    data::new_blob(cx, rt, BlobData { bytes: body.into(), ty: ct.to_ascii_lowercase(), file: None })
+                    data::new_blob(cx, rt, BlobData { bytes: body.into(), ty: ct.to_ascii_lowercase(), file: None, path: None })
                 }
                 "json" => {
                     let s = rt.string(&data::utf8_decode(&body))?;
@@ -2202,7 +2222,7 @@ pub fn send_beacon(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> HostResult {
     let data = c.arg(1);
     crate::data::reject_shared(cx, rt, data, "Failed to execute 'sendBeacon' on 'Navigator'")?;
     // El cuerpo y su tipo, como en `fetch`; un flujo no se puede enviar.
-    let (body, ctype): (Option<Arc<[u8]>>, Option<String>) = if data.is_nullish() {
+    let (body, ctype): (Option<BlobBytes>, Option<String>) = if data.is_nullish() {
         (None, None)
     } else {
         let tag = cx.misc(rt, "tagOf");
@@ -2211,9 +2231,9 @@ pub fn send_beacon(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> HostResult {
             return Err(cx.type_error(rt, "Failed to execute 'sendBeacon' on 'Navigator': sendBeacon cannot have a ReadableStream body."));
         }
         let (bytes, ctype) = extract_body(cx, rt, data)?;
-        (Some(bytes.into()), ctype)
+        (Some(bytes), ctype)
     };
-    let size = body.as_ref().map_or(0, |b| b.len());
+    let size = body.as_ref().map_or(0, |b| usize::try_from(b.len()).unwrap_or(usize::MAX));
     // Ni sola ni con lo que el documento tiene en vuelo pasa de 64 KiB.
     if !cx.page.borrow().net.keepalive_fits(size) {
         return boolean(false);
@@ -2234,11 +2254,13 @@ pub fn send_beacon(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> HostResult {
     if let Some(t) = ctype {
         headers.push(("content-type".to_string(), t));
     }
+    let (body, files) = wire_body(body);
     let req = FetchRequest {
         url: url.as_str().to_string(),
         method: "POST".into(),
         headers,
         body,
+        files,
         mode: if safe { "no-cors" } else { "cors" }.into(),
         credentials: "include".into(),
         cache: "default".into(),

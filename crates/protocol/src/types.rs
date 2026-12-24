@@ -44,6 +44,32 @@ impl Rect {
 }
 
 wire_struct! {
+    /// Un archivo que el usuario eligio: `id` es el permiso para leerlo (ver `ToBrowser::FileRead`).
+    pub struct FileInfo {
+        pub id: u64,
+        pub name: String,
+        /// En una carpeta elegida, su ruta desde ella; si no, vacia.
+        pub relative: String,
+        pub size: u64,
+        /// Milisegundos desde 1970.
+        pub modified: i64,
+        pub mime: String,
+    }
+}
+
+wire_struct! {
+    /// Un rango de un archivo elegido que va dentro del cuerpo de una peticion, despues de `at`
+    /// bytes de los que manda el renderer. El navegador lo lee del disco.
+    #[derive(Copy, Eq)]
+    pub struct FileSpan {
+        pub at: u64,
+        pub file: u64,
+        pub offset: u64,
+        pub len: u64,
+    }
+}
+
+wire_struct! {
     /// Teclas modificadoras.
     #[derive(Copy, Default, Eq)]
     pub struct Modifiers {

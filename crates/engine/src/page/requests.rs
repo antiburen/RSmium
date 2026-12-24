@@ -33,6 +33,7 @@ impl Doc {
             method: "GET".into(),
             headers: Vec::new(),
             body: None,
+            files: Vec::new(),
             cache: CacheMode::Default,
             redirect: RedirectMode::Follow,
             keepalive: false,

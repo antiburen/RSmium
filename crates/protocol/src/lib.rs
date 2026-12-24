@@ -82,6 +82,13 @@ pub mod limits {
     pub const MAX_UPLOAD_BODY: u64 = 256 << 20;
     /// Trozos de una subida que el navegador admite por delante de los recibidos.
     pub const UPLOAD_WINDOW: u64 = 4 << 20;
+    /// Archivos de una eleccion (`<input type=file>`), y los que van en cada `FileChosen`.
+    pub const MAX_CHOSEN_FILES: usize = 20_000;
+    pub const MAX_CHOSEN_BATCH: usize = 1000;
+    /// Nombre de un archivo, o su ruta desde la carpeta elegida, en bytes.
+    pub const MAX_FILE_NAME: usize = 1024;
+    /// El atributo `accept` que llega con `FileChoose`.
+    pub const MAX_ACCEPT: usize = 4096;
     pub const MAX_DATA_CHUNK: usize = 1 << 20;
     pub const MAX_DAMAGE_RECTS: usize = 64;
     pub const MAX_FAVICON_SIDE: u32 = 256;

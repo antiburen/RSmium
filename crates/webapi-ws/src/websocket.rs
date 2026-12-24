@@ -255,7 +255,7 @@ pub fn on_notice(cx: &Cx, rt: &mut Runtime, id: WsId, n: WsNotice) -> Res<()> {
                 return Ok(());
             }
             let v = if blob {
-                data::new_blob(cx, rt, BlobData { bytes: b.into(), ty: String::new(), file: None })?
+                data::new_blob(cx, rt, BlobData { bytes: b.into(), ty: String::new(), file: None, path: None })?
             } else {
                 rt.array_buffer(&b).map_err(|e| cx.jerr(e))?
             };
@@ -291,7 +291,11 @@ fn send(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     }
     let v = call.arg(0);
     let payload = if let Some(b) = data::blob_of(cx, rt, v) {
-        WsPayload::Binary(b.bytes.to_vec())
+        // Los mensajes salen en orden: un archivo se lee aqui.
+        match rsm_webapi_core::files::read_now(cx, &b.bytes) {
+            Some(x) => WsPayload::Binary(x.to_vec()),
+            None => return Err(dom_err(cx, rt, "NotReadableError", "The requested file could not be read.")),
+        }
     } else if let Some(b) = rt.buffer_bytes(v) {
         WsPayload::Binary(b.to_vec())
     } else {

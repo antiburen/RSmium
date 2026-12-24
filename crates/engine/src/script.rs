@@ -493,6 +493,7 @@ struct Threads {
     gl: Option<std::sync::Arc<dyn host::ThreadWebGl>>,
     /// Lo que decodifica el sistema, como lo tenia la pagina al crear el primer worker.
     formats: rsm_media::mime::Formats,
+    files: Option<std::sync::Arc<dyn host::ThreadFiles>>,
 }
 
 impl w::ThreadServices for Threads {
@@ -528,6 +529,9 @@ impl w::ThreadServices for Threads {
     }
     fn mse_webm(&self, mime: &str) -> bool {
         self.formats.mse_webm(mime)
+    }
+    fn file_read_now(&self, file: u64, offset: u64, len: u32) -> Option<Vec<u8>> {
+        self.files.as_ref()?.read(file, offset, len)
     }
 }
 
@@ -1644,13 +1648,23 @@ impl w::Host for Bridge {
     fn decode_image(&mut self, bytes: &[u8]) -> Option<w::Bitmap> {
         crate::canvas2d::decode(bytes)
     }
+    fn file_choose(&mut self, multiple: bool, directory: bool, accept: &str) -> Option<u32> {
+        self.services(None, |s| s.file_choose(multiple, directory, accept))
+    }
+    fn file_read(&mut self, file: u64, offset: u64, len: u32) -> Option<u32> {
+        self.services(None, |s| s.file_read(file, offset, len))
+    }
+    fn file_read_now(&mut self, file: u64, offset: u64, len: u32) -> Option<Vec<u8>> {
+        self.services(None, |s| s.thread_files())?.read(file, offset, len)
+    }
     fn thread_services(&mut self) -> Option<std::sync::Arc<dyn w::ThreadServices>> {
         if self.threads.is_none() {
             let crypto = self.services(None, |s| s.thread_crypto())?;
             let kit = self.kit();
             let gl = self.services(None, |s| s.thread_webgl());
             let formats = self.view(Default::default(), |v, _| v.shared.media.borrow().formats());
-            self.threads = Some(std::sync::Arc::new(Threads { crypto, waker: self.waker.clone(), kit, gl, formats }));
+            let files = self.services(None, |s| s.thread_files());
+            self.threads = Some(std::sync::Arc::new(Threads { crypto, waker: self.waker.clone(), kit, gl, formats, files }));
         }
         self.threads.clone()
     }
@@ -2008,6 +2022,7 @@ pub(crate) fn fetch_request(r: &w::FetchRequest) -> host::FetchRequest {
         method: r.method.clone(),
         headers: r.headers.clone(),
         body: r.body.clone(),
+        files: r.files.clone(),
         cache: match r.cache.as_str() {
             "no-store" => C::NoStore,
             "reload" => C::Reload,

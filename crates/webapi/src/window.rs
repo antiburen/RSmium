@@ -1433,6 +1433,20 @@ impl Window {
         });
     }
 
+    /// Lo elegido en el selector que pidio [`crate::Host::file_choose`] con `request`, por lotes
+    /// (`more`: vienen mas); `None` si se cerro sin elegir.
+    pub fn files_chosen(&mut self, request: u32, files: Option<Vec<rsm_webapi_host::files::ChosenFile>>, more: bool) {
+        self.run(move |cx, _| rsm_webapi_files::chosen(cx, request, files, more));
+    }
+
+    /// El trozo de archivo que pidio [`crate::Host::file_read`] con `request`; `None`: no se
+    /// pudo leer.
+    pub fn file_data(&mut self, request: u32, data: Option<Vec<u8>>) {
+        self.run(move |cx, rt| {
+            let _ = rsm_webapi_core::files::data(cx, rt, request, data);
+        });
+    }
+
     /// Respuesta del navegador a la peticion `id` de bloquear el puntero (`result` es el
     /// `PointerLockResult` del protocolo) o, con `id` cero, lo solto.
     pub fn pointer_lock_reply(&mut self, id: u32, result: u8) {
@@ -1808,6 +1822,9 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     hide_unsupported,
     crypto_register: crate::subtle::register,
     plugins_register: crate::plugins::register,
+    files_register: rsm_webapi_files::register,
+    files_input: rsm_webapi_files::input_members,
+    files_choose: rsm_webapi_files::choose,
     wasm_register: crate::wasm::register,
     uadata_register: crate::uadata::register,
     permissions_register: crate::permissions::register,

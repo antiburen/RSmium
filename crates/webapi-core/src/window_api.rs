@@ -228,6 +228,7 @@ pub fn navigate_from(cx: &Cx, rt: &mut Runtime, url: Url, replace: bool, target:
         url: url.as_str().to_string(),
         method: "GET".into(),
         body: None,
+        files: Vec::new(),
         content_type: None,
         target: target.to_string(),
         user_gesture,

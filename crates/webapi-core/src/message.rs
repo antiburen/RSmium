@@ -40,6 +40,8 @@ const CRYPTO_KEY: u8 = 13;
 const STR8: u8 = 14;
 /// Geometry Interfaces: interfaz (`geometry::Kind`), cuantos numeros y los numeros.
 const GEOMETRY: u8 = 15;
+/// `FileList`: cuantos archivos y, de cada uno, tipo, nombre, fecha y bytes.
+const FILE_LIST: u8 = 16;
 
 /// Niveles de mensajes pendientes dentro de puertos que viajan en otros mensajes.
 const MAX_NESTING: u32 = 8;
@@ -55,6 +57,35 @@ fn put_len(out: &mut Vec<u8>, n: usize) -> Result<(), &'static str> {
 fn put_bytes(out: &mut Vec<u8>, b: &[u8]) -> Result<(), &'static str> {
     put_len(out, b.len())?;
     out.extend_from_slice(b);
+    Ok(())
+}
+
+fn load(cx: &crate::cx::Cx, bytes: &mut rsm_webapi_host::files::BlobBytes) -> Result<(), &'static str> {
+    if bytes.mem().is_none() {
+        *bytes = rsm_webapi_host::files::BlobBytes::Mem(crate::files::read_now(cx, bytes).ok_or("The file could not be read.")?);
+    }
+    Ok(())
+}
+
+/// Lee lo que en `items` este en un archivo elegido: un mensaje que sale del proceso lleva los
+/// bytes. Va antes de [`encode`].
+pub fn materialize(cx: &crate::cx::Cx, items: &mut [Item]) -> Result<(), &'static str> {
+    for item in items {
+        match item {
+            Item::Host(HostItem::Blob { bytes, .. }) => load(cx, bytes)?,
+            Item::Host(HostItem::FileList(files)) => {
+                for (bytes, ..) in files {
+                    load(cx, bytes)?;
+                }
+            }
+            Item::Host(HostItem::Port { pending, .. }) => {
+                for m in pending {
+                    materialize(cx, m)?;
+                }
+            }
+            _ => {}
+        }
+    }
     Ok(())
 }
 
@@ -102,7 +133,21 @@ fn put_items(items: &[Item], out: &mut Vec<u8>, ports: &mut Vec<(u64, u64)>, max
                     put_bytes(out, name.as_bytes())?;
                     out.extend_from_slice(&modified.to_bits().to_le_bytes());
                 }
-                put_bytes(out, bytes)?;
+                put_bytes(out, bytes.mem().ok_or("The file could not be read.")?)?;
+            }
+            Item::Host(HostItem::FileList(files)) => {
+                out.push(FILE_LIST);
+                put_len(out, files.len())?;
+                for (bytes, ty, file) in files {
+                    let (name, modified) = file.as_ref().map_or(("", 0.0), |f| (f.0.as_str(), f.1));
+                    put_bytes(out, ty.as_bytes())?;
+                    put_bytes(out, name.as_bytes())?;
+                    out.extend_from_slice(&modified.to_bits().to_le_bytes());
+                    put_bytes(out, bytes.mem().ok_or("The file could not be read.")?)?;
+                    if out.len() > max {
+                        return Err("The message is too large.");
+                    }
+                }
             }
             Item::Host(HostItem::Port { id, peer, pending }) => {
                 if ports.len() >= MAX_MESSAGE_PORTS {
@@ -210,6 +255,8 @@ enum Raw<'a> {
     },
     Key(&'a [u8]),
     Geometry(Kind, &'a [u8]),
+    /// Tipo, nombre, fecha y bytes de cada archivo.
+    Files(Vec<(&'a str, &'a str, f64, &'a [u8])>),
 }
 
 fn next<'a>(r: &mut Reader<'a>) -> Option<Raw<'a>> {
@@ -227,6 +274,14 @@ fn next<'a>(r: &mut Reader<'a>) -> Option<Raw<'a>> {
             let ty = r.text()?;
             let file = if tag == FILE { Some((r.text()?, r.f64()?)) } else { None };
             Raw::Blob { ty, file, bytes: r.bytes()? }
+        }
+        FILE_LIST => {
+            let n = r.u32()?;
+            let mut files = Vec::new();
+            for _ in 0..n {
+                files.push((r.text()?, r.text()?, r.f64()?, r.bytes()?));
+            }
+            Raw::Files(files)
         }
         PORT => Raw::Port(r.u32()? as usize),
         CRYPTO_KEY => Raw::Key(r.bytes()?),
@@ -320,11 +375,21 @@ fn build(r: Raw<'_>, ports: &[(u64, u64)]) -> Option<Item> {
         Raw::Geometry(kind, b) => {
             Item::Host(HostItem::Geometry { kind, values: b.as_chunks::<8>().0.iter().map(|n| f64::from_bits(u64::from_le_bytes(*n))).collect() })
         }
-        Raw::Blob { ty, file, bytes } => Item::Host(HostItem::Blob { bytes: bytes.into(), ty: ty.to_string(), file: file.map(|f| (f.0.to_string(), f.1)) }),
+        Raw::Blob { ty, file, bytes } => Item::Host(HostItem::Blob {
+            bytes: rsm_webapi_host::files::BlobBytes::Mem(bytes.into()),
+            ty: ty.to_string(),
+            file: file.map(|f| (f.0.to_string(), f.1)),
+        }),
         Raw::Port(i) | Raw::PortQueue(i, _) => Item::Host(HostItem::Port { id: ports[i].0, peer: ports[i].1, pending: Vec::new() }),
         Raw::Pixels { bitmap: None, width, height, data } => Item::Host(HostItem::ImageData { width, height, rgba: data.to_vec() }),
         Raw::Pixels { bitmap: Some(clean), width, height, data } => Item::Host(HostItem::Bitmap { image: Bitmap::new(width, height, Arc::from(data)), clean }),
         // La clave se valida entera, como en una importacion.
+        Raw::Files(files) => Item::Host(HostItem::FileList(
+            files
+                .into_iter()
+                .map(|(ty, name, modified, bytes)| (rsm_webapi_host::files::BlobBytes::Mem(bytes.into()), ty.to_string(), Some((name.to_string(), modified))))
+                .collect(),
+        )),
         Raw::Key(b) => Item::Host(HostItem::CryptoKey(Arc::new(rsm_crypto::Key::deserialize(b)?))),
     })
 }

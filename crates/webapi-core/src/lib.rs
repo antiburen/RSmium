@@ -58,6 +58,8 @@ pub mod extras;
 #[doc(hidden)]
 pub mod fetchobj;
 #[doc(hidden)]
+pub mod files;
+#[doc(hidden)]
 pub mod focus;
 #[doc(hidden)]
 pub mod forms;

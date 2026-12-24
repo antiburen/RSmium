@@ -196,6 +196,7 @@ fn pure_data(d: &ObjData) -> bool {
         | O::Attr(_)
         | O::Event(_)
         | O::Blob(_)
+        | O::FileList(_)
         | O::Url(_)
         | O::Origin(_)
         | O::Params(_)

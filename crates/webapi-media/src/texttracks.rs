@@ -599,6 +599,7 @@ fn load(cx: &Cx, rt: &mut Runtime, tv: Value, t: u64, media: NodeId) -> Res<()> 
             method: "GET".into(),
             headers: Vec::new(),
             body: None,
+            files: Vec::new(),
             // Sin `crossorigin` en el elemento de medios, solo del mismo origen.
             mode: if cors.is_some() { "cors".into() } else { "same-origin".into() },
             credentials: if cors.as_deref().is_some_and(|c| c.eq_ignore_ascii_case("use-credentials")) { "include".into() } else { "same-origin".into() },

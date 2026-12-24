@@ -47,6 +47,8 @@
 //! activa).
 //! Gestor de contrasenas: `autorrelleno <fila>` y `contrasenas <orden>` (ver [`passwords`]); el
 //! dialogo de credenciales de Windows nunca se muestra: `contrasenas reautenticar si|no`.
+//! El selector de archivos de una pagina nunca se muestra: `elegir [ruta|ruta...]` deja la
+//! respuesta del proximo.
 //! El dialogo de salida (`beforeunload`) tampoco: lo contesta `salida salir|cancelar` (por
 //! defecto, salir), `esperar_salida <n> [s]` espera a que haya habido `n` y `salidas <archivo>`
 //! anota cuantos hubo; con `anotar_salidas <archivo>`, cada uno anota al momento una linea con el
@@ -1698,6 +1700,12 @@ impl Runner {
                     let _ = app.s.normal.client.flush();
                 }
                 "salida" => self.leave.0 = rest != "cancelar",
+                // La respuesta del proximo selector de archivos: rutas separadas por `|`
+                // (relativas a la carpeta del guion); sin ninguna, se cancela.
+                "elegir" => {
+                    let paths = rest.split('|').map(str::trim).filter(|p| !p.is_empty()).map(|p| self.path(p)).collect();
+                    app.s.test_files.push_back(paths);
+                }
                 "esperar_salida" => {
                     let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
                     self.wait_leave = Some((num(0) as u32, now + Duration::from_secs(secs)));

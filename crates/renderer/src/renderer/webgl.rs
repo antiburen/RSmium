@@ -11,7 +11,7 @@
 //! perderia. Solo acaba sin respuesta si se corta el canal con el navegador.
 //!
 //! Mientras el proceso de GPU arranca, el final de una tarea no presenta los lienzos (quedan
-//! pendientes hasta que llega, ver [`crate::renderer::formats::Gate::ready`]) y solo espera quien
+//! pendientes hasta que llega, ver [`crate::formats::Gate::ready`]) y solo espera quien
 //! pide un dato (`readPixels`), como en Chrome. Esa espera es nuestra, no de la pagina: mientras
 //! dura se le dice cada poco al navegador, que no la cuenta como silencio
 //! ([`GlLink::counts_as_waiting`]).

@@ -133,6 +133,7 @@ impl Processes {
 
     /// El navegador empezo otra navegacion de la pestana (o la paro).
     pub fn drop_navigation_uploads(&mut self, page: PageId) {
+        self.drop_file_navigation(page);
         if !self.uploads.is_empty() {
             self.drop_navigations(page, in_place);
         }

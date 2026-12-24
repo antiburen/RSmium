@@ -35,6 +35,8 @@ pub enum ObjData {
     Port(Box<crate::eventloop::PortData>),
     Observer(Box<crate::observers::ObsData>),
     Blob(Box<crate::data::BlobData>),
+    /// Los datos de un `FileList`; sus objetos `File` van en las ranuras `0`, `1`...
+    FileList(Rc<[crate::data::BlobData]>),
     Url(Box<crate::data::UrlData>),
     Origin(Box<rsm_url::Origin>),
     Params(Box<crate::data::ParamsData>),
@@ -107,10 +109,19 @@ pub struct AttrData {
     pub value: String,
 }
 
+/// Los archivos que tiene puestos un `input type=file`.
+#[doc(hidden)] // interno de rsm-webapi
+pub struct Picked {
+    pub files: Rc<[crate::data::BlobData]>,
+    /// El `FileList` que da `input.files`.
+    pub list: rsm_js::Rooted,
+}
+
 /// Estado de los elementos que no cabe en el arbol.
 #[derive(Default, Clone)]
 #[doc(hidden)] // interno de rsm-webapi
 pub struct NodeExtra {
+    pub picked: Option<Rc<Picked>>,
     /// Valor actual de `input`/`textarea` (`None`: el valor por defecto).
     pub value: Option<String>,
     pub dirty_value: bool,

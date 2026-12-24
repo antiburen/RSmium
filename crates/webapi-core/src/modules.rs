@@ -373,6 +373,7 @@ fn fetch_entry(cx: &Cx, url: &Url, json: bool, options: Rc<Options>, integrity: 
         method: "GET".into(),
         headers: Vec::new(),
         body: None,
+        files: Vec::new(),
         // El script principal de un worker es `same-origin` (HTML): una redireccion a otro origen no se
         // ejecuta aunque lo permita CORS. Sus importaciones si van con CORS.
         mode: if options.worker && depth == 0 { "same-origin" } else { "cors" }.into(),

@@ -322,6 +322,7 @@ pub fn prepare(cx: &Cx, rt: &mut Runtime, n: NodeId, parser: bool) -> Res<Script
         method: "GET".into(),
         headers: Vec::new(),
         body: None,
+        files: Vec::new(),
         mode: if cors.is_some() { "cors".into() } else { "no-cors".into() },
         // Sin `crossorigin`, con cookies tambien de otro origen, como una imagen o una hoja de estilo
         // (peticion potencialmente CORS en el estado "No CORS"); `anonymous`, solo del mismo origen.

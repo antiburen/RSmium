@@ -331,7 +331,27 @@ impl e::ThreadWebGl for ThreadGl {
     }
 }
 
+/// La lectura con espera de los archivos elegidos por el documento, desde cualquier hilo.
+struct ThreadFiles {
+    at: (p::PageId, p::DocumentId),
+}
+
+impl e::ThreadFiles for ThreadFiles {
+    fn read(&self, file: u64, offset: u64, len: u32) -> Option<Vec<u8>> {
+        super::files::read_now(self.at.0, self.at.1, file, offset, len)
+    }
+}
+
 impl e::ScriptServices for Services {
+    fn file_choose(&mut self, multiple: bool, directory: bool, accept: &str) -> Option<u32> {
+        super::files::choose(self.gl.0, self.gl.1, multiple, directory, accept)
+    }
+    fn file_read(&mut self, file: u64, offset: u64, len: u32) -> Option<u32> {
+        super::files::read(self.gl.0, self.gl.1, file, offset, len)
+    }
+    fn thread_files(&mut self) -> Option<std::sync::Arc<dyn e::ThreadFiles>> {
+        Some(std::sync::Arc::new(ThreadFiles { at: self.gl }))
+    }
     fn fullscreen_allowed(&mut self) -> bool {
         self.features & p::frame_features::FULLSCREEN != 0
     }
@@ -549,6 +569,11 @@ fn rect(r: IRect) -> p::Rect {
     p::Rect::new(r.x, r.y, r.w, r.h)
 }
 
+/// Los rangos de archivo de un cuerpo, en los terminos del protocolo.
+fn spans(files: &[e::FileSpan]) -> Vec<p::FileSpan> {
+    files.iter().map(|f| p::FileSpan { at: f.at, file: f.file, offset: f.offset, len: f.len }).collect()
+}
+
 /// Peticion del motor en los terminos del protocolo.
 fn fetch_request(r: e::FetchRequest) -> FetchRequest {
     let mut req = FetchRequest::get(
@@ -574,6 +599,7 @@ fn fetch_request(r: e::FetchRequest) -> FetchRequest {
     };
     req.headers = r.headers;
     req.body = r.body;
+    req.files = spans(&r.files);
     req.cache = match r.cache {
         e::CacheMode::Default => p::CacheMode::Default,
         e::CacheMode::NoStore => p::CacheMode::NoStore,
@@ -658,6 +684,7 @@ impl e::Host for Bridge<'_> {
             url: r.url,
             method: r.method.to_string(),
             body: r.body,
+            files: spans(&r.files),
             content_type: r.content_type,
             disposition: match r.disposition {
                 e::Disposition::CurrentTab => p::Disposition::CurrentTab,
@@ -980,6 +1007,7 @@ impl e::Host for Bridge<'_> {
             url: r.url,
             method: r.method.to_string(),
             body: r.body,
+            files: spans(&r.files),
             content_type: r.content_type,
             disposition: p::Disposition::CurrentTab,
             user_gesture: r.user_gesture,
@@ -1397,6 +1425,17 @@ impl PageEngine for Engine {
     }
     fn upload_sent(&mut self, host: &mut dyn EngineHost, id: p::RequestId, sent: u64) {
         self.page.upload_sent(&mut Bridge(host, &self.services), id, sent);
+    }
+    fn files_chosen(&mut self, host: &mut dyn EngineHost, request: u32, files: Option<Vec<p::FileInfo>>, more: bool) {
+        let files = files.map(|f| {
+            f.into_iter()
+                .map(|f| e::ChosenFile { id: f.id, name: f.name, relative: f.relative, size: f.size, modified: f.modified as f64, mime: f.mime })
+                .collect()
+        });
+        self.page.files_chosen(&mut Bridge(host, &self.services), request, files, more);
+    }
+    fn file_data(&mut self, host: &mut dyn EngineHost, request: u32, data: Option<Vec<u8>>) {
+        self.page.file_data(&mut Bridge(host, &self.services), request, data);
     }
     fn fetch_data(&mut self, host: &mut dyn EngineHost, id: p::RequestId, data: &[u8]) {
         self.page.fetch_data(&mut Bridge(host, &self.services), id, data);

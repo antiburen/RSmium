@@ -1720,6 +1720,7 @@ mod pruebas {
     fn una_peticion_simple_a_otro_origen_no_pide_permiso_antes() {
         // Este archivo no contesta a `OPTIONS` con las cabeceras que permite.
         let req = FetchRequest {
+            files: Vec::new(),
             url: "http://www1.web-platform.test/Cargo.toml?pipe=header(Access-Control-Allow-Origin,*)".into(),
             mode: RequestMode::Cors,
             destination: Destination::Empty,

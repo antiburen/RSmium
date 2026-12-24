@@ -1,7 +1,7 @@
 // `DataTransfer`, `DataTransferItemList` y `DataTransferItem`: los que crean los scripts
 // (`new DataTransfer()`) y los de los eventos del portapapeles. No hay arrastrar y soltar.
 // Devuelve lo que el navegador necesita para estos ultimos (`make`, `seal`, `read`).
-(lazy, ran) => {
+(lazy, ran, fileList) => {
   'use strict';
   // Nada se busca al usarlo (la pagina podria cambiarlo y ver los datos): se toma al cargar.
   const g = globalThis, O = Object, create = O.create, freeze = O.freeze, dp = O.defineProperty, setProto = O.setPrototypeOf, apply = Reflect.apply, rget = Reflect.get, rhas = Reflect.has;
@@ -78,7 +78,11 @@
         for (let i = 0; i < t.length; i++) t[i] = S.get(t[i]).type;
         if (first(s.list, i => !isString(i))) add(t, 'Files'); return shown(t, x => x);
       }
-      get files() { const s = st(this); return shown(s.mode === 'none' ? nil() : keep(s.list, i => !isString(i)), i => S.get(i).data); }
+      get files() {
+        const s = st(this), l = s.mode === 'none' ? nil() : keep(s.list, i => !isString(i));
+        for (let i = 0; i < l.length; i++) l[i] = S.get(l[i]).data;
+        return fileList(l);
+      }
       get dropEffect() { return st(this).drop; }
       set dropEffect(v) { if (first(EFFECTS, e => e === v)) st(this).drop = v; }
       get effectAllowed() { return st(this).allowed; }

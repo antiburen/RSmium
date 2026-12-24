@@ -56,7 +56,7 @@ const SERIALIZABLE: [&str; 20] = [
 ];
 const NOT_CLONEABLE: [&str; 8] = ["Function", "Node", "Window", "Headers", "MessagePort", "WeakMap", "HeadersInside", "NodeInside"];
 /// Interfaces que Chrome tiene y RSmium aun no: no hay nada que clonar.
-const MISSING: [&str; 2] = ["FileList", "DOMQuad"];
+const MISSING: [&str; 1] = ["DOMQuad"];
 
 /// El navegador de mentira: IndexedDB en el mismo hilo, el reparto de `BroadcastChannel` y el
 /// script del worker.

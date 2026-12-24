@@ -11,11 +11,12 @@ pub mod capture;
 mod clear_on_exit;
 mod clipboard;
 mod coord;
-mod dialogs;
+pub(crate) mod dialogs;
 use crate::delivery;
 #[cfg(feature = "pruebas")]
 pub use crate::delivery::TestDelivery;
 pub use crate::embed;
+use crate::files;
 pub use crate::frames::pip::PipVideo;
 pub use crate::frames::storage_access;
 use crate::frames::{self, ports};
@@ -288,6 +289,8 @@ impl SiteKey {
 }
 
 pub(crate) enum HostMsg {
+    /// Un hilo de lectura de archivos termino.
+    Files(files::FilesDone),
     Renderer {
         host: u32,
         msg: Result<Vec<u8>, String>,
@@ -459,6 +462,8 @@ pub(crate) struct PageState {
     /// Pulsacion (su `last_input`) que ya abrio una ventana emergente: cada una abre como mucho
     /// una, como el bloqueador de Chrome.
     pub(crate) popup_input: Option<Instant>,
+    /// Pulsacion (su `last_input`) que ya abrio un selector de archivos.
+    pub(crate) chooser_input: Option<Instant>,
     /// Pulsacion (su `last_input`) que ya uso la pantalla completa (ver `frames/fullscreen.rs`).
     pub(crate) fullscreen_input: Option<Instant>,
     pub(crate) pointer_lock: crate::frames::pointerlock::Page,
@@ -577,6 +582,8 @@ pub struct Processes {
     pub(crate) uploads: crate::uploads::Uploads,
     /// El de la peticion que se esta atendiendo, si llego asi.
     pub(crate) arrived: Option<crate::uploads::Arrived>,
+    /// Selectores de archivos, permisos de lectura y cuerpos que los llevan.
+    pub(crate) files: files::Files,
     /// Peticiones con `keepalive` de documentos retirados, en vuelo.
     pub(crate) keepalive: keepalive::Keepalive,
     pub(crate) pip: crate::frames::pip::Pip,
@@ -695,6 +702,7 @@ impl Processes {
             deferred: Vec::new(),
             uploads,
             arrived: None,
+            files: Default::default(),
             keepalive: keepalive::Keepalive::default(),
             pip: Default::default(),
             closed: Default::default(),
@@ -902,6 +910,7 @@ impl Processes {
                 last_input: None,
                 zoom_wheels: 0,
                 popup_input: None,
+                chooser_input: None,
                 passkey_input: None,
                 fullscreen_input: None,
                 pointer_lock: Default::default(),
@@ -1795,6 +1804,7 @@ impl Processes {
                     self.start_queued();
                 }
                 HostMsg::Passkey { token, result } => self.on_passkey_done(token, result),
+                HostMsg::Files(done) => self.files_done(done, out),
                 HostMsg::PasskeyAvailable { private, available } => self.on_passkey_available(private, available),
                 HostMsg::Location { generation, result } => self.on_location(generation, result),
                 HostMsg::Pads { generation, snapshot } => self.on_pads(generation, snapshot),
@@ -1849,6 +1859,7 @@ impl Processes {
         self.keepalive.expire(Instant::now());
         self.start_queued();
         self.uploads_tick();
+        self.files_tick();
         let mut retired: Vec<u32> = Vec::new();
         for (&id, h) in self.hosts.iter_mut() {
             if let Some(silence) = &mut h.retiring {
@@ -2282,6 +2293,10 @@ impl Processes {
     /// lo que el navegador sabia de el, con la misma politica que las demas (contenido mixto, red
     /// local) y sin respuesta al renderer. Fuera de sus topes se ignora.
     fn retired_keepalive(&mut self, host_id: u32, page: PageId, doc: DocumentId, m: ToBrowser) {
+        // Con archivos, sin juntarlos no se envia: llegaria otra cosa que la que se mando.
+        if files::has_files(&m) {
+            return;
+        }
         let ToBrowser::Fetch { url, method, headers, body, destination, mode, credentials, cache, redirect, referrer_policy, keepalive: true, csp_src, .. } = m
         else {
             return;
@@ -2461,7 +2476,9 @@ impl Processes {
             | B::WsAbort { page, doc, .. }
             | B::NavigateFrame { page, doc, .. }
             | B::AutofillFocus { page, doc, .. }
-            | B::FormSubmitted { page, doc, .. } => (*page, Some(*doc)),
+            | B::FormSubmitted { page, doc, .. }
+            | B::FileChoose { page, doc, .. }
+            | B::FileRead { page, doc, .. } => (*page, Some(*doc)),
             B::FramePlacements { page, .. } => (*page, None),
             // Ya atendidos (los dialogos, al principio).
             B::Hello { .. }
@@ -2523,6 +2540,9 @@ impl Processes {
         {
             p.retired = None;
         }
+        if self.arrived.is_none() && matches!(m, B::Navigate { disposition: Disposition::CurrentTab, .. }) {
+            self.drop_file_navigation(page);
+        }
         if self.arrived.is_none() && !self.uploads.is_empty() {
             self.uploads_superseded(page, &m);
         }
@@ -2532,9 +2552,16 @@ impl Processes {
         {
             return self.upload_begin(host_id, page, d, m, upload, out);
         }
+        // Lleva archivos: se juntan fuera de este hilo y vuelve aqui.
+        if doc.is_some() && files::has_files(&m) {
+            return self.file_body(host_id, page, m);
+        }
         match m {
             B::UploadChunk { request, offset, data, .. } => return self.upload_chunk(host_id, page, request, offset, &data.0, out),
-            B::CancelFetch { request, .. } => self.upload_cancel(page, request),
+            B::CancelFetch { request, .. } => {
+                self.upload_cancel(page, request);
+                self.cancel_file_fetch(page, request);
+            }
             _ => {}
         }
         // Una pagina oculta no tiene `SharedWorker`: solo las ventanas.
@@ -2547,6 +2574,7 @@ impl Processes {
             && matches!(
                 m,
                 B::PermissionRequest { .. }
+                    | B::FileChoose { .. }
                     | B::ClipboardRead { .. }
                     | B::Navigate { .. }
                     | B::HistoryGo { .. }
@@ -2632,6 +2660,8 @@ impl Processes {
             B::Fullscreen { doc, request, on, .. } => return self.on_fullscreen(page, doc, request, on, out),
             B::FrameFullscreen { frame, on, .. } => return self.on_frame_fullscreen(page, frame, on),
             B::PointerLock { doc, request, on, unadjusted, .. } => return self.on_pointer_lock(page, doc, request, on, unadjusted, out),
+            m @ B::FileChoose { .. } => return self.on_file_choose(m, out),
+            m @ B::FileRead { .. } => return self.on_file_read(host_id, m),
             B::MediaPanel { doc, ref panel, .. } => self.set_media_panel(page, doc, panel.clone()),
             B::PictureInPicture { doc, player, ask, width, height, .. } => {
                 return self.on_picture_in_picture((page, doc, player), ask, (width, height), out);
@@ -3187,7 +3217,14 @@ impl Processes {
             }
             B::BeforeUnloadListeners { doc, any, .. } => p.before_unload = any.then_some(doc),
             B::BeforeUnloadReply { .. } => {}
-            B::Hello { .. } | B::Pong { .. } | B::Waited { .. } | B::FontRequest { .. } | B::Dialog { .. } | B::UploadChunk { .. } => {}
+            B::Hello { .. }
+            | B::Pong { .. }
+            | B::Waited { .. }
+            | B::FontRequest { .. }
+            | B::Dialog { .. }
+            | B::UploadChunk { .. }
+            | B::FileChoose { .. }
+            | B::FileRead { .. } => {}
             B::FrameNavigate { .. }
             | B::FrameSandbox { .. }
             | B::FrameDetach { .. }

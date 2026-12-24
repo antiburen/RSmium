@@ -113,6 +113,8 @@ pub struct FetchRequest {
     pub priority: FetchPriority,
     /// Se avisara de lo enviado del cuerpo (ver `ToBrowser::Fetch`).
     pub progress: bool,
+    /// Archivos elegidos que van dentro de `body` (ver `ToBrowser::Fetch`).
+    pub files: Vec<rsm_protocol::FileSpan>,
 }
 
 impl FetchRequest {
@@ -122,6 +124,7 @@ impl FetchRequest {
             method: "GET".into(),
             headers: Vec::new(),
             body: None,
+            files: Vec::new(),
             destination,
             mode: RequestMode::NoCors,
             credentials: Credentials::SameOrigin,
@@ -154,6 +157,8 @@ pub struct NavigationRequest {
     /// Ver `ToBrowser::NavigateFrame`.
     pub opener: bool,
     pub referrer_policy: ReferrerPolicy,
+    /// Como [`FetchRequest::files`].
+    pub files: Vec<rsm_protocol::FileSpan>,
 }
 
 /// Servicios del proceso renderer para el motor. Todo es asincrono: las respuestas llegan
@@ -443,6 +448,10 @@ pub trait PageEngine {
     /// navegador.
     fn fullscreen_reply(&mut self, host: &mut dyn EngineHost, id: u32, on: bool) {}
     fn pointer_lock_reply(&mut self, host: &mut dyn EngineHost, id: u32, result: u8) {}
+    /// Lo elegido en el selector `request`, por lotes (`None`: se cerro sin elegir).
+    fn files_chosen(&mut self, host: &mut dyn EngineHost, request: u32, files: Option<Vec<rsm_protocol::FileInfo>>, more: bool) {}
+    /// El trozo de archivo de la lectura `request`.
+    fn file_data(&mut self, host: &mut dyn EngineHost, request: u32, data: Option<Vec<u8>>) {}
     fn media_menu(&mut self, host: &mut dyn EngineHost, action: MediaMenuAction) {}
     /// Lo pulsado en los controles de multimedia del sistema.
     fn media_button(&mut self, host: &mut dyn EngineHost, button: rsm_protocol::MediaButton, position_ms: u64) {}

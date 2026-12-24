@@ -554,7 +554,7 @@ fn post(cx: &Cx, rt: &mut Runtime, target: WindowRef, call: &CallInfo) -> HostRe
         },
     };
     let items = rsm_webapi_core::worker::serialize(cx, rt, message, transfer)?;
-    let (data, ports) = match rsm_webapi_core::worker::export(cx, 0, &items, rsm_webapi_core::limits::MAX_WINDOW_MESSAGE) {
+    let (data, ports) = match rsm_webapi_core::worker::export(cx, 0, items, rsm_webapi_core::limits::MAX_WINDOW_MESSAGE) {
         Ok(x) => x,
         Err(why) => return Err(dom_err(cx, rt, "DataCloneError", why)),
     };

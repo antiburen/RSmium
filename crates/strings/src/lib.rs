@@ -475,6 +475,9 @@ pub const RESUBMIT_ASK_TEXT: &Text = &Text::new(
 );
 pub const RESEND_TITLE: &Text = &Text::new("¿Reenviar el formulario?", "Send the form again?");
 pub const RESEND: &Text = &Text::new("Reenviar", "Send again");
+pub const UPLOAD: &Text = &Text::new("Subir", "Upload");
+pub const ALL_FILES: &Text = &Text::new("Todos los archivos", "All files");
+pub const ACCEPTED_FILES: &Text = &Text::new("Archivos admitidos", "Supported files");
 pub const RESEND_FORM: &Text = &Text::new("Reenviar el formulario", "Send the form again");
 pub const OPEN_ADDRESS: &Text = &Text::new("Abrir la dirección", "Open the address");
 pub const BACK_TO_SAFETY: &Text = &Text::new("Volver a seguridad", "Back to safety");
@@ -582,6 +585,7 @@ pub const FORM_NUMBER: &Text = &Text::new("Introduce un número.", "Please enter
 pub const FORM_INVALID: &Text = &Text::new("Introduce un valor válido.", "Please enter a valid value.");
 pub const FORM_PATTERN: &Text = &Text::new("Utiliza un formato que coincida con el solicitado.", "Please match the requested format.");
 pub const FILE_BUTTON: &Text = &Text::new("Seleccionar archivo", "Choose File");
+pub const FILES_BUTTON: &Text = &Text::new("Seleccionar archivos", "Choose Files");
 pub const FILE_NONE: &Text = &Text::new("Ningún archivo seleccionado", "No file chosen");
 pub const SUBMIT_BUTTON: &Text = &Text::new("Enviar", "Submit");
 pub const RESET_BUTTON: &Text = &Text::new("Restablecer", "Reset");
@@ -813,6 +817,9 @@ pub const ALL: &[(&str, &Text)] = &[
     ("RESUBMIT_ASK_TEXT", RESUBMIT_ASK_TEXT),
     ("RESEND_TITLE", RESEND_TITLE),
     ("RESEND", RESEND),
+    ("UPLOAD", UPLOAD),
+    ("ALL_FILES", ALL_FILES),
+    ("ACCEPTED_FILES", ACCEPTED_FILES),
     ("RESEND_FORM", RESEND_FORM),
     ("OPEN_ADDRESS", OPEN_ADDRESS),
     ("BACK_TO_SAFETY", BACK_TO_SAFETY),
@@ -889,6 +896,7 @@ pub const ALL: &[(&str, &Text)] = &[
     ("FORM_INVALID", FORM_INVALID),
     ("FORM_PATTERN", FORM_PATTERN),
     ("FILE_BUTTON", FILE_BUTTON),
+    ("FILES_BUTTON", FILES_BUTTON),
     ("FILE_NONE", FILE_NONE),
     ("SUBMIT_BUTTON", SUBMIT_BUTTON),
     ("RESET_BUTTON", RESET_BUTTON),
@@ -1015,6 +1023,48 @@ pub fn resend_text(site: &str) -> String {
 
 pub fn page_says(origin: &str) -> String {
     tr(format!("{origin} dice"), format!("{origin} says"))
+}
+
+/// El sitio que pide archivos, como se nombra en el selector y en sus preguntas.
+fn who(origin: &str, embedded: bool) -> String {
+    match (origin, embedded) {
+        ("null", false) => tr("esta página".into(), "this page".into()),
+        ("null", true) => tr("una página incrustada".into(), "an embedded page".into()),
+        (o, false) => o.to_string(),
+        (o, true) => tr(format!("una página incrustada de {o}"), format!("an embedded page at {o}")),
+    }
+}
+
+/// Titulo del selector de archivos (`folder`: de carpeta).
+pub fn chooser_title(origin: &str, embedded: bool, multiple: bool, folder: bool) -> String {
+    let who = who(origin, embedded);
+    match (folder, multiple) {
+        (true, _) => tr(format!("Elegir carpeta para {who}"), format!("Choose a folder for {who}")),
+        (false, true) => tr(format!("Elegir archivos para {who}"), format!("Choose files for {who}")),
+        (false, false) => tr(format!("Elegir un archivo para {who}"), format!("Choose a file for {who}")),
+    }
+}
+
+pub fn file_count(count: usize) -> String {
+    match count {
+        1 => tr("1 archivo".into(), "1 file".into()),
+        n => tr(format!("{n} archivos"), format!("{n} files")),
+    }
+}
+
+pub fn upload_folder_title(count: usize) -> String {
+    match count {
+        1 => tr("¿Subir 1 archivo?".into(), "Upload 1 file?".into()),
+        n => tr(format!("¿Subir {n} archivos?"), format!("Upload {n} files?")),
+    }
+}
+
+pub fn upload_folder_text(origin: &str, embedded: bool) -> String {
+    let who = who(origin, embedded);
+    tr(
+        format!("Se darán a {who} todos los archivos de la carpeta elegida y de sus subcarpetas. Hazlo solo si confías en el sitio."),
+        format!("All the files in the chosen folder and its subfolders will be given to {who}. Only do this if you trust the site."),
+    )
 }
 
 pub fn embedded_page_says(origin: &str) -> String {

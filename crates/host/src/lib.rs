@@ -16,10 +16,13 @@ use rsm_profile::storage;
 use rsm_strings as strings;
 
 mod capture_streams;
+/// Las extensiones que admite el atributo `accept`, para el filtro del selector.
+pub use rsm_files::extensions as accepted_extensions;
 mod csp;
 mod delivery;
 mod devices;
 pub mod embed;
+mod files;
 pub mod frame_forms;
 mod frames;
 mod graphics;

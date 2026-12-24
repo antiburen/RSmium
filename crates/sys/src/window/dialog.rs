@@ -135,6 +135,30 @@ pub fn pick_folder(owner: Option<&Window>, title: &str, initial: Option<&Path>) 
     Ok(d.show(owner)?.into_iter().next())
 }
 
+/// Una ventana como duena de un dialogo que se muestra desde otro hilo.
+#[derive(Clone, Copy, Debug)]
+pub struct DialogOwner(usize);
+
+impl DialogOwner {
+    pub fn of(w: &Window) -> DialogOwner {
+        DialogOwner(w.hwnd() as usize)
+    }
+}
+
+/// El dialogo de abrir para una pagina (archivos, o una carpeta con `folder`), pensado para su
+/// propio hilo: no vuelve hasta que se cierra. Vacio si se cancela. Sin `remember` (incognito),
+/// lo elegido no queda en los recientes de Windows.
+pub fn choose(owner: DialogOwner, title: &str, filters: &[FileFilter], multiple: bool, folder: bool, remember: bool) -> io::Result<Vec<PathBuf>> {
+    let kind = if folder { Kind::Folder } else { Kind::Open { multiple } };
+    let d = FileDialog::new(kind, title, filters, "", None)?;
+    if !remember {
+        let options = d.options()? | FOS_DONTADDTORECENT;
+        // SAFETY: firma de IFileDialog::SetOptions.
+        check_hr(unsafe { d.dlg.method::<HrU32>(SET_OPTIONS)(d.dlg.0, options) })?;
+    }
+    d.show_over(owner.0 as HWND)
+}
+
 /// Nombre de archivo sin separadores ni caracteres que Windows no admite.
 fn clean_name(name: &str) -> String {
     name.chars().filter(|c| !matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') && !c.is_control()).collect()
@@ -157,6 +181,7 @@ const FOS_FORCEFILESYSTEM: u32 = 0x40;
 const FOS_ALLOWMULTISELECT: u32 = 0x200;
 const FOS_PATHMUSTEXIST: u32 = 0x800;
 const FOS_FILEMUSTEXIST: u32 = 0x1000;
+const FOS_DONTADDTORECENT: u32 = 0x0200_0000;
 
 /// Elementos maximos que se leen de una seleccion multiple.
 const MAX_SELECTED: u32 = 10_000;
@@ -351,7 +376,10 @@ impl FileDialog {
 
     /// Muestra el dialogo (modal) y devuelve lo elegido; vacio si se cancela.
     fn show(&self, owner: Option<&Window>) -> io::Result<Vec<PathBuf>> {
-        let hwnd: HWND = owner.map_or(std::ptr::null_mut(), |w| w.hwnd());
+        self.show_over(owner.map_or(std::ptr::null_mut(), |w| w.hwnd()))
+    }
+
+    fn show_over(&self, hwnd: HWND) -> io::Result<Vec<PathBuf>> {
         // SAFETY: firma de IModalWindow::Show.
         let hr = unsafe { self.dlg.method::<HrPtr>(SHOW)(self.dlg.0, hwnd) };
         if hr == HR_CANCELLED {

@@ -245,7 +245,7 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime, start: Value) -> Res<()> {
             2,
             Box::new(|cx, rt, call| {
                 let items = rsm_webapi_core::worker::serialize(cx, rt, call.arg(0), call.arg(1))?;
-                let Ok((bytes, ports)) = rsm_webapi_core::worker::sw_export(cx, &items, op::MAX_MESSAGE) else { return Ok(Value::NULL) };
+                let Ok((bytes, ports)) = rsm_webapi_core::worker::sw_export(cx, items, op::MAX_MESSAGE) else { return Ok(Value::NULL) };
                 if bytes.len() > op::MAX_MESSAGE {
                     return Ok(Value::NULL);
                 }
@@ -422,7 +422,7 @@ fn fetch_event(cx: &Cx, rt: &mut Runtime, l: &[Item]) -> Res<Value> {
         url: at(parts, 0),
         method: at(parts, 1),
         body: match parts.get(3) {
-            Some(Item::Bytes(b)) => Body::Bytes(b.as_slice().into()),
+            Some(Item::Bytes(b)) => Body::Bytes(b.to_vec().into()),
             _ => Body::None,
         },
         destination: at(parts, 4),

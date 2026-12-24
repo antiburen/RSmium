@@ -105,6 +105,25 @@ pub enum PageEvent {
         /// Banderas `sandbox` que hereda si el usuario la abre.
         sandbox: u32,
     },
+    /// La pestana `page` pide elegir archivos: se contesta con [`Processes::files_chosen`].
+    FileChooser {
+        page: PageId,
+        chooser: u32,
+        multiple: bool,
+        directory: bool,
+        /// El atributo `accept`, tal cual.
+        accept: String,
+        /// Como en [`PageEvent::Dialog`].
+        origin: String,
+        embedded: bool,
+    },
+    /// La carpeta elegida tiene `count` archivos: se contesta con [`Processes::folder_confirmed`].
+    FolderConfirm {
+        page: PageId,
+        chooser: u32,
+        count: usize,
+        origin: String,
+    },
     Dialog {
         page: PageId,
         dialog: u32,

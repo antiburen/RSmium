@@ -110,6 +110,10 @@ pub fn is_control(m: &ToRenderer) -> bool {
         | R::UploadSent { .. }
         | R::WsFailed { .. }
         | R::WsClosed { .. }
+        // Lo elegido y lo leido: en orden con los demas datos (quien espera lo leido lo recibe
+        // del hilo lector).
+        | R::FileChosen { .. }
+        | R::FileData { .. }
         // El siguiente fotograma lo vuelve a pedir; las de WebGL se reenvian solas.
         | R::FrameTick { .. }
         | R::Gl { .. } => false,

@@ -37,7 +37,9 @@
 0:SharedWorkerGlobalScope.EventSource w-c function
 0:SharedWorkerGlobalScope.EventTarget w-c function
 0:SharedWorkerGlobalScope.File w-c function
+0:SharedWorkerGlobalScope.FileList w-c function
 0:SharedWorkerGlobalScope.FileReader w-c function
+0:SharedWorkerGlobalScope.FileReaderSync w-c function
 0:SharedWorkerGlobalScope.FinalizationRegistry w-c function
 0:SharedWorkerGlobalScope.Float16Array w-c function
 0:SharedWorkerGlobalScope.Float32Array w-c function

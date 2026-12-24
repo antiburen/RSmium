@@ -241,6 +241,7 @@ pub(crate) const HTML_CLASSES: &[ClassDef] = &[
             ("formMethod", R::E("formmethod", &["get", "post", "dialog"], "", "get")),
             ("formNoValidate", R::B("formnovalidate")),
             ("formTarget", R::S("formtarget")),
+            ("webkitdirectory", R::B("webkitdirectory")),
             ("height", R::Ul("height", 0)),
             ("max", R::S("max")),
             ("maxLength", R::L("maxlength", -1)),
@@ -1478,7 +1479,8 @@ fn class_extras(cx: &Rc<Cx>, name: &str, c: Cls) -> Cls {
         "HTMLLinkElement" | "HTMLStyleElement" => (crate::areas::areas().sheet_owner_mixin)(c),
         "HTMLScriptElement" => crate::scripts::script_mixin(c),
         "HTMLDialogElement" | "HTMLDetailsElement" => crate::forms::dialog_details_extras(name, c),
-        "HTMLButtonElement" | "HTMLInputElement" => crate::popover::invoker_members(crate::forms::form_extras(name, c)),
+        "HTMLButtonElement" => crate::popover::invoker_members(crate::forms::form_extras(name, c)),
+        "HTMLInputElement" => (crate::areas::areas().files_input)(crate::popover::invoker_members(crate::forms::form_extras(name, c))),
         _ => {
             let _ = cx;
             crate::forms::form_extras(name, c)

@@ -9,6 +9,7 @@ license.workspace = true
 [dependencies]
 rsm-devices.workspace = true
 rsm-sys.workspace = true
+rsm-files.workspace = true
 rsm-capture.workspace = true
 rsm-url.workspace = true
 rsm-encoding.workspace = true

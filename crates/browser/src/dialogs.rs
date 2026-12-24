@@ -67,6 +67,8 @@ pub struct PageDialog {
     stop: Stop,
     /// Es el del navegador para reenviar un formulario (ver `repost`).
     pub(crate) resend: Option<std::sync::Arc<crate::repost::Sent>>,
+    /// Es el del navegador antes de dar una carpeta: el numero de su selector.
+    pub(crate) upload: Option<u32>,
 }
 
 impl PageDialog {
@@ -88,6 +90,7 @@ impl PageDialog {
             mute: false,
             stop: Stop::Ok,
             resend: None,
+            upload: None,
         }
     }
 
@@ -101,7 +104,7 @@ impl PageDialog {
     /// Las lineas del titulo, que dicen quien habla; `fits`, si un texto cabe en una. El de salida
     /// es del navegador y su titulo va en `origin` (ver `app::leave`).
     pub(crate) fn title(&self, fits: impl Fn(&str) -> bool) -> Vec<String> {
-        if self.kind == DialogKind::BeforeUnload || self.resend.is_some() {
+        if self.kind == DialogKind::BeforeUnload || self.resend.is_some() || self.upload.is_some() {
             return vec![self.origin.clone()];
         }
         match (self.origin.as_str(), self.embedded) {
@@ -177,7 +180,8 @@ impl App {
             tab.dialog_log = DialogLog { doc: Some((page, doc)), ..DialogLog::default() };
         }
         // Con uno del navegador delante, o sin permiso para mas, se descarta.
-        let dropped = tab.dialog_log.muted || tab.dialog.as_ref().is_some_and(|d| d.kind == DialogKind::BeforeUnload || d.resend.is_some());
+        let dropped =
+            tab.dialog_log.muted || tab.dialog.as_ref().is_some_and(|d| d.kind == DialogKind::BeforeUnload || d.resend.is_some() || d.upload.is_some());
         if dropped || (!front && kind != DialogKind::Alert) {
             return self.s.procs.dialog_reply(page, id, false, None);
         }
@@ -209,7 +213,7 @@ impl App {
                 // Ya no estan el documento o el marco que lo abrio: no hay a quien contestar.
                 let gone = self.s.procs.page_doc(page) != d.doc || (!answered && !self.s.procs.dialog_waiting(page, id));
                 // Al dejar de estar delante se cancelan, salvo los `alert` y el de reenviar, que esperan.
-                let stays = d.kind == DialogKind::Alert || d.resend.is_some();
+                let stays = d.kind == DialogKind::Alert || d.resend.is_some() || d.upload.is_some();
                 if gone || (was && !front && !stays) {
                     self.drop_dialog(w, t);
                 } else if front != was {
@@ -239,6 +243,9 @@ impl App {
             return;
         }
         let Some(d) = tab.dialog.take() else { return };
+        if let Some(chooser) = d.upload {
+            self.s.procs.folder_confirmed(chooser, false);
+        }
         if !d.answered {
             self.s.procs.dialog_reply(d.page, d.id, false, None);
         }
@@ -259,6 +266,9 @@ impl App {
                 win.focus = Focus::Content;
                 win.redraw();
                 return self.resend_answered(w, sent, accepted);
+            }
+            if let Some(chooser) = d.upload {
+                self.s.procs.folder_confirmed(chooser, accepted);
             }
             if !d.answered {
                 let text = (d.kind == DialogKind::Prompt && accepted).then_some(text).flatten();
@@ -334,6 +344,7 @@ impl BrowserWindow {
             true if reload => s::LEAVE_RELOAD,
             true => s::LEAVE,
             false if d.resend.is_some() => s::RESEND,
+            false if d.upload.is_some() => s::UPLOAD,
             false => s::OK,
         };
         let ow = if reload || d.resend.is_some() { 140.0 } else { 90.0 };

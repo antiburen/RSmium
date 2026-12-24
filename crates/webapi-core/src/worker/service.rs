@@ -133,9 +133,10 @@ pub fn sw_to_worker(cx: &Cx, id: u32, data: &[u8]) {
 
 /// Los bytes de un mensaje de service worker y los puertos que lleva, que dejan de estar aqui.
 #[doc(hidden)] // interno de rsm-webapi
-pub fn sw_export(cx: &Cx, items: &[Item], max: usize) -> Result<(Vec<u8>, Vec<(u64, u64)>), &'static str> {
+pub fn sw_export(cx: &Cx, mut items: Vec<Item>, max: usize) -> Result<(Vec<u8>, Vec<(u64, u64)>), &'static str> {
     let Some(c) = child(cx) else { return export(cx, 0, items, max) };
-    let (data, ports) = crate::message::encode(items, max)?;
+    crate::message::materialize(cx, &mut items)?;
+    let (data, ports) = crate::message::encode(&items, max)?;
     if !ports.is_empty() {
         // La ventana lleva la cuenta; va delante del mensaje.
         c.send(Up::Exported(ports.clone()));

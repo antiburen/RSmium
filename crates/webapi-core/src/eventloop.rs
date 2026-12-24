@@ -798,7 +798,7 @@ fn window_post_message(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult
 /// `postMessage` que sale por el integrador de la ventana `from` hacia `target`.
 fn relay(from: &Cx, rt: &mut Runtime, target: crate::host::WindowRef, origin: &str, message: Value, transfer: Value) -> HostResult {
     let items = crate::worker::serialize(from, rt, message, transfer)?;
-    let (data, ports) = match crate::worker::export(from, 0, &items, MAX_WINDOW_MESSAGE) {
+    let (data, ports) = match crate::worker::export(from, 0, items, MAX_WINDOW_MESSAGE) {
         Ok(x) => x,
         Err(why) => return Err(dom_err(from, rt, "DataCloneError", why)),
     };

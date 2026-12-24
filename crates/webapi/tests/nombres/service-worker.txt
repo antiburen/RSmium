@@ -42,6 +42,7 @@
 0:ServiceWorkerGlobalScope.ExtendableMessageEvent w-c function
 0:ServiceWorkerGlobalScope.FetchEvent w-c function
 0:ServiceWorkerGlobalScope.File w-c function
+0:ServiceWorkerGlobalScope.FileList w-c function
 0:ServiceWorkerGlobalScope.FileReader w-c function
 0:ServiceWorkerGlobalScope.FinalizationRegistry w-c function
 0:ServiceWorkerGlobalScope.Float16Array w-c function

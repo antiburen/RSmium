@@ -89,6 +89,8 @@ fn page_of(m: &ToRenderer) -> Option<PageId> {
         | R::Thaw { page, .. }
         | R::BeforeUnload { page, .. }
         | R::DialogReply { page, .. }
+        | R::FileChosen { page, .. }
+        | R::FileData { page, .. }
         | R::ScriptContext { page, .. }
         | R::FrameContext { page, .. }
         | R::FrameTree { page, .. }

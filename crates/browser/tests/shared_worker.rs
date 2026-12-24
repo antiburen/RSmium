@@ -184,6 +184,7 @@ impl Fake {
             method: "GET".into(),
             headers: Vec::new(),
             upload: None,
+            files: Vec::new(),
             progress: false,
             body: None,
             destination,

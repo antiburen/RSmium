@@ -10,7 +10,8 @@ mod autofill;
 use crate::clipboard;
 mod dialogs;
 pub mod engine;
-mod formats;
+use crate::files;
+use crate::formats;
 pub mod page;
 pub use crate::provisional;
 use crate::{fonts, pdf_view};
@@ -143,6 +144,8 @@ fn read_browser(chan: &Channel, replies: &fonts::FontReplies, comp: &mpsc::Sende
         match ToRenderer::decode(&b) {
             Ok(ToRenderer::FontData { file, shared, frozen }) => replies.deliver(file, shared, frozen),
             Ok(ToRenderer::Gl { ctx, data }) => webgl::deliver(ctx, data.0),
+            // Un hilo la esta esperando.
+            Ok(ToRenderer::FileData { request, data, .. }) if files::waited(request) => files::deliver(request, data.map(|d| d.0)),
             // Se cuenta aqui, sin esperar al motor: el script que esta corriendo ya lo ve.
             Ok(ToRenderer::CookiesChanged {}) => crate::jar::changed(),
             // El hilo principal esta esperandola.
@@ -150,6 +153,7 @@ fn read_browser(chan: &Channel, replies: &fonts::FontReplies, comp: &mpsc::Sende
             Ok(m) => {
                 dialogs::on_message(&m);
                 webgl::page_message(&m);
+                files::page_message(&m);
                 let m = match incoming(formats::gate(), m) {
                     Incoming::Compositor(m) => {
                         let _ = comp.send(Msg::Browser(m));
@@ -175,6 +179,7 @@ fn read_browser(chan: &Channel, replies: &fonts::FontReplies, comp: &mpsc::Sende
     salida.store(motivo, Ordering::Release);
     webgl::disconnected();
     dialogs::disconnected();
+    files::disconnected();
     let _ = tx.send(Wake::Message(ToRenderer::Shutdown {}));
     None
 }
@@ -213,6 +218,7 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
     webgl::install(chan.clone());
     formats::install(chan.clone());
     dialogs::install(chan.clone());
+    files::install(chan.clone());
     let rcomp = comp.clone();
     let rchan = chan.clone();
     let rrep = replies.clone();
@@ -463,6 +469,7 @@ impl PageCtx {
             headers: req.headers,
             body,
             upload,
+            files: req.files,
             progress: req.progress,
             destination: req.destination,
             mode: req.mode,
@@ -566,6 +573,7 @@ impl EngineHost for PageCtx {
             method: req.method,
             body,
             upload,
+            files: req.files,
             content_type: req.content_type,
             disposition: req.disposition,
             user_gesture: req.user_gesture,
@@ -773,6 +781,7 @@ impl EngineHost for PageCtx {
             method: req.method,
             body,
             upload,
+            files: req.files,
             content_type: req.content_type,
             user_gesture: req.user_gesture,
             replace: req.replace,
@@ -1115,6 +1124,8 @@ impl Process {
             | T::ClipboardPixels { page, .. }
             | T::ClipboardReply { page, .. }
             | T::DialogReply { page, .. }
+            | T::FileChosen { page, .. }
+            | T::FileData { page, .. }
             | T::PermissionReply { page, .. }
             | T::CookieReply { page, .. }
             | T::StorageReply { page, .. }
@@ -1289,6 +1300,8 @@ impl Process {
             }
             // La entrega el hilo lector a quien la espera (ver `dialogs`).
             T::DialogReply { .. } => {}
+            T::FileChosen { doc, request, files, more, .. } if doc == h.doc => e.files_chosen(h, request, files, more),
+            T::FileData { doc, request, data, .. } if doc == h.doc => e.file_data(h, request, data.map(|d| d.0)),
             T::PermissionReply { request, granted, .. } => e.permission_reply(h, request, granted),
             T::PermissionStates { permissions, .. } => e.permission_states(h, permissions),
             T::StorageReply { request, result, .. } => e.storage_reply(h, request, &result),

@@ -4,8 +4,9 @@
 //!
 //! Mientras espera, el hilo del motor no contesta al navegador, que lo daria por colgado con el
 //! equipo cargado: la espera no es culpa de la pagina y se lo dice cada poco
-//! ([`super::still_waiting`]).
+//! ([`crate::renderer::still_waiting`]).
 
+use crate::renderer::{WAIT_NOTICE, still_waiting};
 use rsm_media::mime::Formats;
 use rsm_sys::ipc::Channel;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -86,7 +87,7 @@ pub fn gate() -> &'static Gate {
 
 /// Desde el hilo del motor.
 pub fn wait_decided() -> Option<Formats> {
-    GATE.wait_decided(WAIT, super::WAIT_NOTICE, || CHANNEL.get().into_iter().for_each(|c| super::still_waiting(c)))
+    GATE.wait_decided(WAIT, WAIT_NOTICE, || CHANNEL.get().into_iter().for_each(|c| still_waiting(c)))
 }
 
 #[cfg(test)]

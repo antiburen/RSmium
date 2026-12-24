@@ -629,10 +629,29 @@ impl Page {
         self.sync(host);
     }
 
+    /// Lo elegido en el selector `request` de [`ScriptServices::file_choose`], por lotes;
+    /// `None`: se cerro sin elegir.
+    ///
+    /// [`ScriptServices::file_choose`]: crate::host::ScriptServices::file_choose
+    pub fn files_chosen(&mut self, host: &mut dyn Host, request: u32, files: Option<Vec<crate::host::ChosenFile>>, more: bool) {
+        if let Some(d) = &mut self.doc {
+            d.js(move |w| w.files_chosen(request, files, more));
+        }
+        self.sync(host);
+    }
+
     /// Respuesta del anfitrion a [`Host::capture_send`], o `devicechange`.
     pub fn capture_event(&mut self, host: &mut dyn Host, ev: rsm_webapi::capture::CaptureEvent) {
         if let Some(d) = &mut self.doc {
             d.js(|w| w.capture_event(ev));
+        }
+        self.sync(host);
+    }
+
+    /// El trozo de archivo de la lectura `request`; `None`: no se pudo leer.
+    pub fn file_data(&mut self, host: &mut dyn Host, request: u32, data: Option<Vec<u8>>) {
+        if let Some(d) = &mut self.doc {
+            d.js(move |w| w.file_data(request, data));
         }
         self.sync(host);
     }

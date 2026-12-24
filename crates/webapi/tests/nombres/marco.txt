@@ -122,6 +122,7 @@
 0:Window.EventTarget w-c function
 0:Window.External w-c function
 0:Window.File w-c function
+0:Window.FileList w-c function
 0:Window.FileReader w-c function
 0:Window.FinalizationRegistry w-c function
 0:Window.Float16Array w-c function
