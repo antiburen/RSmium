@@ -5,6 +5,7 @@ Address:: fn is_empty(&self) -> bool
 Address:: fn summary(&self) -> String
 Address:: fn values(&self) -> Vec<(FieldRole, String)>
 AddressBook:: fn add(&mut self, a: Address) -> bool
+AddressBook:: fn blocked(&self) -> bool
 AddressBook:: fn open(dir: Option<&Path>) -> AddressBook
 AddressBook:: fn remove(&mut self, i: usize)
 AddressBook:: fn save(&mut self)
@@ -42,6 +43,7 @@ Offer:: fn origin(&self) -> &str
 Offer:: fn username(&self) -> &str
 PasswordStore:: fn accept(&mut self, offer: &Offer)
 PasswordStore:: fn all(&self) -> &[Credential]
+PasswordStore:: fn blocked(&self) -> bool
 PasswordStore:: fn clear(&mut self)
 PasswordStore:: fn edit(&mut self, i: usize, username: &str, password: &str) -> bool
 PasswordStore:: fn for_origin(&self, origin: &Origin) -> Vec<usize>
@@ -207,6 +209,7 @@ pending: Note.since: i64
 pending: Note.what: String
 pending: const ALL: u8
 pending: const MAX_NOTES: usize
+pending: fn read_beside<T>(file: &Path, entropy: &[u8], decode: impl Fn(&[u8]) -> Option<T>) -> (Option<T>, bool)
 pending: fn set_aside(path: &Path) -> bool
 pending: struct Backoff
 pending: struct Note

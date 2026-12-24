@@ -930,6 +930,7 @@ replace: Stored::Unread
 replace: Stored::Value(T)
 replace: enum Bad
 replace: enum Stored<T>
+replace: fn beside(path: &Path) -> PathBuf
 replace: fn exists(path: &Path) -> bool
 replace: fn found(path: &Path)
 replace: fn load<T>(path: &Path, max: u64, parse: impl Fn(&[u8]) -> Result<T, Bad>) -> Stored<T>
