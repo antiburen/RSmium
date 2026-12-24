@@ -273,7 +273,7 @@ fn large_bodies_reach_the_server_whole() {
     has(format!("worker loadstart:0 load:{five} loadend:{five} | {}", expected(5)));
 
     let form = form.unwrap();
-    let body = form.body.as_ref().unwrap().bytes();
+    let body = form.body.as_ref().unwrap().in_memory().unwrap();
     let piece: Vec<u8> = (0..MB).map(|i| (i * 31 + 7) as u8).collect();
     let start = body.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
     assert!(body.len() > start + five && body[start..start + five].chunks(MB).all(|c| c == piece), "el formulario no llego entero: {}", body.len());

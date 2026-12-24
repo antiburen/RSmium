@@ -402,11 +402,13 @@ pub(super) fn request_item(r: &Request) -> Option<Item> {
     let headers = r.headers.iter().map(|(n, v)| Item::List(vec![Item::str(n), Item::str(v)])).collect();
     let body = match &r.body {
         Body::Empty => Item::Null,
+        // Lo que no esta en memoria no cabe en un mensaje: el hilo no la ve.
         b => {
+            let bytes = b.in_memory()?;
             Vec::<u8>::new().try_reserve_exact(b.len().checked_mul(4)?).ok()?;
             let mut copy = Vec::new();
             copy.try_reserve_exact(b.len()).ok()?;
-            copy.extend_from_slice(b.bytes());
+            copy.extend_from_slice(bytes);
             Item::Bytes(copy)
         }
     };

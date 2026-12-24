@@ -1,4 +1,5 @@
 use super::*;
+use std::io::Read;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -120,4 +121,51 @@ fn without_a_single_thread_the_caller_is_told() {
     readers.refuse_threads();
     assert!(!readers.available());
     assert!(Readers::default().available());
+}
+
+#[test]
+fn a_body_read_from_disk_gives_exactly_its_length() {
+    let dir = Dir::new();
+    let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+    let c = describe(&dir.file("a.bin", &data)).unwrap();
+    let pieces =
+        Arc::new(Pieces::new(vec![Part::Bytes(Arc::from(&b"<"[..])), part(&c, 10, 90_000), part(&c, 0, 5), Part::Bytes(Arc::from(&b">"[..]))]).unwrap());
+    assert_eq!(pieces.len(), 90_007);
+    let want: Vec<u8> = [&b"<"[..], &data[10..90_010], &data[..5], b">"].concat();
+    // Cada lectura de principio a fin da lo mismo, en los trozos que se pidan.
+    for step in [1 << 20, 4096, 7] {
+        let (mut reader, mut got, mut buf) = (pieces.reader(), Vec::new(), vec![0; step]);
+        loop {
+            let n = reader.read(&mut buf).unwrap();
+            if n == 0 {
+                break;
+            }
+            got.extend_from_slice(&buf[..n]);
+        }
+        assert!(got == want, "{step}: {} bytes", got.len());
+    }
+    assert_eq!(Pieces::new(vec![part(&c, 99_999, 2)]).unwrap_err(), ReadError::NotReadable, "fuera del archivo");
+}
+
+#[test]
+fn a_file_that_changes_under_the_reader_is_an_error_not_other_bytes() {
+    let dir = Dir::new();
+    for (name, change) in [("encoge", 0), ("crece", 1), ("desaparece", 2)] {
+        let path = dir.file(name, &[1; 50_000]);
+        let c = describe(&path).unwrap();
+        let pieces = Arc::new(Pieces::new(vec![part(&c, 0, 50_000)]).unwrap());
+        let mut reader = pieces.reader();
+        let mut buf = [0; 1000];
+        if change < 2 {
+            reader.read_exact(&mut buf).unwrap();
+            let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+            file.set_len(if change == 0 { 500 } else { 60_000 }).unwrap();
+        } else {
+            // Quitado antes de empezar este envio.
+            std::fs::remove_file(&path).unwrap();
+        }
+        assert!(reader.read_exact(&mut buf).is_err(), "{name}");
+        assert!(pieces.reader().read_exact(&mut buf).is_err(), "{name}: otro envio");
+        assert_eq!(Pieces::new(vec![part(&c, 0, 1)]).unwrap_err(), ReadError::NotReadable, "{name}");
+    }
 }

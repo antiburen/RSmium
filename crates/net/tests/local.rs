@@ -1900,3 +1900,142 @@ fn cancelling_an_upload_the_server_does_not_read_releases_the_body() {
     let _ = done.send(());
     server.join().unwrap();
 }
+
+/// Un cuerpo que no esta en memoria: se hace al leerlo, con los bytes de [`pattern`].
+#[derive(Debug)]
+struct Made {
+    len: u64,
+    /// Lo que de verdad da: menos que `len` es un archivo que encogio.
+    gives: u64,
+    opened: Arc<AtomicUsize>,
+    released: Arc<AtomicUsize>,
+}
+
+impl Made {
+    fn new(len: u64, gives: u64) -> Arc<Made> {
+        Arc::new(Made { len, gives, opened: Arc::default(), released: Arc::default() })
+    }
+}
+
+impl BodySource for Made {
+    fn len(&self) -> u64 {
+        self.len
+    }
+
+    fn open(&self) -> std::io::Result<Box<dyn Read + Send>> {
+        self.opened.fetch_add(1, Ordering::SeqCst);
+        Ok(Box::new(MadeReader { at: 0, end: self.gives, released: self.released.clone() }))
+    }
+}
+
+struct MadeReader {
+    at: u64,
+    end: u64,
+    released: Arc<AtomicUsize>,
+}
+
+impl Read for MadeReader {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let n = out.len().min((self.end - self.at) as usize);
+        for b in &mut out[..n] {
+            *b = ((self.at as usize).wrapping_mul(31) % 251) as u8;
+            self.at += 1;
+        }
+        Ok(n)
+    }
+}
+
+impl Drop for MadeReader {
+    fn drop(&mut self) {
+        self.released.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+fn streamed(url: Url, source: &Arc<Made>, sent: &Arc<Mutex<Vec<u64>>>) -> Request {
+    let mut r = post(url, Vec::new(), sent);
+    r.body = Body::Stream(source.clone());
+    r
+}
+
+#[test]
+fn a_body_read_as_it_leaves_arrives_whole_and_is_read_again_to_repeat_it() {
+    let srv = serve(|s, r, _| {
+        if r.line().contains("/aqui") {
+            return respond(s, "307 Temporary Redirect", &[("Location", "/alli")], b"");
+        }
+        let answer = format!("{} {} {}", r.header("content-length").unwrap(), r.body.len(), checksum(&r.body));
+        respond(s, "200 OK", &[], answer.as_bytes())
+    });
+    let c = http_client();
+    let len = 50 << 20;
+    let want = format!("{len} {len} {}", checksum(&pattern(len)));
+    for (path, times) in [("/alli", 1), ("/aqui", 2)] {
+        let (source, sent) = (Made::new(len as u64, len as u64), Arc::default());
+        let (head, got, _) = c.fetch(streamed(srv.url(path), &source, &sent)).collect().unwrap();
+        assert_eq!((head.status, String::from_utf8_lossy(&got).into_owned()), (200, want.clone()), "{path}");
+        assert_eq!(source.opened.load(Ordering::SeqCst), times, "{path}");
+        assert_eq!(sent.lock().unwrap().last(), Some(&(len as u64)), "{path}");
+        srv.reqs.lock().unwrap().clear();
+    }
+}
+
+/// Lo que ya no se puede leer corta la peticion: ni se rellena ni se repite, aunque fuera una
+/// conexion reutilizada.
+#[test]
+fn a_body_that_cannot_be_read_whole_fails_the_request_and_is_not_repeated() {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        read_req(&mut s).unwrap();
+        assert!(respond(&mut s, "200 OK", &[], b"ok"));
+        let head = read_request_head(&mut s);
+        let (mut b, mut total) = (vec![0u8; 64 << 10], 0usize);
+        while let Ok(n @ 1..) = s.read(&mut b) {
+            total += n;
+        }
+        (head, total)
+    });
+    let c = patient_client();
+    let url = Url::parse(&format!("http://{addr}/")).unwrap();
+    assert_eq!(send(&c, url.clone(), Method::Get).unwrap(), 200);
+    let source = Made::new(8 << 20, 3 << 20);
+    assert!(c.fetch(streamed(url, &source, &Arc::default())).collect().is_err());
+    let (head, total) = server.join().unwrap();
+    assert!(head.to_ascii_lowercase().contains("content-length: 8388608\r\n"), "{head}");
+    assert!(total <= 3 << 20, "{total}");
+    assert_eq!((source.opened.load(Ordering::SeqCst), source.released.load(Ordering::SeqCst)), (1, 1));
+}
+
+/// Abandonar la peticion suelta la fuente (el archivo que tuviera abierto), aunque el servidor no lea.
+#[test]
+fn cancelling_a_streamed_upload_releases_its_source() {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    let (done, wait) = std::sync::mpsc::channel::<()>();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        read_request_head(&mut s);
+        let _ = wait.recv_timeout(Duration::from_secs(600));
+    });
+    let c = Client::new(Config { connect_timeout: Duration::from_secs(600), ..Config::default() }).unwrap();
+    c.allow_http("127.0.0.1");
+    let (source, sent) = (Made::new(1 << 30, 1 << 30), Arc::new(Mutex::new(Vec::new())));
+    let url = Url::parse(&format!("http://127.0.0.1:{}/subida", addr.port())).unwrap();
+    let mut fetch = c.fetch(streamed(url, &source, &sent));
+    let cancel = fetch.canceller();
+    let reader = std::thread::spawn(move || while fetch.recv().is_some() {});
+    let end = Instant::now() + Duration::from_secs(120);
+    while sent.lock().unwrap().is_empty() {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    cancel.cancel();
+    while source.released.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < end, "la fuente sigue abierta");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    reader.join().unwrap();
+    let _ = done.send(());
+    server.join().unwrap();
+}

@@ -11,7 +11,7 @@
 //! Un cuerpo que se junta aqui (con archivos del equipo) aparta sitio para su tamano entero con
 //! [`Uploads::push_join`]: de quien la pide llega, como mucho, una parte.
 
-use crate::request::{Body, BodyStore};
+use crate::request::{Body, BodySource, BodyStore};
 use rsm_url::Site;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::Hash;
@@ -124,6 +124,34 @@ impl Reserved {
     /// El cuerpo ya junto, que conserva el sitio mientras alguien lo tenga.
     pub fn body(self, data: Vec<u8>) -> Body {
         Store { data, _room: self.0 }.into_body()
+    }
+
+    /// El cuerpo que se lee de `source` mientras sale: lo apartado es la memoria que ocupa
+    /// hacerlo, no lo que mide.
+    pub fn stream(self, source: Arc<dyn BodySource>) -> Body {
+        Body::Stream(Arc::new(Sourced { source, _room: self.0 }))
+    }
+}
+
+/// Una fuente con su sitio.
+struct Sourced {
+    source: Arc<dyn BodySource>,
+    _room: Room,
+}
+
+impl std::fmt::Debug for Sourced {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.source.fmt(f)
+    }
+}
+
+impl BodySource for Sourced {
+    fn len(&self) -> u64 {
+        self.source.len()
+    }
+
+    fn open(&self) -> std::io::Result<Box<dyn std::io::Read + Send>> {
+        self.source.open()
     }
 }
 

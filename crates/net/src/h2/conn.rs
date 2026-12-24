@@ -7,6 +7,7 @@ use crate::connect::Stream;
 use crate::error::{NetError, TimeoutPhase};
 use crate::h1::Ctx;
 use crate::headers::{Headers, is_token, isomorphic_decode};
+use crate::pipe::Feed;
 use crate::request::{Body, UploadProgress};
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
@@ -77,6 +78,8 @@ enum Cmd {
         events: Sender<StreamEvent>,
         /// Lo marca el hilo al escribir sus cabeceras.
         sent: Arc<AtomicBool>,
+        /// Lo que ya salio de su cuerpo.
+        moved: Arc<AtomicUsize>,
     },
     Consumed {
         key: u64,
@@ -133,8 +136,10 @@ impl H2Conn {
         let (etx, erx) = mpsc::channel();
         let tx = self.tx.lock().map_err(|_| NetError::ConnectionClosed)?.clone();
         let sent = Arc::new(AtomicBool::new(false));
-        tx.send(Cmd::Open { key, headers, body, progress, events: etx, sent: sent.clone() }).map_err(|_| NetError::ConnectionClosed)?;
-        Ok(H2Stream { key, rx: erx, tx, sent, finished: false, trailers: Headers::new() })
+        let moved = Arc::new(AtomicUsize::new(0));
+        let open = Cmd::Open { key, headers, body, progress, events: etx, sent: sent.clone(), moved: moved.clone() };
+        tx.send(open).map_err(|_| NetError::ConnectionClosed)?;
+        Ok(H2Stream { key, rx: erx, tx, sent, moved, finished: false, trailers: Headers::new() })
     }
 }
 
@@ -144,6 +149,7 @@ pub(crate) struct H2Stream {
     rx: Receiver<StreamEvent>,
     tx: Sender<Cmd>,
     sent: Arc<AtomicBool>,
+    moved: Arc<AtomicUsize>,
     finished: bool,
     pub trailers: Headers,
 }
@@ -156,9 +162,14 @@ pub(crate) struct OpenError {
 
 impl H2Stream {
     fn wait(&mut self, ctx: &Ctx, idle: Duration, phase: TimeoutPhase) -> Result<StreamEvent, OpenError> {
-        let start = Instant::now();
+        let (mut start, mut moved) = (Instant::now(), self.moved.load(Ordering::Relaxed));
         loop {
             ctx.check().map_err(|e| OpenError { error: e, retryable: false })?;
+            // Mientras el cuerpo siga saliendo, el plazo de la respuesta no corre.
+            let now = self.moved.load(Ordering::Relaxed);
+            if now != moved {
+                (start, moved) = (Instant::now(), now);
+            }
             if start.elapsed() >= idle {
                 return Err(OpenError { error: NetError::Timeout(phase), retryable: false });
             }
@@ -221,6 +232,10 @@ struct StreamState {
     events: Sender<StreamEvent>,
     /// Se suelta en cuanto sale entero.
     body: Body,
+    /// Lo que va leyendo de un cuerpo que no esta en memoria.
+    feed: Option<Feed>,
+    /// Lo que ya salio, para quien espera la respuesta.
+    moved: Arc<AtomicUsize>,
     body_sent: usize,
     progress: Option<UploadProgress>,
     /// Lo ya avisado a `progress`.
@@ -537,12 +552,22 @@ impl Worker {
 
     fn open_pending(&mut self) -> Result<(), ConnError> {
         while self.streams.len() < self.peer_max_concurrent && self.goaway_last.is_none() {
-            let Some(Cmd::Open { key, headers, body, progress, events, sent }) = self.pending.pop_front() else { break };
+            let Some(Cmd::Open { key, headers, body, progress, events, sent, moved }) = self.pending.pop_front() else { break };
             if self.next_id > 0x7fff_ffff - 2 {
                 self.shared.usable.store(false, Ordering::Release);
                 let _ = events.send(StreamEvent::Error { error: NetError::ConnectionClosed, retryable: true });
                 continue;
             }
+            let feed = match &body {
+                Body::Stream(source) => match Feed::start(source.clone()) {
+                    Ok(feed) => Some(feed),
+                    Err(e) => {
+                        let _ = events.send(StreamEvent::Error { error: NetError::Io(e.kind()), retryable: false });
+                        continue;
+                    }
+                },
+                _ => None,
+            };
             let id = self.next_id;
             self.next_id += 2;
             let refs: Vec<(&[u8], &[u8])> = headers.iter().map(|(n, v)| (n.as_slice(), v.as_slice())).collect();
@@ -561,6 +586,8 @@ impl Worker {
                     key,
                     events,
                     body,
+                    feed,
+                    moved,
                     body_sent: 0,
                     progress,
                     reported: 0,
@@ -607,6 +634,7 @@ impl Worker {
 
     fn send_bodies(&mut self) {
         let ids: Vec<u32> = self.streams.keys().copied().collect();
+        let mut broken = Vec::new();
         for id in ids {
             if self.wbuf.len() > MAX_WRITE_BACKLOG / 2 {
                 break;
@@ -617,13 +645,29 @@ impl Worker {
                 if window <= 0 {
                     break;
                 }
-                let n = (s.body.len() - s.body_sent).min(window as usize).min(self.peer_max_frame);
                 if self.wbuf.len() > MAX_WRITE_BACKLOG / 2 {
+                    break;
+                }
+                let data = match &mut s.feed {
+                    Some(feed) => match feed.ready(None) {
+                        Ok(data) => data,
+                        Err(e) => {
+                            broken.push((id, e.kind()));
+                            break;
+                        }
+                    },
+                    None => s.body.in_memory().unwrap_or_default().get(s.body_sent..).unwrap_or_default(),
+                };
+                let n = data.len().min(window as usize).min(self.peer_max_frame);
+                if n == 0 {
                     break;
                 }
                 let end = s.body_sent + n;
                 let flags = if end == s.body.len() { frame::FLAG_END_STREAM } else { 0 };
-                frame::write_frame(&mut self.wbuf, frame::DATA, flags, id, &s.body.bytes()[s.body_sent..end]);
+                frame::write_frame(&mut self.wbuf, frame::DATA, flags, id, &data[..n]);
+                if let Some(feed) = &mut s.feed {
+                    feed.advance(n);
+                }
                 // Quien recibe devuelve ventana (de la conexion y del flujo) por lo que va
                 // llegando: eso no es una inundacion.
                 self.flood_count = self.flood_count.saturating_sub(2);
@@ -632,11 +676,24 @@ impl Worker {
                 self.conn_send_window -= n as i64;
             }
         }
+        // Un cuerpo que ya no se puede leer corta su flujo: ni se rellena ni se repite.
+        for (id, kind) in broken {
+            let Some(s) = self.streams.remove(&id) else { continue };
+            self.keys.remove(&s.key);
+            frame::write_rst(&mut self.wbuf, id, ErrorCode::Cancel);
+            self.unread -= s.buffered as usize;
+            let _ = s.events.send(StreamEvent::Error { error: NetError::Io(kind), retryable: false });
+            self.stream_closed();
+        }
     }
 
     /// Algun cuerpo tiene bytes y ventana para salir ya.
-    fn can_send(&self) -> bool {
-        self.conn_send_window > 0 && self.streams.values().any(|s| s.body_sent < s.body.len() && s.send_window > 0)
+    fn can_send(&mut self) -> bool {
+        self.conn_send_window > 0
+            && self
+                .streams
+                .values_mut()
+                .any(|s| s.body_sent < s.body.len() && s.send_window > 0 && s.feed.as_mut().is_none_or(|f| f.ready(None).map_or(true, |d| !d.is_empty())))
     }
 
     /// Tras escribir: avisa de lo que salio y suelta los cuerpos enviados enteros.
@@ -644,12 +701,14 @@ impl Worker {
         for s in self.streams.values_mut() {
             if s.body_sent > s.reported {
                 s.reported = s.body_sent;
+                s.moved.store(s.body_sent, Ordering::Relaxed);
                 if let Some(p) = &s.progress {
                     (p.0)(s.body_sent as u64);
                 }
             }
             if !s.body.is_empty() && s.body_sent >= s.body.len() {
                 s.body = Body::Empty;
+                s.feed = None;
                 (s.body_sent, s.reported) = (0, 0);
             }
         }
@@ -1628,6 +1687,53 @@ pub(crate) mod tests {
         assert_eq!(st.next_chunk(&ctx).unwrap().unwrap(), b"200000");
     }
 
+    /// Un cuerpo que no esta en memoria; `gives` menos que `len` es un archivo que encogio.
+    #[derive(Debug)]
+    struct Made {
+        len: u64,
+        gives: u64,
+    }
+
+    impl crate::request::BodySource for Made {
+        fn len(&self) -> u64 {
+            self.len
+        }
+
+        fn open(&self) -> std::io::Result<Box<dyn Read + Send>> {
+            let body: Vec<u8> = (0..self.gives as usize).map(|i| (i.wrapping_mul(31) % 251) as u8).collect();
+            Ok(Box::new(std::io::Cursor::new(body)))
+        }
+    }
+
+    /// Un cuerpo que no se puede leer entero corta su flujo y deja vivos los demas.
+    #[test]
+    fn a_body_that_cannot_be_read_resets_only_its_stream() {
+        let addr = h2_server(|s, r| {
+            let (mut reset, mut got) = (None, 0);
+            while let Some((h, p)) = r.frame(s) {
+                if h.kind == frame::DATA {
+                    got += p.len();
+                    assert_eq!(h.flags & frame::FLAG_END_STREAM, 0, "el cuerpo corto no se da por acabado");
+                }
+                if h.kind == frame::RST_STREAM {
+                    reset = Some(h.stream);
+                    break;
+                }
+            }
+            assert!(reset.is_some() && got <= 1000, "{got}");
+            let id = r.request(s).unwrap();
+            answer(s, id);
+            hasta_que_cierre(s);
+        });
+        let c = client(addr);
+        let mut h = req();
+        h[0].1 = b"POST".to_vec();
+        let mut st = c.open(h, Body::Stream(Arc::new(Made { len: 5000, gives: 1000 })), None).unwrap();
+        let e = st.wait_head(&ctx(), Duration::from_secs(60)).err().unwrap();
+        assert!(matches!(e.error, NetError::Io(_)) && !e.retryable, "{:?}", e.error);
+        assert_eq!(exchange(&c).unwrap(), 200);
+    }
+
     fn checksum(mut h: u64, data: &[u8]) -> u64 {
         for &b in data {
             h = (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
@@ -1638,7 +1744,7 @@ pub(crate) mod tests {
     /// Cuerpos grandes: con la ventana del servidor llegan enteros, y se avisa de lo que sale.
     #[test]
     fn large_bodies_arrive_whole_over_http2() {
-        for len in [5usize << 20, 50 << 20, 200 << 20] {
+        for (len, streamed) in [(5usize << 20, false), (50 << 20, false), (200 << 20, false), (50 << 20, true)] {
             let addr = h2_server(move |s, r| {
                 let id = r.request(s).unwrap();
                 let (mut got, mut sum) = (0, 0);
@@ -1673,7 +1779,8 @@ pub(crate) mod tests {
             let progress = UploadProgress(Arc::new(move |n| log.lock().unwrap().push(n)));
             let mut h = req();
             h[0].1 = b"POST".to_vec();
-            let mut st = c.open(h, Body::from(body), Some(progress)).unwrap();
+            let body = if streamed { Body::Stream(Arc::new(Made { len: len as u64, gives: len as u64 })) } else { Body::from(body) };
+            let mut st = c.open(h, body, Some(progress)).unwrap();
             let ctx = Ctx { cancel: Arc::new(AtomicBool::new(false)), idle: Duration::from_secs(60), deadline: Instant::now() + Duration::from_secs(120) };
             assert!(st.wait_head(&ctx, Duration::from_secs(120)).is_ok(), "{len}");
             assert_eq!(st.next_chunk(&ctx).unwrap().unwrap(), want.as_bytes(), "{len}");

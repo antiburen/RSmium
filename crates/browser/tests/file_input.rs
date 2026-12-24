@@ -89,6 +89,11 @@ fn big() -> Vec<u8> {
     (0..5 * 1024 * 1024 + 7).map(|i: usize| (i % 251) as u8).collect()
 }
 
+/// Mas de lo que se junta en memoria para enviarlo (63 MiB).
+fn huge() -> Vec<u8> {
+    (0..70 << 20).map(|i: usize| (i % 241) as u8).collect()
+}
+
 const PAGE: &str = r#"<!DOCTYPE html><meta charset=utf-8><title>carga</title><body style="margin:0;height:100vh">
 <form id=f method=post enctype=multipart/form-data action=/envio>
 <input type=file id=uno name=uno required>
@@ -200,6 +205,20 @@ const reader = (blob, how) => new Promise(done => { const r = new FileReader(); 
   await fetch('/mezcla', { method: 'POST', body: new Blob([head, uno.files[0]]) });
   await new Promise(done => { const x = new XMLHttpRequest(); x.open('POST', '/xhr'); x.onload = done; x.onerror = done; x.send(big); });
   await fetch('/datos', { method: 'POST', body: new FormData(f) });
+  // Demasiado grande para juntarlo en memoria: se lee del disco mientras sale.
+  await pick(uno, 'p9-');
+  const seen = await new Promise(done => {
+    const x = new XMLHttpRequest(), form = new FormData();
+    let last = [0, 0];
+    x.upload.onprogress = e => { last = [e.loaded, e.total]; };
+    x.open('POST', '/enorme');
+    x.onload = () => done([x.status, last[0] === last[1], last[1] > uno.files[0].size]);
+    x.onerror = () => done(['error']);
+    form.append('f', uno.files[0]);
+    x.send(form);
+  });
+  check('enorme', seen, [200, true, true]);
+  await pick(uno, 'p0-');
   next = () => f.requestSubmit();
   document.title = 'p7-';
 })().catch(e => console.log('FALLO excepcion ' + e + ' ' + e.stack));
@@ -253,6 +272,7 @@ fn chosen_files_are_read_and_sent_byte_for_byte() {
         std::fs::write(dir.join(name), bytes).unwrap();
     }
     std::fs::write(dir.join("grande.bin"), big()).unwrap();
+    std::fs::write(dir.join("enorme.bin"), huge()).unwrap();
     std::fs::write(dir.join("arbol").join("x.txt"), "equis").unwrap();
     std::fs::write(dir.join("arbol").join("sub").join("y.txt"), "igriega").unwrap();
     let (port, posts) = server(&dir);
@@ -265,6 +285,8 @@ fn chosen_files_are_read_and_sent_byte_for_byte() {
          esperar_titulo p4- 240\nelegir arbol\nclic 450 400\nesperar_dialogo 120\nreloj 500\ninforme informe.txt\nclic_pregunta permitir\n\
          esperar_titulo p5- 120\nelegir muta.txt\nclic 450 400\n\
          esperar_titulo p6- 120\nelegir a.txt\nclic 450 400\n\
+         esperar_titulo p9- 240\nelegir enorme.bin\nclic 450 400\n\
+         esperar_titulo p0- 240\nelegir a.txt\nclic 450 400\n\
          esperar_titulo p7- 240\nconsola consola.txt\nclic 450 400\nesperar_titulo enviado 240\nsalir\n"
     );
     std::fs::write(dir.join("guion.txt"), script).unwrap();
@@ -285,7 +307,7 @@ fn chosen_files_are_read_and_sent_byte_for_byte() {
     let all = format!("{console}\n{report}\n{log}");
     assert_eq!(code, 0, "{all}");
     assert!(!console.contains("FALLO"), "{all}");
-    assert!(console.matches("bien ").count() >= 24, "{all}");
+    assert!(console.matches("bien ").count() >= 26, "{all}");
     // La pregunta antes de dar la carpeta cuenta los archivos.
     assert!(report.lines().any(|l| l.contains("dialogo=true") && l.contains("2 ")), "{report}");
 
@@ -296,6 +318,9 @@ fn chosen_files_are_read_and_sent_byte_for_byte() {
     let mixed: Vec<u8> = (0..2 << 20).map(|i: usize| (i % 249) as u8).chain(*b"hola\n").collect();
     assert!(post("/mezcla").2 == mixed, "mezcla: {} bytes", post("/mezcla").2.len());
     assert!(post("/xhr").2 == big(), "XHR: {} bytes", post("/xhr").2.len());
+    let (_, content_type, body) = post("/enorme");
+    let sent = parts(content_type, body);
+    assert!(sent.len() == 1 && sent[0].1 == huge(), "enorme: {} bytes", body.len());
     for path in ["/datos", "/envio"] {
         let (_, content_type, body) = post(path);
         check_form(path, content_type, body);

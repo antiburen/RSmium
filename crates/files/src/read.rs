@@ -2,6 +2,7 @@
 
 use crate::walk::Source;
 use std::collections::VecDeque;
+use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
@@ -42,23 +43,33 @@ pub fn assemble(parts: &[Part]) -> Result<Vec<u8>, ReadError> {
 
 fn append(out: &mut Vec<u8>, source: &Source, offset: u64, len: u64) -> Result<(), ReadError> {
     let fail = |_| ReadError::NotReadable;
-    if offset.checked_add(len).is_none_or(|end| end > source.size) {
-        return Err(ReadError::NotReadable);
-    }
-    let mut file = std::fs::File::open(&source.path).map_err(fail)?;
-    let unchanged = |f: &std::fs::File| f.metadata().is_ok_and(|m| m.is_file() && m.len() == source.size && m.modified().ok() == source.modified);
-    if !unchanged(&file) {
-        return Err(ReadError::NotReadable);
-    }
-    file.seek(SeekFrom::Start(offset)).map_err(fail)?;
+    let mut file = open(source, offset, len)?;
     let before = out.len();
     let read = (&mut file).take(len).read_to_end(out).map_err(fail)?;
     // Cambiado mientras se leia: no vale.
-    if read as u64 != len || !unchanged(&file) {
+    if read as u64 != len || !unchanged(&file, source) {
         out.truncate(before);
         return Err(ReadError::NotReadable);
     }
     Ok(())
+}
+
+/// El archivo de `source`, tal como estaba al elegirlo, puesto en `offset` para leer `len` bytes.
+pub(crate) fn open(source: &Source, offset: u64, len: u64) -> Result<File, ReadError> {
+    let fail = |_| ReadError::NotReadable;
+    if offset.checked_add(len).is_none_or(|end| end > source.size) {
+        return Err(ReadError::NotReadable);
+    }
+    let mut file = File::open(&source.path).map_err(fail)?;
+    if !unchanged(&file, source) {
+        return Err(ReadError::NotReadable);
+    }
+    file.seek(SeekFrom::Start(offset)).map_err(fail)?;
+    Ok(file)
+}
+
+pub(crate) fn unchanged(f: &File, source: &Source) -> bool {
+    f.metadata().is_ok_and(|m| m.is_file() && m.len() == source.size && m.modified().ok() == source.modified)
 }
 
 type Job = Box<dyn FnOnce() + Send>;

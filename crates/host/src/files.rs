@@ -22,6 +22,23 @@ const MAX_PENDING: u32 = 4096;
 const MAX_UNSENT_READ: usize = 16 << 20;
 /// Bytes de cuerpos que llegaron dentro de su mensaje y esperan sitio, por renderer.
 const MAX_HELD_INLINE: usize = 32 << 20;
+/// Cuerpo con archivos que se junta en memoria: hasta lo que puede ver un service worker. Los
+/// mayores se leen del disco mientras salen.
+const MAX_JOINED: u64 = (rsm_sw::op::MAX_MESSAGE - (1 << 20)) as u64;
+
+/// Un cuerpo que se lee del disco, para la red.
+#[derive(Debug)]
+struct FromDisk(Arc<rsm_files::Pieces>);
+
+impl rsm_net::BodySource for FromDisk {
+    fn len(&self) -> u64 {
+        self.0.len()
+    }
+
+    fn open(&self) -> std::io::Result<Box<dyn std::io::Read + Send>> {
+        Ok(Box::new(self.0.reader()))
+    }
+}
 
 /// Lo que le falta a una peticion con archivos para tener su cuerpo.
 pub(crate) struct Join {
@@ -161,6 +178,20 @@ fn parts(raw: &[u8], files: Vec<(FileSpan, Arc<rsm_files::Source>)>) -> Vec<Part
         out.push(Part::Bytes(raw[at..].into()));
     }
     out
+}
+
+/// El cuerpo de `pieces` en su sitio: junto en memoria o, si es grande, para leerlo al enviarlo.
+fn join(pieces: Vec<Part>, room: Reserved) -> Result<rsm_net::Body, ReadError> {
+    let total = pieces.iter().fold(0u64, |n, p| {
+        n.saturating_add(match p {
+            Part::Bytes(b) => b.len() as u64,
+            Part::File { len, .. } => *len,
+        })
+    });
+    if total <= MAX_JOINED {
+        return rsm_files::assemble(&pieces).map(|data| room.body(data));
+    }
+    rsm_files::Pieces::new(pieces).map(|p| room.stream(Arc::new(FromDisk(Arc::new(p)))))
 }
 
 fn page_of(m: &ToBrowser) -> Option<PageId> {
@@ -340,14 +371,17 @@ impl Processes {
         let inline = body.unwrap_or_default();
         let length = announced.map_or(0, |a| a.1);
         let total = spans.iter().fold(length + inline.len() as u64, |n, s| n.saturating_add(s.len));
+        // Lo apartado es la memoria que ocupara: entero si se junta; si no, lo que manda la pagina
+        // y los pocos trozos que se leen por delante de la red.
+        let room = if total > MAX_JOINED { length + inline.len() as u64 + rsm_net::STREAM_MEMORY } else { total };
         let sources: Option<Vec<_>> = spans.iter().map(|s| self.granted(host, s.file).map(|source| (*s, source))).collect();
         let held: usize = self.uploads.tags(host).filter_map(|w| w.join.as_ref()).map(|j| j.inline.len()).sum();
         let busy = self.uploads.count(|k| k.0 == page) >= broker::MAX_FETCHES_PER_PAGE || held + inline.len() > MAX_HELD_INLINE;
         let Some(p) = self.pages.get(&page) else { return };
         let Some(site) = p.ctx.as_ref().map(|c| Site::from_origin(&c.origin)) else { return };
         let gesture = p.last_input.is_some_and(|t| t.elapsed() < self.cfg.user_activation);
-        let why = if total > limits::MAX_UPLOAD_BODY || !self.uploads.fits(total) { "cuerpo demasiado grande" } else { "demasiadas a la vez" };
-        let fits = !busy && total <= limits::MAX_UPLOAD_BODY && self.uploads.fits(total);
+        let why = if !self.uploads.fits(room) { "cuerpo demasiado grande" } else { "demasiadas a la vez" };
+        let fits = !busy && self.uploads.fits(room);
         let Some(sources) = sources.filter(|_| fits) else {
             let why = if fits { "archivo no concedido" } else { why };
             return match announced {
@@ -371,7 +405,7 @@ impl Processes {
         }
         let key = (page, announced.map_or(Id::Joined(ticket), |a| Id::Request(a.0)));
         let join = Some(Join { sources, inline, ticket });
-        self.uploads.push_join(key, host, site, length, total, Waiting { doc, message, gesture, join });
+        self.uploads.push_join(key, host, site, length, room, Waiting { doc, message, gesture, join });
         self.uploads_admit();
     }
 
@@ -392,7 +426,7 @@ impl Processes {
         self.files.readers.run(host, move || {
             let pieces = parts(&raw, sources);
             drop(raw);
-            let body = rsm_files::assemble(&pieces).map(|data| room.body(data));
+            let body = join(pieces, room);
             inbox.push(HostMsg::Files(FilesDone::Body { host, message, gesture, ticket, body }));
         });
     }

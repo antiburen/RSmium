@@ -210,8 +210,8 @@ pub enum AddressSpace {
     Public,
 }
 
-/// Cuerpo de la peticion. Se guarda entero para poder repetirlo en 307/308 y reintentos, y se
-/// suelta en cuanto ya no puede hacer falta.
+/// Cuerpo de la peticion. Se guarda entero (o se puede volver a leer) para repetirlo en 307/308 y
+/// reintentos, y se suelta en cuanto ya no puede hacer falta.
 #[derive(Debug, Clone, Default)]
 pub enum Body {
     #[default]
@@ -219,11 +219,27 @@ pub enum Body {
     Bytes(Arc<[u8]>),
     /// Guardado por quien lo junto, que asi se entera de cuando se suelta.
     Stored(Arc<dyn BodyStore>),
+    /// No esta en memoria: se lee mientras sale.
+    Stream(Arc<dyn BodySource>),
 }
 
 /// Donde esta un cuerpo que no llego entero con la peticion.
 pub trait BodyStore: std::fmt::Debug + Send + Sync {
     fn bytes(&self) -> &[u8];
+}
+
+/// Un cuerpo que no se tiene en memoria.
+pub trait BodySource: std::fmt::Debug + Send + Sync {
+    /// Lo que mide: se anuncia en `Content-Length` y no cambia.
+    fn len(&self) -> u64;
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Lee desde el principio; cada envio (y cada repeticion) pide el suyo. Si ya no puede dar
+    /// exactamente lo anunciado, la lectura falla y la peticion con ella.
+    fn open(&self) -> std::io::Result<Box<dyn std::io::Read + Send>>;
 }
 
 impl Body {
@@ -232,6 +248,7 @@ impl Body {
             Body::Empty => 0,
             Body::Bytes(b) => b.len(),
             Body::Stored(s) => s.bytes().len(),
+            Body::Stream(s) => usize::try_from(s.len()).unwrap_or(usize::MAX),
         }
     }
 
@@ -239,18 +256,23 @@ impl Body {
         self.len() == 0
     }
 
-    pub fn bytes(&self) -> &[u8] {
+    /// Sus bytes; `None` si no esta en memoria.
+    pub fn in_memory(&self) -> Option<&[u8]> {
         match self {
-            Body::Empty => &[],
-            Body::Bytes(b) => b,
-            Body::Stored(s) => s.bytes(),
+            Body::Empty => Some(&[]),
+            Body::Bytes(b) => Some(b),
+            Body::Stored(s) => Some(s.bytes()),
+            Body::Stream(_) => None,
         }
     }
 }
 
 impl PartialEq for Body {
     fn eq(&self, other: &Body) -> bool {
-        self.bytes() == other.bytes()
+        match (self, other) {
+            (Body::Stream(a), Body::Stream(b)) => Arc::ptr_eq(a, b),
+            _ => self.in_memory().is_some_and(|a| other.in_memory() == Some(a)),
+        }
     }
 }
 

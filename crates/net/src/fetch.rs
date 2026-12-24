@@ -10,6 +10,7 @@ use crate::error::{BlockReason, NetError, TimeoutPhase};
 use crate::h1::{self, BodyReader, Conn, Ctx};
 use crate::h2::{H2Conn, H2Stream};
 use crate::headers::{Headers, is_forbidden_request_header};
+use crate::pipe::Feed;
 use crate::policy;
 use crate::pool::{Acquired, Lease, PoolKey, Rank};
 use crate::request::{AddressSpace, Body, CacheMode, CredentialsMode, Destination, Method, Mode, RedirectMode, ReferrerPolicy, Request};
@@ -976,8 +977,8 @@ impl Fetcher {
         } else {
             url.path_and_query().to_string()
         };
-        let whole = body.len() <= UPLOAD_CHUNK;
-        let data = h1::serialize_request(method.as_str(), &target, &list, if whole { body.bytes() } else { &[] });
+        let small = body.in_memory().filter(|b| b.len() <= UPLOAD_CHUNK);
+        let data = h1::serialize_request(method.as_str(), &target, &list, small.unwrap_or_default());
         // Como `ShouldResendRequest` de Chrome: solo en una conexion reutilizada que se cierra sin
         // haber mandado nada de la respuesta.
         let retry = |e: NetError, conn: &Conn| {
@@ -991,25 +992,43 @@ impl Fetcher {
         // El cuerpo grande sale por trozos. Si no acaba de salir, la conexion ya no vale; pero la
         // respuesta puede haber llegado, y es lo que hay que entregar.
         let (mut cut, mut failed) = (false, None);
-        if whole {
+        if small.is_some() {
             self.uploaded(body.len());
         } else {
+            let broken = |e: std::io::Error| (NetError::Io(e.kind()), false);
+            let mut feed = match body {
+                Body::Stream(source) => Some(Feed::start(source.clone()).map_err(broken)?),
+                _ => None,
+            };
             let mut sent = 0;
             // Si el servidor no lee, la escritura se queda esperando: abandonar cierra el socket.
             if let Some(a) = &self.writing {
                 a.watch(conn.stream.tcp());
             }
-            for chunk in body.bytes().chunks(UPLOAD_CHUNK) {
+            while sent < body.len() {
                 self.ctx.check().map_err(|e| (e, false))?;
                 if conn.answered(&self.ctx) {
                     cut = true;
                     break;
                 }
+                // Lo que ya no se puede leer corta la conexion: ni se rellena ni se repite.
+                let data = match &mut feed {
+                    Some(feed) => feed.ready(Some(crate::connect::POLL)).map_err(broken)?,
+                    None => body.in_memory().unwrap_or_default().get(sent..).unwrap_or_default(),
+                };
+                let chunk = &data[..data.len().min(UPLOAD_CHUNK)];
+                if chunk.is_empty() {
+                    continue;
+                }
                 if let Err(e) = conn.write_all(chunk) {
                     failed = Some(e);
                     break;
                 }
-                sent += chunk.len();
+                let n = chunk.len();
+                sent += n;
+                if let Some(feed) = &mut feed {
+                    feed.advance(n);
+                }
                 self.uploaded(sent);
             }
             if self.writing.as_ref().is_some_and(|a| !a.release()) {
