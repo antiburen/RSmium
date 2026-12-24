@@ -490,7 +490,11 @@ impl CssValue for PathData {
             return None;
         }
         let mix = |(x, y): (&Segment, &Segment)| {
-            let args = std::array::from_fn(|k| if x.command == b'A' && (k == 3 || k == 4) { x.args[k] } else { x.args[k] + (y.args[k] - x.args[k]) * t });
+            let args = std::array::from_fn(|k| {
+                let v = x.args[k] + (y.args[k] - x.args[k]) * t;
+                // Las dos marcas de un arco: puestas mientras la mezcla pase de cero, como Chrome.
+                if x.command == b'A' && (k == 3 || k == 4) { f32::from(u8::from(v > 0.0)) } else { v }
+            });
             Segment { command: x.command, args }
         };
         Some(Self::Path(a.iter().zip(&*b).map(mix).collect()))

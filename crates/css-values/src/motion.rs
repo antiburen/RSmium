@@ -89,6 +89,14 @@ impl OffsetPath {
         self.0.is_none()
     }
 
+    /// El valor computado: las ordenes de `path()` con coordenadas absolutas.
+    pub fn absolute(&self) -> Self {
+        match self.0.as_deref() {
+            Some(OffsetShape { shape: PathShape::Data(d), coord, .. }) => Self::new(PathShape::Data(d.absolute()), *coord),
+            _ => self.clone(),
+        }
+    }
+
     /// El `url()` del camino, si es uno.
     pub fn url(&self) -> Option<&str> {
         match self.0.as_deref().map(|s| &s.shape) {
@@ -162,7 +170,46 @@ fn parse_ray(f: &mut Parser, cx: &Ctx) -> Option<Ray> {
     Some(Ray { angle: angle?, size: size.unwrap_or(RaySize::ClosestSide), contain, at })
 }
 
+/// Como se combinan dos longitudes: mezclandolas o sumandolas.
+type Lengths<'a> = &'a dyn Fn(&LengthPercentage, &LengthPercentage) -> Option<LengthPercentage>;
+
+impl OffsetPath {
+    /// Dos caminos de la misma funcion sobre la misma caja, pieza a pieza.
+    fn combine(&self, o: &Self, f: Lengths, angle: &dyn Fn(f32, f32) -> f32, data: impl Fn(&PathData, &PathData) -> Option<PathData>) -> Option<Self> {
+        let (a, b) = (self.0.as_deref()?, o.0.as_deref()?);
+        if a.coord != b.coord {
+            return None;
+        }
+        let shape = match (&a.shape, &b.shape) {
+            (PathShape::Ray(p), PathShape::Ray(q)) if p.size == q.size && p.contain == q.contain => {
+                let at = match (&p.at, &q.at) {
+                    (None, None) => None,
+                    (Some(a), Some(b)) => Some(Point { x: f(&a.x, &b.x)?, y: f(&a.y, &b.y)? }),
+                    _ => return None,
+                };
+                PathShape::Ray(Ray { angle: angle(p.angle, q.angle), size: p.size, contain: p.contain, at })
+            }
+            (PathShape::Basic { shape: p, positioned: at }, PathShape::Basic { shape: q, positioned }) if at == positioned => {
+                PathShape::Basic { shape: p.combine(q, f)?, positioned: *at }
+            }
+            (PathShape::Data(p), PathShape::Data(q)) => PathShape::Data(data(p, q)?),
+            _ => return None,
+        };
+        Some(Self::new(shape, a.coord))
+    }
+}
+
 impl CssValue for OffsetPath {
+    fn lerp(&self, o: &Self, t: f32) -> Option<Self> {
+        let mix = |a: &LengthPercentage, b: &LengthPercentage| a.lerp(b, t);
+        self.combine(o, &mix, &|a, b| a + (b - a) * t, |p, q| p.lerp(q, t))
+    }
+
+    fn add(&self, over: &Self) -> Option<Self> {
+        let sum = |a: &LengthPercentage, b: &LengthPercentage| a.add(b);
+        self.combine(over, &sum, &|a, b| a + b, |_, _| None)
+    }
+
     fn parse(p: &mut Parser, cx: &Ctx) -> Option<Self> {
         if p.keyword("none") {
             return Some(Self(None));
@@ -432,6 +479,13 @@ impl CssValue for OffsetPosition {
             Self::Normal => out.push_str("normal"),
             Self::Auto => out.push_str("auto"),
             Self::At(p) => p.write(out),
+        }
+    }
+
+    fn add(&self, o: &Self) -> Option<Self> {
+        match (self, o) {
+            (Self::At(a), Self::At(b)) => a.add(b).map(Self::At),
+            _ => None,
         }
     }
 

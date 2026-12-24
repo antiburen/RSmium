@@ -371,7 +371,11 @@ impl super::OffsetShape {
     /// `offset-distance` solo busca en el.
     fn track(&self, start: P, frame: &Placement) -> Rc<Track> {
         let r = frame.radii;
-        let key = [frame.size.0, frame.size.1, start.0, start.1, r[0].0, r[0].1, r[1].0, r[1].1, r[2].0, r[2].1, r[3].0, r[3].1].map(f32::to_bits);
+        // `path()` no depende de la caja: los elementos que comparten la regla comparten el camino.
+        let key = match self.shape {
+            PathShape::Data(_) => [0; 12],
+            _ => [frame.size.0, frame.size.1, start.0, start.1, r[0].0, r[0].1, r[1].0, r[1].1, r[2].0, r[2].1, r[3].0, r[3].1].map(f32::to_bits),
+        };
         if let Some((k, t)) = &*self.cache.borrow()
             && *k == key
         {

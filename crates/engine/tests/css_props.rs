@@ -480,6 +480,16 @@ fn offset_path_urls_follow_the_shape_they_name() {
 }
 
 #[test]
+fn offset_path_urls_pick_up_a_shape_that_appears() {
+    let mut t = page(
+        "<div id=b style='position:absolute;width:20px;height:10px;offset-distance:50%;offset-path:url(#r)'></div>\
+         <svg width=10 height=10><rect id=r width=0 height=5 /></svg>",
+    );
+    assert_eq!(t.js("Math.round(b.getBoundingClientRect().x)"), "-10");
+    assert_eq!(t.js("r.setAttribute('width', '100'); Math.round(b.getBoundingClientRect().x) > 0"), "true");
+}
+
+#[test]
 fn offset_path_is_a_containing_block_and_counts_as_scrollable_overflow() {
     let mut t = page(&format!(
         "<script>{BOX}</script>\

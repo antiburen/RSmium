@@ -359,6 +359,31 @@ fn small_change_is_cheap() {
     assert_eq!(p.update(), rsm_layout::LayoutStats::default());
 }
 
+/// Un `url()` de `offset-path` que no da ningun camino no parece cambiar en cada pasada.
+#[test]
+fn offset_path_urls_without_a_shape_do_not_lay_out_again() {
+    let body = "<style>#a { offset-path: url(#g) } #b { offset-path: url(#r) } #c { offset-path: url(#e) } #d { offset-path: url(#no) }</style>\
+         <div id=a></div><div id=b></div><div id=c></div><div id=d></div>\
+         <svg><g id=g></g><rect id=r width=0 height=5 /><path id=e d='' /></svg><p id=p>t</p>";
+    // El constructor de estas pruebas lo crea todo como HTML.
+    let mut p = page_with(body, |doc| {
+        for n in doc.descendants(doc.root()).collect::<Vec<_>>() {
+            if let Some(rsm_dom::NodeData::Element(e)) = doc.data_mut(n)
+                && ["svg", "g", "rect", "path"].iter().any(|t| e.name == **t)
+            {
+                e.namespace = rsm_dom::Namespace::Svg;
+            }
+        }
+    });
+    let n = p.id("p");
+    for color in ["red", "blue", "red"] {
+        let old = p.doc.attr(n, "style").map(str::to_string);
+        p.doc.set_attr(n, "style", &format!("color: {color}"));
+        p.styles.attribute_changed(&p.doc, n, "style", old.as_deref());
+        assert_eq!(p.update(), rsm_layout::LayoutStats { compared: 1, ..Default::default() });
+    }
+}
+
 /// AliExpress: tras cada cambio del DOM, una pasada de estilos y otra por las animaciones antes
 /// del layout. Con solo la ultima, el layout comparaba los estilos de todo el documento.
 #[test]

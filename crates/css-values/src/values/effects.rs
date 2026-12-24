@@ -777,7 +777,7 @@ impl BasicShape {
 
     /// Las dos formas pieza a pieza: solo si son de la misma funcion y, en `polygon()`, con la
     /// misma regla y los mismos puntos.
-    fn combine(&self, o: &Self, f: Lengths) -> Option<Self> {
+    pub(crate) fn combine(&self, o: &Self, f: Lengths) -> Option<Self> {
         let point = |a: &Point, b: &Point| Some(Point { x: f(&a.x, &b.x)?, y: f(&a.y, &b.y)? });
         Some(match (self, o) {
             (Self::Inset { sides: a, radii: p }, Self::Inset { sides: b, radii: q }) => {

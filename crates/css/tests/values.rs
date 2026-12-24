@@ -1012,6 +1012,33 @@ fn basic_shapes_interpolate_piece_by_piece() {
 }
 
 #[test]
+fn motion_paths_interpolate_within_the_same_function() {
+    let lerp = |from: &str, to: &str, t: f32| {
+        let (a, b) = (style_of(&format!("offset-path: {from}")), style_of(&format!("offset-path: {to}")));
+        let id = LonghandId::from_name("offset-path").unwrap();
+        interpolate(&a.get(id), &b.get(id), t).to_css()
+    };
+    assert_eq!(lerp("ray(10deg sides contain)", "ray(50deg sides contain)", 0.25), "ray(20deg sides contain)");
+    assert_eq!(lerp("ray(0deg at 0px 0px)", "ray(90deg at 10% 20px)", 0.5), "ray(45deg at 5% 10px)");
+    assert_eq!(lerp("path('M 0 0 H 10')", "path('M 10 10 H 30')", 0.5), "path(\"M 5 5 H 20\")");
+    // Las marcas de un arco no se quedan a medias.
+    assert_eq!(lerp("path('M 0 0 A 10 10 0 1 0 20 0')", "path('M 0 0 A 30 30 0 0 1 40 0')", 0.25), "path(\"M 0 0 A 15 15 0 1 1 25 0\")");
+    assert_eq!(lerp("inset(0px) content-box", "inset(10px) content-box", 0.5), "inset(5px) content-box");
+    // Funciones, tamanos, cajas u ordenes distintas cambian de golpe.
+    for (from, to) in [
+        ("ray(10deg)", "ray(20deg closest-corner)"),
+        ("ray(10deg contain)", "ray(20deg)"),
+        ("ray(10deg)", "circle(10px)"),
+        ("circle(10px)", "circle(20px) content-box"),
+        ("circle(10px)", "circle(20px at 0px 0px)"),
+        ("path(\"M 0 0 H 10\")", "path(\"M 0 0 V 10\")"),
+        ("none", "ray(20deg)"),
+    ] {
+        assert_eq!(lerp(from, to, 0.25), style_of(&format!("offset-path: {from}")).get(LonghandId::offset_path).to_css(), "{from} -> {to}");
+    }
+}
+
+#[test]
 fn computed_shorthand_serialization() {
     let s = style_of(
         "margin: 1px 2px; padding: 3px; border: 1px solid red; outline: 2px dotted; flex: 2 1 10px; gap: 4px 8px; overflow: hidden; inset: 0; transition: opacity 1s; list-style: square inside; columns: 2; font: bold 20px/2 serif; place-items: center",
