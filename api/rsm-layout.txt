@@ -11,6 +11,7 @@ DefaultText::Summary
 Frag:: fn content_box(&self) -> Rect
 Frag:: fn padding_box(&self) -> Rect
 Layout:: fn anchor_of(&self, node: NodeId) -> Option<Anchor>
+Layout:: fn border_size(&self, node: NodeId) -> Option<(f32, f32)>
 Layout:: fn bounding_client_rect(&self, node: NodeId) -> Option<Rect>
 Layout:: fn caret_rect(&self, pos: TextPosition) -> Option<Rect>
 Layout:: fn children_changed(&mut self, doc: &Document, parent: NodeId)

@@ -59,6 +59,7 @@ StyleEngine:: fn style(&self, node: NodeId) -> Option<Rc<ComputedStyle>>
 StyleEngine:: fn style_attr_admitted(&self, node: NodeId, text: &str) -> bool
 StyleEngine:: fn style_gate_len(&self) -> Option<usize>
 StyleEngine:: fn stylist_appends(&self) -> u32
+StyleEngine:: fn take_prior_pseudos(&mut self) -> Option<PriorPseudos>
 StyleEngine:: fn text_changed(&mut self, doc: &Document, parent: NodeId)
 StyleEngine:: fn uses_container_queries(&self) -> bool
 StyleEngine:: fn visited_colors(&self, node: NodeId) -> Option<VisitedColors>
@@ -100,6 +101,7 @@ engine: struct RestyleStats
 engine: struct SheetId(u32)
 engine: struct StyleEngine
 engine: struct VisitedColors
+engine: type PriorPseudos = Box<FastMap<(NodeId, PseudoElement), Rc<ComputedStyle>>>
 hints: FrameTrack::Percent(f64)
 hints: FrameTrack::Px(f64)
 hints: FrameTrack::Relative(f64)
@@ -203,7 +205,7 @@ use custom::CustomMap
 use declaration::{CssWide, DeclId, Declaration, DeclarationBlock, ParseOptions, PropertyId, RawValue, Value}
 use device::{Contrast, Device, MediaType}
 use engine::implicit_scope_root
-use engine::{RestyleStats, SheetId, StyleEngine, VisitedColors, interpolate, ua_stylesheets}
+use engine::{PriorPseudos, RestyleStats, SheetId, StyleEngine, VisitedColors, interpolate, ua_stylesheets}
 use hints::{FrameTrack, frameset_template, frameset_tracks}
 use matching::{ElementState, MatchContext, NoState, StateFlags, VisitedMode, closest, matches, query_selector, query_selector_all}
 use media::{Cmp, Condition, ContainerCondition, FeatureValue, MediaFeature, MediaList, MediaQuery}

@@ -154,6 +154,7 @@ Window:: fn toggle_details(&mut self, details: NodeId)
 Window:: fn unaim_frame(&mut self)
 Window:: fn unlend(&mut self, agent: &mut Agent)
 Window:: fn unload(&mut self, budget: Duration, pagehide: bool)
+Window:: fn update_css_animations(&mut self)
 Window:: fn update_text_tracks(&mut self, node: NodeId, time: Option<f64>, playing: bool) -> crate::CueState
 Window:: fn user_edit(&mut self, edit: UserEdit)
 Window:: fn wants_animation_frame(&self) -> bool

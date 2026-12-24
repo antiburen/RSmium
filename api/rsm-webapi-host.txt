@@ -426,6 +426,31 @@ host: CoordOp::Query { id: u32 }
 host: CoordOp::Release { id: u32 }
 host: CoordOp::Request { id: u32, name: String, exclusive: bool, if_available: bool, steal: bool }
 host: CoordOp::SnapshotRead
+host: CssAnimation.cancelled: bool
+host: CssAnimation.count: f32
+host: CssAnimation.delay: f32
+host: CssAnimation.direction: rsm_css::values::AnimationDirection
+host: CssAnimation.duration: f32
+host: CssAnimation.easing: rsm_css::values::Easing
+host: CssAnimation.fill: rsm_css::values::AnimationFillMode
+host: CssAnimation.finished: bool
+host: CssAnimation.id: u64
+host: CssAnimation.name: Rc<str>
+host: CssAnimation.node: NodeId
+host: CssAnimation.order: u32
+host: CssAnimation.paused: bool
+host: CssAnimation.pseudo: Option<rsm_css::PseudoElement>
+host: CssAnimation.rate: f32
+host: CssAnimation.rev: u32
+host: CssAnimation.time: f32
+host: CssAnimation.transition: bool
+host: CssControl::Cancel
+host: CssControl::Detach
+host: CssControl::Playback { time: f32, rate: f32, paused: bool, own: bool }
+host: CssControl::Timing { delay: Option<f32>, duration: Option<f32>, count: Option<f32>, direction: Option<rsm_css::values::AnimationDirection>, fill: Option<rsm_css::values::AnimationFillMode> }
+host: CssKeyframe.easing: rsm_css::values::Easing
+host: CssKeyframe.offset: f32
+host: CssKeyframe.values: Vec<(String, String)>
 host: Destination::Document
 host: Destination::Empty
 host: Destination::Image
@@ -489,6 +514,7 @@ host: FrameView: fn node_removed(&mut self, doc: &Document, parent: NodeId, node
 host: FrameView: fn offset_box(&mut self, doc: &Document, node: NodeId) -> OffsetBox
 host: FrameView: fn prepare_paint(&mut self, doc: &Document)
 host: FrameView: fn range_rects(&mut self, doc: &Document, start: (NodeId, u32), end: (NodeId, u32)) -> Vec<Rect>
+host: FrameView: fn resolved_style(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>) -> Option<Rc<rsm_css::ComputedStyle>>
 host: FrameView: fn scroll(&mut self, doc: &Document, node: Option<NodeId>, to: (f64, f64), behavior: ScrollBehavior, relative: bool)
 host: FrameView: fn scroll_metrics(&mut self, doc: &Document, node: Option<NodeId>) -> ScrollMetrics
 host: FrameView: fn style_attr_applied(&mut self, doc: &Document, node: NodeId) -> bool
@@ -554,6 +580,10 @@ host: Host: fn cookie_set(&mut self, cookie: &str)
 host: Host: fn coord_send(&mut self, ctx: u32, op: CoordOp)
 host: Host: fn credentials_send(&mut self, op: crate::credentials::CredentialsOp)
 host: Host: fn csp_added(&mut self, doc: &Document, header: &str)
+host: Host: fn css_animation(&mut self, doc: &Document, id: u64) -> Option<CssAnimation>
+host: Host: fn css_animations(&mut self, doc: &Document, target: Option<NodeId>, subtree: bool) -> Vec<CssAnimation>
+host: Host: fn css_control(&mut self, doc: &Document, id: u64, control: CssControl) -> Option<u32>
+host: Host: fn css_keyframes(&mut self, doc: &Document, id: u64) -> Vec<CssKeyframe>
 host: Host: fn cssom_style(&mut self, node: NodeId, text: &str)
 host: Host: fn decode_image(&mut self, bytes: &[u8]) -> Option<crate::Bitmap>
 host: Host: fn digest(&mut self, algorithm: DigestAlgorithm, data: &[u8]) -> Option<Vec<u8>>
@@ -628,6 +658,7 @@ host: Host: fn reload(&mut self)
 host: Host: fn request_animation_frame(&mut self)
 host: Host: fn request_permission(&mut self, what: Permission, id: u32) -> Option<bool>
 host: Host: fn request_storage_access(&mut self, id: u32) -> Option<bool>
+host: Host: fn resolved_style(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>) -> Option<Rc<rsm_css::ComputedStyle>>
 host: Host: fn resource_element_changed(&mut self, doc: &Document, node: NodeId)
 host: Host: fn retire_frame(&mut self)
 host: Host: fn reveal_blank(&mut self, chain: &[FrameStep], node: NodeId, block: &str)
@@ -812,6 +843,7 @@ host: ScriptAnimation.fill: rsm_css::values::AnimationFillMode
 host: ScriptAnimation.iterations: f32
 host: ScriptAnimation.keyframes: Vec<(f32, Option<String>, String)>
 host: ScriptAnimation.paused: bool
+host: ScriptAnimation.pseudo: Option<rsm_css::PseudoElement>
 host: ScriptAnimation.rate: f32
 host: ScrollBehavior::Auto
 host: ScrollBehavior::Instant
@@ -903,6 +935,7 @@ host: enum ClipboardOutcome
 host: enum ConsoleLevel
 host: enum CoordEvent
 host: enum CoordOp
+host: enum CssControl
 host: enum Destination
 host: enum DigestAlgorithm
 host: enum FrameSel
@@ -932,6 +965,8 @@ host: struct BlankSandbox
 host: struct BodyTiming
 host: struct BoxSizes
 host: struct ClipboardData
+host: struct CssAnimation
+host: struct CssKeyframe
 host: struct FetchRequest
 host: struct FontFaceEntry
 host: struct FrameStep

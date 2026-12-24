@@ -1,5 +1,9 @@
 # Interfaz publica de rsm-anim (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
 Animations:: fn apply(&mut self, styles: &mut StyleEngine, now: Instant) -> bool
+Animations:: fn css_control(&mut self, id: u64, control: CssControl, now: Instant) -> Option<u32>
+Animations:: fn css_frames(&self, id: u64) -> Option<(Key, Vec<CssFrame>)>
+Animations:: fn css_info(&mut self, id: u64, now: Instant) -> Option<CssAnimation>
+Animations:: fn css_list(&mut self, want: impl Fn(NodeId, Option<PseudoElement>) -> bool, now: Instant) -> Vec<CssAnimation>
 Animations:: fn detect_in(&mut self, doc: &Document, styles: &mut StyleEngine, state: &dyn ElementState, now: Instant, changed: Option<Vec<NodeId>>)
 Animations:: fn disconnected(&mut self, doc: &Document, styles: &StyleEngine) -> Vec<NodeId>
 Animations:: fn running(&self) -> bool
@@ -8,13 +12,19 @@ Animations:: fn shift(&mut self, by: Duration)
 anim: Animations.checked: usize
 anim: Animations.events: Vec<Event>
 anim: Animations.resolved: usize
+anim: CssFrame.custom: Vec<AnimatedCustom>
+anim: CssFrame.easing: Easing
+anim: CssFrame.offset: f32
+anim: CssFrame.values: Vec<PropertyValue>
 anim: Event.elapsed: f32
 anim: Event.kind: &'static str
 anim: Event.name: Rc<str>
 anim: Event.node: NodeId
 anim: Event.pseudo: Option<PseudoElement>
 anim: struct Animations
+anim: struct CssFrame
 anim: struct Event
+anim: type Key = (NodeId, Option<PseudoElement>)
 impl Animations
 limits: const MAX_ANIMATIONS: usize
 mod anim
