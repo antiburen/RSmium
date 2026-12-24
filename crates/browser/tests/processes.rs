@@ -3018,6 +3018,10 @@ fn webcrypto_works_inside_the_sandboxed_renderer() {
   out.push((await s.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: enc, info: enc }, hkdf, 64)).byteLength);
   const ec = await s.generateKey({ name: 'ECDSA', namedCurve: 'P-384' }, true, ['sign', 'verify']);
   out.push(await s.verify({ name: 'ECDSA', hash: 'SHA-384' }, ec.publicKey, await s.sign({ name: 'ECDSA', hash: 'SHA-384' }, ec.privateKey, enc), enc));
+  // P-256 es la curva de los certificados de DTLS (RFC 8827, 6.5): la firma mide 64 bytes.
+  const e2 = await s.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
+  const sg = await s.sign({ name: 'ECDSA', hash: 'SHA-256' }, e2.privateKey, enc);
+  out.push(sg.byteLength, await s.verify({ name: 'ECDSA', hash: 'SHA-256' }, e2.publicKey, sg, enc));
   const a = await s.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
   const b = await s.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
   const x1 = new Uint8Array(await s.deriveBits({ name: 'ECDH', public: b.publicKey }, a.privateKey, 256));
@@ -3037,7 +3041,7 @@ fn webcrypto_works_inside_the_sandboxed_renderer() {
   document.title = 'webcrypto ' + out.join(' ');
 })().catch(e => { document.title = 'webcrypto error ' + e.name + ': ' + e.message; })"#;
     p.test_eval(page, script);
-    let expected = "webcrypto 178 true hola hola 16 8 true true true true hola true true";
+    let expected = "webcrypto 178 true hola hola 16 8 true 64 true true true true hola true true";
     let end = Instant::now() + Duration::from_secs(60);
     let mut seen = String::new();
     while Instant::now() < end {
