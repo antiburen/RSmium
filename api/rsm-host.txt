@@ -226,6 +226,7 @@ Processes:: fn service_worker_threads(&self) -> usize
 Processes:: fn set_clipboard_permission(&mut self, page: PageId, decided: Option<bool>)
 Processes:: fn set_color_scheme(&mut self, dark: bool)
 Processes:: fn set_delivery(&mut self, page: PageId, test: TestDelivery)
+Processes:: fn set_frame_forms(&mut self, page: PageId, forms: &[FrameForm])
 Processes:: fn set_gl_layers(&self, page: PageId, on: bool)
 Processes:: fn set_history(&mut self, page: PageId, history: rsm_protocol::HistoryView)
 Processes:: fn set_navigation_kind(&mut self, page: PageId, kind: u32)
@@ -284,6 +285,13 @@ delivery: enum TestDelivery
 embed: fn embedding_allowed(headers: &[(&str, &str)], url: &Url, ancestors: &[Origin]) -> Result<(), &'static str>
 embed: fn frame_src_allowed(policies: &[String], own: &Url, target: &Url) -> bool
 embed: fn object_src_allowed(policies: &[String], own: &Url, target: &Url) -> bool
+frame_forms: FrameForm.form: FormState
+frame_forms: FrameForm.path: Vec<u32>
+frame_forms: const MAX_BYTES: usize
+frame_forms: const MAX_DEPTH: usize
+frame_forms: const MAX_FRAMES: usize
+frame_forms: fn keep(list: &mut Arc<Vec<FrameForm>>, new: FrameForm, fresh: bool) -> bool
+frame_forms: struct FrameForm
 frames::pip: PipVideo.height: u32
 frames::pip: PipVideo.page: PageId
 frames::pip: PipVideo.player: PlayerId
@@ -399,6 +407,7 @@ host: PageEvent::FocusWindow { page: PageId, window: u32 }
 host: PageEvent::Form { page: PageId, state: Box<rsm_protocol::FormState> }
 host: PageEvent::FormSubmitted { page: PageId, origin: Origin, url: Url, form: rsm_protocol::autofill::SubmittedForm, incognito: bool }
 host: PageEvent::Frame { page: PageId, damage: Vec<Rect> }
+host: PageEvent::FrameForm { page: PageId, doc: DocumentId, frame: Box<crate::frame_forms::FrameForm>, fresh: bool }
 host: PageEvent::Frozen { page: PageId, ok: bool }
 host: PageEvent::FullscreenEnded { page: PageId }
 host: PageEvent::FullscreenRequest { page: PageId, origin: String }
@@ -537,6 +546,7 @@ impl<T> Inbox<T>
 inbox: struct Inbox<T>
 inbox: type Waker = Arc<dyn Fn() + Send + Sync>
 mod embed
+mod frame_forms
 mod host
 mod host::fonts
 mod host::isolation

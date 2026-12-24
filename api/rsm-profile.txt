@@ -261,6 +261,7 @@ profile: SessionEntry.title: String
 profile: SessionEntry.url: String
 profile: SessionEntry.visited: i64
 profile: SessionForm.form: FormState
+profile: SessionForm.frame: Vec<u32>
 profile: SessionForm.key: String
 profile: SessionForm.tab: u32
 profile: SessionForm.tab_url: String

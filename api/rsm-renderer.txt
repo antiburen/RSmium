@@ -4,7 +4,7 @@ ClientHints:: fn header(self) -> String
 ClientHints:: fn parse(s: &str) -> Option<ClientHints>
 ClientHints:: fn ua_data(self, platform_version: &str) -> rsm_webapi::UaData
 FetchRequest:: fn get(url: &str, destination: Destination) -> FetchRequest
-FontReplies:: fn deliver(&self, file: u32, shared: Option<(u64, u64)>)
+FontReplies:: fn deliver(&self, file: u32, shared: Option<(u64, u64)>, frozen: bool)
 GlLink:: fn backend(self: &Arc<Self>, page: PageId, doc: DocumentId) -> Box<dyn rsm_webapi::WebGlBackend>
 GlLink:: fn page_backend(self: &Arc<Self>, page: PageId, doc: DocumentId) -> Box<dyn rsm_webapi::WebGlBackend>
 GlLink:: fn probe_foreign_videos(&self, page: PageId, doc: DocumentId, until_found: bool, after: u32)
@@ -204,6 +204,7 @@ renderer::engine: PageEngine: fn autofill(&mut self, host: &mut dyn EngineHost, 
 renderer::engine: PageEngine: fn before_unload(&mut self, host: &mut dyn EngineHost) -> bool
 renderer::engine: PageEngine: fn cache_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8])
 renderer::engine: PageEngine: fn clipboard_reply(&mut self, host: &mut dyn EngineHost, request: u32, outcome: ClipboardOutcome)
+renderer::engine: PageEngine: fn collect_garbage(&mut self)
 renderer::engine: PageEngine: fn commit(&mut self, host: &mut dyn EngineHost) -> Option<Commit>
 renderer::engine: PageEngine: fn cookies_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, cookies: &str)
 renderer::engine: PageEngine: fn coord_event(&mut self, host: &mut dyn EngineHost, ctx: u32, ev: rsm_webapi::CoordEvent)

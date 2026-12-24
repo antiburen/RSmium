@@ -696,6 +696,7 @@ dialogs: struct PageDialog
 fn main_entry()
 history: EntryState.declined: bool
 history: EntryState.form: Option<Arc<FormState>>
+history: EntryState.frames: Arc<Vec<FrameForm>>
 history: EntryState.group: u64
 history: EntryState.history_state: Vec<u8>
 history: EntryState.id: String

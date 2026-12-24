@@ -128,6 +128,7 @@ Format:: fn bytes(self) -> u32
 Format:: fn is_depth(self) -> bool
 Format:: fn is_integer(self) -> bool
 Format:: fn renderable(self) -> bool
+FrozenMemory:: fn from_broker(value: SharedHandle, len: usize) -> io::Result<FrozenMemory>
 FrozenMemory:: fn is_empty(&self) -> bool
 FrozenMemory:: fn len(&self) -> usize
 FrozenMemory:: fn open_file(path: &std::path::Path) -> io::Result<FrozenMemory>
@@ -274,6 +275,7 @@ Window:: fn monitor_work_area(&self) -> Rect
 Window:: fn new(el: &EventLoop, attrs: &WindowAttributes) -> io::Result<Window>
 Window:: fn new_floating(el: &EventLoop, title: &str, rect: Rect, min_size: (u32, u32), topmost: bool) -> io::Result<Window>
 Window:: fn new_popup(el: &EventLoop, owner: &Window, rect: Rect, background: u32) -> io::Result<Window>
+Window:: fn normal_placement(&self) -> (Rect, bool)
 Window:: fn outer_rect(&self) -> Rect
 Window:: fn passkey_owner(&self) -> crate::webauthn::Owner
 Window:: fn present(&self, frame: &Frame<'_>, damage: &[Rect]) -> io::Result<()>
@@ -1004,6 +1006,7 @@ system: enum ExternalUrlError
 system: fn disk_space(dir: &Path) -> io::Result<(u64, u64)>
 system: fn local_data_dir() -> io::Result<PathBuf>
 system: fn memory_status() -> io::Result<MemoryStatus>
+system: fn on_fixed_drive(path: &Path) -> bool
 system: fn open_external(url: &str) -> io::Result<()>
 system: fn preferred_languages() -> io::Result<Vec<String>>
 system: fn prefers_dark_theme() -> bool
