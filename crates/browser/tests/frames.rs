@@ -374,6 +374,31 @@ fn messages_sent_before_leaving_arrive() {
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
 
+/// El documento de un marco de texto plano o JSON es del origen de su URL, como cualquier otro:
+/// quien lo incrusta lee lo que llego (asi se lee la respuesta de un formulario con `target`).
+#[test]
+fn a_frame_showing_text_is_read_by_its_parent() {
+    let a = Site::start("127.0.0.1");
+    a.page_with("/texto", "Content-Type: text/plain\r\n", "hola <b>");
+    a.page_with("/datos", "Content-Type: application/json\r\n", "{\"a\":1}");
+    a.page(
+        "/",
+        "<!DOCTYPE html><title>esperando</title><iframe src='/texto'></iframe><iframe src='/datos'></iframe><script>
+        onload = () => {
+          try {
+            document.title = 'leido:' + [...document.querySelectorAll('iframe')].map(f => f.contentDocument.body.textContent).join('|');
+          } catch (e) { document.title = 'leido:' + e.name; }
+        };
+        </script>",
+    );
+    let mut p = processes("engine_child_entry", vec![]);
+    load(&mut p, &net(), &a.url("/"));
+    let mut seen = Seen::default();
+    wait_title(&mut p, &mut seen, "leido:");
+    assert_eq!(seen.title(), "leido:hola <b>|{\"a\":1}");
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
 /// Lo que aun espera su turno en quien lo manda llega aunque el navegador quite entretanto su
 /// documento: la pagina quita el marco cuando lleva recibida mas de una ventana de lo suyo.
 #[test]

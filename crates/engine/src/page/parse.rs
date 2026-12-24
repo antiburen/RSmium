@@ -38,8 +38,10 @@ impl Doc {
         };
         env.autofocus_denied = frame.as_ref().is_some_and(|f| f.origin == "null" || f.ancestor_origins.iter().any(|a| *a != f.origin));
         // Solo los documentos HTML y SVG de la red ejecutan scripts; en un marco, tambien los que
-        // el anfitrion sirvio sin red (`about:srcdoc`, `data:`), que ya decidio si pueden.
-        let script = script.filter(|_| matches!(kind, DocKind::Html | DocKind::Svg) && (frame.is_some() || matches!(url.scheme(), "http" | "https")));
+        // el anfitrion sirvio sin red (`about:srcdoc`, `data:`), que ya decidio si pueden. En un
+        // marco lo tienen ademas los de texto y de imagen: no traen scripts, pero quien los
+        // incrusta, del mismo origen, lee su `contentDocument`.
+        let script = script.filter(|_| frame.is_some() || matches!(kind, DocKind::Html | DocKind::Svg) && matches!(url.scheme(), "http" | "https"));
         // Un documento `about:` resuelve sus URL contra el que lo contiene.
         let about_base = frame.as_ref().filter(|_| url.scheme() == "about").and_then(|f| Url::parse(&f.base).ok());
         let charset = forced.map(|e| e.name().to_string()).or_else(|| head.charset());
