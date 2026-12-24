@@ -137,6 +137,13 @@ size plus padding, so that an eviction tells nothing `estimate()` does not: per 
 read. One copy of each body however many read it (a reader gets the next piece as it consumes the previous one); above
 64 MiB in memory, bodies go to temporary files sealed with an in-memory key (`rsm_sys::scratch`), never in incognito.
 
+## Devices of the machine
+A renderer only says what its document wants (`ToBrowser::Device`): a request number and two flags. The browser
+checks that the document is a secure context inside its `Permissions-Policy`, asks the user for the permission of
+the tab's origin, is the only process that talks to Windows, and answers only documents that are still there and
+visible. Location (`rsm_devices::location`, `rsm_sys::location`) runs the system provider only while a granted
+request is in a visible tab.
+
 ## BroadcastChannel and Web Locks
 The browser distributes them (`rsm_coord::CoordHub`). The scope is that of `localStorage`: profile (normal or
 incognito), partition and origin, which the browser takes from the document; an opaque origin only finds itself. The
@@ -256,6 +263,7 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | sw | idb, url | service workers, browser side, without I/O: registrations, job queues, life cycle, clients and messages |
 | cache | sys, idb, cache-wire, protocol | the browser's Cache Storage: caches per partition, queries, batches, quotas and filling, and the thread that serves the renderers (`hub`) |
 | capture | sys, protocol | camera and microphone, browser side: the broker of the capture process, per-site identifiers and what each document may see |
+| devices | sys, url, protocol | devices of the machine, browser side: who may ask for them, which requests are alive and what each document is told; the providers that talk to Windows are in `rsm-sys`, with fake ones for tests |
 | text | codec | TrueType/CFF, shaping, glyph rasterization |
 | gfx | text | display list and rasterizer |
 | media | - | `HTMLMediaElement` state, formats, fragmented MP4, YUV to BGRA, compositing, shared memory |
@@ -280,6 +288,7 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | webapi-tasks | js, webapi-core | `scheduler` and `TaskController` (`scheduler.js`), `Observable` and `EventTarget.when` (`observable.js`), `ReportingObserver` (`reporting.js`) and `requestAnimationFrame` in dedicated workers (`frames.js`) |
 | webapi-credentials | codec, js, webapi-host, webapi-core | passkeys (WebAuthn) for scripts: `navigator.credentials`, `PublicKeyCredential`; the browser decides and talks to the authenticator |
 | webapi-capture | js, webapi-host, webapi-core | `navigator.mediaDevices` (`enumerateDevices`, `devicechange`) for scripts; the browser decides what each document sees |
+| webapi-devices | js, webapi-host, webapi-core | devices of the machine for scripts: `navigator.geolocation` (`geolocation.js`); the browser checks, asks and is the only one that talks to Windows |
 | webapi-dom | dom, html, js, webapi-core | Loose DOM for scripts: `TreeWalker` and `NodeIterator`, HTML and XML serialization, `DOMParser` and `XMLSerializer`; `ResizeObserver`, `IntersectionObserver` and `DataTransfer` (`datatransfer.js`) |
 | webapi-ws | js, webapi-host, webapi-core | `WebSocket` and `EventSource` (`eventsource.js`) for scripts |
 | webapi-net | url, html, js, webapi-host, webapi-core | `fetch`, `Request`, `Response`, `Headers`, `XMLHttpRequest` and `navigator.sendBeacon` for scripts (their object data and the requests in flight stay in webapi-core) |

@@ -146,6 +146,18 @@ pub enum PageEvent {
         page: PageId,
         token: u64,
     },
+    /// Un documento de la pestana `page`, del origen `origin`, pide la ubicacion: se contesta, con
+    /// el permiso guardado o preguntando, con [`Processes::location_decision`].
+    LocationRequest {
+        page: PageId,
+        token: RequestId,
+        origin: Origin,
+    },
+    /// La pestana `page` empieza o deja de usar la ubicacion.
+    LocationInUse {
+        page: PageId,
+        on: bool,
+    },
     /// El documento de `origin` en el marco `frame` pide acceso a sus cookies de terceros
     /// (`requestStorageAccess`) y hay que preguntar al usuario: se responde con
     /// [`Processes::storage_access_reply`].

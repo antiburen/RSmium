@@ -30,6 +30,7 @@ rsm-webapi-coord.workspace = true
 rsm-webapi-tasks.workspace = true
 rsm-webapi-credentials.workspace = true
 rsm-webapi-capture.workspace = true
+rsm-webapi-devices.workspace = true
 rsm-webapi-fonts.workspace = true
 rsm-webapi-audio.workspace = true
 rsm-sys.workspace = true

@@ -90,6 +90,9 @@ pub struct Shared {
     pub capture_ops: RefCell<Vec<rsm_webapi::capture::CaptureOp>>,
     pub capture_allowed: std::cell::Cell<Option<bool>>,
     pub credentials: RefCell<Vec<rsm_webapi::credentials::CredentialsOp>>,
+    /// El integrador da acceso a los dispositivos; lo pedido queda aqui.
+    pub devices: std::cell::Cell<bool>,
+    pub device_ops: RefCell<Vec<rsm_webapi::devices::DeviceOp>>,
     /// Error de todos los elementos multimedia (`MediaError`): codigo y mensaje.
     pub media_error: RefCell<Option<(u8, String)>>,
     /// Los `srcObject` que se han puesto: elemento y numero del handle.
@@ -516,6 +519,12 @@ impl Host for TestHost {
     }
     fn credentials_send(&mut self, op: rsm_webapi::credentials::CredentialsOp) {
         self.0.credentials.borrow_mut().push(op);
+    }
+    fn devices(&mut self) -> bool {
+        self.0.devices.get()
+    }
+    fn device_send(&mut self, op: rsm_webapi::devices::DeviceOp) {
+        self.0.device_ops.borrow_mut().push(op);
     }
     fn coord_send(&mut self, ctx: u32, op: CoordOp) {
         self.0.coord.borrow_mut().push((ctx, op));

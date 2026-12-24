@@ -554,6 +554,14 @@ impl Page {
         self.sync(host);
     }
 
+    /// Respuesta o novedad de [`Host::device_send`].
+    pub fn device_event(&mut self, host: &mut dyn Host, ev: rsm_webapi::devices::DeviceEvent) {
+        if let Some(d) = &mut self.doc {
+            d.js(|w| w.device_event(ev));
+        }
+        self.sync(host);
+    }
+
     /// Respuesta del anfitrion a [`Host::fullscreen`] (la peticion `id`) o, con `id` cero,
     /// salida de la pantalla completa que decidio el. El tamano nuevo de la ventana debe llegar
     /// antes.

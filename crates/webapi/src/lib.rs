@@ -75,6 +75,7 @@ mod plugins;
 pub use rsm_webapi_host::capture;
 pub use rsm_webapi_host::credentials;
 pub use rsm_webapi_host::csp::DENY_ALL as CSP_DENY_ALL;
+pub use rsm_webapi_host::devices;
 pub use rsm_webapi_host::history::{HistoryEntry, HistoryList, MAX_STATE_BYTES as MAX_HISTORY_STATE_BYTES};
 mod shadow_selection;
 pub use rsm_webapi_host::netinfo;

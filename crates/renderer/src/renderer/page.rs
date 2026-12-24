@@ -341,6 +341,9 @@ impl e::ScriptServices for Services {
     fn passkeys(&mut self) -> bool {
         self.features & p::frame_features::CREDENTIALS != 0
     }
+    fn devices(&mut self) -> bool {
+        self.features & p::frame_features::DEVICES != 0
+    }
     fn service_workers(&mut self) -> bool {
         self.features & p::frame_features::SERVICE_WORKERS != 0
     }
@@ -436,6 +439,7 @@ impl e::ScriptServices for Services {
     }
     fn permission_allowed(&mut self, what: e::Permission) -> Option<bool> {
         let bit = match what {
+            e::Permission::Geolocation => p::frame_features::GEOLOCATION,
             e::Permission::Camera => p::frame_features::CAMERA,
             e::Permission::Microphone => p::frame_features::MICROPHONE,
             _ => return None,
@@ -952,6 +956,9 @@ impl e::Host for Bridge<'_> {
     fn capture_send(&mut self, op: rsm_webapi::capture::CaptureOp) {
         self.0.capture(op);
     }
+    fn device_send(&mut self, op: rsm_webapi::devices::DeviceOp) {
+        self.0.device(op);
+    }
     fn coord_send(&mut self, ctx: u32, op: rsm_webapi::CoordOp) {
         if let Some(m) = coord_msg(op) {
             self.after_writes().coord(ctx, m);
@@ -1190,6 +1197,9 @@ impl PageEngine for Engine {
     }
     fn coord_event(&mut self, host: &mut dyn EngineHost, ctx: u32, ev: rsm_webapi::CoordEvent) {
         self.page.coord_event(&mut Bridge(host, &self.services), ctx, ev);
+    }
+    fn device_event(&mut self, host: &mut dyn EngineHost, ev: rsm_webapi::devices::DeviceEvent) {
+        self.page.device_event(&mut Bridge(host, &self.services), ev);
     }
     fn credentials_event(&mut self, host: &mut dyn EngineHost, ev: rsm_webapi::credentials::CredentialsEvent) {
         self.page.credentials_event(&mut Bridge(host, &self.services), ev);

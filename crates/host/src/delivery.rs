@@ -106,6 +106,7 @@ fn page_of(m: &ToRenderer) -> Option<PageId> {
         | R::ClipboardReply { page, .. }
         | R::WindowState { page, .. }
         | R::Credentials { page, .. }
+        | R::Device { page, .. }
         | R::AutofillFill { page, .. }
         | R::TestEval { page, .. }
         | R::FrameLoaded { page, .. }

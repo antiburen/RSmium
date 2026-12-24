@@ -73,6 +73,8 @@ rsm-webapi-credentials = { path = "crates/webapi-credentials" }
 rsm-webapi-capture = { path = "crates/webapi-capture" }
 rsm-capture = { path = "crates/capture" }
 rsm-captureproc = { path = "crates/captureproc" }
+rsm-webapi-devices = { path = "crates/webapi-devices" }
+rsm-devices = { path = "crates/devices" }
 rsm-webapi-fonts = { path = "crates/webapi-fonts" }
 rsm-webapi-audio = { path = "crates/webapi-audio" }
 rsm-webaudio = { path = "crates/webaudio" }

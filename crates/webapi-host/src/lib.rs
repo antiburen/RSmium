@@ -22,6 +22,8 @@ pub mod capture;
 pub mod credentials;
 /// Content Security Policy: politicas y comparacion de fuentes.
 pub mod csp;
+/// Dispositivos del equipo: los tipos de `Host::device_send`.
+pub mod devices;
 #[doc(hidden)]
 pub mod gl_backend;
 /// Historial de sesion como lo ve un documento (`history` y Navigation API).

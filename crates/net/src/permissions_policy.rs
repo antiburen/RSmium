@@ -9,7 +9,7 @@ use crate::isolation::{Bare, Sf};
 use rsm_url::{Origin, Url};
 
 /// Cuantos rasgos hay.
-const COUNT: usize = 9;
+const COUNT: usize = 10;
 
 /// Los rasgos que se aplican.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +23,7 @@ pub enum Feature {
     PublicKeyCredentialsGet,
     Camera,
     Microphone,
+    Geolocation,
 }
 
 impl Feature {
@@ -36,6 +37,7 @@ impl Feature {
         Feature::PublicKeyCredentialsGet,
         Feature::Camera,
         Feature::Microphone,
+        Feature::Geolocation,
     ];
 
     pub fn name(self) -> &'static str {
@@ -49,6 +51,7 @@ impl Feature {
             Feature::PublicKeyCredentialsGet => "publickey-credentials-get",
             Feature::Camera => "camera",
             Feature::Microphone => "microphone",
+            Feature::Geolocation => "geolocation",
         }
     }
 

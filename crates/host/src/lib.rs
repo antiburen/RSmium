@@ -17,6 +17,7 @@ use rsm_strings as strings;
 
 mod csp;
 mod delivery;
+mod devices;
 pub mod embed;
 pub mod frame_forms;
 mod frames;

@@ -1638,6 +1638,15 @@ pub trait Host {
     fn credentials_send(&mut self, op: crate::credentials::CredentialsOp) {
         let _ = op;
     }
+    /// El integrador da acceso a los dispositivos del equipo a este documento: sin el,
+    /// `navigator.geolocation` y sus interfaces no existen.
+    fn devices(&mut self) -> bool {
+        false
+    }
+    /// Lo que el documento pide a un dispositivo; contesta con `Window::device_event`.
+    fn device_send(&mut self, op: crate::devices::DeviceOp) {
+        let _ = op;
+    }
     /// `document.cookie` (solo cookies no `HttpOnly`, decididas por el navegador).
     fn cookie_get(&mut self) -> String {
         String::new()

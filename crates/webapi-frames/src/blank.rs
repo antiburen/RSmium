@@ -635,6 +635,9 @@ impl Host for BlankHost {
     fn passkeys(&mut self) -> bool {
         self.with(false, |h| h.passkeys())
     }
+    fn devices(&mut self) -> bool {
+        self.with(false, |h| h.devices())
+    }
     fn cookie_get(&mut self) -> String {
         self.with(String::new(), |h| h.cookie_get())
     }

@@ -14,6 +14,7 @@ mod area;
 mod capture;
 mod clipboard;
 pub mod compositor;
+mod devices;
 pub mod fonts;
 mod history;
 pub mod identity;

@@ -36,6 +36,9 @@ pub struct ScriptPolicy {
     pub passkeys: bool,
     /// El integrador captura: los documentos ven `navigator.mediaDevices`.
     pub(crate) capture: bool,
+    /// El navegador da acceso a los dispositivos del equipo: los documentos ven
+    /// `navigator.geolocation`.
+    pub(crate) devices: bool,
     /// El navegador ofrece service workers: los documentos ven `navigator.serviceWorker`.
     pub(crate) service_workers: bool,
     /// Preferencia del sistema; las paginas la ven y el desplazamiento la respeta.
@@ -60,6 +63,7 @@ impl Default for ScriptPolicy {
             pdf_viewer: true,
             passkeys: false,
             capture: false,
+            devices: false,
             service_workers: false,
             time_zone: zone_table(now - span, now + span, &|t| rsm_sys::time::offsets_at(t).map(|o| o.total_minutes).unwrap_or(0)),
             incognito_sites: HashMap::new(),
@@ -284,6 +288,7 @@ impl ScriptPolicy {
             features: ctx.features()
                 | if self.passkeys { rsm_protocol::frame_features::CREDENTIALS } else { 0 }
                 | if self.capture { rsm_protocol::frame_features::CAPTURE } else { 0 }
+                | if self.devices { rsm_protocol::frame_features::DEVICES } else { 0 }
                 | if self.service_workers { rsm_protocol::frame_features::SERVICE_WORKERS } else { 0 },
             // Lo pone quien conoce el arbol de la pestana (`Processes::set_agent`).
             agent: 0,

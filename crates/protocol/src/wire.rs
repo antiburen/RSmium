@@ -214,6 +214,21 @@ impl Wire for f32 {
     }
 }
 
+/// Solo valores finitos.
+impl Wire for f64 {
+    const MIN_SIZE: usize = 8;
+    fn put(&self, w: &mut Writer) {
+        w.u64(self.to_bits())
+    }
+    fn get(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let v = f64::from_bits(r.u64()?);
+        if !v.is_finite() {
+            return Err(DecodeError::BadValue("numero no finito"));
+        }
+        Ok(v)
+    }
+}
+
 /// Solo 0 o 1.
 impl Wire for bool {
     fn put(&self, w: &mut Writer) {

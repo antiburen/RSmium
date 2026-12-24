@@ -62,6 +62,7 @@ impl App {
         });
         tab.page = None;
         tab.audible = false;
+        tab.locating = false;
         true
     }
 

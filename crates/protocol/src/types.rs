@@ -596,11 +596,15 @@ pub mod frame_features {
     pub const PUBLICKEY_GET: u32 = 1 << 6;
     /// El integrador ofrece service workers (opcion apagada): `navigator.serviceWorker` existe.
     pub const SERVICE_WORKERS: u32 = 1 << 7;
+    /// El navegador tiene acceso a los dispositivos del equipo: `navigator.geolocation` existe.
+    pub const DEVICES: u32 = 1 << 8;
+    /// La politica de permisos del documento incluye `geolocation`.
+    pub const GEOLOCATION: u32 = 1 << 9;
     pub const CAMERA: u32 = 1 << 13;
     pub const MICROPHONE: u32 = 1 << 14;
     /// El navegador ofrece camara y microfono: `navigator.mediaDevices` existe.
     pub const CAPTURE: u32 = 1 << 15;
-    pub const ALL: u32 = 255 | CAMERA | MICROPHONE | CAPTURE;
+    pub const ALL: u32 = 1023 | CAMERA | MICROPHONE | CAPTURE;
 }
 
 /// Lo que el usuario ya decidio sobre los permisos de un sitio, en una palabra: dos bits por

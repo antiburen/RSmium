@@ -141,6 +141,8 @@ pub struct HostConfig {
     pub passkeys: Option<Arc<dyn rsm_sys::webauthn::Authenticator>>,
     /// Camara y microfono. Sin ello, las paginas no ven `navigator.mediaDevices`.
     pub capture: Option<capture::Config>,
+    /// De donde sale la ubicacion de `navigator.geolocation`; sin el, las paginas no la ven.
+    pub location: Option<Arc<dyn rsm_sys::location::Provider>>,
     /// Service workers, con sus plazos (las pruebas los acortan). Sin ellos (por defecto), las
     /// paginas no ven `navigator.serviceWorker`: aun no interceptan peticiones.
     pub service_workers: Option<rsm_sw::Timeouts>,
@@ -183,6 +185,7 @@ impl Default for HostConfig {
             first_paint_hold: Duration::from_secs(4),
             passkeys: None,
             capture: None,
+            location: None,
             service_workers: None,
         }
     }
@@ -331,6 +334,11 @@ pub(crate) enum HostMsg {
     Passkey {
         token: u64,
         result: Result<passkeys::Outcome, rsm_sys::webauthn::Failure>,
+    },
+    /// El proveedor de ubicacion dice algo (ver [`crate::devices`]).
+    Location {
+        generation: u64,
+        result: Result<rsm_sys::location::Fix, rsm_sys::location::Failure>,
     },
     /// La respuesta a las consultas de disponibilidad.
     PasskeyAvailable {
@@ -483,7 +491,7 @@ pub(crate) struct PageState {
     pub(crate) background_window: bool,
     /// En la cache de ida y vuelta: medios que abra o ponga a sonar una pagina congelada son de un
     /// renderer comprometido.
-    frozen: Frozen,
+    pub(crate) frozen: Frozen,
 }
 
 impl PageState {
@@ -502,7 +510,7 @@ impl PageState {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Frozen {
+pub(crate) enum Frozen {
     No,
     /// Pedido (y cuanto se lleva esperando): lo que abriria medios o marcos no se atiende, por si el renderer
     /// no llega a contestar; uno legitimo que lo enviase antes de recibir la orden no pierde nada,
@@ -585,6 +593,8 @@ pub struct Processes {
     passkeys: passkeys::Passkeys,
     /// Dispositivos de captura y lo decidido sobre los permisos (ver [`capture`]).
     captures: capture::Captures,
+    /// Las peticiones de `navigator.geolocation` (ver [`location`]).
+    pub(crate) location: rsm_devices::location::Location,
     /// Cache Storage de los dos perfiles.
     pub cache: crate::cache::CacheHub,
     /// WebSocket de las paginas (ver [`sockets`]).
@@ -629,6 +639,7 @@ impl Processes {
         let mut script_policy = scripts::ScriptPolicy::offering_passkeys(cfg.passkeys.is_some());
         script_policy.service_workers = cfg.service_workers.is_some();
         script_policy.capture = cfg.capture.is_some();
+        script_policy.devices = cfg.location.is_some();
         let inbox = Inbox::new(waker.clone());
         let uploads = crate::uploads::Uploads::new(cfg.upload_budget, limits::UPLOAD_WINDOW, {
             let inbox = inbox.clone();
@@ -690,6 +701,7 @@ impl Processes {
             coord: crate::coord::CoordHub::new(),
             passkeys: passkeys::Passkeys::default(),
             captures: Default::default(),
+            location: Default::default(),
             sockets: sockets::Sockets::default(),
             accounts: Default::default(),
             gl: webgl::GlRoutes::default(),
@@ -1556,6 +1568,7 @@ impl Processes {
         self.update_priority(host);
         self.tab_changed(page);
         self.sw_focus(page);
+        self.location_update();
     }
 
     pub fn find(&mut self, page: PageId, find_id: u32, text: &str, forward: bool, match_case: bool, find_next: bool) {
@@ -1776,6 +1789,7 @@ impl Processes {
                 }
                 HostMsg::Passkey { token, result } => self.on_passkey_done(token, result),
                 HostMsg::PasskeyAvailable { private, available } => self.on_passkey_available(private, available),
+                HostMsg::Location { generation, result } => self.on_location(generation, result),
                 HostMsg::FetchDone { page, request, id } => {
                     if let Some(p) = self.pages.get_mut(&page)
                         && p.fetches.get(&request).is_some_and(|f| f.id == id)
@@ -1802,6 +1816,7 @@ impl Processes {
             self.inbox.wake();
         }
         self.housekeeping(out);
+        self.location_report(out);
         self.sw_tick();
         self.return_credits();
     }
@@ -2421,6 +2436,7 @@ impl Processes {
             | B::Locks { page, doc, .. }
             | B::Credentials { page, doc, .. }
             | B::Capture { page, doc, .. }
+            | B::Device { page, doc, .. }
             | B::CoordGone { page, doc, .. }
             | B::Cache { page, doc, .. }
             | B::ServiceWorker { page, doc, .. }
@@ -2599,6 +2615,7 @@ impl Processes {
             B::Locks { doc, ctx, op, .. } => return self.on_locks(host_id, page, doc, ctx, op, out),
             B::Credentials { doc, op, .. } => return self.on_credentials(host_id, page, doc, op, out),
             B::Capture { doc, op, .. } => return self.on_capture(page, doc, op),
+            B::Device { doc, op, .. } => return self.on_device(host_id, page, doc, op, out),
             B::CoordGone { doc, ctx, .. } => return self.on_coord_gone(host_id, page, doc, ctx),
             B::Cache { doc, ctx, data, .. } => return self.on_cache(host_id, page, doc, ctx, &data.0, out),
             B::ServiceWorker { doc, ctx, data, .. } => return self.on_service_worker(host_id, page, doc, ctx, &data.0, out),
@@ -2826,8 +2843,9 @@ impl Processes {
             B::PermissionRequest { request, kind: PermissionKind::StorageAccess, .. } => {
                 let _ = self.send(host_id, ToRenderer::PermissionReply { page, request, granted: Some(true) });
             }
-            // Leer el portapapeles solo se pide con `ClipboardRead`, que comprueba sus condiciones.
-            B::PermissionRequest { request, kind: PermissionKind::ClipboardRead, .. } => {
+            // Leer el portapapeles solo se pide con `ClipboardRead`, que comprueba sus condiciones, y
+            // la ubicacion con `Device`.
+            B::PermissionRequest { request, kind: PermissionKind::ClipboardRead | PermissionKind::Geolocation, .. } => {
                 let _ = self.send(host_id, ToRenderer::PermissionReply { page, request, granted: Some(false) });
             }
             B::PermissionRequest { request, kind, .. } => {
@@ -3181,6 +3199,7 @@ impl Processes {
             | B::CoordGone { .. }
             | B::Credentials { .. }
             | B::Capture { .. }
+            | B::Device { .. }
             | B::Fullscreen { .. }
             | B::PointerLock { .. }
             | B::PictureInPicture { .. }

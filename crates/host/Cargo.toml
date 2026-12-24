@@ -7,6 +7,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+rsm-devices.workspace = true
 rsm-sys.workspace = true
 rsm-capture.workspace = true
 rsm-url.workspace = true
@@ -33,7 +34,7 @@ rsm-mediahost.workspace = true
 
 [features]
 # Ganchos de prueba (los activa `rsmium/pruebas` para sus pruebas de integracion); nunca en el binario.
-pruebas = ["rsm-net/pruebas", "rsm-gpuhost/pruebas"]
+pruebas = ["rsm-net/pruebas", "rsm-gpuhost/pruebas", "rsm-devices/pruebas"]
 
 [lints]
 workspace = true

@@ -130,6 +130,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsm-devices"
+version = "0.1.0"
+dependencies = [
+ "rsm-protocol",
+ "rsm-sys",
+ "rsm-url",
+]
+
+[[package]]
 name = "rsm-dom"
 version = "0.1.0"
 
@@ -221,6 +230,7 @@ dependencies = [
  "rsm-capture",
  "rsm-codec",
  "rsm-coord",
+ "rsm-devices",
  "rsm-encoding",
  "rsm-gfx",
  "rsm-gpuhost",
@@ -506,6 +516,7 @@ dependencies = [
  "rsm-webapi-credentials",
  "rsm-webapi-crypto",
  "rsm-webapi-cssom",
+ "rsm-webapi-devices",
  "rsm-webapi-dom",
  "rsm-webapi-fonts",
  "rsm-webapi-frames",
@@ -620,6 +631,15 @@ version = "0.1.0"
 dependencies = [
  "rsm-css",
  "rsm-dom",
+ "rsm-js",
+ "rsm-webapi-core",
+ "rsm-webapi-host",
+]
+
+[[package]]
+name = "rsm-webapi-devices"
+version = "0.1.0"
+dependencies = [
  "rsm-js",
  "rsm-webapi-core",
  "rsm-webapi-host",
@@ -827,6 +847,7 @@ dependencies = [
  "rsm-capture",
  "rsm-captureproc",
  "rsm-codec",
+ "rsm-devices",
  "rsm-engine",
  "rsm-gfx",
  "rsm-gpuproc",

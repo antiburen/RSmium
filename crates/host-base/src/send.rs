@@ -69,6 +69,7 @@ pub fn is_control(m: &ToRenderer) -> bool {
         // `Context` llega antes que su documento.
         | R::WindowState { .. }
         | R::Credentials { .. }
+        | R::Device { .. }
         | R::AutofillFill { .. }
         | R::TestEval { .. }
         | R::FrameLoaded { .. }
