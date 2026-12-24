@@ -398,6 +398,8 @@
     const raf = f => apply(frame, g, [f]);
     const noop = () => {};
     apply(H.onFrame, H, [() => {
+      // La linea de tiempo avanza con cada fotograma, se la consulte o no mientras dura.
+      now();
       const due = pending;
       pending = bare();
       for (let i = 0; i < due.length; i += 2) apply(dispatch, due[i], [due[i + 1]]);

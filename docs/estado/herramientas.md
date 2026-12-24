@@ -38,5 +38,8 @@ No soportado o pendiente:
   de `trickle`. Tampoco se ejecuta el archivo que compara pixeles exactos de un lienzo, porque el navegador los perturba
   al azar en cada sesion (`SESSION_RANDOM`). `RSM_WPT_CHROME` pasa los mismos archivos por Chrome sin ventana para
   comparar.
+- WPT en el navegador, subpruebas que unas veces pasan y otras no con el mismo binario (no son una regresion; la causa
+  esta sin mirar): `css/css-contain/content-visibility/content-visibility-web-animation-in-auto-subtree.html` («Web
+  Animation does not stop even if target is hidden by c-v») y `css/cssom-view/MediaQueryList-addListener-handleEvent.html`.
 - `vigilar-pruebas` mira el diff linea a linea: no ve un debilitamiento repartido entre trozos lejanos ni el que
   se hace en codigo de producto que solo usan las pruebas.

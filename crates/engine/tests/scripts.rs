@@ -2369,6 +2369,18 @@ fn the_document_timeline_keeps_its_time_until_the_next_frame() {
 }
 
 #[test]
+fn the_document_timeline_moves_with_a_frame_nobody_asked_it_during() {
+    let mut t = Test::scripted();
+    t.page.set_manual_clock_step(std::time::Duration::from_micros(20));
+    t.load("<!DOCTYPE html><p>x");
+    t.js("window.r = 'no'; const a = document.timeline.currentTime;
+      new Promise(done => requestAnimationFrame(done)).then(() => { r = String(document.timeline.currentTime > a); }); 0");
+    // El fotograma llega un poco antes de que pase lo que dura uno a 60 Hz.
+    t.tick(16);
+    assert_eq!(t.js("r"), "true");
+}
+
+#[test]
 fn workers_busy_tells_whether_a_worker_still_has_work() {
     let mut t = Test::scripted();
     t.load(
