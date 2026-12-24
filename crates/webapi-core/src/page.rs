@@ -81,6 +81,8 @@ pub struct PageState {
     pub blob_urls: std::collections::HashMap<String, (String, rsm_webapi_host::files::BlobBytes)>,
     /// URL `blob:` de cada `MediaSource` (la URL lo mantiene vivo hasta revocarla).
     pub media_sources: std::collections::HashMap<String, rsm_js::Rooted>,
+    /// Lo que hace sonar cada elemento con un `MediaStream` en `srcObject` (ver `webapi-media`).
+    pub stream_playbacks: std::collections::HashMap<rsm_dom::NodeId, rsm_js::Rooted>,
     /// En la ventana: los `MediaSourceHandle` recibidos de workers, por su numero.
     pub media_handles: std::collections::HashMap<u64, RemoteMedia>,
     /// En un worker: el `MediaSource` de cada `handle` que ha dado.
@@ -149,6 +151,7 @@ impl PageState {
             media: Default::default(),
             blob_urls: Default::default(),
             media_sources: Default::default(),
+            stream_playbacks: Default::default(),
             media_handles: Default::default(),
             handle_sources: Default::default(),
             handle_seq: 0,

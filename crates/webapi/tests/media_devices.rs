@@ -506,6 +506,10 @@ fn los_nodos_de_flujo_no_usan_nada_de_la_pagina() {
         assert!(w.media_stream(node, op), "{op:?}");
         w.run_tasks(100);
     }
+    // Cerrado se olvida: no queda nada que mandar.
+    for op in [StreamPlayback::Run(true), StreamPlayback::Close] {
+        assert!(!w.media_stream(node, op), "{op:?}");
+    }
     js(
         &mut w,
         "var c = new AudioContext(), s = c.createMediaStreamSource(mic), d = c.createMediaStreamDestination();

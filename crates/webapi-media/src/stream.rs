@@ -14,35 +14,42 @@ pub fn control(cx: &Cx, rt: &mut Runtime, node: NodeId, op: StreamPlayback) -> b
 }
 
 fn run(cx: &Cx, rt: &mut Runtime, node: NodeId, op: StreamPlayback) -> Res<bool> {
-    // Lo que lo hace sonar va en una ranura del global, por elemento: hay que poder cerrarlo cuando
-    // el elemento ya no existe.
-    let global = rt.global_object();
-    let slot = format!("streamPlayback:{node:?}");
-    let playback = cx.slot_get(rt, global, &slot)?;
     match op {
         StreamPlayback::Open => {
-            method(cx, rt, playback, "close", &[])?;
+            close(cx, rt, node)?;
             let stream = source(cx, rt, node)?;
-            let made = (areas().stream_play)(cx, rt, stream)?;
-            let keep = made.map(|v| rt.root(v));
-            cx.slot_set(rt, global, &slot, made.unwrap_or(Value::UNDEFINED))?;
-            drop(keep);
-            Ok(made.is_some())
+            let Some(made) = (areas().stream_play)(cx, rt, stream)? else { return Ok(false) };
+            let keep = rt.root(made);
+            cx.page.borrow_mut().stream_playbacks.insert(node, keep);
+            Ok(true)
         }
         StreamPlayback::Active => {
             let stream = source(cx, rt, node)?;
             Ok(matches!((areas().stream_audio)(cx, rt, stream)?, StreamAudio::Track { active: true, .. }))
         }
-        StreamPlayback::Run(on) => method(cx, rt, playback, "run", &[Value::boolean(on)]),
-        StreamPlayback::Volume(v) => method(cx, rt, playback, "volume", &[Value::number(v)]),
-        StreamPlayback::Close => {
-            let done = method(cx, rt, playback, "close", &[])?;
-            if done {
-                cx.slot_set(rt, global, &slot, Value::UNDEFINED)?;
-            }
-            Ok(done)
+        StreamPlayback::Run(on) => {
+            let object = playback(cx, rt, node);
+            method(cx, rt, object, "run", &[Value::boolean(on)])
         }
+        StreamPlayback::Volume(v) => {
+            let object = playback(cx, rt, node);
+            method(cx, rt, object, "volume", &[Value::number(v)])
+        }
+        StreamPlayback::Close => close(cx, rt, node),
     }
+}
+
+/// Lo que hace sonar al elemento `node`; lo sujeta el mapa de la pagina, que se consulta por nodo
+/// porque hay que poder cerrarlo cuando el elemento ya no existe.
+fn playback(cx: &Cx, rt: &mut Runtime, node: NodeId) -> Value {
+    cx.page.borrow().stream_playbacks.get(&node).map_or(Value::UNDEFINED, |r| r.get(rt))
+}
+
+/// Cierra lo que haga sonar al elemento y lo olvida.
+fn close(cx: &Cx, rt: &mut Runtime, node: NodeId) -> Res<bool> {
+    let Some(kept) = cx.page.borrow_mut().stream_playbacks.remove(&node) else { return Ok(false) };
+    let object = kept.get(rt);
+    method(cx, rt, object, "close", &[])
 }
 
 /// El `srcObject` del elemento `node`.
