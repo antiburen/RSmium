@@ -22,7 +22,7 @@
 //! - **Entrada**: el raton va al marco que el navegador ve bajo el puntero, y solo donde
 //!   nada del documento contenedor lo tapa. Lo que el usuario ve es lo que recibe el clic: un
 //!   renderer no puede tapar un marco ajeno y hacer que el clic le llegue, ni inventar
-//!   entrada para el. El teclado va al marco que recibio la ultima pulsacion.
+//!   entrada para el. El teclado va al documento que tiene el foco (ver [`focus`]).
 //! - **Caidas y bloqueos**: si cae el renderer de un marco, el marco queda vacio y la pagina
 //!   sigue; un renderer que solo aloja marcos y deja de responder se termina.
 //!
@@ -37,6 +37,7 @@
 //! marcos (se deniegan) y descargas iniciadas en un marco.
 
 pub(crate) mod before_unload;
+pub(crate) mod focus;
 pub(crate) mod fullscreen;
 pub mod pip;
 pub(crate) mod pointerlock;
@@ -51,8 +52,8 @@ use crate::service_workers::Asker;
 use rsm_net::permissions_policy::Container;
 use rsm_net::{Canceller, Event, Fetch, Request};
 use rsm_protocol::{
-    Bytes, Cursor, Disposition, DocumentId, FrameId, FramePlacement, InputEvent, LoadState, NetErrorCode, PageId, Rect, ReferrerPolicy, ToRenderer, WindowRef,
-    limits, sandbox,
+    Bytes, Cursor, Disposition, DocumentId, FocusAt, FrameId, FramePlacement, InputEvent, LoadState, NetErrorCode, PageId, Rect, ReferrerPolicy, ToRenderer,
+    WindowRef, limits, sandbox,
 };
 use rsm_url::{Origin, Site, Url};
 use std::sync::Arc;
@@ -147,10 +148,11 @@ pub(crate) struct Node {
     // --- Solo en la pagina de nivel superior ---
     /// Su contenido con los marcos encima; solo existe si tiene alguno.
     pub composed: Option<Arc<rsm_gfx::Image>>,
-    /// Pagina bajo el raton, la que recibio la pulsacion en curso y la que tiene el teclado.
+    /// Pagina bajo el raton y la que recibio la pulsacion en curso.
     pointer: Option<PageId>,
     capture: Option<PageId>,
-    focus: Option<PageId>,
+    /// El teclado.
+    pub(crate) focus: focus::Tab,
     /// Pagina del dialogo abierto.
     pub(crate) dialog: Option<PageId>,
     pub(crate) fullscreen: fullscreen::Tab,
@@ -160,6 +162,8 @@ pub(crate) struct Node {
     /// Pantalla, area de trabajo y ventana de la pestana (ver `ToRenderer::Screen`).
     screen: Option<(Rect, Rect, Rect)>,
     // --- En cualquier pagina ---
+    /// Lo ultimo que se le dijo de donde esta el foco, y a que documento.
+    told_focus: Option<(DocumentId, FocusAt)>,
     /// Esta sonando.
     pub(crate) audible: bool,
 }
@@ -466,22 +470,26 @@ impl Processes {
         }
         let Some(f) = self.frames.get_mut(&id) else { return };
         if let Some(page) = f.page.take() {
-            let top = f.top;
+            let (top, parent) = (f.top, f.parent);
             if let Some(p) = self.pages.get_mut(&page) {
                 p.tree.link = None;
             }
-            self.forget_page(top, page);
+            self.forget_page(top, page, parent);
             self.close_page(page);
         }
     }
 
     /// Ninguna pagina de nivel superior debe seguir apuntando a una pagina que se va.
-    fn forget_page(&mut self, top: PageId, page: PageId) {
+    fn forget_page(&mut self, top: PageId, page: PageId, parent: PageId) {
         if let Some(t) = self.pages.get_mut(&top) {
-            for slot in [&mut t.tree.pointer, &mut t.tree.capture, &mut t.tree.focus, &mut t.tree.dialog] {
+            for slot in [&mut t.tree.pointer, &mut t.tree.capture, &mut t.tree.dialog] {
                 if *slot == Some(page) {
                     *slot = None;
                 }
+            }
+            // El teclado de un marco que se va pasa a quien lo contenia.
+            if t.tree.focus.page == Some(page) {
+                t.tree.focus.page = (parent != top).then_some(parent);
             }
         }
     }
@@ -522,11 +530,11 @@ impl Processes {
     pub(crate) fn page_closing(&mut self, page: PageId) {
         self.drop_frames(page);
         self.leave(page);
-        if let Some((id, top)) = self.frame_of(page).map(|f| (f.0, f.1.top)) {
+        if let Some((id, top, parent)) = self.frame_of(page).map(|f| (f.0, f.1.top, f.1.parent)) {
             if let Some(f) = self.frames.get_mut(&id) {
                 f.page = None;
             }
-            self.forget_page(top, page);
+            self.forget_page(top, page, parent);
         }
     }
 
@@ -536,14 +544,14 @@ impl Processes {
         self.fullscreen_lost(page);
         self.drop_frames(page);
         self.leave(page);
-        let Some((id, top)) = self.frame_of(page).map(|f| (f.0, f.1.top)) else { return false };
+        let Some((id, top, parent)) = self.frame_of(page).map(|f| (f.0, f.1.top, f.1.parent)) else { return false };
         if let Some(f) = self.frames.get_mut(&id) {
             f.page = None;
             if let Some((_, c)) = f.nav.take() {
                 c.cancel();
             }
         }
-        self.forget_page(top, page);
+        self.forget_page(top, page, parent);
         self.sync_frame_trees(top);
         // Solo si se esperaba su carga: un marco ya cargado no vuelve a disparar `load`.
         self.notify_loaded(id);
@@ -951,6 +959,11 @@ impl Processes {
         let pctx = pp.ctx.as_ref()?;
         ctx.policy = pctx.policy.frame(&pctx.origin, &f.container, &ctx.origin, headers);
         let (net, scale, zoom) = (pp.net.clone(), pp.scale, pp.zoom);
+        // El teclado sigue en el marco aunque estrene documento, y lo hecho en el anterior no cuenta.
+        let focused = old.is_some_and(|o| self.holds(o, self.focus_page(top)));
+        if let Some(old) = old {
+            self.forget_use(old);
+        }
         // El documento que habia se va, y con el su pantalla completa.
         if let Some(old) = old {
             self.fullscreen_lost(old);
@@ -1007,6 +1020,9 @@ impl Processes {
                 page
             }
         };
+        if focused && let Some(t) = self.pages.get_mut(&top) {
+            t.tree.focus.page = Some(page);
+        }
         let doc = self.next_doc;
         self.next_doc += 1;
         let scripts_allowed = sandbox::allows(flags, sandbox::SCRIPTS);
@@ -1080,6 +1096,9 @@ impl Processes {
         self.window_frame_document(page, doc, flags);
         let sent = self.send_page(page, ToRenderer::LoadDocument { page, doc, response, secure_context: secure });
         self.sw_document(page, pdf);
+        if self.pages.get(&top).is_some_and(|t| t.background_window) {
+            self.send_input(page, InputEvent::Focus { focused: false });
+        }
         self.sync_frame_trees(top);
         sent.then_some((page, doc))
     }
@@ -1155,6 +1174,7 @@ impl Processes {
                 p.tree.sent_tree = Some((doc, view));
             }
         }
+        self.sync_focus(top);
     }
 
     fn tree_view(&self, top: PageId, page: PageId) -> TreeView {
@@ -1992,23 +2012,12 @@ impl Processes {
     /// pestana no tiene marcos y el evento sigue el camino de siempre.
     pub(crate) fn route_input(&mut self, top: PageId, event: &InputEvent, out: &mut Vec<PageEvent>) -> bool {
         let Some(t) = self.pages.get(&top) else { return false };
-        if t.tree.link.is_some() || (t.tree.children.is_empty() && t.tree.focus.is_none() && t.tree.pointer.is_none() && t.tree.capture.is_none()) {
+        if t.tree.link.is_some() || (t.tree.children.is_empty() && t.tree.focus.page.is_none() && t.tree.pointer.is_none() && t.tree.capture.is_none()) {
             return false;
         }
-        let (pointer, capture, focus) = (t.tree.pointer.unwrap_or(top), t.tree.capture, t.tree.focus.unwrap_or(top));
+        let (pointer, capture) = (t.tree.pointer.unwrap_or(top), t.tree.capture);
         let t_lock = t.tree.pointer_lock.owner;
         let shift = |s: &Self, page: PageId, x: i32, y: i32| s.origin_in_top(page).map_or((x, y), |o| (x - o.0, y - o.1));
-        let now = Instant::now();
-        let send = |s: &mut Self, page: PageId, event: InputEvent| {
-            if matches!(
-                event,
-                InputEvent::MouseDown { .. } | InputEvent::Key { pressed: true, .. } | InputEvent::SystemMediaKey { .. } | InputEvent::Text { .. }
-            ) && let Some(p) = s.pages.get_mut(&page).filter(|p| p.sees_current())
-            {
-                (p.last_input, p.activated) = (Some(now), Some(p.doc));
-            }
-            s.send_input(page, event);
-        };
         let enter = |s: &mut Self, page: PageId, out: &mut Vec<PageEvent>| {
             if page != pointer {
                 s.send_input(pointer, InputEvent::MouseLeave {});
@@ -2032,7 +2041,7 @@ impl Processes {
                     | InputEvent::Wheel { .. }
             )
         {
-            send(self, owner, event.clone());
+            self.send_user_input(owner, event.clone());
             return true;
         }
         match event.clone() {
@@ -2040,25 +2049,17 @@ impl Processes {
                 let page = capture.unwrap_or_else(|| self.page_at(top, x, y).0);
                 enter(self, page, out);
                 let (x, y) = shift(self, page, x, y);
-                send(self, page, InputEvent::MouseMove { x, y, buttons, mods });
+                self.send_user_input(page, InputEvent::MouseMove { x, y, buttons, mods });
             }
             InputEvent::MouseDown { button, x, y, clicks, mods } => {
                 let page = self.page_at(top, x, y).0;
                 enter(self, page, out);
                 if let Some(t) = self.pages.get_mut(&top) {
                     t.tree.capture = Some(page);
-                    t.tree.focus = Some(page);
                 }
-                if page != focus {
-                    send(self, focus, InputEvent::Focus { focused: false });
-                    send(self, page, InputEvent::Focus { focused: true });
-                    self.sw_focus(top);
-                    if page != top {
-                        out.push(PageEvent::TextInput { page: top, editable: false, caret: Rect::default() });
-                    }
-                }
+                self.move_focus(top, page, out);
                 let (x, y) = shift(self, page, x, y);
-                send(self, page, InputEvent::MouseDown { button, x, y, clicks, mods });
+                self.send_user_input(page, InputEvent::MouseDown { button, x, y, clicks, mods });
             }
             InputEvent::MouseUp { button, x, y, mods } => {
                 let page = capture.unwrap_or_else(|| self.page_at(top, x, y).0);
@@ -2066,30 +2067,27 @@ impl Processes {
                     t.tree.capture = None;
                 }
                 let (x, y) = shift(self, page, x, y);
-                send(self, page, InputEvent::MouseUp { button, x, y, mods });
+                self.send_user_input(page, InputEvent::MouseUp { button, x, y, mods });
             }
             InputEvent::MouseLeave {} => {
                 if let Some(t) = self.pages.get_mut(&top) {
                     t.tree.pointer = None;
                 }
-                send(self, pointer, InputEvent::MouseLeave {});
+                self.send_user_input(pointer, InputEvent::MouseLeave {});
             }
             InputEvent::Wheel { x, y, dx, dy, precise, mods } => {
                 let page = self.page_at(top, x, y).0;
                 let (x, y) = shift(self, page, x, y);
-                send(self, page, InputEvent::Wheel { x, y, dx, dy, precise, mods });
+                self.send_user_input(page, InputEvent::Wheel { x, y, dx, dy, precise, mods });
             }
-            InputEvent::Focus { focused } => {
-                send(self, focus, InputEvent::Focus { focused });
-            }
-            other => send(self, focus, other),
+            other => self.route_keys(top, other),
         }
         true
     }
 
     /// Pagina que recibe las ordenes de edicion y el teclado de la pestana.
     pub(crate) fn focus_page(&self, top: PageId) -> PageId {
-        self.pages.get(&top).and_then(|t| t.tree.focus).filter(|p| self.pages.contains_key(p)).unwrap_or(top)
+        self.pages.get(&top).and_then(|t| t.tree.focus.page).filter(|p| self.pages.contains_key(p)).unwrap_or(top)
     }
 
     pub(crate) fn pointer_page(&self, top: PageId) -> PageId {

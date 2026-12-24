@@ -31,6 +31,7 @@ mod controls;
 mod cues;
 use rsm_compose::display;
 mod dom;
+mod focus;
 mod fonts;
 mod form_memory;
 mod frames;

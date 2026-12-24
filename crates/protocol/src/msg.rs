@@ -197,6 +197,9 @@ wire_enum! {
         MessageCredit = 74 { bytes: u64, messages: u32 },
         /// El documento que contiene a este marco dejo de mostrarlo (o volvio a hacerlo).
         FrameRendered = 64 { page: PageId, rendered: bool },
+        /// Donde esta el foco de la pestana visto desde el documento `doc`. Lo decide el navegador;
+        /// un documento nuevo da por hecho que lo tiene si es el de la pestana, y que no en un marco.
+        FrameFocus = 77 { page: PageId, doc: DocumentId, at: FocusAt },
         /// Los marcos de las ventanas ajenas que el documento puede tocar: los nombres, en orden,
         /// de los de la ventana superior, de los de su padre (entre los que el ocupa
         /// `self_index`) y de los de cada marco suyo, por la clave de su elemento.

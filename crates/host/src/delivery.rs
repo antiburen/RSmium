@@ -66,6 +66,8 @@ fn is_control(m: &ToRenderer) -> bool {
         | R::Surface { .. }
         | R::SurfaceAck { .. }
         | R::Input { .. }
+        // En su orden con la entrada: quien recibe una tecla sabe ya que tiene el foco.
+        | R::FrameFocus { .. }
         | R::Resize { .. }
         | R::Visibility { .. }
         | R::Zoom { .. }
@@ -177,6 +179,7 @@ fn page_of(m: &ToRenderer) -> Option<PageId> {
         | R::Screen { page, .. }
         | R::GlLayers { page, .. }
         | R::FrameRendered { page, .. }
+        | R::FrameFocus { page, .. }
         | R::Fullscreen { page, .. }
         | R::FrameFullscreen { page, .. }
         | R::PointerLock { page, .. }

@@ -1228,6 +1228,7 @@ impl Processes {
         self.fullscreen_lost(page);
         // Los marcos del documento anterior se van con el.
         self.drop_frames(page);
+        self.forget_use(page);
         self.ports.forget(page);
         self.document_clients_gone(page);
         let old_csp = self.pages.get(&page).map(|p| p.tree.csp.clone()).unwrap_or_default();
@@ -1408,16 +1409,7 @@ impl Processes {
         if routed {
             return;
         }
-        if let Some(p) = self.pages.get_mut(&page)
-            && matches!(
-                event,
-                InputEvent::MouseDown { .. } | InputEvent::Key { pressed: true, .. } | InputEvent::SystemMediaKey { .. } | InputEvent::Text { .. }
-            )
-            && p.sees_current()
-        {
-            (p.last_input, p.activated) = (Some(Instant::now()), Some(p.doc));
-        }
-        self.send_input(page, event);
+        self.send_user_input(page, event);
     }
 
     /// El documento nuevo lleva demasiado sin pintar: el anterior se quita de la vista y lo que haga

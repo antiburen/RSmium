@@ -59,6 +59,18 @@ wire_unit_enum! {
 }
 
 wire_enum! {
+    /// Donde esta el foco de la pestana respecto a un documento (ver `ToRenderer::FrameFocus`).
+    pub enum FocusAt {
+        /// Lo tiene este documento.
+        Here = 1 {},
+        /// Lo tiene el marco `frame` de este documento, o uno de dentro.
+        Child = 2 { frame: u32 },
+        /// Ni el ni sus marcos.
+        Elsewhere = 3 {},
+    }
+}
+
+wire_enum! {
     /// Entrada del usuario dirigida a la pagina. Coordenadas fisicas relativas al contenido.
     pub enum InputEvent {
         MouseMove = 1 { x: i32, y: i32, /** Botones pulsados: bit 0 izquierdo, 1 derecho, 2 central. */ buttons: u8, mods: Modifiers },
@@ -509,6 +521,8 @@ wire_enum! {
         Focus = 3 { target: WindowRef },
         /// `window.opener = null`.
         Disown = 4 {},
+        /// `focus()` de la propia ventana o de un elemento suyo, sin tener el foco.
+        FocusSelf = 5 {},
     }
 }
 
@@ -534,7 +548,7 @@ impl WindowOp {
             }
             WindowOp::Close { target } => target.as_ref().is_none_or(WindowRef::is_valid),
             WindowOp::Focus { target } => target.is_valid(),
-            WindowOp::Disown {} => true,
+            WindowOp::Disown {} | WindowOp::FocusSelf {} => true,
         }
     }
 }

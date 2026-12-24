@@ -10,7 +10,7 @@ use rsm_protocol::{Bytes, FramePlacement, InputEvent, LoadState, Modifiers, Mous
 use rsm_sys::sandbox;
 use rsm_url::Url;
 use rsmium::host::fonts::FontShare;
-use rsmium::host::{GoneReason, HostConfig, NetContext, PageEvent, PageOptions, Processes, SiteKey};
+use rsmium::host::{GoneReason, HostConfig, NetContext, PageEvent, PageOptions, Processes, SiteKey, TestDelivery};
 use rsmium::storage::LocalStorage;
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -5423,4 +5423,413 @@ fn past_the_process_limit_only_documents_without_their_origin_share() {
     add(&mut p, page, &e.url("/uno"), false);
     blocked(&mut p, &mut seen, page, &e.url("/uno"));
     assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Pagina de marco de las pruebas de foco: cuenta a la de arriba, con su nombre (la consulta de
+/// su URL), lo que le pasa a su ventana y a su campo.
+const FOCO_MARCO: &str = "<!DOCTYPE html><body style='margin:0;background:blue'><input id=i style='width:150px;height:30px'><script>
+const yo = location.search.slice(1), di = s => top.postMessage(yo + ' ' + s, '*');
+addEventListener('focus', e => { if (e.target === window) di('win+'); });
+addEventListener('blur', e => { if (e.target === window) di('win-'); });
+addEventListener('keydown', () => di('tecla ' + document.hasFocus()));
+i.addEventListener('focus', () => di('in+'));
+i.addEventListener('blur', () => di('in-'));
+i.addEventListener('input', () => di('texto=' + i.value));
+function estado() { di('es ' + document.hasFocus() + '/' + document.activeElement.tagName); }
+function intenta(como) { como(); setTimeout(() => di('hecho'), 0); }
+di('listo');
+</script>";
+
+/// La pagina de arriba: un campo `t` y un marco por cada (id, URL), uno debajo de otro cada 70 px
+/// desde y = 50. Junta en su titulo lo que le cuentan y lo que le pasa a ella.
+fn foco_arriba(marcos: &[(&str, String)]) -> String {
+    let mut h = "<!DOCTYPE html><title></title><body style='margin:0;height:390px'>
+<input id=t style='position:absolute;top:0;left:0;width:150px;height:30px'>"
+        .to_string();
+    for (n, (id, url)) in marcos.iter().enumerate() {
+        let top = 50 + 70 * n;
+        h.push_str(&format!("<iframe id={id} style='position:absolute;top:{top}px;left:0;width:300px;height:50px;border:0' src='{url}'></iframe>"));
+    }
+    h.push_str(
+        "<script>
+const di = s => document.title += s + ';';
+onmessage = e => di(e.data);
+addEventListener('focus', e => { if (e.target === window) di('top win+'); });
+addEventListener('blur', e => { if (e.target === window) di('top win-'); });
+addEventListener('keydown', () => di('top tecla ' + document.hasFocus()));
+t.addEventListener('focus', () => di('top in+'));
+t.addEventListener('blur', () => di('top in-'));
+t.addEventListener('input', () => di('top texto=' + t.value));
+for (const f of document.querySelectorAll('iframe')) f.addEventListener('focus', () => di('top ' + f.id + '+'));
+function estado() { const a = document.activeElement; di('top es ' + document.hasFocus() + '/' + (a.id || a.tagName)); }
+</script>",
+    );
+    h
+}
+
+/// Las pruebas de foco: la pestana, lo leido de su titulo y las paginas de sus marcos.
+struct Foco {
+    p: Processes,
+    seen: Seen,
+    page: u32,
+    read: usize,
+}
+
+impl Foco {
+    /// Carga `url` y espera a que los `marcos` (id, URL) se vean y hayan saludado.
+    fn start(mut p: Processes, url: &str, marcos: &[(&str, String)]) -> (Foco, Vec<u32>) {
+        let seen = Seen::default();
+        let page = load_in_tab(&mut p, &net(), url, 1);
+        let listos: Vec<String> = marcos.iter().map(|(id, _)| format!("{id} listo")).collect();
+        let listos: Vec<&str> = listos.iter().map(String::as_str).collect();
+        let mut f = Foco { p, seen, page, read: 0 };
+        f.said(&listos);
+        for n in 0..marcos.len() {
+            wait_pixel(&mut f.p, &mut f.seen, page, 250, 70 + 70 * n as u32, BLUE);
+        }
+        let urls: Vec<String> = marcos.iter().map(|m| m.1.clone()).collect();
+        let pages = frames_at(&mut f.p, &mut f.seen, page, &urls);
+        (f, pages)
+    }
+
+    /// Lo contado desde la vez anterior: espera a que haya tanto como `quiero` y exige que lo de
+    /// cada documento sea eso y en ese orden (entre documentos de procesos distintos no lo hay).
+    #[track_caller]
+    fn said(&mut self, quiero: &[&str]) {
+        fn parts(t: &str) -> Vec<&str> {
+            t.split(';').filter(|s| !s.is_empty()).collect()
+        }
+        let want = self.read + quiero.len();
+        let ok = pump_progress(&mut self.p, &mut self.seen, self.page, Duration::from_secs(40), |_, s| parts(s.title()).len() >= want);
+        let all = parts(self.seen.title());
+        let new = &all[self.read.min(all.len())..];
+        let of = |v: &[&str], who: &str| v.iter().filter(|e| e.split(' ').next() == Some(who)).map(|e| e.to_string()).collect::<Vec<_>>();
+        for who in quiero.iter().chain(new).map(|e| e.split(' ').next().unwrap_or_default()) {
+            assert_eq!(of(new, who), of(quiero, who), "desde la marca: {new:?}");
+        }
+        assert!(ok, "falta algo de {quiero:?} en {new:?}; consola: {:#?}", self.p.console(self.page));
+        self.read = all.len();
+    }
+
+    fn click_at(&mut self, y: i32) {
+        click(&mut self.p, self.page, 20, y);
+    }
+
+    fn key(&mut self) {
+        for pressed in [true, false] {
+            self.p.input(self.page, InputEvent::Key { key: 0x41, scancode: 0, pressed, repeat: false, mods: Modifiers::default() });
+        }
+    }
+
+    fn text(&mut self, t: &str) {
+        self.p.input(self.page, InputEvent::Text { text: t.to_string() });
+    }
+
+    /// `estado()` de la pagina de arriba y de cada marco.
+    fn state(&mut self, marcos: &[u32]) {
+        self.p.test_eval(self.page, "estado()");
+        for m in marcos {
+            self.p.test_eval(*m, "estado()");
+        }
+    }
+}
+
+/// El foco sigue a las pulsaciones y a `focus()` entre marcos de otros procesos, con los avisos,
+/// `activeElement` y `hasFocus()` de cada nivel.
+#[test]
+fn focus_follows_clicks_and_scripts_across_frames() {
+    let (a, b, c) = (Site::start("127.0.0.1"), Site::start("127.0.0.2"), Site::start("127.0.0.3"));
+    b.page("/marco", FOCO_MARCO);
+    c.page("/marco", FOCO_MARCO);
+    let marcos = [("a", b.url("/marco?a")), ("b", c.url("/marco?b"))];
+    a.page("/", &foco_arriba(&marcos));
+    let (mut f, m) = Foco::start(processes("engine_child_entry", vec![]), &a.url("/"), &marcos);
+    let page = f.page;
+    // Al cargar, el foco es de la pagina: ningun marco lo tiene.
+    f.state(&m);
+    f.said(&["top es true/BODY", "a es false/BODY", "b es false/BODY"]);
+    // Pulsar en un marco.
+    f.click_at(60);
+    f.said(&["a win+", "a in+", "top win-"]);
+    f.state(&m);
+    f.said(&["top es true/a", "a es true/INPUT", "b es false/BODY"]);
+    f.text("x");
+    f.said(&["a texto=x"]);
+    // En otro marco: la pagina no se entera, el anterior si.
+    f.click_at(130);
+    f.said(&["a in-", "a win-", "b win+", "b in+"]);
+    f.state(&m);
+    f.said(&["top es true/b", "a es false/BODY", "b es true/INPUT"]);
+    // De vuelta a la pagina.
+    f.click_at(10);
+    f.said(&["b in-", "b win-", "top win+", "top in+"]);
+    f.state(&m);
+    f.said(&["top es true/t", "a es false/BODY", "b es false/BODY"]);
+    f.text("y");
+    f.said(&["top texto=y"]);
+    // `focus()` del elemento del marco, del documento de dentro, `parent.focus()` y
+    // `contentWindow.focus()`.
+    f.p.test_eval(page, "a.focus()");
+    f.said(&["top in-", "top a+", "top win-", "a win+"]);
+    f.state(&m);
+    f.said(&["top es true/a", "a es true/BODY", "b es false/BODY"]);
+    f.p.test_eval(m[0], "i.focus()");
+    f.said(&["a in+"]);
+    f.p.test_eval(m[0], "parent.focus()");
+    f.said(&["a in-", "a win-", "top win+"]);
+    f.state(&m);
+    f.said(&["top es true/BODY", "a es false/BODY", "b es false/BODY"]);
+    f.p.test_eval(page, "b.contentWindow.focus()");
+    f.said(&["top win-", "b win+"]);
+    f.state(&m);
+    f.said(&["top es true/b", "a es false/BODY", "b es true/BODY"]);
+    f.key();
+    f.said(&["b tecla true"]);
+    // La ventana del sistema deja de estar delante y vuelve: nadie tiene el foco y vuelve a el.
+    f.p.input(page, InputEvent::Focus { focused: false });
+    f.state(&m);
+    f.said(&["top es false/b", "a es false/BODY", "b es false/BODY"]);
+    f.p.input(page, InputEvent::Focus { focused: true });
+    f.state(&m);
+    f.said(&["top es true/b", "a es false/BODY", "b es true/BODY"]);
+    // El marco con el foco navega a otro sitio, y cambia de proceso: el documento nuevo lo tiene.
+    f.p.test_eval(m[1], &format!("location.href = '{}'", b.url("/marco?c")));
+    f.said(&["c listo"]);
+    let nuevo = frames_at(&mut f.p, &mut f.seen, page, &[b.url("/marco?c")])[0];
+    assert_ne!(nuevo, m[1]);
+    f.p.test_eval(page, "estado()");
+    f.p.test_eval(nuevo, "estado()");
+    f.said(&["top es true/b", "c es true/BODY"]);
+    f.key();
+    f.said(&["c tecla true"]);
+    // El aviso del foco puede adelantar a su documento, con el canal del renderer lleno: no se
+    // pierde.
+    f.p.test_eval(nuevo, "location.search = '?d'");
+    f.p.set_delivery(nuevo, TestDelivery::Stalled);
+    frames_at(&mut f.p, &mut f.seen, page, &[b.url("/marco?d")]);
+    f.p.set_delivery(nuevo, TestDelivery::Normal);
+    f.said(&["d listo"]);
+    f.p.test_eval(nuevo, "estado()");
+    f.said(&["d es true/BODY"]);
+    // El marco con el foco se quita: pasa a quien lo contenia.
+    f.p.test_eval(page, "b.remove()");
+    f.said(&["top win+"]);
+    f.p.test_eval(page, "estado()");
+    f.said(&["top es true/BODY"]);
+    f.key();
+    f.said(&["top tecla true"]);
+    assert!(f.p.violations.is_empty(), "{:?}", f.p.violations);
+}
+
+/// Ninguna tecla llega a un documento que no tiene el foco, tampoco mientras se esta moviendo.
+#[test]
+fn no_key_reaches_a_document_without_the_focus_while_it_moves() {
+    let (a, b, c) = (Site::start("127.0.0.1"), Site::start("127.0.0.2"), Site::start("127.0.0.3"));
+    b.page("/marco", FOCO_MARCO);
+    c.page("/marco", FOCO_MARCO);
+    let marcos = [("a", b.url("/marco?a")), ("b", c.url("/marco?b"))];
+    a.page("/", &foco_arriba(&marcos));
+    let (mut f, _) = Foco::start(processes("engine_child_entry", vec![]), &a.url("/"), &marcos);
+    let page = f.page;
+    let keys = 30;
+    for n in 0..keys {
+        f.p.test_eval(page, ["a.focus()", "b.focus()", "window.focus()"][n % 3]);
+        f.key();
+        // Se deja correr lo que haya llegado, sin esperar a que el foco se asiente.
+        if n % 2 == 0 {
+            pump(&mut f.p, &mut f.seen, Duration::ZERO, |_, _| true);
+        }
+    }
+    let got = |s: &Seen| s.title().split(';').filter(|e| e.contains(" tecla ")).count();
+    assert!(pump_progress(&mut f.p, &mut f.seen, page, Duration::from_secs(40), |_, s| got(s) >= keys), "{}", f.seen.title());
+    let all: Vec<&str> = f.seen.title().split(';').filter(|e| e.contains(" tecla ")).collect();
+    assert_eq!(all.len(), keys);
+    assert!(all.iter().all(|e| e.ends_with("tecla true")), "{all:?}");
+    assert!(f.p.violations.is_empty(), "{:?}", f.p.violations);
+}
+
+/// Un anuncio de otro sitio no se lleva el foco mientras el usuario teclea en la pagina o en un
+/// marco de pago; quien contiene, los del mismo origen y los de la pagina si pueden moverlo.
+#[test]
+fn a_frame_of_another_site_cannot_take_the_focus_from_who_is_typing() {
+    let (a, b, c) = (Site::start("127.0.0.1"), Site::start("127.0.0.2"), Site::start("127.0.0.3"));
+    a.page("/marco", FOCO_MARCO);
+    b.page("/marco", FOCO_MARCO);
+    c.page("/marco", FOCO_MARCO);
+    let marcos = [("p", b.url("/marco?p")), ("q", b.url("/marco?q")), ("z", c.url("/marco?z")), ("s", a.url("/marco?s"))];
+    a.page("/", &foco_arriba(&marcos));
+    let (mut f, m) = Foco::start(processes("engine_child_entry", vec![]), &a.url("/"), &marcos);
+    let (page, p, q, z, s) = (f.page, m[0], m[1], m[2], m[3]);
+    let roba = "intenta(() => { window.focus(); i.blur(); i.focus(); parent.focus(); })";
+    // Antes de que el usuario haga nada, como en Chrome.
+    f.p.test_eval(z, "window.focus()");
+    f.said(&["z win+", "top win-"]);
+    // Tecleando en la pagina.
+    f.click_at(10);
+    f.said(&["z win-", "top win+", "top in+"]);
+    f.text("q");
+    f.said(&["top texto=q"]);
+    f.p.test_eval(z, roba);
+    f.said(&["z in+", "z hecho"]);
+    f.text("r");
+    f.said(&["top texto=qr"]);
+    f.p.test_eval(page, "estado()");
+    f.p.test_eval(z, "estado()");
+    f.said(&["top es true/t", "z es false/INPUT"]);
+    // Tecleando en un marco de pago.
+    f.click_at(60);
+    f.said(&["top in-", "top win-", "p win+", "p in+"]);
+    f.text("4");
+    f.said(&["p texto=4"]);
+    f.p.test_eval(z, roba);
+    f.said(&["z in-", "z in+", "z hecho"]);
+    f.text("2");
+    f.said(&["p texto=42"]);
+    f.p.test_eval(z, "estado()");
+    f.p.test_eval(p, "estado()");
+    f.said(&["z es false/INPUT", "p es true/INPUT"]);
+    // Otro marco del mismo origen que el del foco: el salto de campo en campo.
+    f.p.test_eval(q, "window.focus(); i.focus()");
+    f.said(&["p in-", "p win-", "q in+", "q win+"]);
+    f.text("7");
+    f.said(&["q texto=7"]);
+    // Uno del origen de la pagina.
+    f.p.test_eval(s, "window.focus(); i.focus()");
+    f.said(&["q in-", "q win-", "s in+", "s win+"]);
+    // La pagina, que los contiene, se lo da a quien quiera: tambien al anuncio.
+    f.click_at(60);
+    f.said(&["s in-", "s win-", "p win+", "p in+"]);
+    f.p.test_eval(page, "z.focus()");
+    f.said(&["top z+", "p in-", "p win-", "z win+"]);
+    // El campo que ya tenia enfocado se vuelve a anunciar: sin eso no se podria componer en el.
+    let editable = |s: &Seen| {
+        s.events.iter().rev().find_map(|e| match e {
+            PageEvent::TextInput { editable, .. } => Some(*editable),
+            _ => None,
+        })
+    };
+    let told = pump(&mut f.p, &mut f.seen, Duration::from_secs(40), |_, s| editable(s) == Some(true));
+    assert!(told, "eventos: {}, ultimos: {:?}", f.seen.events.len(), f.seen.events.iter().rev().take(8).collect::<Vec<_>>());
+    // Con el documento del foco cambiado, el usuario aun no ha tecleado en el.
+    f.click_at(60);
+    f.said(&["z in-", "z win-", "p win+", "p in+"]);
+    f.p.test_eval(p, "location.search = '?v'");
+    f.said(&["v listo"]);
+    f.p.test_eval(z, "window.focus()");
+    f.said(&["v win-", "z win+"]);
+    assert!(f.p.violations.is_empty(), "{:?}", f.p.violations);
+}
+
+/// Quien acaba de recibir la pulsacion puede recuperar el foco que un script le quito.
+#[test]
+fn the_frame_the_user_last_used_may_take_the_focus_back() {
+    let (a, b) = (Site::start("127.0.0.1"), Site::start("127.0.0.2"));
+    b.page("/marco", FOCO_MARCO);
+    let marcos = [("z", b.url("/marco?z"))];
+    a.page("/", &foco_arriba(&marcos));
+    let cfg = HostConfig {
+        launch_args: ["engine_child_entry", "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect(),
+        user_activation: Duration::from_secs(3600),
+        gpu: gpu_on(),
+        ..HostConfig::default()
+    };
+    let (mut f, m) = Foco::start(Processes::new(cfg, fonts(), Arc::new(|| {})), &a.url("/"), &marcos);
+    f.click_at(60);
+    f.said(&["z win+", "z in+", "top win-"]);
+    f.p.test_eval(f.page, "t.focus()");
+    f.said(&["top in+", "top win+", "z in-", "z win-"]);
+    f.p.test_eval(m[0], "window.focus()");
+    f.said(&["top in-", "top win-", "z win+"]);
+    assert!(f.p.violations.is_empty(), "{:?}", f.p.violations);
+}
+
+/// Un marco dentro de otro: cada nivel sabe que el foco esta mas abajo, el que lo contiene puede
+/// recuperarlo aunque sea de otro origen y, si se quita, vuelve a el y no a la pagina.
+#[test]
+fn focus_through_nested_frames_is_known_at_every_level() {
+    let (a, b, c) = (Site::start("127.0.0.1"), Site::start("127.0.0.2"), Site::start("127.0.0.3"));
+    c.page("/marco", FOCO_MARCO);
+    b.page("/marco", FOCO_MARCO);
+    b.page(
+        "/medio",
+        &format!(
+            "<!DOCTYPE html><body style='margin:0;background:red'><iframe id=f style='position:absolute;top:0;left:0;width:200px;height:40px;border:0' src='{}'></iframe><script>
+const di = s => top.postMessage('w ' + s, '*');
+addEventListener('focus', e => {{ if (e.target === window) di('win+'); }});
+addEventListener('blur', e => {{ if (e.target === window) di('win-'); }});
+addEventListener('keydown', () => di('tecla ' + document.hasFocus()));
+function estado() {{ di('es ' + document.hasFocus() + '/' + document.activeElement.tagName); }}
+di('listo');
+</script>",
+            c.url("/marco?f")
+        ),
+    );
+    let marcos = [("w", b.url("/medio")), ("z", b.url("/marco?z"))];
+    a.page("/", &foco_arriba(&marcos));
+    let mut p = processes("engine_child_entry", vec![]);
+    let page = load_in_tab(&mut p, &net(), &a.url("/"), 1);
+    let mut f = Foco { p, seen: Seen::default(), page, read: 0 };
+    let ok =
+        pump_progress(&mut f.p, &mut f.seen, page, Duration::from_secs(40), |_, s| ["w listo;", "f listo;", "z listo;"].iter().all(|x| s.title().contains(x)));
+    assert!(ok, "{}", f.seen.title());
+    f.read = 3;
+    wait_pixel(&mut f.p, &mut f.seen, page, 180, 85, BLUE);
+    wait_pixel(&mut f.p, &mut f.seen, page, 250, 70, RED);
+    wait_pixel(&mut f.p, &mut f.seen, page, 250, 140, BLUE);
+    let m = frames_at(&mut f.p, &mut f.seen, page, &[b.url("/medio"), c.url("/marco?f"), b.url("/marco?z")]);
+    let (w, inner, z) = (m[0], m[1], m[2]);
+    f.click_at(60);
+    f.said(&["f win+", "f in+", "top win-"]);
+    f.state(&[w, inner]);
+    f.said(&["top es true/w", "w es true/IFRAME", "f es true/INPUT"]);
+    // Ser del mismo origen que quien lo contiene no basta.
+    f.p.test_eval(z, "intenta(() => window.focus())");
+    f.said(&["z hecho"]);
+    f.p.test_eval(w, "window.focus()");
+    f.said(&["f in-", "f win-", "w win+"]);
+    f.state(&[w, inner]);
+    f.said(&["top es true/w", "w es true/BODY", "f es false/BODY"]);
+    f.click_at(60);
+    f.said(&["w win-", "f win+", "f in+"]);
+    f.p.test_eval(w, "document.getElementById('f').remove()");
+    f.said(&["w win+"]);
+    f.state(&[w]);
+    f.said(&["top es true/w", "w es true/BODY"]);
+    f.key();
+    f.said(&["w tecla true"]);
+    assert!(f.p.violations.is_empty(), "{:?}", f.p.violations);
+}
+
+/// De las ventanas que abren los scripts, `focus()` solo trae delante la que abrio quien lo pide, y
+/// con su pulsacion: `opener.focus()` no hace nada, tampoco recien pulsada la ventana abierta.
+#[test]
+fn a_script_brings_forward_only_the_window_it_opened() {
+    let a = Site::start("127.0.0.1");
+    a.page(
+        "/",
+        "<!DOCTYPE html><title>espera</title><body><script>
+        const w = window.open('/hija', 'hija');
+        onclick = () => { w.focus(); document.title = 'pedida'; };
+        </script>",
+    );
+    a.page("/hija", "<!DOCTYPE html><title>hija</title><body><script>onclick = () => { opener.focus(); document.title = 'probado'; };</script>");
+
+    let net = net();
+    let mut p = popups();
+    let mut seen = Seen::default();
+    let page = load_in_tab(&mut p, &net, &a.url("/"), 1);
+    let mut tab = Tab { id: 7, page: None };
+    let url = opened(&mut p, &mut seen, tab.id);
+    tab.go(&mut p, &net, &url);
+    let child = tab.page.as_ref().unwrap().0;
+    let forward = |s: &Seen| {
+        s.events.iter().filter_map(|e| if let PageEvent::FocusWindow { page, window } = e { Some((*page, *window)) } else { None }).collect::<Vec<_>>()
+    };
+    title_starting(&mut p, &mut seen, "hija");
+    click(&mut p, child, 20, 20);
+    title_starting(&mut p, &mut seen, "probado");
+    assert_eq!(forward(&seen), [], "opener.focus()");
+    click(&mut p, page, 20, 20);
+    title_starting(&mut p, &mut seen, "pedida");
+    assert_eq!(forward(&seen).iter().map(|f| f.0).collect::<Vec<_>>(), [page]);
 }
