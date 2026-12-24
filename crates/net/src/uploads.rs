@@ -4,6 +4,9 @@
 //!
 //! Lo guardado esta acotado en total y, por sitio, a la mitad. Lo que no cabe espera, en su orden; a
 //! quien tiene sitio apartado y deja de mandar mientras otro espera, se le corta.
+//!
+//! La memoria se pide segun llegan los trozos y pudiendo fallar: un cuerpo sin sitio en el sistema
+//! se retira, en vez de acabar con el proceso.
 
 use crate::request::{Body, BodyStore};
 use rsm_url::Site;
@@ -24,6 +27,12 @@ fn lock(held: &Mutex<Held>) -> MutexGuard<'_, Held> {
 }
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
+
+/// Pide sitio en el vector para `n` bytes mas; falso si no lo hay.
+type Reserve = fn(&mut Vec<u8>, usize) -> bool;
+
+/// El primer tramo que se pide para un cuerpo; los siguientes doblan.
+const FIRST_STEP: usize = 4 << 20;
 
 /// El sitio apartado para un cuerpo: se devuelve al soltarlo, desde el hilo que sea.
 struct Room {
@@ -68,16 +77,23 @@ impl BodyStore for Store {
 }
 
 impl Store {
-    fn new(length: u64, room: Room) -> Store {
-        Store { data: Vec::with_capacity(usize::try_from(length).unwrap_or(0)), _room: room }
-    }
-
     fn len(&self) -> u64 {
         self.data.len() as u64
     }
 
-    fn push(&mut self, chunk: &[u8]) {
+    /// Guarda `chunk`, parte de un cuerpo de `length` bytes; falso si no hay memoria.
+    fn push(&mut self, chunk: &[u8], length: u64, reserve: Reserve) -> bool {
+        let need = self.data.len() + chunk.len();
+        if need > self.data.capacity() {
+            let whole = usize::try_from(length).unwrap_or(usize::MAX);
+            let target = self.data.capacity().saturating_mul(2).max(FIRST_STEP).max(need).min(whole);
+            let more = target - self.data.len();
+            if !reserve(&mut self.data, more) {
+                return false;
+            }
+        }
         self.data.extend_from_slice(chunk);
+        true
     }
 
     fn into_body(self) -> Body {
@@ -128,6 +144,8 @@ pub enum Chunk<T> {
     More { grant: u64 },
     /// El cuerpo esta entero.
     Done(T, Body),
+    /// No hay memoria para lo que va del cuerpo: la subida queda retirada.
+    NoMemory(T),
     /// De una subida retirada con trozos aun de camino.
     Late,
     /// De una subida que nadie pidio, fuera de orden o de mas: quien lo manda miente.
@@ -145,13 +163,15 @@ pub struct Uploads<K, T> {
     /// Trozos admitidos de subidas retiradas, que aun pueden llegar: proceso y bytes.
     late: HashMap<K, (u32, u64)>,
     held: Arc<Mutex<Held>>,
+    reserve: Reserve,
 }
 
 impl<K: Copy + Eq + Hash, T> Uploads<K, T> {
     /// `budget`: bytes guardados a la vez; `window`: lo admitido por delante de lo recibido; `wake`:
     /// se llama al soltarse un cuerpo, desde cualquier hilo.
     pub fn new(budget: u64, window: u64, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
-        Uploads { budget, window, wake, pending: HashMap::new(), waiting: VecDeque::new(), late: HashMap::new(), held: Arc::default() }
+        let reserve: Reserve = |data, n| data.try_reserve_exact(n).is_ok();
+        Uploads { budget, window, wake, pending: HashMap::new(), waiting: VecDeque::new(), late: HashMap::new(), held: Arc::default(), reserve }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -199,7 +219,7 @@ impl<K: Copy + Eq + Hash, T> Uploads<K, T> {
             *held.sites.entry(u.site.clone()).or_default() += u.length;
             drop(held);
             let room = Room { held: self.held.clone(), site: u.site.clone(), bytes: u.length, wake: self.wake.clone() };
-            u.store = Some(Store::new(u.length, room));
+            u.store = Some(Store { data: Vec::new(), _room: room });
             u.granted = u.length.min(self.window);
             u.last = Instant::now();
             grants.push(Grant { key, peer: u.peer, bytes: u.granted });
@@ -209,7 +229,7 @@ impl<K: Copy + Eq + Hash, T> Uploads<K, T> {
     }
 
     pub fn chunk(&mut self, key: K, peer: u32, offset: u64, data: &[u8]) -> Chunk<T> {
-        let len = data.len() as u64;
+        let (len, reserve) = (data.len() as u64, self.reserve);
         let Some(u) = self.pending.get_mut(&key).filter(|u| u.peer == peer) else {
             return match self.late.get_mut(&key) {
                 Some((p, left)) if *p == peer && len <= *left => {
@@ -223,7 +243,13 @@ impl<K: Copy + Eq + Hash, T> Uploads<K, T> {
             };
         };
         let Some(store) = u.store.as_mut().filter(|s| offset == s.len() && offset + len <= u.granted) else { return Chunk::Refused };
-        store.push(data);
+        if !store.push(data, u.length, reserve) {
+            let Some(Upload { tag, granted, .. }) = self.pending.remove(&key) else { return Chunk::Refused };
+            if granted > offset + len {
+                self.late.insert(key, (peer, granted - offset - len));
+            }
+            return Chunk::NoMemory(tag);
+        }
         u.last = Instant::now();
         if store.len() < u.length {
             let target = (store.len() + self.window).min(u.length);
@@ -316,6 +342,23 @@ mod tests {
         assert_eq!(u.chunk(1, 7, 30, &[4; 10]), Chunk::Done("1", [[1u8; 10], [2; 10], [3; 10], [4; 10]].concat().into()));
         // El cuerpo entregado se solto al comparar: ya hay sitio.
         assert_eq!(grants(u.admit()), [(2, 10), (4, 10)]);
+    }
+
+    #[test]
+    fn an_upload_that_gets_no_memory_is_dropped_and_the_others_go_on() {
+        let mut u = new();
+        // No hay sitio para mas de 8 bytes juntos.
+        u.reserve = |data, n| data.len() + n <= 8 && data.try_reserve_exact(n).is_ok();
+        u.push(1, 7, site("a"), 50, "1");
+        u.push(2, 7, site("b"), 8, "2");
+        u.admit();
+        assert_eq!(u.chunk(1, 7, 0, &[1; 5]), Chunk::NoMemory("1"));
+        assert!(!u.contains(1));
+        assert_eq!(u.chunk(1, 7, 5, &[1; 5]), Chunk::Late, "lo que ya estaba admitido");
+        assert_eq!(u.chunk(1, 7, 10, &[1]), Chunk::Refused);
+        assert_eq!(u.chunk(2, 7, 0, &[2; 8]), Chunk::Done("2", vec![2u8; 8].into()));
+        u.push(3, 7, site("a"), 50, "3");
+        assert_eq!(grants(u.admit()), [(3, 10)]);
     }
 
     #[test]

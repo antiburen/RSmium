@@ -69,12 +69,13 @@ impl Sink {
 }
 
 /// Punto de entrada desde el hilo de trabajo.
-pub(crate) fn run(inner: Arc<Inner>, req: Request, rank: Rank, tx: SyncSender<Event>, cancel: Arc<AtomicBool>) {
+pub(crate) fn run(inner: Arc<Inner>, req: Request, rank: Rank, tx: SyncSender<Event>, cancel: Arc<AtomicBool>, abort: Arc<Abort>) {
     let sink = Sink { tx, cancel: cancel.clone() };
     let total = req.timeout.or(inner.config.total_timeout).unwrap_or(NO_DEADLINE);
     let ctx = Ctx { cancel, idle: inner.config.read_timeout, deadline: Instant::now() + total };
     let mut f = Fetcher::new(inner.clone(), req, ctx);
     f.rank = rank;
+    f.writing = Some(abort);
     if let Err(e) = f.main(&sink)
         && (!matches!(e, NetError::Cancelled) || !sink.cancel.load(Ordering::Relaxed))
     {
@@ -240,6 +241,8 @@ struct Fetcher {
     upgrade_deadline: Option<Instant>,
     /// En un `preconnect`, como cortarlo.
     abort: Option<Arc<Abort>>,
+    /// En una peticion: donde dejar el socket mientras se escribe un cuerpo grande.
+    writing: Option<Arc<Abort>>,
     /// Turno al esperar plaza con el host.
     rank: Rank,
     /// Tiempos para Resource Timing.
@@ -300,6 +303,7 @@ impl Fetcher {
             manual_redirect: false,
             upgrade_deadline: None,
             abort: None,
+            writing: None,
             rank: (0, 0),
             rec: crate::timing::Recorder::new(),
         }
@@ -954,6 +958,10 @@ impl Fetcher {
             self.uploaded(body.len());
         } else {
             let mut sent = 0;
+            // Si el servidor no lee, la escritura se queda esperando: abandonar cierra el socket.
+            if let Some(a) = &self.writing {
+                a.watch(conn.stream.tcp());
+            }
             for chunk in body.bytes().chunks(UPLOAD_CHUNK) {
                 self.ctx.check().map_err(|e| (e, false))?;
                 if conn.answered(&self.ctx) {
@@ -966,6 +974,9 @@ impl Fetcher {
                 }
                 sent += chunk.len();
                 self.uploaded(sent);
+            }
+            if self.writing.as_ref().is_some_and(|a| !a.release()) {
+                return Err((NetError::Cancelled, false));
             }
         }
         let head = match h1::read_head(&mut conn, &self.ctx, self.limit(self.inner.config.response_timeout)) {

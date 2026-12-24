@@ -118,7 +118,7 @@ impl Fetch {
         let (tx, rx) = std::sync::mpsc::channel();
         let state = State { tx: Some(tx), next: None, next_cancel: None };
         let source = Arc::new(Source { state: Mutex::new(state), closed: Mutex::new(false), listener: Box::new(listener) });
-        (Feeder(source.clone()), Fetch { rx, cancel: Arc::default(), finished: false, source: Some(source) })
+        (Feeder(source.clone()), Fetch { rx, cancel: Arc::default(), finished: false, source: Some(source), abort: None })
     }
 
     /// El canal se cerro: si fue para seguir por otra peticion, se sigue por ella.
@@ -127,6 +127,7 @@ impl Fetch {
         std::mem::swap(&mut self.rx, &mut next.rx);
         // La suya pasa a ser la nuestra; al soltarla queda una bandera que nadie mira.
         self.cancel = std::mem::take(&mut next.cancel);
+        self.abort = next.abort.take();
         self.finished = next.finished;
         self.source = std::mem::take(&mut next.source);
         true
@@ -191,6 +192,19 @@ mod tests {
         assert!(fetch.recv().is_none());
         drop(fetch);
         assert_eq!(*heard.lock().unwrap(), [Feed::Read(3), Feed::Closed]);
+    }
+
+    #[test]
+    fn what_takes_over_is_not_cancelled_until_the_reader_lets_go() {
+        let (feeder, mut fetch, _) = fed();
+        let abort = Arc::new(crate::client::Abort::default());
+        let (tx, rx) = std::sync::mpsc::channel();
+        feeder.hand_over(Fetch { rx, cancel: abort.cancel.clone(), finished: false, source: None, abort: Some(abort.clone()) });
+        tx.send(Event::Data(vec![1])).unwrap();
+        assert!(matches!(fetch.recv(), Some(Event::Data(_))));
+        assert!(!abort.cancel.load(std::sync::atomic::Ordering::SeqCst), "seguir por otra no la cancela");
+        drop(fetch);
+        assert!(abort.cancel.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     #[test]
