@@ -37,10 +37,10 @@ pub(crate) mod storage_out;
 use crate::keepalive;
 use crate::network::sockets;
 pub use crate::network::{broker, scripts};
-pub use crate::playback::{gpu_memory, media, mixer};
 pub use crate::service_workers::Asker;
 use crate::service_workers::{ServiceWorkers, SwResponse};
 use crate::shared_workers::{self, SharedWorkers};
+pub use rsm_mediahost::{gpu_memory, media, mixer};
 
 use crate::inbox::{Inbox, Waker};
 use crate::storage::LocalStorage;

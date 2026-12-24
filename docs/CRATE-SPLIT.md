@@ -159,8 +159,9 @@ testmode, `UaVariant`, `main_entry`); `rsm-host` carries the module exception `r
 process loads the whole binary; the split guarantees at compile time that its code does not call the broker's.
 
 **Cut of `rsm-host` (done, move only), when it passed its 25 000 lines:** `rsm-host-base` (startup, hang, sending
-to a renderer, inbox) and `rsm-gpuhost` (the browser's side of the GPU process, without the WebGL contexts of pages,
-which are part of the broker's `Processes`).
+to a renderer, inbox), `rsm-gpuhost` (the browser's side of the GPU process, without the WebGL contexts of pages,
+which are part of the broker's `Processes`) and `rsm-mediahost` (playback). What playback asked the broker about
+opaque responses moved to `rsm_net::orb::withheld`.
 
 **Next work (noted, not done):**
 - Separate executables per process (renderer, media, GPU), so that the broker's code is not even

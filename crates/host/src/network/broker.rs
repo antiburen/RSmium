@@ -323,19 +323,6 @@ pub fn is_pdf_mime(content_type: &str) -> bool {
     matches!(mime_essence(content_type).as_str(), "application/pdf" | "text/pdf")
 }
 
-/// Respuestas opacas que nunca se entregan a un renderer (como CORB): documentos de datos que
-/// no pueden ser subrecursos legitimos sin CORS.
-fn opaque_body_blocked(content_type: &str) -> bool {
-    let m = mime_essence(content_type);
-    m == "text/html"
-        || m == "application/json"
-        || m == "text/json"
-        || m.ends_with("+json")
-        || m == "text/xml"
-        || m == "application/xml"
-        || (m.ends_with("+xml") && m != "image/svg+xml")
-}
-
 /// Cabecera filtrada para el renderer. Devuelve tambien si el cuerpo se retiene.
 pub fn filter_head(h: &rsm_net::ResponseHead) -> (p::ResponseHead, bool) {
     let content_type = h.headers.get("content-type").unwrap_or("").chars().take(1024).collect::<String>();
@@ -348,7 +335,7 @@ pub fn filter_head(h: &rsm_net::ResponseHead) -> (p::ResponseHead, bool) {
     };
     let opaque = matches!(kind, p::ResponseKind::Opaque | p::ResponseKind::OpaqueRedirect);
     if opaque {
-        let blocked = opaque_body_blocked(&content_type) || kind == p::ResponseKind::OpaqueRedirect;
+        let blocked = rsm_net::orb::withheld(h);
         let content_type = if blocked { "application/octet-stream".to_string() } else { opaque_content_class(&content_type) };
         let headers = opaque_marks(h);
         let head = p::ResponseHead { url: String::new(), status: 0, status_text: String::new(), content_type, headers, kind, redirected: false };
@@ -875,6 +862,7 @@ pub(crate) fn pump_parking(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rsm_net::orb::opaque_body_blocked;
 
     /// El renderer recibe el tipo de cada respuesta: la pagina lo ve en `response.type`.
     #[test]

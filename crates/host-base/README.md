@@ -1,7 +1,7 @@
 # rsm-host-base
 
-What the broker and the crates split out of it share to launch and attend child processes. Split out of
-`rsm-host` (docs/CRATE-SPLIT.md), below `rsm-gpuhost`.
+What the broker and the two crates split out of it share to launch and attend child processes. Split out of
+`rsm-host` (docs/CRATE-SPLIT.md), below `rsm-gpuhost` and `rsm-mediahost`.
 
 ## Allowed dependencies
 `rsm-sys`, `rsm-protocol` (`pruebas/capas.txt`). It must not reach the network, broker, profile, renderer or engine.

@@ -18,6 +18,28 @@
 //! El destino de la peticion no interviene: lo elige el renderer. Riesgo aceptado (como Chrome):
 //! un HTML que empieza por texto, JSONP y un prefijo reflejado por el servidor pasan.
 
+/// Respuestas opacas que nunca se entregan a un renderer (como CORB): documentos de datos que
+/// no pueden ser subrecursos legitimos sin CORS.
+pub fn opaque_body_blocked(content_type: &str) -> bool {
+    let m = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    m == "text/html"
+        || m == "application/json"
+        || m == "text/json"
+        || m.ends_with("+json")
+        || m == "text/xml"
+        || m == "application/xml"
+        || (m.ends_with("+xml") && m != "image/svg+xml")
+}
+
+/// El cuerpo de `h` se retiene: es opaca y de [`opaque_body_blocked`], o una redireccion opaca.
+pub fn withheld(h: &crate::ResponseHead) -> bool {
+    match h.response_type {
+        crate::ResponseType::OpaqueRedirect => true,
+        crate::ResponseType::Opaque => opaque_body_blocked(&h.headers.get("content-type").unwrap_or("").chars().take(1024).collect::<String>()),
+        _ => false,
+    }
+}
+
 /// Bytes del cuerpo que se miran como mucho.
 pub const SNIFF_BYTES: usize = 1024;
 

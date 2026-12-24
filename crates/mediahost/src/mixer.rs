@@ -7,10 +7,10 @@
 //! esta en cola. Sin sonido (video mudo, elemento o pestana en silencio) el dispositivo ni se
 //! abre: un sumidero nulo consume las muestras al mismo ritmo.
 
-use crate::media::Shm;
 use rsm_media::audio::{Resampler, Stretcher, apply_gain, energy};
 use rsm_media::shared::{Control, MEDIA_AUDIO_DONE, MEDIA_FINISHED, MEDIA_STARVING, RingReader};
 use rsm_media::{TICKS, to_ticks};
+use rsm_mediaproc::media::Shm;
 use rsm_sys::media::audio::{AudioOutput, device_lost};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

@@ -8,10 +8,9 @@
 //! pagina anade a sus `SourceBuffer`, ya demultiplexado por el renderer.
 
 use super::media::{Inner, Player, Process, Want, lock};
-use crate::media::Shm;
-use crate::network::broker;
 use rsm_media::mime::Container;
 use rsm_media::shared::{CONTROL_LEN, ring_len};
+use rsm_mediaproc::media::Shm;
 use rsm_net::{Client, Event, Fetch, Request};
 use rsm_protocol::media::{MAX_MEDIA_CHUNK, ToMedia};
 use rsm_protocol::{MediaEvent, MseOp};
@@ -107,7 +106,7 @@ impl Download<'_> {
             }
         }
         // Los documentos opacos que nunca se entregan a una pagina tampoco se decodifican.
-        if broker::filter_head(&head).1 {
+        if rsm_net::orb::withheld(&head) {
             return Err((4, "respuesta bloqueada".into()));
         }
         let later = self.final_url.is_some();
