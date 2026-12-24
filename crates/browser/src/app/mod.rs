@@ -774,10 +774,10 @@ impl App {
         self.kept_tabs()
             .into_iter()
             .map(|(w, kept)| {
-                let size = w.win.outer_rect();
+                let (size, maximized) = w.win.normal_placement();
                 let active = w.tabs.iter().take(w.active).filter(|t| t.url().is_some()).count().min(kept.len() - 1) as u32;
                 let tabs = kept.into_iter().filter_map(|t| Some(SessionTab { url: t.url()?.as_str().into(), title: t.title(), pinned: t.pinned })).collect();
-                SessionWindow { tabs, active, bounds: (size.x, size.y), size: (size.width, size.height), maximized: w.maximized }
+                SessionWindow { tabs, active, bounds: (size.x, size.y), size: (size.width, size.height), maximized }
             })
             .collect()
     }

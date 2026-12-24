@@ -2362,7 +2362,7 @@ impl Processes {
             ToBrowser::FontRequest { file } => {
                 h.font_requests += 1;
                 if h.font_requests > self.cfg.max_font_requests {
-                    let _ = delivery::post(&h.chan, &ToRenderer::FontData { file, shared: None });
+                    let _ = delivery::post(&h.chan, &ToRenderer::FontData { file, shared: None, frozen: false });
                 } else {
                     self.font_server.request(file, h.process.clone(), h.chan.clone());
                 }

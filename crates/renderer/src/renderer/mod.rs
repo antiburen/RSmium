@@ -12,13 +12,13 @@ mod dialogs;
 pub mod engine;
 mod formats;
 pub mod page;
-mod passkeys;
 pub use crate::provisional;
 use crate::{fonts, pdf_view};
 pub mod webgl;
 
 use crate::compositor::{self, Msg, Positions};
 use crate::outbox::Outbox;
+use crate::passkeys;
 use engine::{EngineFactory, EngineHost, EngineInit, Environment, FetchRequest, NavigationRequest, PageEngine, ScriptContext};
 use rsm_engine::host::{Clipboard, WsNotice};
 use rsm_protocol::{
@@ -47,6 +47,8 @@ pub const ENGINE_AUTOPLAY: EngineFactory = page::create_with_autoplay;
 const COMMIT_TIMEOUT: Duration = Duration::from_millis(500);
 /// Lo mas que se atienden mensajes seguidos antes de pasar por el motor y la pantalla.
 const DRAIN_BUDGET: Duration = Duration::from_millis(12);
+/// Con menos margen hasta lo siguiente que hacer, el hilo no esta libre para recoger basura.
+const IDLE_SLACK: Duration = Duration::from_millis(8);
 /// Lo mas que la entrada del usuario retrasa el fotograma y las tareas.
 const INPUT_STARVATION: Duration = Duration::from_millis(100);
 /// Presupuesto de fuentes cargadas en el renderer.
@@ -139,7 +141,7 @@ fn read_browser(chan: &Channel, replies: &fonts::FontReplies, comp: &mpsc::Sende
             Err(e) => break salida_por(&e),
         };
         match ToRenderer::decode(&b) {
-            Ok(ToRenderer::FontData { file, shared }) => replies.deliver(file, shared),
+            Ok(ToRenderer::FontData { file, shared, frozen }) => replies.deliver(file, shared, frozen),
             Ok(ToRenderer::Gl { ctx, data }) => webgl::deliver(ctx, data.0),
             // El hilo principal esta esperandola.
             Ok(m @ ToRenderer::DialogReply { .. }) => dialogs::on_message(&m),
@@ -249,6 +251,12 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
     // Lo recibido y aun sin atender: la entrada del usuario se adelanta al resto (ver `next`).
     let mut backlog: VecDeque<Wake> = VecDeque::new();
     loop {
+        if backlog.is_empty() {
+            match rx.try_recv() {
+                Ok(m) => backlog.push_back(m),
+                Err(_) => p.collect_when_idle(),
+            }
+        }
         if backlog.is_empty() {
             let timeout = p.next_deadline().map_or(Duration::from_secs(5), |d| d.saturating_duration_since(Instant::now()));
             // Con un temporizador a punto de vencer, la espera se afina.
@@ -363,12 +371,26 @@ pub(crate) struct PageCtx {
     pixels: Vec<u8>,
     /// El documento ha pedido irse desde la ultima vez que se miro.
     navigated: bool,
+    /// El documento que ya disparo `load`; 0 ninguno.
+    loaded: DocumentId,
 }
 
 impl PageCtx {
     #[cfg(test)]
     pub(crate) fn for_test(id: PageId, doc: DocumentId, fonts: Arc<FontDb>) -> PageCtx {
-        PageCtx { id, doc, fonts, out: Vec::new(), dirty: true, raf: false, next_id: 0, frame_acks: Vec::new(), pixels: Vec::new(), navigated: false }
+        PageCtx {
+            id,
+            doc,
+            fonts,
+            out: Vec::new(),
+            dirty: true,
+            raf: false,
+            next_id: 0,
+            frame_acks: Vec::new(),
+            pixels: Vec::new(),
+            navigated: false,
+            loaded: 0,
+        }
     }
 
     fn id(&mut self) -> u32 {
@@ -496,6 +518,9 @@ impl EngineHost for PageCtx {
         self.out.push(ToBrowser::ContextMenu { page: self.id, doc: self.doc, info });
     }
     fn load_state(&mut self, state: LoadState, progress: f32) {
+        if state == LoadState::Complete {
+            self.loaded = self.doc;
+        }
         self.out.push(ToBrowser::LoadStateChanged { page: self.id, doc: self.doc, state, progress: progress.clamp(0.0, 1.0) });
     }
     fn find_result(&mut self, find_id: u32, matches: u32, active: u32, final_update: bool) {
@@ -768,6 +793,10 @@ struct Page {
     parts: Vec<u8>,
     /// Lo mismo para cada WebSocket (`WsPart`).
     ws_parts: HashMap<u32, Vec<u8>>,
+    /// Sus documentos son de un marco.
+    child: bool,
+    /// El documento tras cuya carga ya se recogio basura; 0 ninguno.
+    collected: DocumentId,
 }
 
 struct Process {
@@ -934,6 +963,7 @@ impl Process {
                     frame_acks: Vec::new(),
                     pixels: Vec::new(),
                     navigated: false,
+                    loaded: 0,
                 };
                 let geometry = (*width, *height, *scale, *zoom);
                 self.pages.insert(
@@ -954,6 +984,8 @@ impl Process {
                         claim: Default::default(),
                         parts: Vec::new(),
                         ws_parts: HashMap::new(),
+                        child: false,
+                        collected: 0,
                     },
                 );
                 return true;
@@ -1210,6 +1242,7 @@ impl Process {
             }
             T::FrameContext { doc, tab, depth, ancestors, origin, base, name, cookies_blocked, look, .. } => {
                 p.claim.frame = Some((doc, origin.clone()));
+                p.child = true;
                 e.frame_context(h, engine::FrameContext { doc, tab, depth, ancestors, origin, base, name, cookies_blocked, look })
             }
             T::Fullscreen { doc, request, on, .. } if doc == h.doc => e.fullscreen_reply(h, request, on),
@@ -1327,6 +1360,32 @@ impl Process {
             [p.next_tick, frame.filter(|_| p.visible), commit].into_iter().flatten().min()
         };
         self.pages.values().filter(|p| !p.frozen).filter_map(each).min()
+    }
+
+    /// Con el hilo libre (nada en cola ni a punto de vencer), recoge tras `load`.
+    fn collect_when_idle(&mut self) {
+        let soon = Instant::now() + IDLE_SLACK;
+        if self.next_deadline().is_none_or(|d| d > soon) {
+            self.collect_loaded();
+        }
+    }
+
+    /// Recoge la basura que dejo cargar un documento superior, una vez por documento: el entorno
+    /// de JavaScript deja al crearse tanta como lo que ocupa. Los marcos no: el de la pagina que
+    /// los contiene recoge el runtime que comparten, y uno tras otro no encadenan recolecciones.
+    /// Dice si recogio.
+    fn collect_loaded(&mut self) -> bool {
+        let due = self.pages.iter().find(|(_, p)| !p.child && !p.frozen && p.ctx.loaded == p.ctx.doc && p.collected != p.ctx.doc);
+        let Some(id) = due.map(|(id, _)| *id) else { return false };
+        self.lend(id);
+        if let Some(p) = self.pages.get_mut(&id) {
+            p.collected = p.ctx.doc;
+            p.engine.collect_garbage();
+            p.engine.settle(&mut p.ctx);
+            Self::flush(&self.chan, &mut self.outbox, &mut p.ctx);
+        }
+        self.give_back(id);
+        true
     }
 
     /// Si a algun temporizador de una pagina a la vista le queda poco.
@@ -2011,6 +2070,41 @@ mod tests {
                 m => before.push(m),
             }
         }
+    }
+
+    /// La basura de cargar se recoge una vez por documento superior ya cargado: ni antes de
+    /// `load` ni en un marco.
+    #[test]
+    fn garbage_is_collected_once_after_load_and_only_for_top_documents() {
+        const TOP: PageId = 7;
+        const CHILD: PageId = 8;
+        let (mut p, out, _comp) = process();
+        p.handle(ToRenderer::CreatePage { page: 9, width: 200, height: 200, scale: 1.0, zoom: 1.0, visible: true });
+        assert!(!p.collect_loaded(), "sin documento");
+        p.handle(ToRenderer::ClosePage { page: 9 });
+        let html = "<!DOCTYPE html><body><iframe src='/hijo'></iframe><script>var a = [1];</script>";
+        open(&mut p, Opened { page: TOP, doc: 1, url: "https://a.ejemplo.test/", agent: 5, isolated: false, frame: None, html });
+        let (_, sent) = ask(&mut p, &out, TOP, "1");
+        assert!(!p.collect_loaded(), "el marco aun no cargo, ni `load`");
+        let key = sent.iter().find_map(|m| match m {
+            ToBrowser::FrameNavigate { frame, .. } => Some(*frame),
+            _ => None,
+        });
+        let frame = Some((TOP, "https://a.ejemplo.test"));
+        let html = "<!DOCTYPE html><script>var b = [2];</script>";
+        open(&mut p, Opened { page: CHILD, doc: 2, url: "https://a.ejemplo.test/hijo", agent: 5, isolated: false, frame, html });
+        p.handle(ToRenderer::FrameLoaded { page: TOP, doc: 1, frame: key.expect("el marco se pidio") });
+        // `load` sale en una tarea: hasta que las dos paginas lo dispararon.
+        for _ in 0..10_000 {
+            if p.pages[&TOP].ctx.loaded == 1 && p.pages[&CHILD].ctx.loaded == 2 {
+                break;
+            }
+            p.tick_and_paint();
+        }
+        assert_eq!((p.pages[&TOP].ctx.loaded, p.pages[&CHILD].ctx.loaded), (1, 2));
+        assert!(p.collect_loaded());
+        assert_eq!((p.pages[&TOP].collected, p.pages[&CHILD].collected), (1, 0));
+        assert!(!p.collect_loaded(), "una vez por documento, y el marco nunca");
     }
 
     /// Dos documentos a los que el navegador da el mismo agente: el que contiene (pagina 7) y un

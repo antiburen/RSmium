@@ -178,7 +178,7 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
         },
         ToRenderer::ClipboardPixels { page: 1, data: Bytes(vec![1; 8]) },
         ToRenderer::ClipboardReply { page: 1, doc: 9, request: 3, status: ClipboardStatus::NotFocused, data: ClipboardData::default() },
-        ToRenderer::FontData { file: 2, shared: Some((0x44, 1234)) },
+        ToRenderer::FontData { file: 2, shared: Some((0x44, 1234)), frozen: true },
         ToRenderer::DialogReply { page: 1, dialog: 1, accepted: true, text: None },
         ToRenderer::PermissionReply { page: 1, request: 2, granted: None },
         ToRenderer::CookieReply { page: 1, request: 3, cookies: "a=b".into() },

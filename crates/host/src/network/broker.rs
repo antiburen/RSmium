@@ -423,6 +423,10 @@ pub(crate) fn send(chan: &AsyncChannel, m: &p::ToRenderer, patience: &mut Option
 /// Como [`send`], pero no envia nada si `gone` esta puesto. Lo tiene tomado mientras encola: al
 /// ponerlo, el mensaje ya esta delante de lo que envie quien lo pone, o no sale.
 fn send_unless(chan: &AsyncChannel, m: &p::ToRenderer, patience: &mut Option<Patience>, gone: Option<&Mutex<bool>>) -> bool {
+    // Uno que no vale no sale; el renderer sigue ahi.
+    if !crate::delivery::checked(m) {
+        return true;
+    }
     let bytes = m.encode();
     loop {
         let held = gone.map(|g| g.lock().unwrap_or_else(PoisonError::into_inner));

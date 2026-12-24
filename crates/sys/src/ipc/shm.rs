@@ -315,15 +315,18 @@ impl std::fmt::Debug for SharedMemory {
 
 /// Archivo de solo lectura cuyo contenido no cambia mientras vive el valor, accesible sin copiarlo.
 ///
-/// Solo se construye aqui, con [`FrozenMemory::open_file`]: el archivo se abre sin compartir la
-/// escritura (`FILE_SHARE_READ`), asi que la apertura falla si alguien lo tiene abierto para
-/// escribir (o tiene una seccion escribible suya), y nadie puede abrirlo para escribir, ni
-/// borrarlo ni renombrarlo, mientras el handle siga abierto; el handle vive con el valor. Una
-/// region recibida de otro proceso no puede ser `FrozenMemory`: ese proceso podria tener una
-/// vista escribible de la misma seccion; se lee con [`SharedMemory::read`].
+/// Con [`FrozenMemory::open_file`] el archivo se abre sin compartir la escritura
+/// (`FILE_SHARE_READ`), asi que la apertura falla si alguien lo tiene abierto para escribir (o
+/// tiene una seccion escribible suya), y nadie puede abrirlo para escribir, ni borrarlo ni
+/// renombrarlo, mientras el handle siga abierto; el handle vive con el valor.
+///
+/// Con [`FrozenMemory::from_broker`] quien mantiene ese handle es el proceso broker. Ninguna
+/// otra region recibida puede ser `FrozenMemory`: quien la envia podria tener una vista
+/// escribible de la misma seccion; se lee con [`SharedMemory::read`].
 pub struct FrozenMemory {
     m: SharedMemory,
-    _file: std::fs::File,
+    /// El handle que impide los cambios; `None`: lo tiene el broker.
+    _file: Option<std::fs::File>,
 }
 
 impl FrozenMemory {
@@ -332,7 +335,18 @@ impl FrozenMemory {
         use std::os::windows::fs::OpenOptionsExt;
         let file = std::fs::OpenOptions::new().read(true).share_mode(k32::FILE_SHARE_READ).open(path)?;
         let m = SharedMemory::from_file(&file)?;
-        Ok(FrozenMemory { m, _file: file })
+        Ok(FrozenMemory { m, _file: Some(file) })
+    }
+
+    /// La seccion de un archivo que el broker abrio con [`FrozenMemory::open_file`], compartio
+    /// con [`FrozenMemory::share_with`] y mantiene abierto mientras este proceso viva.
+    ///
+    /// **Solo para eso, y nada lo puede comprobar desde aqui**: que el contenido no cambie es
+    /// promesa de quien envia. Vale para el broker porque es quien lanzo este proceso y ya puede
+    /// escribir en su memoria; no vale para secciones de nadie mas.
+    pub fn from_broker(value: SharedHandle, len: usize) -> io::Result<FrozenMemory> {
+        let m = SharedMemory::open_received(value, len, SharedAccess::ReadOnly)?;
+        Ok(FrozenMemory { m, _file: None })
     }
 
     pub fn len(&self) -> usize {
@@ -353,7 +367,7 @@ impl AsRef<[u8]> for FrozenMemory {
     fn as_ref(&self) -> &[u8] {
         // SAFETY: vista legible de al menos `len` bytes que vive con `self`. Nadie la modifica:
         // aqui es de solo lectura y el archivo esta abierto sin compartir la escritura mientras
-        // viva `self` (ver el tipo).
+        // viva `self`, por este proceso o por el broker (ver el tipo y `from_broker`).
         unsafe { std::slice::from_raw_parts(self.m.ptr.as_ptr(), self.m.len) }
     }
 }
@@ -425,6 +439,22 @@ mod tests {
         assert!(ro.write(0, b"x").is_err());
         drop((f, ro));
         std::fs::write(&path, b"otro").unwrap();
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// Lo que recibe quien no tiene el archivo: se presta mientras el otro lo mantiene congelado.
+    #[test]
+    fn a_broker_section_is_borrowed() {
+        let path = std::env::temp_dir().join(format!("rsm-recibido-{}", std::process::id()));
+        std::fs::write(&path, b"fuente").unwrap();
+        let mine = FrozenMemory::open_file(&path).unwrap();
+        let h = mine.share_with(crate::process::current_process().as_handle()).unwrap();
+        let theirs = FrozenMemory::from_broker(h, 6).unwrap();
+        assert_eq!(theirs.as_ref(), b"fuente");
+        assert!(std::fs::OpenOptions::new().write(true).open(&path).is_err());
+        let h = mine.share_with(crate::process::current_process().as_handle()).unwrap();
+        assert!(FrozenMemory::from_broker(h, 1 << 20).is_err(), "mas de lo que hay");
+        drop((theirs, mine));
         std::fs::remove_file(&path).unwrap();
     }
 

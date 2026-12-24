@@ -17,6 +17,7 @@ mod history;
 pub mod identity;
 pub mod media;
 mod outbox;
+mod passkeys;
 pub mod pdf_view;
 pub mod provisional;
 pub mod renderer;

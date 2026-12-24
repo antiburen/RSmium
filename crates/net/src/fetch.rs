@@ -34,6 +34,11 @@ const NO_DEADLINE: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
 const WRITE_STALL: Duration = Duration::from_secs(60);
 /// Bytes maximos de la respuesta de un proxy a CONNECT.
 const MAX_PROXY_RESPONSE: usize = 16 * 1024;
+/// Cuerpo de un preflight que aun se lee para no cerrar su conexion.
+const MAX_PREFLIGHT_BODY: u64 = 4096;
+/// Lo que se espera como mucho por ese cuerpo: la peticion que va detras no puede depender de que
+/// el servidor llegue a mandarlo.
+const PREFLIGHT_BODY_WAIT: Duration = Duration::from_millis(50);
 /// ALPN que se ofrece.
 pub(crate) const ALPN: &[&[u8]] = &[b"h2", b"http/1.1"];
 
@@ -762,8 +767,16 @@ impl Fetcher {
             h.append("sec-fetch-dest", "empty");
         }
         // Un preflight nunca lleva credenciales, ni va por una conexion que las haya llevado.
-        let resp = self.network(url, &Method::Options, &h, &Body::Empty, false)?;
+        let mut resp = self.network(url, &Method::Options, &h, &Body::Empty, false)?;
         let age = policy::check_preflight(&origin, self.req.credentials, &self.method, &unsafe_h, resp.status, &resp.headers).map_err(NetError::Blocked)?;
+        // Sin cuerpo o con uno pequeno, se lee y la conexion queda para lo que va detras; soltarla
+        // a medias cerraria la de HTTP/1.1. Si falla al leerlo o no ha llegado, se cierra y ya.
+        let small = resp.headers.get("content-length").and_then(|v| v.parse::<u64>().ok()).is_some_and(|n| n <= MAX_PREFLIGHT_BODY);
+        if resp.status == 204 || small {
+            let deadline = self.ctx.deadline.min(Instant::now() + PREFLIGHT_BODY_WAIT);
+            let brief = Ctx { cancel: self.ctx.cancel.clone(), idle: self.ctx.idle, deadline };
+            while let Ok(Some(_)) = resp.body.next(&brief) {}
+        }
         drop(resp);
         if age > 0 {
             let mut g = match self.inner.preflight.lock() {

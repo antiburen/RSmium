@@ -89,7 +89,10 @@ impl StorageOut {
             return false;
         }
         let end = r.data.len().min(r.at + r.chunk());
-        match chan.send(r.message(end).encode()) {
+        let m = r.message(end);
+        // Uno que no vale se da por enviado: el renderer no lo leeria nunca.
+        let sent = if crate::delivery::checked(&m) { chan.send(m.encode()) } else { Ok(()) };
+        match sent {
             Ok(()) => r.at = end,
             // El mismo trozo, cuando se vacie.
             Err(IpcError::QueueFull) => return false,

@@ -177,10 +177,12 @@ impl Processes {
         | CredentialsEvent::Asserted { id, .. }
         | CredentialsEvent::Failed { id, .. }
         | CredentialsEvent::Available { id, .. }) = event;
-        let bytes = ToRenderer::Credentials { page, doc, event }.encode();
+        let message = ToRenderer::Credentials { page, doc, event };
+        let fits = crate::delivery::checked(&message);
+        let bytes = message.encode();
         // Perder una respuesta dejaria la promesa sin resolver: las pequenas van por la reserva
         // de control, y si una grande no cabe se avisa del fallo por ella.
-        if h.chan.send_control(bytes.clone()).is_ok() || h.chan.send(bytes).is_ok() {
+        if fits && (h.chan.send_control(bytes.clone()).is_ok() || h.chan.send(bytes).is_ok()) {
             return;
         }
         let lost = ToRenderer::Credentials { page, doc, event: CredentialsEvent::Failed { id, error: CredentialsError::Unknown } };

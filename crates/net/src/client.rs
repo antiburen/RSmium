@@ -703,6 +703,62 @@ mod tests {
         assert!(c.response_timeout >= Duration::from_secs(3600) && c.read_timeout >= Duration::from_secs(3600));
     }
 
+    /// Con la unica conexion del host ocupada, lo que espera sale segun lo que la pagina dice de su
+    /// urgencia: la imagen `fetchpriority=high` antes que el script `async` pedido antes que ella.
+    #[test]
+    fn with_the_connections_full_the_page_hint_decides_what_goes_first() {
+        use crate::{Destination, Priority};
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (seen_tx, seen) = mpsc::channel::<String>();
+        let (release, gate) = mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let (mut buf, mut chunk) = (Vec::new(), [0u8; 1024]);
+            loop {
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut chunk) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                    }
+                }
+                let path = String::from_utf8_lossy(&buf).split_whitespace().nth(1).unwrap_or_default().to_string();
+                buf.clear();
+                let held = path == "/held";
+                if seen_tx.send(path).is_err() || held && gate.recv().is_err() {
+                    return;
+                }
+                if s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").is_err() {
+                    return;
+                }
+            }
+        });
+        let client = Client::new(Config { max_connections_per_host: 1, ..Config::default() }).unwrap();
+        client.allow_http("127.0.0.1");
+        let get = |path: &str, destination, priority| {
+            let url = rsm_url::Url::parse(&format!("http://127.0.0.1:{port}{path}")).unwrap();
+            client.fetch(Request { destination, priority, ..Request::get(url) })
+        };
+        // Los plazos solo evitan que la prueba se cuelgue.
+        let limit = Duration::from_secs(60);
+        let held = get("/held", Destination::Script, Priority::Auto);
+        assert_eq!(seen.recv_timeout(limit).as_deref(), Ok("/held"));
+        let script = get("/async.js", Destination::Script, Priority::Low);
+        let image = get("/high.png", Destination::Image, Priority::High);
+        let end = std::time::Instant::now() + limit;
+        while client.inner.pool.waiting() < 2 {
+            assert!(std::time::Instant::now() < end, "las dos peticiones no llegan a la cola");
+            std::thread::yield_now();
+        }
+        release.send(()).unwrap();
+        assert_eq!(seen.recv_timeout(limit).as_deref(), Ok("/high.png"));
+        assert_eq!(seen.recv_timeout(limit).as_deref(), Ok("/async.js"));
+        for f in [held, script, image] {
+            f.collect().unwrap();
+        }
+    }
+
     /// Un trabajo que entra en panico devuelve su sitio: el siguiente de su grupo corre.
     #[test]
     fn a_job_that_panics_gives_its_place_back() {

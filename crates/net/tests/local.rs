@@ -244,6 +244,61 @@ fn connections_with_and_without_credentials_are_not_shared() {
     assert_eq!((srv.count(), srv.conns.load(Ordering::SeqCst)), (4, 2));
 }
 
+/// La conexion del preflight sirve para la peticion que va detras: sin cuerpo (204) o con uno
+/// pequeno, que se lee. Con uno grande se cierra, sin leerlo entero.
+#[test]
+fn the_preflight_connection_is_reused() {
+    for (status, length, connections) in [("204 No Content", 0, 1), ("200 OK", 2, 1), ("200 OK", 4096, 1), ("200 OK", 4097, 2)] {
+        let srv = serve(move |s, req, _| {
+            let cors = [("Access-Control-Allow-Origin", "http://pagina.test"), ("Access-Control-Allow-Headers", "x-a")];
+            if req.line().starts_with("OPTIONS") {
+                return respond(s, status, &cors, &vec![b'x'; length]);
+            }
+            respond(s, "200 OK", &cors, b"ok")
+        });
+        let page = Url::parse("http://pagina.test/").unwrap();
+        let mut r = from_page(srv.url("/a"), &page, &page);
+        r.mode = Mode::Cors;
+        r.credentials = CredentialsMode::Omit;
+        r.headers.append("x-a", "1");
+        let (_, body, _) = http_client().fetch(r).collect().unwrap();
+        assert_eq!(body, b"ok");
+        assert_eq!((srv.count(), srv.conns.load(Ordering::SeqCst)), (2, connections), "{status} {length}");
+    }
+}
+
+/// Un preflight que anuncia un cuerpo pequeno y no lo manda no retiene la peticion que va detras:
+/// se suelta su conexion y esa va por otra.
+#[test]
+fn a_preflight_body_that_never_arrives_does_not_hold_the_request() {
+    let srv = serve(|s, req, _| {
+        let cors = [("Access-Control-Allow-Origin", "http://pagina.test"), ("Access-Control-Allow-Headers", "x-a")];
+        if !req.line().starts_with("OPTIONS") {
+            return respond(s, "200 OK", &cors, b"ok");
+        }
+        let head: String = cors.iter().map(|(n, v)| format!("{n}: {v}\r\n")).collect();
+        s.write_all(format!("HTTP/1.1 200 OK\r\n{head}Content-Length: 2\r\n\r\n").as_bytes()).unwrap();
+        // Calla hasta que el cliente cierre. El tope solo evita que la prueba se cuelgue si vuelve a
+        // esperar: entonces manda el cuerpo y la peticion va por esta misma conexion.
+        s.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+        match s.read(&mut [0]) {
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => s.write_all(b"ok").is_ok(),
+            _ => false,
+        }
+    });
+    let patient = Duration::from_secs(600);
+    let c = Client::new(Config { response_timeout: patient, read_timeout: patient, ..Config::default() }).unwrap();
+    c.allow_http("127.0.0.1");
+    let page = Url::parse("http://pagina.test/").unwrap();
+    let mut r = from_page(srv.url("/a"), &page, &page);
+    r.mode = Mode::Cors;
+    r.credentials = CredentialsMode::Omit;
+    r.headers.append("x-a", "1");
+    let (_, body, _) = c.fetch(r).collect().unwrap();
+    assert_eq!(body, b"ok");
+    assert_eq!((srv.count(), srv.conns.load(Ordering::SeqCst)), (2, 2));
+}
+
 #[test]
 fn a_preconnect_without_credentials_serves_only_requests_without_them() {
     let srv = serve(|s, _, _| {

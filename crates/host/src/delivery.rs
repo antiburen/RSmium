@@ -21,6 +21,7 @@ use crate::host::{PageEvent, Processes, storage_out};
 use rsm_protocol::{DocumentId, PageId, ToRenderer, limits};
 use rsm_sys::ipc::{AsyncChannel, IpcError};
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// Techo de la cola del canal para los datos en bloque. Queda por debajo de la parte de IndexedDB
@@ -440,6 +441,9 @@ impl Ordered {
     /// Manda `m` sin bloquear: un control, ya; lo demas, en orden tras lo que este esperando.
     /// `false`: no se va a entregar (canal roto o demasiado esperando).
     pub fn deliver(&mut self, chan: &AsyncChannel, m: &ToRenderer, payer: Payer, accounts: &Accounts) -> bool {
+        if !checked(m) {
+            return false;
+        }
         let (kind, page, bytes) = (Kind::of(m), page_of(m), m.encode());
         if is_control(m) && !(kind == Kind::Input && self.q.iter().any(|w| w.kind == Kind::Input)) {
             match chan.send_control(bytes.clone()) {
@@ -532,8 +536,30 @@ impl Ordered {
     }
 }
 
+/// Mensajes que no salieron porque el renderer los habria rechazado.
+static REFUSED: AtomicU64 = AtomicU64::new(0);
+
+/// Si `m` se puede mandar. El renderer termina al leer uno que no pasa su validacion, asi que es un
+/// fallo del navegador: con `strict` (compilacion de depuracion) se detiene aqui con el motivo; sin
+/// el, no sale, se cuenta y se dice.
+fn sendable(m: &ToRenderer, strict: bool) -> bool {
+    let Err(e) = m.validate() else { return true };
+    assert!(!strict, "mensaje al renderer no valido: {e}");
+    let n = REFUSED.fetch_add(1, Ordering::Relaxed) + 1;
+    eprintln!("rsmium: mensaje al renderer descartado por no valido ({n} desde el arranque): {e}");
+    false
+}
+
+/// [`sendable`] para lo que se manda sin pasar por aqui.
+pub(crate) fn checked(m: &ToRenderer) -> bool {
+    sendable(m, cfg!(debug_assertions))
+}
+
 /// Encola `m` sin bloquear, por el camino que le toca. Para los hilos, que solo mandan controles.
 pub(crate) fn post(chan: &AsyncChannel, m: &ToRenderer) -> Result<(), IpcError> {
+    if !checked(m) {
+        return Ok(());
+    }
     let bytes = m.encode();
     if !is_control(m) {
         return chan.send(bytes);
@@ -686,6 +712,16 @@ mod tests {
         let limits = Limits { max_message: 8 << 20, max_queued_bytes: 64 << 20, write_timeout: None, read_timeout: None };
         let (a, b) = Channel::pair_with(limits).unwrap();
         (a.spawn(|_| {}).unwrap(), b)
+    }
+
+    /// Un mensaje que el renderer rechazaria no sale, y se cuenta.
+    #[test]
+    fn a_message_the_renderer_would_refuse_is_not_sent() {
+        let bad = ToRenderer::FontData { file: limits::MAX_FONT_FILES, shared: None, frozen: false };
+        let before = REFUSED.load(Ordering::Relaxed);
+        assert!(!sendable(&bad, false));
+        assert!(REFUSED.load(Ordering::Relaxed) > before);
+        assert!(sendable(&data(1 << 16), true));
     }
 
     fn data(len: usize) -> ToRenderer {

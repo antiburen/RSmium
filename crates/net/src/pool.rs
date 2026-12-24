@@ -79,6 +79,12 @@ impl Pool {
         Arc::new(Pool { st: Mutex::new(State::default()), cv: Condvar::new(), per_host: per_host.max(1), max_idle, idle_timeout })
     }
 
+    /// Cuantas peticiones esperan plaza.
+    #[cfg(test)]
+    pub(crate) fn waiting(&self) -> usize {
+        self.lock().waiting.values().map(BTreeSet::len).sum()
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
         match self.st.lock() {
             Ok(g) => g,

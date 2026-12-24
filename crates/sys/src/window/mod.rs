@@ -137,6 +137,8 @@ const SW_SHOW: i32 = 5;
 const SW_MINIMIZE: i32 = 6;
 const SW_SHOWMINNOACTIVE: i32 = 7;
 const SW_SHOWNA: i32 = 8;
+const SW_SHOWMINIMIZED: u32 = 2;
+const WPF_RESTORETOMAXIMIZED: u32 = 2;
 const SW_RESTORE: i32 = 9;
 
 const GWLP_USERDATA: i32 = -21;
@@ -1753,6 +1755,28 @@ impl Window {
         Rect::new(r.left, r.top, r.right - r.left, r.bottom - r.top)
     }
 
+    /// El rectangulo que tiene la ventana sin maximizar, minimizar ni pantalla completa (el que
+    /// recupera al restaurarla), en pixeles de pantalla, y si estaba maximizada: lo que hay que
+    /// recordar de ella.
+    pub fn normal_placement(&self) -> (Rect, bool) {
+        let full = self.st.fullscreen.get();
+        if full.is_none() && !self.is_maximized() && !self.is_minimized() {
+            return (self.outer_rect(), false);
+        }
+        // A pantalla completa vale la colocacion que tenia antes de entrar.
+        let wp = full.unwrap_or_else(|| {
+            let mut wp = gui::WINDOWPLACEMENT { length: size_of::<gui::WINDOWPLACEMENT>() as u32, ..Default::default() };
+            // SAFETY: ventana valida, estructura con su tamano.
+            unsafe { (self.u().GetWindowPlacement)(self.hwnd(), &mut wp) };
+            wp
+        });
+        let maximized = wp.showCmd == SW_MAXIMIZE as u32 || (wp.showCmd == SW_SHOWMINIMIZED && wp.flags & WPF_RESTORETOMAXIMIZED != 0);
+        // `rcNormalPosition` va en coordenadas del area de trabajo del monitor.
+        let (monitor, work, _) = monitor_info(self.u(), self.hwnd());
+        let r = wp.rcNormalPosition;
+        (Rect::new(r.left + work.x - monitor.x, r.top + work.y - monitor.y, r.right - r.left, r.bottom - r.top), maximized)
+    }
+
     pub fn set_outer_rect(&self, r: Rect) {
         // SAFETY: ventana valida.
         unsafe { (self.u().SetWindowPos)(self.hwnd(), std::ptr::null_mut(), r.x, r.y, r.width, r.height, SWP_NOZORDER | SWP_NOACTIVATE) };
@@ -2158,6 +2182,30 @@ mod tests {
     fn lparam_coords_are_signed() {
         let lp = ((-5i16 as u16 as isize) << 16) | (-3i16 as u16 as isize);
         assert_eq!((lo(lp), hi(lp)), (-3, -5));
+    }
+
+    /// Minimizada (sin activarla), lo que se recuerda es el tamano normal, no el icono; y si al
+    /// restaurarla vuelve maximizada.
+    #[test]
+    fn a_minimized_window_remembers_its_normal_size() {
+        let el = EventLoop::new().unwrap();
+        let attrs = WindowAttributes { title: "prueba".into(), size: (200, 120), visible: false, activate: false, ..Default::default() };
+        let win = Window::new(&el, &attrs).unwrap();
+        let (_, work, _) = monitor_info(win.u(), win.hwnd());
+        win.set_outer_rect(Rect::new(work.x + 40, work.y + 30, 600, 400));
+        let normal = win.outer_rect();
+        assert_eq!(win.normal_placement(), (normal, false));
+        win.minimize_without_activating();
+        assert_ne!(win.outer_rect(), normal);
+        assert_eq!(win.normal_placement(), (normal, false));
+        // Como si se hubiera minimizado estando maximizada, sin maximizarla (tomaria el foco).
+        let mut wp = gui::WINDOWPLACEMENT { length: size_of::<gui::WINDOWPLACEMENT>() as u32, ..Default::default() };
+        // SAFETY: ventana valida, estructura con su tamano.
+        unsafe { (win.u().GetWindowPlacement)(win.hwnd(), &mut wp) };
+        (wp.showCmd, wp.flags) = (SW_SHOWMINNOACTIVE as u32, WPF_RESTORETOMAXIMIZED);
+        // SAFETY: ventana valida, estructura rellena.
+        unsafe { (win.u().SetWindowPlacement)(win.hwnd(), &wp) };
+        assert_eq!(win.normal_placement(), (normal, true));
     }
 
     /// Ventana real oculta: eventos de cola, temporizador, despertador, presentacion y captura.

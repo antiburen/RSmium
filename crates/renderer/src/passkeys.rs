@@ -18,7 +18,7 @@ fn descriptors(list: Vec<w::Descriptor>) -> Vec<p::Descriptor> {
 }
 
 /// La peticion para el navegador, si cabe en el protocolo (la API web ya la acoto).
-pub(super) fn to_browser(op: w::CredentialsOp) -> Option<p::CredentialsOp> {
+pub(crate) fn to_browser(op: w::CredentialsOp) -> Option<p::CredentialsOp> {
     let op = match op {
         w::CredentialsOp::Create { id, request: r } => p::CredentialsOp::Create {
             id,
@@ -70,7 +70,7 @@ fn attachment(a: Option<p::Attachment>) -> Option<w::Attachment> {
     })
 }
 
-pub(super) fn to_page(ev: p::CredentialsEvent) -> w::CredentialsEvent {
+pub(crate) fn to_page(ev: p::CredentialsEvent) -> w::CredentialsEvent {
     use p::CredentialsError as E;
     match ev {
         p::CredentialsEvent::Created { id, response: r } => w::CredentialsEvent::Created {

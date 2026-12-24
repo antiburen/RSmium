@@ -61,6 +61,7 @@ pub const FILE_MAP_WRITE: u32 = 0x0002;
 pub const FILE_MAP_READ: u32 = 0x0004;
 /// Compartir solo la lectura al abrir un archivo (`CreateFileW`, `dwShareMode`).
 pub const FILE_SHARE_READ: u32 = 0x0001;
+pub const DRIVE_FIXED: u32 = 3;
 
 pub const PROCESS_TERMINATE: u32 = 0x0001;
 pub const PROCESS_DUP_HANDLE: u32 = 0x0040;
@@ -487,6 +488,7 @@ unsafe extern "system" {
     pub fn SetProcessInformation(h: HANDLE, class: i32, info: *const c_void, size: u32) -> BOOL;
     pub fn GetProcessMitigationPolicy(h: HANDLE, policy: i32, buf: *mut c_void, len: usize) -> BOOL;
     pub fn GetSystemDirectoryW(buf: *mut u16, len: u32) -> u32;
+    pub fn GetDriveTypeW(root: *const u16) -> u32;
     pub fn GlobalAlloc(flags: u32, bytes: usize) -> HANDLE;
     pub fn GlobalLock(h: HANDLE) -> *mut c_void;
     pub fn GlobalUnlock(h: HANDLE) -> BOOL;

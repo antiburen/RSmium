@@ -8,7 +8,7 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::time::Duration;
 
 /// Memoria fisica del sistema en bytes.
@@ -94,6 +94,16 @@ pub fn system_directory() -> io::Result<PathBuf> {
         return Err(io::Error::last_os_error());
     }
     Ok(PathBuf::from(OsString::from_wide(&buf[..n])))
+}
+
+/// Si `path` empieza por la letra de una unidad fija y local (`C:\...` o `\\?\C:\...`): no de
+/// red, ni extraible, ni optica. Una ruta de otra forma no lo es.
+pub fn on_fixed_drive(path: &Path) -> bool {
+    let Some(Component::Prefix(p)) = path.components().next() else { return false };
+    let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = p.kind() else { return false };
+    let root = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
+    // SAFETY: cadena terminada en NUL que vive durante la llamada.
+    unsafe { k32::GetDriveTypeW(root.as_ptr()) == k32::DRIVE_FIXED }
 }
 
 /// Carpeta de datos locales del usuario (FOLDERID_LocalAppData), consultada al sistema.

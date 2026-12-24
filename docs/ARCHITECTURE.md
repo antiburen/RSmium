@@ -330,11 +330,12 @@ Each one exposes a small safe API, documents every block with `// SAFETY:`, has 
 review on every change. Unsafe code is never moved into a general-purpose crate "because it is convenient": a new
 reason is a new entry in the list, approved by the coordinator.
 
-Pending (RAM): a renderer copies every font file it receives (`FontReplies::deliver`), because the host's section could
-have a writable view and a borrowed `&[u8]` would change under the font reader. Two zero-copy designs were proposed in
-the security review: `BrokerLink::recv_frozen` (the broker hands over a section that only it can have written, so the
-renderer may borrow it as `FrozenMemory`), or `rsm-text` reading the font tables through `SharedMemory::read` copies
-of just what it needs.
+System fonts reach the renderers without a copy (RAM): only files of the Windows font folder on a fixed local disk,
+which the broker keeps open without sharing writes or deletes for as long as it lives, are borrowed by the renderer
+(`FrozenMemory::from_broker`); any other font file is copied. The renderer cannot check that promise: it trusts the
+broker, which started it and can already write its memory. `rsm-text` caches little of a font and rereads its tables,
+so the guarantee is that the bytes cannot change, never that the parser would survive it (see `renderer/src/fonts.rs`).
+While the browser runs, a font it has served cannot be replaced or uninstalled.
 
 ## Pipeline
 bytes -> html -> DOM -> css -> layout -> display list (gfx) -> pixels -> shared memory -> window

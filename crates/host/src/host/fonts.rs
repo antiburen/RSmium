@@ -5,8 +5,10 @@ use rsm_sys::ipc::{AsyncChannel, FrozenMemory, IpcError, SharedAccess, SharedMem
 use rsm_sys::sandbox::SandboxedProcess;
 use rsm_text::db::DirSource;
 use rsm_text::{FontBytes, FontDb, FontSource};
-use std::os::windows::io::AsHandle;
-use std::path::Path;
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::os::windows::io::{AsHandle, BorrowedHandle};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -52,6 +54,50 @@ fn map(path: &Path) -> Option<SharedMemory> {
     (m.len() as u64 <= limits::MAX_FONT_BYTES).then_some(m)
 }
 
+/// La carpeta de fuentes de Windows, la que dice el sistema (no el entorno) y con sus enlaces
+/// resueltos.
+fn system_fonts_dir() -> Option<PathBuf> {
+    rsm_sys::system::system_directory().ok()?.parent()?.join("Fonts").canonicalize().ok()
+}
+
+/// El archivo de `path` abierto de forma que nadie pueda cambiarlo, si tras resolver sus enlaces
+/// sigue en `fonts`, en un disco fijo local, y nadie lo tiene para escribir. Los renderers solo
+/// usan sin copiar estos. En `fonts` solo escribe un administrador.
+fn freeze(path: &Path, fonts: &Path) -> Option<FrozenMemory> {
+    let real = path.canonicalize().ok()?;
+    if real.parent() != Some(fonts) || !rsm_sys::system::on_fixed_drive(&real) {
+        return None;
+    }
+    let m = FrozenMemory::open_file(&real).ok()?;
+    (m.len() as u64 <= limits::MAX_FONT_BYTES).then_some(m)
+}
+
+/// Los archivos que se entregan a los renderers.
+struct Served {
+    /// Ver [`freeze`]; `None`: se copian todos.
+    fonts: Option<PathBuf>,
+    /// Los congelados. No se cierran mientras viva el servidor: algun renderer puede estar
+    /// usandolos sin copia.
+    frozen: HashMap<u32, FrozenMemory>,
+}
+
+impl Served {
+    /// La seccion de `path` compartida con `process`: (handle, longitud) y si esta congelada.
+    fn share(&mut self, file: u32, path: &Path, process: BorrowedHandle<'_>) -> Option<(u64, u64, bool)> {
+        // Lo que no se pudo congelar se vuelve a intentar la proxima vez.
+        if let Entry::Vacant(free) = self.frozen.entry(file)
+            && let Some(m) = self.fonts.as_deref().and_then(|d| freeze(path, d))
+        {
+            free.insert(m);
+        }
+        if let Some(m) = self.frozen.get(&file) {
+            return Some((m.share_with(process).ok()?.0, m.len() as u64, true));
+        }
+        let m = map(path)?;
+        Some((m.share_with(process, SharedAccess::ReadOnly).ok()?.0, m.len() as u64, false))
+    }
+}
+
 impl FontShare {
     pub fn system() -> FontShare {
         let source = Arc::new(DirSource::system());
@@ -94,6 +140,7 @@ impl FontServer {
         let (tx, rx) = mpsc::channel::<Job>();
         let _ = std::thread::Builder::new().name("rsm-fonts".into()).spawn(move || {
             let mut unsent = Unsent::default();
+            let mut served = Served { fonts: system_fonts_dir(), frozen: HashMap::new() };
             loop {
                 let job = if unsent.0.is_empty() { rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected) } else { rx.recv_timeout(RETRY) };
                 let (file, process, chan) = match job {
@@ -104,11 +151,9 @@ impl FontServer {
                     }
                     Err(mpsc::RecvTimeoutError::Disconnected) => return,
                 };
-                let shared = (file < files).then(|| source.path(file)).flatten().and_then(map).and_then(|m| {
-                    let h = m.share_with(process.as_handle(), SharedAccess::ReadOnly).ok()?;
-                    Some((h.0, m.len() as u64))
-                });
-                unsent.post(chan, ToRenderer::FontData { file, shared }.encode());
+                let answer = (file < files).then(|| source.path(file)).flatten().and_then(|p| served.share(file, p, process.as_handle()));
+                let frozen = answer.is_some_and(|a| a.2);
+                unsent.post(chan, ToRenderer::FontData { file, shared: answer.map(|a| (a.0, a.1)), frozen }.encode());
             }
         });
         FontServer { tx: Mutex::new(tx) }
@@ -146,6 +191,50 @@ mod tests {
         chan.close();
         unsent.post(chan, vec![1]);
         assert!(unsent.0.is_empty());
+    }
+
+    /// Con una fuente entregada sin copia nadie puede abrirla para escribir; con un escritor ya
+    /// abierto, o fuera de la carpeta de fuentes, el renderer la copia.
+    #[test]
+    fn a_font_is_shared_without_copy_only_if_nobody_can_change_it() {
+        let dir = std::env::temp_dir().join(format!("rsm-fuentes-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("otra")).unwrap();
+        let (font, busy, outside) = (dir.join("a.ttf"), dir.join("b.ttf"), dir.join("otra").join("c.ttf"));
+        for f in [&font, &busy, &outside] {
+            std::fs::write(f, b"fuente").unwrap();
+        }
+        let mut served = Served { fonts: Some(dir.canonicalize().unwrap()), frozen: HashMap::new() };
+        let me = rsm_sys::process::current_process();
+        let writer = std::fs::OpenOptions::new().write(true).open(&busy).unwrap();
+        let mut share = |file, path: &Path| {
+            let (h, len, frozen) = served.share(file, path, me.as_handle()).unwrap();
+            assert_eq!(len, 6);
+            let m = SharedMemory::open_received(rsm_sys::ipc::SharedHandle(h), 6, SharedAccess::ReadOnly).unwrap();
+            let mut read = [0; 6];
+            m.read(0, &mut read).unwrap();
+            assert_eq!(&read, b"fuente");
+            frozen
+        };
+        assert!(share(0, &font));
+        assert!(std::fs::OpenOptions::new().write(true).open(&font).is_err());
+        assert!(std::fs::remove_file(&font).is_err());
+        assert!(share(0, &font), "la segunda vez, la misma");
+        assert!(!share(1, &busy));
+        assert!(!share(2, &outside));
+        // Cerrado el escritor, la siguiente peticion ya la congela.
+        drop(writer);
+        assert!(share(1, &busy));
+        drop(served);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// La carpeta que da el sistema existe y esta en un disco en el que se puede confiar.
+    #[test]
+    fn the_windows_font_folder_is_resolved() {
+        let dir = system_fonts_dir().expect("carpeta de fuentes");
+        assert!(rsm_sys::system::on_fixed_drive(&dir));
+        assert!(!rsm_sys::system::on_fixed_drive(Path::new(r"\\?\UNC\servidor\recurso\Fonts")));
+        assert!(!rsm_sys::system::on_fixed_drive(Path::new("Fonts")));
     }
 
     /// Los archivos van mapeados: si la base de fuentes los creyera leidos, los contaria en su

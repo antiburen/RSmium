@@ -2,11 +2,29 @@
 //!
 //! [`IpcFontSource::load`] envia `FontRequest` y espera la respuesta, que el hilo lector
 //! entrega con [`FontReplies::deliver`]. Cada archivo llega como una seccion de solo lectura
-//! respaldada por el propio archivo: se usa sin copiarla, asi que solo ocupa memoria lo que se
-//! consulta y la comparten todos los renderers.
+//! respaldada por el propio archivo, que el renderer no abre.
+//!
+//! - **Congelada** (`frozen`): el archivo es de la carpeta de fuentes de Windows, en un disco
+//!   fijo local, y el navegador lo mantiene abierto sin compartir la escritura ni el borrado
+//!   mientras viva. Se usa sin copiarla: solo ocupa memoria lo que se consulta y la comparten
+//!   todos los renderers.
+//! - **Sin congelar** (otra carpeta o unidad, o alguien lo tenia abierto para escribir): se
+//!   copia entera a memoria propia.
+//!
+//! Lo que se garantiza y por que. El lector de fuentes recibe un `&[u8]` y lo lee muchas veces
+//! (guarda el directorio de tablas y poco mas; `cmap`, `hmtx` o `glyf` se releen en cada uso).
+//! Cada acceso comprueba sus limites, pero eso no basta si los bytes cambian entre dos lecturas:
+//! el compilador supone que un `&[u8]` no cambia y puede releer o no un dato ya comprobado. La
+//! unica garantia es que no cambien: una copia propia, o el handle del navegador, con el que
+//! Windows niega abrir el archivo para escribirlo, borrarlo o renombrarlo (y no lo concede si ya
+//! habia un escritor o una seccion escribible). Que la seccion marcada como congelada lo este es
+//! promesa del navegador, en quien el renderer confia de todos modos (lo lanzo y puede escribir
+//! en su memoria). Queda fuera quien escriba el disco por debajo del sistema de archivos
+//! (administrador o nucleo), y un error de lectura del disco al tocar una pagina termina el
+//! proceso.
 
 use rsm_protocol::{ToBrowser, limits};
-use rsm_sys::ipc::{Channel, SharedAccess, SharedHandle, SharedMemory};
+use rsm_sys::ipc::{Channel, FrozenMemory, SharedAccess, SharedHandle, SharedMemory};
 use rsm_text::{FontBytes, FontSource};
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex};
@@ -24,12 +42,15 @@ pub struct FontReplies {
 
 impl FontReplies {
     /// Llamado por el hilo lector al recibir `FontData`.
-    pub fn deliver(&self, file: u32, shared: Option<(u64, u64)>) {
+    pub fn deliver(&self, file: u32, shared: Option<(u64, u64)>, frozen: bool) {
         let data = shared.and_then(|(h, len)| {
             let len = usize::try_from(len).ok().filter(|&l| l as u64 <= limits::MAX_FONT_BYTES)?;
+            if frozen {
+                // Solo el navegador envia `FontData` (ver el modulo).
+                return FrozenMemory::from_broker(SharedHandle(h), len).ok().map(FontBytes::new);
+            }
             let shm = SharedMemory::open_received(SharedHandle(h), len, SharedAccess::ReadOnly).ok()?;
-            // Una copia: quien envia la seccion podria tener una vista escribible de ella, y un
-            // `&[u8]` prestado cambiaria debajo del lector de fuentes.
+            // Una copia: alguien podria cambiar el archivo debajo del lector de fuentes.
             let mut v = vec![0u8; len];
             shm.read(0, &mut v).ok()?;
             Some(FontBytes::from(v))
@@ -108,6 +129,26 @@ impl FontSource for IpcFontSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Congelada se usa la propia seccion; sin congelar, una copia que ya no cambia.
+    #[test]
+    fn only_frozen_sections_are_borrowed() {
+        use std::os::windows::io::AsHandle;
+        let me = rsm_sys::process::current_process();
+        let m = SharedMemory::create(8).unwrap();
+        m.write(0, b"antes...").unwrap();
+        let replies = FontReplies::default();
+        for (file, frozen) in [(1, false), (2, true)] {
+            let h = m.share_with(me.as_handle(), SharedAccess::ReadOnly).unwrap();
+            replies.deliver(file, Some((h.0, 8)), frozen);
+        }
+        let (copied, borrowed) = (replies.wait(1, || {}).unwrap(), replies.wait(2, || {}).unwrap());
+        // Cambiar la seccion no es algo que un archivo congelado permita: aqui solo sirve para
+        // ver cual de las dos la sigue mirando. No se lee mientras se escribe.
+        m.write(0, b"despues.").unwrap();
+        assert_eq!(&copied[..], b"antes...");
+        assert_eq!(&borrowed[..], b"despues.");
+    }
 
     /// Lo que llega del navegador son vistas de los archivos del sistema: la base de fuentes no
     /// debe contarlas en su presupuesto ni expulsarlas, o las volveria a pedir por IPC.

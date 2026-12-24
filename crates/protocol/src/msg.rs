@@ -64,8 +64,10 @@ wire_enum! {
         /// los de la peticion; `data`, lo leido.
         ClipboardReply = 421 { page: PageId, doc: DocumentId, request: u32, status: ClipboardStatus, data: ClipboardData },
         /// Respuesta a `FontRequest`: `(handle, longitud)` de una seccion compartida de solo
-        /// lectura con el archivo, valida en el renderer; `None` si no existe.
-        FontData = 20 { file: u32, shared: Option<(u64, u64)> },
+        /// lectura con el archivo, valida en el renderer; `None` si no existe. `frozen`: el
+        /// navegador mantiene el archivo abierto sin que nadie pueda cambiarlo, y el renderer
+        /// puede usarlo sin copiarlo.
+        FontData = 20 { file: u32, shared: Option<(u64, u64)>, frozen: bool },
         DialogReply = 21 { page: PageId, dialog: u32, accepted: bool, text: Option<String> },
         PermissionReply = 22 { page: PageId, request: RequestId, granted: Option<bool> },
         CookieReply = 23 { page: PageId, request: RequestId, cookies: String },
@@ -793,8 +795,9 @@ impl ToRenderer {
             WsMessage { data, .. } | WsPart { data, .. } => check(data.0.len() <= limits::MAX_MESSAGE, "mensaje de WebSocket"),
             WsClosed { reason, .. } => max_len(reason, limits::MAX_WS_REASON, "motivo de cierre"),
             AutofillFill { values, .. } => check(crate::autofill::valid_fill(values), "autorrelleno"),
-            FontData { file, shared } => {
+            FontData { file, shared, frozen } => {
                 check(*file < limits::MAX_FONT_FILES, "archivo de fuente")?;
+                check(shared.is_some() || !frozen, "fuente sin seccion")?;
                 check(shared.is_none_or(|(_, len)| len > 0 && len <= limits::MAX_FONT_BYTES), "fuente compartida")
             }
             _ => Ok(()),
