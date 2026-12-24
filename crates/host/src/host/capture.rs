@@ -11,7 +11,7 @@ use rsm_capture::{Device, IdKey, Provider};
 use rsm_net::permissions_policy::Feature;
 use rsm_protocol::capture::{CaptureEvent, CaptureOp, MediaDevice};
 use rsm_protocol::{DocumentId, PageId, PermissionKind, ToRenderer, decisions};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -42,9 +42,10 @@ pub(crate) struct Captures {
     /// Con la que se compara para `devicechange`, mientras alguien lo espere: (generacion,
     /// dispositivos). Aparte de la anterior, que cualquier `enumerateDevices` renueva.
     announced: Option<(u64, Vec<Device>)>,
-    /// La clave de las ventanas de incognito: una por ejecucion.
+    /// La clave de las ventanas de incognito. Dura lo que sus cookies.
     private_key: Option<IdKey>,
-    /// Lo decidido, por (incognito, origen superior). Sin entrada, nada.
+    /// Lo decidido, por (incognito, origen superior), de los sitios con documentos (y del que se
+    /// va a cargar). Sin entrada, nada.
     sites: HashMap<(bool, String), u32>,
 }
 
@@ -56,6 +57,9 @@ impl Processes {
         // Un cambio de aparatos aun sin avisar se juzga con lo que se veia hasta ahora.
         self.tick_capture();
         let key = (incognito, origin.to_string());
+        // De un sitio sin documentos no se guarda nada: se vuelve a mandar al cargar uno.
+        let open: HashSet<(bool, String)> = self.pages.values().filter_map(|p| p.ctx.as_ref().map(|c| (p.net.incognito, c.top_origin.serialize()))).collect();
+        self.captures.sites.retain(|k, _| *k == key || open.contains(k));
         let old = match permissions {
             0 => self.captures.sites.remove(&key),
             _ => self.captures.sites.insert(key, permissions),
@@ -85,6 +89,24 @@ impl Processes {
         out.sort();
         out.dedup();
         out
+    }
+
+    /// Los identificadores que ven las ventanas de incognito pasan a ser otros: se borraron sus
+    /// cookies o se cerro la ultima.
+    pub fn new_private_capture_key(&mut self) {
+        self.captures.private_key = None;
+    }
+
+    /// Se cerro la sesion de incognito: ni lo decidido en ella ni sus identificadores quedan.
+    pub(super) fn forget_private_capture(&mut self) {
+        self.new_private_capture_key();
+        self.captures.sites.retain(|(incognito, _), _| !incognito);
+    }
+
+    /// De cuantos sitios se guarda algo decidido (pruebas).
+    #[cfg(feature = "pruebas")]
+    pub fn decided_sites(&self) -> usize {
+        self.captures.sites.len()
     }
 
     /// Lo decidido que ve el documento de `page`.

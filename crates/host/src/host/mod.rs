@@ -1655,6 +1655,7 @@ impl Processes {
         self.forget_retired(incognito);
         if incognito {
             self.scripts.forget_incognito();
+            self.forget_private_capture();
             self.sw_close_incognito();
             self.shared_clear(true, |_, _| true);
         }

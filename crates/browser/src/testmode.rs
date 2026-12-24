@@ -1599,6 +1599,12 @@ impl Runner {
                 }
                 #[cfg(feature = "pruebas")]
                 "camaras" => app.s.procs.simulate_cameras(num(0) as u32),
+                // `sitios_decididos <archivo>`: anota de cuantos sitios guarda algo el motor.
+                #[cfg(feature = "pruebas")]
+                "sitios_decididos" => {
+                    let line = format!("{}", app.s.procs.decided_sites());
+                    let _ = std::fs::OpenOptions::new().create(true).append(true).open(self.path(rest)).and_then(|mut f| writeln!(f, "{line}"));
+                }
                 // Como escribir el sitio en su campo de los ajustes y pulsar el boton.
                 "regla_cookies" => {
                     let (site, how) = rest.split_once(' ').unwrap_or((rest, "bloquear"));

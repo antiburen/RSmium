@@ -143,6 +143,68 @@ fn a_page_sees_devices_only_as_far_as_it_was_granted() {
     assert_eq!(titles[4], format!("vuelta2 granted {seen}"));
 }
 
+#[test]
+fn incognito_identifiers_last_as_long_as_its_cookies() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let port = server(format!("{COMMON}{TOP}"));
+    let page = format!("http://localhost:{port}/otra");
+    let see = |n: u8, query: &str| format!("navegar {page}{query}\nesperar_titulo vuelta{n} 120\ntitulo titulos.txt\n");
+    let open = "ventana 0\norden nueva_incognito\nventana 1\n";
+    let grant = "permiso_sitio camara permitir\n";
+    let script = [
+        open.to_string(),
+        see(1, ""),
+        grant.into(),
+        see(2, "?2"),
+        see(1, ""),
+        "orden borrar_datos\n".into(),
+        see(2, "?2"),
+        // La ultima ventana de incognito: la siguiente sesion empieza de cero.
+        "cerrar_ventana\n".into(),
+        open.to_string(),
+        see(1, ""),
+        grant.into(),
+        see(2, "?2"),
+        "salir\n".into(),
+    ]
+    .concat();
+    let (titles, log) = run("incognito", &script);
+    assert_eq!(titles.len(), 6, "{titles:?}\n{log}");
+    let ids = |i: usize| {
+        let ids = titles[i].split_once(" granted ").map(|(_, ids)| ids).unwrap_or_default();
+        assert_eq!(ids.len(), 16, "{titles:?}\n{log}");
+        ids.to_string()
+    };
+    assert_eq!(titles[0], "vuelta1 prompt", "{log}");
+    assert_eq!(ids(1), ids(2), "{titles:?}");
+    // Borrar las cookies de la sesion los cambia.
+    assert_ne!(ids(3), ids(2), "{titles:?}");
+    assert_eq!(titles[4], "vuelta1 prompt", "{titles:?}");
+    assert!(ids(5) != ids(3) && ids(5) != ids(2), "{titles:?}");
+}
+
+#[test]
+fn nothing_is_remembered_of_a_site_without_documents() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let ports: Vec<u16> = (0..4).map(|_| server(format!("{COMMON}{TOP}"))).collect();
+    let mut script: String = ports[1..]
+        .iter()
+        .map(|port| {
+            format!(
+                "orden nueva_ventana\nventana 1\nnavegar http://localhost:{port}/otra\nesperar_titulo vuelta1 120\n\
+                 permiso_sitio camara permitir\nsitios_decididos titulos.txt\ncerrar_ventana\nventana 0\n"
+            )
+        })
+        .collect();
+    script += &format!("navegar http://localhost:{}/otra\nesperar_titulo vuelta1 120\nsitios_decididos titulos.txt\nsalir\n", ports[0]);
+    let (counts, log) = run("sitios", &script);
+    assert_eq!(counts, ["1", "1", "1", "0"], "{log}");
+}
+
 /// El marco cuenta a quien lo contiene lo que ve.
 const CHILD: &str = r#"<script>
 (async () => {

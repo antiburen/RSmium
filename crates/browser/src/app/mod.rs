@@ -2641,7 +2641,9 @@ impl App {
             self.s.procs.cache.clear(incognito, move |_, _, modified| modified >= since);
             self.s.procs.clear_service_workers_since(incognito, since);
             self.s.procs.forget_retired(incognito);
-            if !incognito {
+            if incognito {
+                self.s.procs.new_private_capture_key();
+            } else {
                 self.s.procs.scripts.clear_visited();
                 // Los identificadores de camaras y microfonos cambian, como las cookies.
                 if let Some(key) = crate::capture::new_key(self.s.profile.dir.as_deref()) {
