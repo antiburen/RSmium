@@ -439,6 +439,9 @@ wire_struct! {
         pub tab: u32,
         pub tab_url: String,
         pub key: String,
+        /// El marco en cuyo documento se escribio (su numero de orden en cada nivel); vacio, el de
+        /// la pestana.
+        pub frame: Vec<u32>,
         pub form: FormState,
     }
 }
@@ -526,7 +529,7 @@ const F_SESSION_SCROLL: &str = "sesion-desplazamiento.bin";
 const SESSION_SCROLL_FORMAT: u16 = 1;
 /// Lo escrito a medias en los formularios de las pestanas de la sesion.
 const F_SESSION_FORMS: &str = "sesion-formularios.bin";
-const SESSION_FORMS_FORMAT: u16 = 2;
+const SESSION_FORMS_FORMAT: u16 = 3;
 /// Si existe, no se guarda (ver [`Profile::keep_form_text`]).
 const F_NO_FORM_TEXT: &str = "sin-formularios";
 pub const F_STORAGE: &str = "almacenamiento.bin";
@@ -968,7 +971,7 @@ mod held_tests {
         let d = folder("formularios");
         let mut p = Profile::open(&d);
         let state = rsm_protocol::FormState { url: "https://a.example/".into(), controls: Vec::new() };
-        let form = SessionForm { window: 0, tab: 0, tab_url: "https://a.example/".into(), key: "k".into(), form: state };
+        let form = SessionForm { window: 0, tab: 0, tab_url: "https://a.example/".into(), key: "k".into(), frame: Vec::new(), form: state };
         assert!(p.save_session_forms(&[form]));
         let held = hold(&d.join(F_SESSION_FORMS));
         assert!(p.save_session_forms(&[]));

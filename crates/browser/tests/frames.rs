@@ -1911,6 +1911,12 @@ fn hostile_main() -> ! {
         }
     }
     let say = |text: String| send(&ToBrowser::Console { page, doc, level: rsm_protocol::ConsoleLevel::Log, message: text, source: String::new(), line: 0 });
+    // Lo que un renderer dice que hay escrito en un formulario de la pagina que nombre.
+    let typed = |page: u32, doc: u64, url: String, value: String| {
+        let (form, name, kind) = ("f".into(), "n".into(), "text".into());
+        let control = rsm_protocol::SavedControl { form, name, kind, nth: 0, values: vec![value], card_code: false };
+        ToBrowser::FormState { page, doc, state: Box::new(rsm_protocol::FormState { url, controls: vec![control] }) }
+    };
     let form_to = |name: &str, url: String, user_gesture: bool| ToBrowser::NavigateFrame {
         page,
         doc,
@@ -1999,6 +2005,12 @@ fn hostile_main() -> ! {
             allow: String::new(),
             allowfullscreen: false,
         });
+        if scenario == "formulario" {
+            // Dos marcos del mismo sitio que la pestana: van en este mismo proceso.
+            let origin = std::env::var("RSM_ARRIBA").unwrap_or_default();
+            send(&navigate_child(page, doc, 8, format!("{origin}/hermano"), None));
+            send(&navigate_child(page, doc, 9, format!("{origin}/otro"), None));
+        }
         if scenario == "blob_ajeno" {
             // Un `blob:` de otro origen (el del marco) con el contenido que quiera.
             let origin = Url::parse(&target).unwrap().origin().serialize();
@@ -2073,6 +2085,13 @@ fn hostile_main() -> ! {
                         Ok(_) => {}
                     }
                 }
+            }
+            // Desde otro sitio: lo suyo, haciendose pasar por un documento del de la pestana, y
+            // en nombre de la pagina de arriba.
+            "formulario" => {
+                let above = std::env::var("RSM_ARRIBA").unwrap_or_default();
+                send(&typed(page, doc, format!("{above}/hermano"), "ajeno".into()));
+                send(&typed(1, doc, format!("{above}/"), "suplantado".into()));
             }
             "mensaje" => {
                 send(&post(page, WindowRef::Parent {}, "*", "hola"));
@@ -2309,8 +2328,19 @@ fn hostile_main() -> ! {
     }
     let mut hidden_tab = false;
     let mut busy_pings = None::<u32>;
+    let mut written = 0;
     while let Ok(b) = chan.recv() {
         match ToRenderer::decode(&b) {
+            // "formulario": por cada marco que aloja, lo escrito en el diciendo que es de otro
+            // documento; tras el segundo, un valor que pasa del tope.
+            Ok(ToRenderer::LoadDocument { page: child, doc: its, response, .. }) if scenario == "formulario" && !framed => {
+                let path = Url::parse(&response.url).map(|u| u.path().to_string()).unwrap_or_default();
+                send(&typed(child, its, target.clone(), format!("de {path}")));
+                written += 1;
+                if written == 2 {
+                    send(&typed(child, its, target.clone(), "x".repeat(rsm_protocol::limits::MAX_FORM_VALUE + 1)));
+                }
+            }
             // "pestana_colgada": la pestana deja de responder al ocultarla.
             Ok(ToRenderer::Visibility { visible: false, .. }) if scenario == "pestana_colgada" && !framed => hidden_tab = true,
             Ok(ToRenderer::Ping { .. }) if hidden_tab => {}
@@ -2494,6 +2524,34 @@ fn hostile_renderers_learn_only_same_origin_window_addresses() {
     assert!(console_has(&mut p, &mut seen, page, &told), "{:#?}", p.console(page));
     let console = p.console(page).join("\n");
     assert!(!console.contains("robada") && !console.contains(&b.base), "{console}");
+}
+
+/// De lo escrito en un marco solo cuenta lo que el navegador sabe: cual es y que documento tiene.
+/// Un renderer no cuela texto en el de otro, ni desde otro sitio, ni pasado de tope.
+#[test]
+fn hostile_renderers_cannot_plant_text_in_other_frames() {
+    let (mut p, page, a, _b) = hostile("formulario");
+    a.page("/hermano", "hermano");
+    a.page("/otro", "otro");
+    let mut seen = Seen::default();
+    let done = |p: &Processes, _: &Seen| p.violations.len() >= 2;
+    assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(30), done), "{:?}", p.violations);
+    assert!(p.violations.iter().any(|v| v.contains("formularios")), "{:?}", p.violations);
+    let mut kept: Vec<(Vec<u32>, String, String)> = Vec::new();
+    for e in &seen.events {
+        match e {
+            PageEvent::FrameForm { page: tab, frame, fresh: false, .. } => {
+                assert_eq!(*tab, page);
+                let values = frame.form.controls.iter().flat_map(|c| c.values.clone()).collect();
+                kept.push((frame.path.clone(), frame.form.url.clone(), values));
+            }
+            PageEvent::Form { state, .. } => panic!("de la pagina de arriba no se dijo nada: {state:?}"),
+            _ => {}
+        }
+    }
+    kept.sort();
+    // El marco de otro sitio (el primero) no aparece; cada uno de los otros, con su camino y su URL.
+    assert_eq!(kept, [(vec![1], a.url("/hermano"), "de /hermano".to_string()), (vec![2], a.url("/otro"), "de /otro".to_string())]);
 }
 
 /// Un renderer no elige el origen con el que llegan sus mensajes, no escribe a ventanas que

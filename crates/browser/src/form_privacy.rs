@@ -2,6 +2,7 @@
 //! tarjeta que la pagina no marca (y con ellos su formulario entero: caducidad, codigo) y los
 //! campos que por su nombre son un codigo de tarjeta o un IBAN.
 
+use rsm_host::frame_forms::FrameForm;
 use rsm_protocol::{FormState, SavedControl};
 use std::collections::HashSet;
 
@@ -19,13 +20,27 @@ fn card_number(value: &str) -> bool {
     digits.len() >= 13 && sum.is_multiple_of(10)
 }
 
-/// Lo que de `form` se puede escribir en disco.
-pub(crate) fn for_disk(form: &FormState) -> FormState {
-    let paying: HashSet<&str> = form.controls.iter().filter(|c| c.values.iter().any(|v| card_number(v))).map(|c| c.form.as_str()).collect();
+fn pays(c: &SavedControl) -> bool {
+    c.values.iter().any(|v| card_number(v))
+}
+
+/// Lo que de una pagina se puede escribir en disco: lo del documento de la pestana (camino vacio) y
+/// lo de cada marco. Con un numero de tarjeta en cualquiera de ellos, de los marcos no va nada, ni
+/// los campos sueltos del de arriba.
+pub(crate) fn page_for_disk(top: Option<&FormState>, frames: &[FrameForm]) -> Vec<(Vec<u32>, FormState)> {
+    let paid = !frames.is_empty() && top.into_iter().chain(frames.iter().map(|f| &f.form)).any(|f| f.controls.iter().any(pays));
+    let top = top.map(|f| (Vec::new(), for_disk(f, paid)));
+    let frames = frames.iter().filter(|_| !paid).map(|f| (f.path.clone(), for_disk(&f.form, false)));
+    top.into_iter().chain(frames).collect()
+}
+
+/// Lo que de `form` se puede escribir en disco; `paid`: hay un pago en otro documento de la pagina.
+fn for_disk(form: &FormState, paid: bool) -> FormState {
+    let paying: HashSet<&str> = form.controls.iter().filter(|c| pays(c)).map(|c| c.form.as_str()).collect();
     // Los componentes con sombra (su firma empieza por el anfitrion) y los campos sueltos pueden ser
     // trozos de un mismo pago aunque su firma no sea la misma: con un numero en uno, no va ninguno.
     let loose = |f: &str| f.starts_with('<') || f.ends_with("No owner");
-    let spread = paying.iter().any(|f| loose(f));
+    let spread = paid || paying.iter().any(|f| loose(f));
     let kept = |c: &&SavedControl| !c.card_code && !paying.contains(c.form.as_str()) && !(spread && loose(&c.form));
     let controls = form.controls.iter().filter(kept).cloned().collect();
     FormState { url: form.url.clone(), controls }
@@ -58,7 +73,7 @@ mod tests {
                 control("otro", "123", true),
             ],
         };
-        let kept: Vec<String> = for_disk(&form).controls.into_iter().flat_map(|c| c.values).collect();
+        let kept: Vec<String> = for_disk(&form, false).controls.into_iter().flat_map(|c| c.values).collect();
         assert_eq!(kept, ["Ana"]);
         // Un componente con sombra suele ser un campo de un formulario mayor: con un numero de tarjeta
         // en alguno, no va ninguno de los sueltos ni de los de sombra.
@@ -72,7 +87,16 @@ mod tests {
                 control("https://a.test/otro [a ] #0", "Ana", false),
             ],
         };
-        let kept: Vec<String> = for_disk(&form).controls.into_iter().flat_map(|c| c.values).collect();
+        let kept: Vec<String> = for_disk(&form, false).controls.into_iter().flat_map(|c| c.values).collect();
         assert_eq!(kept, ["Ana"]);
+        // Con un numero de tarjeta en cualquier documento, de los marcos no va nada a disco, ni
+        // los campos sueltos del de arriba; sin el, va todo.
+        let page = |control: SavedControl| FormState { url: "https://a.test/".into(), controls: vec![control] };
+        let top = page(control("No owner", "Ana", false));
+        for (value, kept) in [("Eva", vec!["Ana", "Eva"]), ("4111 1111 1111 1111", vec![])] {
+            let frames = [FrameForm { path: vec![0], form: page(control("No owner", value, false)) }];
+            let got: Vec<String> = page_for_disk(Some(&top), &frames).into_iter().flat_map(|f| f.1.controls).flat_map(|c| c.values).collect();
+            assert_eq!(got, kept);
+        }
     }
 }

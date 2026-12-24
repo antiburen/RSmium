@@ -18,6 +18,7 @@ use rsm_strings as strings;
 mod csp;
 mod delivery;
 pub mod embed;
+pub mod frame_forms;
 mod frames;
 mod graphics;
 mod hang;

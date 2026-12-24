@@ -92,6 +92,25 @@ fn server() -> (u16, Asked) {
     const SHADOW: &str = "<!doctype html><title>sombra</title><body style='margin:0'><x-campo><template shadowrootmode=open>\
         <input name=q style='position:absolute;left:0;top:0;width:300px;height:30px'></template></x-campo><script>\
         setInterval(function () { document.title = 's_' + document.querySelector('x-campo').shadowRoot.querySelector('input').value }, 20)</script>";
+    // Tres marcos (`a`, del mismo sitio; `b`, de otro; `c`, del mismo y con `no-store`) y un campo
+    // propio. El titulo dice cuantos han hablado y que hay en cada campo.
+    const FRAMES: &str = "<!doctype html><title>marcos</title><body style='margin:0'>\
+        <input name=arriba style='position:absolute;left:0;top:0;width:300px;height:30px'><style>\
+        iframe{position:absolute;left:0;width:400px;height:60px;border:0}</style><iframe name=a src=/campo style='top:100px'></iframe>\
+        <iframe name=b style='top:200px'></iframe><iframe name=c src=/campo/privado style='top:300px'></iframe><script>\
+        var got = {}; document.querySelector('[name=b]').src = 'http://localhost:' + location.port + '/campo';\
+        onmessage = function (e) { var p = e.data.split(':'); got[p[0]] = p[1] };\
+        setInterval(function () { var n = Object.keys(got).length; if (n == document.querySelectorAll('iframe').length)\
+        document.title = 'm' + n + '_' + document.querySelector('[name=arriba]').value + '_' + ['a','b','c'].map(function (k) {\
+        return got[k] === undefined ? '-' : got[k] }).join('_') }, 20)</script>";
+    // Un marco solo, cuya direccion redirige a otra la segunda vez que se pide.
+    const MOVED: &str = "<!doctype html><title>mudado</title><body style='margin:0'><style>iframe{position:absolute;left:0;\
+        width:400px;height:60px;border:0}</style><iframe name=a src=/campo/mudado style='top:100px'></iframe><script>var got = {};\
+        onmessage = function (e) { var p = e.data.split(':'); got[p[0]] = p[1]; document.title = 'u_' + got.a + '_' + p[2] }</script>";
+    const FIELD: &str = "<!doctype html><title>campo</title><body style='margin:0'>\
+        <input name=q style='position:absolute;left:0;top:0;width:300px;height:30px'><script>\
+        setInterval(function () { parent.postMessage(name + ':' + document.querySelector('input').value + ':' + location.pathname, '*') }, 20)\
+        </script>";
     // Pone en el titulo las cookies que ve.
     const COOKIE: &str = "<!doctype html><title>galleta</title><script>document.title = 'c_' + (document.cookie || 'ninguna')</script>";
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -99,11 +118,13 @@ fn server() -> (u16, Asked) {
     let asked: Asked = Arc::default();
     let log = asked.clone();
     let caged = Arc::new(AtomicUsize::new(0));
+    let moved = Arc::new(AtomicUsize::new(0));
     std::thread::spawn(move || {
         for s in l.incoming() {
             let Ok(mut s) = s else { continue };
             let log = log.clone();
             let caged = caged.clone();
+            let moved = moved.clone();
             std::thread::spawn(move || {
                 let mut buf = Vec::new();
                 let mut b = [0u8; 4096];
@@ -147,7 +168,7 @@ fn server() -> (u16, Asked) {
                         "Cache-Control: no-store\r\nConnection: close\r\n"
                     } else if asks("/galleta/poner") {
                         "Set-Cookie: sesion=abc; Path=/\r\n"
-                    } else if asks("/formulario/privado") {
+                    } else if asks("/formulario/privado") || asks("/campo/privado") {
                         "Cache-Control: no-store\r\n"
                     } else if (asks("/caja") || asks("/caja/dos")) && caged.fetch_add(1, Ordering::Relaxed) > 0 {
                         // Solo la primera respuesta llega sin encerrar.
@@ -177,6 +198,12 @@ fn server() -> (u16, Asked) {
                         DOC
                     } else if asks("/caja") || asks("/caja/dos") {
                         CAGE
+                    } else if asks("/marcos") {
+                        FRAMES
+                    } else if asks("/marcos/mudado") {
+                        MOVED
+                    } else if asks("/campo") || asks("/campo/privado") || asks("/campo/mudado") || asks("/campo/otro") {
+                        FIELD
                     } else if asks("/sombra") {
                         SHADOW
                     } else if asks("/publica") {
@@ -190,7 +217,12 @@ fn server() -> (u16, Asked) {
                     let filler = if sent("r-grande") { format!("<!--{}-->", "x".repeat(2 << 20)) } else { String::new() };
                     // `/?salta303` y `/?salta307` redirigen a `/?llegada`.
                     let jump = ["303", "307"].into_iter().find(|code| buf.starts_with(format!("POST /?salta{code} ").as_bytes()));
+                    let gone = asks("/campo/mudado") && moved.fetch_add(1, Ordering::Relaxed) > 0;
                     buf.clear();
+                    if gone {
+                        let _ = s.write_all(b"HTTP/1.1 302 Sigue\r\nLocation: /campo/otro\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        return;
+                    }
                     let out = match jump {
                         Some(code) => format!("HTTP/1.1 {code} Sigue\r\nLocation: /?llegada\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
                         None => {
@@ -1117,6 +1149,58 @@ fn clearing_a_sites_data_releases_its_kept_answers_and_sends() {
     assert_eq!(posts, ["POST r-galleta", "POST r-otro"]);
     let report = std::fs::read_to_string(b.dir.join("borrado.txt")).unwrap();
     assert!(!report.contains("dialogo=true"), "{report}");
+    b.remove();
+}
+
+/// Lo escrito en un marco del mismo sitio vuelve con la sesion y al duplicar la pestana; lo de un
+/// marco de otro sitio o con `no-store` no se guarda.
+#[test]
+fn text_in_same_site_frames_comes_back_with_the_session() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let b = Browser::new("marcos");
+    let first = [
+        "orden inicio_continuar\n".to_string(),
+        format!("navegar http://127.0.0.1:{}/marcos\nesperar_carga\nesperar_titulo m3____ 180\n", b.port),
+        "clic 50 100\nteclear Ana\nesperar_titulo m3_Ana___ 180\nclic 50 200\nteclear Marco\nesperar_titulo m3_Ana_Marco__ 180\n".into(),
+        "clic 50 300\nteclear Ajeno\nesperar_titulo m3_Ana_Marco_Ajeno_ 180\nclic 50 400\nteclear Privado\n".into(),
+        "esperar_titulo m3_Ana_Marco_Ajeno_Privado 180\nesperar_formulario Ana 180\nesperar_formulario Marco 180\nsalir\n".into(),
+    ];
+    b.run(&first.concat());
+    let kept = format!("{:?}", Profile::open(&b.dir.join("perfil")).read_session_forms());
+    assert!(kept.contains("Ana") && kept.contains("Marco") && kept.contains("frame: [0]"), "{kept}");
+    assert!(!kept.contains("Ajeno") && !kept.contains("Privado"), "{kept}");
+    // La sesion restaurada los tiene; y una copia de la pestana, que carga documentos nuevos, tambien
+    // (lo que se teclea en la copia dice que el titulo es el suyo).
+    b.run("esperar_titulo m3_Ana_Marco__ 180\norden duplicar\nesperar_carga\nclic 50 100\nteclear x\nesperar_titulo m3_Anax_Marco__ 180\nsalir\n");
+    b.remove();
+}
+
+/// Un marco que navega por su cuenta suelta lo escrito en el; el que al volver acaba en otra
+/// direccion (una redireccion) no recibe lo de la suya.
+#[test]
+fn a_frame_showing_another_document_gets_none_of_the_saved_text() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let b = Browser::new("marcos-otros");
+    let open = |path: &str, title: &str| format!("navegar http://127.0.0.1:{}{path}\nesperar_carga\nesperar_titulo {title} 180\n", b.port);
+    let own = [
+        "orden inicio_continuar\n".to_string(),
+        open("/marcos", "m3____"),
+        "clic 50 200\nteclear Marco\nesperar_titulo m3__Marco__ 180\nesperar_formulario Marco 180\n".into(),
+        "js frames[0].location.replace('/campo/otro')\nesperar_titulo m3____ 180\n".into(),
+        // En la copia, el marco vuelve a `/campo`: lo escrito alli antes de irse ya no esta.
+        "orden duplicar\nesperar_carga\nesperar_titulo m3____ 180\nclic 50 100\nteclear Z\nesperar_titulo m3_Z___ 180\nsalir\n".into(),
+    ];
+    b.run(&own.concat());
+    let moved = [
+        open("/marcos/mudado", "u__/campo/mudado"),
+        "clic 50 200\nteclear Marco\nesperar_titulo u_Marco_/campo/mudado 180\nesperar_formulario Marco 180\nsalir\n".into(),
+    ];
+    b.run(&moved.concat());
+    b.run("esperar_titulo u__/campo/otro 180\nsalir\n");
     b.remove();
 }
 

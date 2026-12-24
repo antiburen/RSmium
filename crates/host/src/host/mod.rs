@@ -420,6 +420,14 @@ pub enum PageEvent {
         page: PageId,
         state: Box<rsm_protocol::FormState>,
     },
+    /// Lo mismo de un marco del mismo sitio que la pestana `page` (ver `crate::frame_forms`), en
+    /// su documento `doc`; con `fresh`, el marco estrena documento o ya no esta.
+    FrameForm {
+        page: PageId,
+        doc: DocumentId,
+        frame: Box<crate::frame_forms::FrameForm>,
+        fresh: bool,
+    },
     /// Desplazamiento del documento (ver `ToBrowser::ScrollPosition`).
     Scrolled {
         page: PageId,
@@ -1501,6 +1509,7 @@ impl Processes {
         self.cancel_dialog(page);
         let p = self.pages.get_mut(&page)?;
         p.frozen = Frozen::No;
+        p.tree.forms.new_document();
         self.keepalive.release(p.host, p.net.incognito, &mut p.fetches);
         self.media.close_page(page);
         self.sockets.close_page(page);
@@ -3322,11 +3331,8 @@ impl Processes {
                 }
                 self.stop_frames(page, frame);
             }
-            B::FormState { state, .. } => {
-                if !framed {
-                    out.push(PageEvent::Form { page, state });
-                }
-            }
+            B::FormState { state, .. } if framed => self.frame_form(page, *state, out),
+            B::FormState { state, .. } => out.push(PageEvent::Form { page, state }),
             B::ScrollPosition { x, y, .. } => {
                 if !framed {
                     out.push(PageEvent::Scrolled { page, x, y });

@@ -1618,6 +1618,7 @@ impl App {
             tb.prepare_entry(&mut entry, tr, replace);
             let view = tb.history_view_after(&entry, tr, replace);
             self.s.procs.set_history(page, view);
+            self.s.procs.set_frame_forms(page, &entry.state.frames);
         }
         let Some(doc) = self.s.procs.load_document(page, &head, referrer, history_length) else {
             let _ = decide.send(Decision::Cancel);
@@ -1711,6 +1712,7 @@ impl App {
             | PageEvent::StopNavigation { page }
             | PageEvent::Scrolled { page, .. }
             | PageEvent::Form { page, .. }
+            | PageEvent::FrameForm { page, .. }
             | PageEvent::Reload { page }
             | PageEvent::Download { page, .. }
             | PageEvent::Audible { page, .. }
@@ -1951,6 +1953,7 @@ impl App {
             }
             PageEvent::Scrolled { x, y, .. } => self.windows[w].tabs[t].note_scroll(page, (x, y)),
             PageEvent::Form { state, .. } => self.windows[w].tabs[t].note_forms(page, *state),
+            PageEvent::FrameForm { doc, frame, fresh, .. } => self.windows[w].tabs[t].note_frame_form((page, doc), *frame, fresh),
             PageEvent::TextInput { editable, caret, .. } => {
                 if active {
                     let win = &self.windows[w];

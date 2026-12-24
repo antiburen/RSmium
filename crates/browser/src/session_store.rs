@@ -10,6 +10,7 @@ use crate::app::window::BrowserWindow;
 use crate::form_privacy;
 use crate::profile::{self, Profile, SessionArea, SessionBack, SessionEntry, SessionForm, SessionScroll, SessionTab};
 use crate::storage::LocalStorage;
+use rsm_host::frame_forms::{self, FrameForm};
 use rsm_protocol::{Bytes, limits};
 use rsm_url::{Origin, Url};
 use std::sync::Arc;
@@ -135,8 +136,12 @@ impl SavedTabs {
             // Restaurar no es volver a visitarla.
             if let Some(restored) = tab.entries.last_mut() {
                 restored.state.visited = e.visited;
-                let mine = |f: &&SessionForm| same(f.window, f.tab, &f.tab_url) && f.key == e.key && f.form.url == e.url && f.form.is_valid();
-                restored.state.form = self.forms.iter().find(mine).map(|f| Arc::new(f.form.clone()));
+                let mine = |f: &&SessionForm| same(f.window, f.tab, &f.tab_url) && f.key == e.key && f.form.is_valid();
+                let top = self.forms.iter().filter(mine).find(|f| f.frame.is_empty() && f.form.url == e.url);
+                restored.state.form = top.map(|f| Arc::new(f.form.clone()));
+                for f in self.forms.iter().filter(mine).filter(|f| !f.frame.is_empty()) {
+                    frame_forms::keep(&mut restored.state.frames, FrameForm { path: f.frame.clone(), form: f.form.clone() }, false);
+                }
             }
         }
         tab.index = Some(current);
@@ -170,6 +175,7 @@ fn entry_from(e: &SessionEntry, url: Url) -> Entry {
         skip: e.skip,
         visited: e.visited,
         form: None,
+        frames: Arc::default(),
         no_store: false,
         group: e.group,
         saved: None,
@@ -230,17 +236,20 @@ fn forms_of(stamps: &[BackStamp], tabs: &[&Tab], forgotten: impl Fn(&str) -> boo
             let (Some(at), Some(url)) = (tab.index, tab.url()) else { continue };
             let sides = [at.checked_sub(around), (around > 0).then(|| at + around)];
             for e in sides.into_iter().flatten().filter_map(|i| tab.entries.get(i)) {
-                let Some(form) = e.state.form.as_deref().filter(|f| f.url == e.url.as_str() && !e.state.no_store) else { continue };
-                let form = form_privacy::for_disk(form);
-                if form.controls.is_empty() {
+                if e.state.no_store || e.url.host_str().is_some_and(&forgotten) {
                     continue;
                 }
-                let size = form.size();
-                if size > room || e.url.host_str().is_some_and(&forgotten) {
-                    continue;
+                let top = e.state.form.as_deref().filter(|f| f.url == e.url.as_str());
+                for (frame, form) in form_privacy::page_for_disk(top, &e.state.frames) {
+                    let size = form.size();
+                    let gone = !frame.is_empty() && Url::parse(&form.url).is_ok_and(|u| u.host_str().is_some_and(&forgotten));
+                    if form.controls.is_empty() || size > room || gone {
+                        continue;
+                    }
+                    room -= size;
+                    let (window, tab, tab_url, key) = (stamp.window, stamp.tab, url.as_str().into(), e.state.key.clone());
+                    out.push(SessionForm { window, tab, tab_url, key, frame, form });
                 }
-                room -= size;
-                out.push(SessionForm { window: stamp.window, tab: stamp.tab, tab_url: url.as_str().into(), key: e.state.key.clone(), form });
             }
         }
     }
@@ -336,6 +345,7 @@ impl App {
             // Lo escrito no tiene fecha: se va todo.
             for e in &mut tab.entries {
                 e.state.form = None;
+                e.state.frames = Arc::default();
             }
         }
     }
@@ -358,6 +368,12 @@ impl App {
             for e in tab.entries.iter_mut().filter(|e| e.url.host_str() == Some(host)) {
                 (e.state.state, e.state.history_state, e.state.form) = (Vec::new(), Vec::new(), None);
             }
+            // Lo de los marcos es del mismo sitio que la entrada: se va con el sitio entero.
+            let site = rsm_net::ClearFilter::site(host);
+            let framed = |e: &Entry| !e.state.frames.is_empty() && e.url.host_str().is_some_and(|h| site.site_matches(h));
+            if tab.entries.iter().any(framed) {
+                tab.entries.iter_mut().filter(|e| framed(e)).for_each(|e| e.state.frames = Arc::default());
+            }
         }
     }
 
@@ -367,6 +383,7 @@ impl App {
             tab.storage.clear();
             for e in &mut tab.entries {
                 (e.state.state, e.state.history_state, e.state.form) = (Vec::new(), Vec::new(), None);
+                e.state.frames = Arc::default();
             }
         }
     }
@@ -485,7 +502,7 @@ mod tests {
         let area = [SessionArea { window: 0, tab: 0, url: "https://a.test/".into(), items: vec![("https://a.test".into(), ("k".into(), "v".into()))] }];
         let typed = || {
             let form = rsm_protocol::FormState { url: "https://a.test/".into(), controls: Vec::new() };
-            SessionForm { window: 0, tab: 0, tab_url: "https://a.test/".into(), key: "k".into(), form }
+            SessionForm { window: 0, tab: 0, tab_url: "https://a.test/".into(), key: "k".into(), frame: Vec::new(), form }
         };
         let whole = || Pending { stamps: vec![mark()], scrolls: vec![1], forms: vec![1], back: Some(vec![entries()]), moved: None, typed: Some(vec![typed()]) };
         let scroll = || {

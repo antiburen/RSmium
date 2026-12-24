@@ -810,8 +810,9 @@ impl Runner {
         }
         if let Some((value, limit)) = &self.wait_form {
             let w = self.window.min(app.windows.len().saturating_sub(1));
-            let form = app.windows.get(w).and_then(|x| x.tab().entry()).and_then(|e| e.state.form.as_deref());
-            let have = form.is_some_and(|f| f.controls.iter().any(|c| c.values.iter().any(|v| v == value)));
+            let entry = app.windows.get(w).and_then(|x| x.tab().entry());
+            let mut forms = entry.iter().flat_map(|e| e.state.form.as_deref().into_iter().chain(e.state.frames.iter().map(|f| &f.form)));
+            let have = forms.any(|f| f.controls.iter().any(|c| c.values.iter().any(|v| v == value)));
             if !have && now < *limit {
                 return false;
             }

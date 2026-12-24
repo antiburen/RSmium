@@ -76,6 +76,8 @@ pub(crate) struct Frame {
     key: u32,
     top: PageId,
     depth: u8,
+    /// Que numero de orden tuvo al crearse entre los marcos de ese documento.
+    ordinal: u32,
     name: String,
     /// Permisos efectivos: los del atributo, limitados por los de quien lo contiene. Los de la
     /// ultima navegacion que pidio; las que el marco empiece despues parten de ellos.
@@ -123,6 +125,8 @@ pub type FrameRelatives = (Option<PageId>, Option<PageId>, Vec<PageId>, Vec<Page
 pub(crate) struct Node {
     /// La pagina es el documento de este marco.
     pub link: Option<FrameId>,
+    /// Lo de los formularios de sus marcos (ver `crate::frame_forms`).
+    pub(crate) forms: crate::frame_forms::State,
     /// Marcos de su documento.
     pub children: Vec<FrameId>,
     /// Agente de su documento (ver `Processes::agent_for`).
@@ -323,6 +327,11 @@ pub(crate) enum Route {
 
 impl Processes {
     // ---- consultas del arbol ----
+
+    /// Si `page` es el documento de un marco: la pagina que lo contiene y su numero de orden en ella.
+    pub(crate) fn frame_place(&self, page: PageId) -> Option<(PageId, u32)> {
+        self.frame_of(page).map(|(_, f)| (f.parent, f.ordinal))
+    }
 
     fn frame_of(&self, page: PageId) -> Option<(FrameId, &Frame)> {
         let id = self.pages.get(&page)?.tree.link?;
@@ -580,6 +589,7 @@ impl Processes {
                 }
                 let id = self.next_frame;
                 self.next_frame = self.next_frame.wrapping_add(1).max(1);
+                let ordinal = self.pages.get_mut(&page).map_or(0, |p| p.tree.forms.next_ordinal());
                 self.frames.insert(
                     id,
                     Frame {
@@ -587,6 +597,7 @@ impl Processes {
                         key,
                         top,
                         depth: depth + 1,
+                        ordinal,
                         name: String::new(),
                         sandbox: 0,
                         loading: 0,
@@ -648,6 +659,9 @@ impl Processes {
     pub(crate) fn on_frame_detach(&mut self, page: PageId, key: u32, out: &mut Vec<PageEvent>) {
         if let Some(id) = self.child_frame(page, key) {
             let top = self.frames.get(&id).map_or(page, |f| f.top);
+            if let Some(shown) = self.frames.get(&id).and_then(|f| f.page) {
+                self.frame_gone(shown, out);
+            }
             self.remove_frame(id);
             self.sync_frame_trees(top);
             self.recompose_all(top, out);
@@ -955,6 +969,8 @@ impl Processes {
         p.tree.csp = csp;
         p.tree.meta_csp.clear();
         p.ctx = Some(ctx);
+        p.tree.forms.new_document();
+        p.tree.forms.no_store = crate::frame_forms::no_store(headers);
         let agent = self.agent_for(top, page);
         self.set_agent(page, agent);
         let p = self.pages.get(&page)?;
@@ -990,6 +1006,7 @@ impl Processes {
             *cookies = seen.filter(|_| *cookies_allowed).unwrap_or_default();
         }
         self.note_data_blocked(page, &context);
+        self.frame_document(page, &mut context);
         self.send_page(page, context);
         // Los origenes de sus antepasados, del mas cercano a la pestana: solo los pone el navegador.
         let ancestors = self.ancestor_origins(parent).iter().map(Origin::serialize).collect();

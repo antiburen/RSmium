@@ -4,7 +4,8 @@
 //! `session_store`.
 
 use crate::app::tab::{Entry, Tab, Transition};
-use rsm_protocol::{Bytes, FormState, HistoryItem, HistoryView, PageId};
+use rsm_host::frame_forms::{self, FrameForm};
+use rsm_protocol::{Bytes, DocumentId, FormState, HistoryItem, HistoryView, PageId};
 use rsm_url::{Origin, Url};
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
@@ -40,6 +41,8 @@ pub struct EntryState {
     pub visited: i64,
     /// Lo escrito sin enviar en sus formularios, para devolverlo al volver a ella.
     pub form: Option<Arc<FormState>>,
+    /// Lo mismo de sus marcos del mismo sitio.
+    pub frames: Arc<Vec<FrameForm>>,
     /// Su documento llego con `Cache-Control: no-store`: lo escrito en el no va a disco.
     pub no_store: bool,
     /// Las entradas de un mismo documento comparten numero (0: aun sin confirmar), como el
@@ -112,6 +115,12 @@ impl Entries {
     fn set_form(&mut self, i: usize, form: Option<Arc<FormState>>) {
         if let Some(e) = self.list.get_mut(i).filter(|e| e.state.form != form) {
             e.state.form = form;
+            self.forms += 1;
+        }
+    }
+
+    fn set_frame(&mut self, i: usize, frame: FrameForm, fresh: bool) {
+        if self.list.get_mut(i).is_some_and(|e| frame_forms::keep(&mut e.state.frames, frame, fresh)) {
             self.forms += 1;
         }
     }
@@ -190,6 +199,7 @@ impl Tab {
             let loaded = old.doc.is_some_and(|d| Some(d.0) == self.page);
             if matches!(transition, Transition::BackForward(_)) || !loaded {
                 e.state.form.clone_from(&old.state.form);
+                e.state.frames.clone_from(&old.state.frames);
             }
         }
         if let Some(old) = old.filter(|old| same_origin(old, e))
@@ -228,6 +238,7 @@ impl Tab {
         state.origin = current.and_then(|e| e.state.origin.clone());
         // Sigue donde estaba, en el mismo documento y con lo que hubiera escrito.
         state.form = current.and_then(|e| e.state.form.clone());
+        state.frames = current.map(|e| e.state.frames.clone()).unwrap_or_default();
         state.no_store = current.is_some_and(|e| e.state.no_store);
         state.scroll = current.map_or((0.0, 0.0), |e| e.state.scroll);
         state.group = current.map_or(0, |e| e.state.group);
@@ -260,10 +271,12 @@ impl Tab {
         for i in order {
             let s = &mut self.entries[i].state;
             used += s.state.len() + s.history_state.len() + s.form.as_ref().map_or(0, |f| f.size());
+            used += s.frames.iter().map(|f| f.form.size()).sum::<usize>();
             if used > MAX_TAB_STATE && i != at {
                 s.state = Vec::new();
                 s.history_state = Vec::new();
                 s.form = None;
+                s.frames = Arc::default();
             }
         }
     }
@@ -315,6 +328,13 @@ impl Tab {
         let current = |i: &usize| self.entries.get(*i).is_some_and(|e| e.doc.is_some_and(|d| d.0 == page) && e.url.as_str() == form.url);
         if let Some(i) = self.index.filter(current) {
             self.entries.set_form(i, (!form.controls.is_empty()).then(|| Arc::new(form)));
+        }
+    }
+
+    /// Lo escrito en un marco del documento `doc`: es de la entrada actual, si es la suya.
+    pub(crate) fn note_frame_form(&mut self, doc: (PageId, DocumentId), frame: FrameForm, fresh: bool) {
+        if let Some(i) = self.index.filter(|&i| self.entries.get(i).is_some_and(|e| e.doc == Some(doc))) {
+            self.entries.set_frame(i, frame, fresh);
         }
     }
 

@@ -176,9 +176,13 @@ No soportado o pendiente:
   o `iban`, ni lo escrito en páginas con `Cache-Control: no-store`.
   Incluye los controles de árboles en sombra (abiertos o cerrados), identificados además por sus anfitriones; lo que
   diga un anfitrión (`autocomplete`, un formulario con `off` a su alrededor, `cvc` en su nombre) vale para lo de dentro,
-  y un número de tarjeta en un campo suelto o en sombra deja fuera del disco todos los sueltos y los de sombra. Faltan
-  los formularios de marcos y los elementos propios; `contenteditable` no, como en
-  Chrome. El
+  y un número de tarjeta en un campo suelto o en sombra deja fuera del disco todos los sueltos y los de sombra.
+  También vuelve lo de los marcos del mismo sitio que la pestaña (ellos y los que los contienen): el navegador los
+  reconoce por su orden en el árbol y la URL de su documento; hasta 16 marcos y 256 KiB entre todos, 8 niveles. Un marco
+  que navega suelta lo suyo, y con un número de tarjeta en cualquier documento de la página de los marcos no va nada a
+  disco. No entran los de otro sitio, los de origen opaco, `srcdoc`, `about:blank`, `data:`, `blob:` ni los de
+  documentos `no-store`; volver atrás dentro de un marco tampoco lo devuelve. Faltan los elementos propios;
+  `contenteditable` no, como en Chrome. El
   desplazamiento vuelve también al recargar y al recorrer el historial, salvo con `history.scrollRestoration = "manual"`.
   Tras restaurar (y en una pestaña duplicada), atrás y adelante entre entradas de un mismo documento no lo vuelven a
   cargar, como en Chrome. La pulsación larga, el arrastre hacia abajo o el botón derecho en atrás y adelante abren la
