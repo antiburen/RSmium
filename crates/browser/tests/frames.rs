@@ -2044,7 +2044,7 @@ fn hostile_main() -> ! {
             // Dos marcos del mismo sitio que la pestana: van en este mismo proceso.
             let origin = std::env::var("RSM_ARRIBA").unwrap_or_default();
             send(&navigate_child(page, doc, 8, format!("{origin}/hermano"), None));
-            send(&navigate_child(page, doc, 9, format!("{origin}/otro"), None));
+            send(&navigate_child(page, doc, 9, format!("{origin}/retenido-otro"), None));
         }
         if scenario == "blob_ajeno" {
             // Un `blob:` de otro origen (el del marco) con el contenido que quiera.
@@ -2574,8 +2574,14 @@ fn hostile_renderers_learn_only_same_origin_window_addresses() {
 fn hostile_renderers_cannot_plant_text_in_other_frames() {
     let (mut p, page, a, _b) = hostile("formulario");
     a.page("/hermano", "hermano");
-    a.page("/otro", "otro");
+    a.page("/retenido-otro", "otro");
     let mut seen = Seen::default();
+    // Tras el segundo marco suyo, el proceso de la pestana se hace expulsar y se lleva a los demas:
+    // no lo recibe hasta que el de otro sitio, en su proceso, ha hecho su intento.
+    let tried = |p: &Processes, _: &Seen| !p.violations.is_empty();
+    assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(30), tried), "el de otro sitio no lo intento");
+    assert!(!p.violations[0].contains("formularios"), "{:?}", p.violations);
+    a.release("/retenido-otro");
     let done = |p: &Processes, _: &Seen| p.violations.len() >= 2;
     assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(30), done), "{:?}", p.violations);
     assert!(p.violations.iter().any(|v| v.contains("formularios")), "{:?}", p.violations);
@@ -2593,7 +2599,7 @@ fn hostile_renderers_cannot_plant_text_in_other_frames() {
     }
     kept.sort();
     // El marco de otro sitio (el primero) no aparece; cada uno de los otros, con su camino y su URL.
-    assert_eq!(kept, [(vec![1], a.url("/hermano"), "de /hermano".to_string()), (vec![2], a.url("/otro"), "de /otro".to_string())]);
+    assert_eq!(kept, [(vec![1], a.url("/hermano"), "de /hermano".to_string()), (vec![2], a.url("/retenido-otro"), "de /retenido-otro".to_string())]);
 }
 
 /// Un renderer no elige el origen con el que llegan sus mensajes, no escribe a ventanas que
