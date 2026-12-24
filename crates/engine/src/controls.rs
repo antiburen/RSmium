@@ -70,6 +70,28 @@ fn line(shaper: &TextShaper, st: &ComputedStyle) -> (f32, f32) {
     (lh.max(1.0), ((lh - a - d) / 2.0).floor() + a)
 }
 
+/// Como [`line`]; en un campo de texto de una linea nunca menor que la normal (HTML).
+fn field_line(shaper: &TextShaper, st: &ComputedStyle, kind: Kind) -> (f32, f32) {
+    let (lh, base) = line(shaper, st);
+    if !matches!(kind, Kind::Text | Kind::Password) {
+        return (lh, base);
+    }
+    let m = shaper.metrics(&style_of(st));
+    let (a, d) = (m.ascent.round(), m.descent.round());
+    let normal = a + d + m.line_gap.round();
+    if lh >= normal { (lh, base) } else { (normal, ((normal - a - d) / 2.0).floor() + a) }
+}
+
+/// El `line-height` usado de un campo de texto, si no es el que se calculo.
+pub(crate) fn raised_line_height(doc: &Document, n: NodeId, st: &ComputedStyle, shaper: &TextShaper, forms: &Forms) -> Option<f32> {
+    let kind = forms.kind(n).or_else(|| Kind::of(doc, n))?;
+    if st.font.line_height == LineHeight::Normal {
+        return None;
+    }
+    let used = field_line(shaper, st, kind).0;
+    (used > line(shaper, st).0).then_some(used)
+}
+
 fn measure(shaper: &TextShaper, st: &ComputedStyle, text: &str) -> f32 {
     shaper.measure(text, &style_of(st))
 }
@@ -95,7 +117,7 @@ pub(crate) fn natural_size(doc: &Document, n: NodeId, st: &ComputedStyle, shaper
         return Some(NaturalSize::control(em * if e.is_html("meter") { 5.0 } else { 10.0 }, em, None));
     }
     let kind = forms.kind(n).or_else(|| Kind::of(doc, n))?;
-    let (lh, base) = line(shaper, st);
+    let (lh, base) = field_line(shaper, st, kind);
     let num = |a: &str, d: f32| e.attr(a).and_then(|v| v.trim().parse::<u32>().ok()).filter(|v| *v > 0).map_or(d, |v| v.min(10_000) as f32);
     Some(match kind {
         Kind::Text | Kind::Password => {
@@ -165,7 +187,7 @@ pub(crate) fn content_size(
 ) -> Option<(NaturalSize, Option<WrappedHeight>)> {
     let kind = forms.kind(n).or_else(|| Kind::of(doc, n))?;
     let fixed = || natural_size(doc, n, st, shaper, forms);
-    let (lh, base) = line(shaper, st);
+    let (lh, base) = field_line(shaper, st, kind);
     match kind {
         Kind::Text | Kind::Password | Kind::Area => {
             let area = kind == Kind::Area;
@@ -300,7 +322,7 @@ pub(crate) fn field(v: &View, doc: &Document, n: NodeId, content: LRect, st: &Co
     let forms = v.shared.forms.borrow();
     let c = forms.get(n).filter(|c| c.kind.is_text())?;
     let shaper = v.shared.shaper();
-    let (lh, _) = line(&shaper, st);
+    let (lh, _) = field_line(&shaper, st, c.kind);
     let masked = c.kind == Kind::Password;
     let multiline = c.kind == Kind::Area;
     let value = c.edit.text();

@@ -18,6 +18,7 @@
 //! `getComputedStyle` solo cubren `width` y `height`.
 
 use crate::clipboard::ClipboardOp;
+use crate::controls;
 use crate::dom::Loan;
 use crate::hooks::DomEvent;
 use crate::host::{self, ConsoleLevel, Key, ScriptOptions, ScriptServices, StorageOp, StorageReply};
@@ -1114,6 +1115,13 @@ impl w::Host for Bridge {
             return self.fresh(doc, None, |v| {
                 let m = v.layout.used_margin(node, side)?;
                 Some(format!("{}px", (f64::from(m) * 1000.0).round() / 1000.0))
+            });
+        }
+        if property == "line-height" {
+            let st = self.computed_style(doc, node, None)?;
+            return self.view(None, |v, _| {
+                let used = controls::raised_line_height(doc, node, &st, &v.shared.shaper(), &v.shared.forms.borrow())?;
+                Some(format!("{}px", (f64::from(used) * 1000.0).round() / 1000.0))
             });
         }
         if matches!(property, "grid-template-columns" | "grid-template-rows") {

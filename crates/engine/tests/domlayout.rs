@@ -309,6 +309,16 @@ fn percentages_in_a_fieldset_come_from_its_height_less_what_the_legend_sticks_ou
 }
 
 #[test]
+fn a_text_field_line_is_never_shorter_than_normal() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><style>input, textarea { font: 20px/1px monospace; border: 0; padding: 0 } #n { line-height: normal }</style><body><input id=i><input id=n><textarea id=a rows=1></textarea>");
+    assert_eq!(
+        t.js("[getComputedStyle(i).lineHeight === n.offsetHeight + 'px', i.offsetHeight === n.offsetHeight && n.offsetHeight > 1, getComputedStyle(a).lineHeight].join(' ')"),
+        "true true 1px"
+    );
+}
+
+#[test]
 fn a_content_sized_control_measures_what_it_holds() {
     let mut t = Test::scripted();
     t.load(
