@@ -10,6 +10,7 @@
 #![doc(test(attr(forbid(unsafe_code))))]
 
 mod entities;
+mod fast;
 mod input;
 mod parser;
 mod serialize;
@@ -80,6 +81,14 @@ pub fn parse_fragment_with_shadows(doc: &mut Document, context: NodeId, html: &s
 }
 
 fn fragment(doc: &mut Document, context: NodeId, html: &str, scripting: bool, shadows: bool) -> NodeId {
+    // Lo que no pide ninguna correccion del arbol se construye sin tokenizador.
+    match fast::fragment(doc, context, html) {
+        Some(fragment) => fragment,
+        None => full_fragment(doc, context, html, scripting, shadows),
+    }
+}
+
+fn full_fragment(doc: &mut Document, context: NodeId, html: &str, scripting: bool, shadows: bool) -> NodeId {
     let mut tb = TreeBuilder::new(scripting);
     let (fragment, state) = tb.init_fragment(doc, context);
     tb.shadows = shadows;

@@ -27,3 +27,8 @@
 * | falta WordBreakTest.txt | sin RSM_UCD_DIR
 * | falta LineBreakTest.txt | sin RSM_UCD_DIR
 * | falta BidiCharacterTest | sin RSM_UCD_DIR
+
+# Pasada larga del diferencial entre el camino rapido de fragmentos y el parser completo (#[ignore],
+# minutos): a mano con `cargo test -p rsm-html --release --lib matches_the_full_parser_long -- --ignored`
+# al tocar crates/html/src/fast.rs.
+matches_the_full_parser_long | pasada larga | a mano, al tocar el camino rapido
