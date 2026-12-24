@@ -113,6 +113,9 @@ pub struct HostConfig {
     /// nuevo se queda en blanco; uno sin su origen va con otro que tampoco lo tenga y, si no hay
     /// ninguno, en uno mas. Las pruebas lo bajan.
     pub frame_processes: usize,
+    /// Cuanto, desde que se pide, cuenta la carga de un marco que no se ve para que su proceso no
+    /// pase a segundo plano con la pestana a la vista.
+    pub frame_load_priority: Duration,
     /// Proceso de GPU (apagado por defecto aqui; la aplicacion lo enciende segun el ajuste).
     pub gpu: gpu::GpuConfig,
     /// Pruebas (caracteristica `pruebas`): cuantos lanzamientos de renderer fallan a proposito,
@@ -161,6 +164,7 @@ impl Default for HostConfig {
             popups_without_gesture: false,
             user_activation: USER_ACTIVATION,
             frame_processes: 24,
+            frame_load_priority: Duration::from_secs(30),
             gpu: gpu::GpuConfig::default(),
             launch_failures: 0,
             net_log: None,
@@ -1312,9 +1316,10 @@ impl Processes {
     }
 
     /// Un renderer pasa a segundo plano cuando no tiene ninguna pagina a la vista ni, como en
-    /// Chrome, ninguna que este sonando. Ver tambien [`Self::isolated_in_view`].
+    /// Chrome, ninguna que este sonando. Ver tambien [`Self::frame_keeps_priority`].
     pub(crate) fn update_priority(&mut self, host: u32) {
-        let wanted = self.pages.iter().any(|(&id, p)| p.host == host && (p.visible || p.tree.audible || self.is_hidden_page(id) || self.isolated_in_view(id)));
+        let wanted =
+            self.pages.iter().any(|(&id, p)| p.host == host && (p.visible || p.tree.audible || self.is_hidden_page(id) || self.frame_keeps_priority(id)));
         if let Some(h) = self.hosts.get_mut(&host)
             && !h.boosted
             && h.background != Some(!wanted)
@@ -2133,6 +2138,7 @@ impl Processes {
         for id in retired {
             self.shutdown_host(id);
         }
+        self.expire_frame_priorities(now);
         let mut hung_change: Vec<(u32, bool)> = Vec::new();
         let mut abandoned = Vec::new();
         let asking = self.hosts_in_dialog();

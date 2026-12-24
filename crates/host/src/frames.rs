@@ -94,6 +94,8 @@ pub(crate) struct Frame {
     received: usize,
     /// El documento que lo contiene espera el aviso de fin de carga.
     pending_load: bool,
+    /// Hasta cuando esa carga sube la prioridad de su proceso ([`Processes::frame_keeps_priority`]).
+    priority_until: Option<Instant>,
     /// El documento que habia cuando se pidio esa carga: sus avisos ya no son de ella.
     replaced: Option<DocumentId>,
     /// Lo que su elemento dice de como se ve (`scrolling`, margenes).
@@ -411,8 +413,28 @@ impl Processes {
     /// Se ha pedido cargar otra cosa en el marco: el documento que lo contiene espera su fin.
     fn expect_load(&mut self, id: FrameId) {
         let doc = self.frames.get(&id).and_then(|f| f.page).and_then(|p| self.pages.get(&p)).map(|p| p.doc);
+        let until = Instant::now() + self.cfg.frame_load_priority;
         if let Some(f) = self.frames.get_mut(&id) {
-            (f.pending_load, f.replaced) = (true, doc);
+            (f.pending_load, f.replaced, f.priority_until) = (true, doc, Some(until));
+        }
+        self.frame_priority_changed(id);
+    }
+
+    /// Vuelve a calcular la prioridad del proceso del marco `id`, si ya tiene uno.
+    fn frame_priority_changed(&mut self, id: FrameId) {
+        if let Some(host) = self.frames.get(&id).and_then(|f| f.page).and_then(|p| self.pages.get(&p)).map(|p| p.host) {
+            self.update_priority(host);
+        }
+    }
+
+    /// Los marcos que siguen sin cargar pasado su plazo dejan de contar para la prioridad.
+    pub(crate) fn expire_frame_priorities(&mut self, now: Instant) {
+        let expired: Vec<FrameId> = self.frames.iter().filter(|(_, f)| f.priority_until.is_some_and(|t| now >= t)).map(|(&id, _)| id).collect();
+        for id in expired {
+            if let Some(f) = self.frames.get_mut(&id) {
+                f.priority_until = None;
+            }
+            self.frame_priority_changed(id);
         }
     }
 
@@ -421,10 +443,12 @@ impl Processes {
         if !std::mem::take(&mut f.pending_load) {
             return;
         }
+        f.priority_until = None;
         let (parent, key) = (f.parent, f.key);
         if let Some(doc) = self.pages.get(&parent).map(|p| p.doc) {
             self.send_page(parent, ToRenderer::FrameLoaded { page: parent, doc, frame: key });
         }
+        self.frame_priority_changed(id);
     }
 
     /// Quita el documento de un marco: su pagina y todo lo que colgaba de ella.
@@ -543,13 +567,17 @@ impl Processes {
         self.hosts.get(&host).is_some_and(|h| !h.pages.is_empty() && h.pages.iter().all(|p| self.frame_of(*p).is_some()))
     }
 
-    /// Un documento sin su origen, en un marco del sitio de su pestana. Con su origen iria en el
-    /// proceso de ella: apartarlo no lo manda a segundo plano mientras la pestana se vea, aunque el
-    /// marco no se vea (con prioridad ociosa y el equipo ocupado tarda segundos en cargar).
-    pub(crate) fn isolated_in_view(&self, page: PageId) -> bool {
+    /// Si el proceso del marco de `page` cuenta como a la vista aunque el marco no se vea, con su
+    /// pestana a la vista (con prioridad ociosa y el equipo ocupado tarda segundos en cargar):
+    /// mientras carga lo pedido, con un plazo, y siempre si es un documento sin su origen del sitio
+    /// de la pestana, que con su origen iria en el proceso de ella.
+    pub(crate) fn frame_keeps_priority(&self, page: PageId) -> bool {
         let Some((_, f)) = self.frame_of(page) else { return false };
-        let (Some(own), Some(tabs)) = (self.page_key(page), self.page_key(f.top)) else { return false };
-        own.sandboxed && own.site == tabs.site && self.pages.get(&f.top).is_some_and(|t| t.visible)
+        if !self.pages.get(&f.top).is_some_and(|t| t.visible) {
+            return false;
+        }
+        let loading = f.priority_until.is_some_and(|t| Instant::now() < t);
+        loading || matches!((self.page_key(page), self.page_key(f.top)), (Some(own), Some(tabs)) if own.sandboxed && own.site == tabs.site)
     }
 
     pub(crate) fn link_frame_page(&mut self, id: FrameId, page: PageId) {
@@ -621,6 +649,7 @@ impl Processes {
                         nav: None,
                         received: 0,
                         pending_load: false,
+                        priority_until: None,
                         replaced: None,
                         look,
                         container: Container::default(),
@@ -753,10 +782,12 @@ impl Processes {
         if !std::mem::take(&mut f.pending_load) {
             return;
         }
+        f.priority_until = None;
         let (parent, key) = (f.parent, f.key);
         if let Some(doc) = self.pages.get(&parent).map(|p| p.doc) {
             self.send_page(parent, ToRenderer::FrameKept { page: parent, doc, frame: key });
         }
+        self.frame_priority_changed(id);
     }
 
     /// `stop()` o el boton de parar en `page`: lo que cargaban su marco (si es uno) y los que
@@ -1904,7 +1935,7 @@ impl Processes {
             let Some(c) = self.pages.get(&p) else { continue };
             let (w, h, was_zoom) = (c.width, c.height, c.zoom);
             self.set_visible(p, visible && placed);
-            // Tambien la del que sigue sin verse: ver [`Self::isolated_in_view`].
+            // Tambien la del que sigue sin verse: ver [`Self::frame_keeps_priority`].
             if let Some(host) = self.pages.get(&p).map(|c| c.host) {
                 self.update_priority(host);
             }

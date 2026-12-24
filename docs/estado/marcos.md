@@ -12,9 +12,12 @@ comprometido no puede pedir nada en nombre de ellos. Los aislados de un mismo si
 pestañas. Lo mismo un documento de arriba al que su CSP deja sin origen y las ventanas que abre un marco aislado. Cuesta
 un proceso más por cada sitio que mezcle en una página documentos de las dos clases (de 3 a 4 MB de memoria privada, medido).
 Un `data:` sin `sandbox` sigue en el proceso de quien lo escribió, aunque su origen sea opaco.
-El proceso de los de marcos del sitio de la pestaña no pasa a segundo plano mientras ella se vea, aunque el marco no: con su
-origen irían en el de ella, y con prioridad ociosa y el equipo ocupado tardaban más de 10 s en cargar. El de un marco de otro
-sitio que no se ve sí va en segundo plano, también mientras carga.
+
+**Prioridad de los marcos que no se ven** (con la pestaña a la vista; en una pestaña oculta, segundo plano como todos). Su
+proceso no pasa a segundo plano mientras el marco carga lo pedido, sea de quien sea, hasta 30 s desde que se pide; cada
+navegación vuelve a contar. Después sí, salvo el de un documento sin su origen del sitio de la pestaña, que con su origen iría
+en el proceso de ella. Con prioridad ociosa y el equipo ocupado tardaban más de 10 s en cargar. Chromium sube a la vez todos
+los marcos de la pestaña activa mientras ella carga, no marco a marco.
 
 Límites: 256 marcos por documento y por pestaña, 12 niveles y 24 procesos de marcos por pestaña. Pasado ese tope, un marco que
 necesite un proceso nuevo se queda en blanco; uno sin su origen entra en otro proceso aislado de la pestaña (el de su sitio o,

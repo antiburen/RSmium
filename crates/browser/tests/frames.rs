@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Proceso de GPU real en estas pruebas: el navegador lo lleva activado por defecto.
@@ -62,6 +62,7 @@ struct Site {
     base: String,
     routes: Routes,
     log: Arc<Mutex<Vec<String>>>,
+    released: Arc<(Mutex<Vec<String>>, Condvar)>,
 }
 
 impl Site {
@@ -71,10 +72,12 @@ impl Site {
         let routes: Routes = Arc::default();
         let log: Arc<Mutex<Vec<String>>> = Arc::default();
         let (r2, l2) = (routes.clone(), log.clone());
+        let released: Arc<(Mutex<Vec<String>>, Condvar)> = Arc::default();
+        let released2 = released.clone();
         std::thread::spawn(move || {
             for s in l.incoming() {
                 let Ok(mut s) = s else { continue };
-                let (routes, log) = (r2.clone(), l2.clone());
+                let (routes, log, released) = (r2.clone(), l2.clone(), released2.clone());
                 std::thread::spawn(move || {
                     let mut buf = Vec::new();
                     let mut b = [0u8; 4096];
@@ -104,6 +107,11 @@ impl Site {
                             while s.read(&mut b).is_ok_and(|n| n > 0) {}
                             return;
                         }
+                        // La respuesta espera a que la prueba la suelte ([`Site::release`]).
+                        p if p.starts_with("/retenido") => {
+                            let (open, told) = &*released;
+                            drop(told.wait_while(open.lock().unwrap(), |o| !o.iter().any(|x| x == p)).unwrap());
+                        }
                         _ => {}
                     }
                     let found = routes.lock().unwrap().get(path.split('?').next().unwrap_or("/")).cloned();
@@ -120,7 +128,12 @@ impl Site {
                 });
             }
         });
-        Site { base: format!("http://{ip}:{port}"), routes, log }
+        Site { base: format!("http://{ip}:{port}"), routes, log, released }
+    }
+
+    fn release(&self, path: &str) {
+        self.released.0.lock().unwrap().push(path.to_string());
+        self.released.1.notify_all();
     }
 
     fn page(&self, path: &str, body: &str) {
@@ -168,6 +181,12 @@ fn processes(entry: &str, env: Vec<(OsString, OsString)>) -> Processes {
         hang_cap: Duration::from_secs(cap),
         input_hang_timeout: Duration::from_secs(if quick { 1 } else { 15 }),
         log_console: true,
+        // "hambre...", "parpadeo": un marco que no carga del todo se quedaria con prioridad normal
+        // su plazo entero; sin plazo esta como pasado el, en segundo plano.
+        frame_load_priority: match cfg_env.iter().find(|(k, _)| k == "RSM_HOSTIL").and_then(|(_, v)| v.to_str()) {
+            Some("hambre" | "hambre_arranque" | "parpadeo") => Duration::ZERO,
+            _ => HostConfig::default().frame_load_priority,
+        },
         // El renderer que miente no pinta, y sus muchos ataques no necesitan proceso de GPU.
         gpu: if env_is(&cfg_env, "aislado") { Default::default() } else { gpu_on() },
         popups_without_gesture: env_is(&cfg_env, "direccion"),
@@ -5046,6 +5065,91 @@ fn documents_without_their_origin_get_a_process_apart_from_their_site() {
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
 
+/// Un navegador cuyos marcos que no se ven cuentan como a la vista `cap` desde que se les pide
+/// una carga. Sin latidos: la prioridad solo cambia por lo que se prueba.
+fn with_load_priority(cap: Duration) -> Processes {
+    let cfg = HostConfig {
+        launch_args: ["engine_child_entry", "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect(),
+        frame_load_priority: cap,
+        ping_interval: Duration::from_secs(3600),
+        log_console: true,
+        gpu: gpu_on(),
+        ..HostConfig::default()
+    };
+    Processes::new(cfg, fonts(), Arc::new(|| {}))
+}
+
+/// Un marco que no se ve (como los de inicio de sesion) no va en segundo plano mientras carga lo
+/// pedido con su pestana a la vista: con prioridad ociosa tardaria segundos. Cargado, si; y si
+/// navega, el solo o porque lo pide quien lo contiene, vuelve a contar.
+#[test]
+fn a_hidden_frame_keeps_the_tabs_priority_while_it_loads() {
+    let (a, b) = (Site::start("127.0.0.1"), Site::start("127.0.0.2"));
+    b.page("/uno", "<!DOCTYPE html><body><img src=/retenido-1><script>onmessage = () => location.href = '/dos';</script>");
+    b.page("/dos", "<!DOCTYPE html><body><img src=/retenido-2>");
+    b.page("/tres", "<!DOCTYPE html><body><img src=/retenido-3>");
+    a.page("/", &format!("<!DOCTYPE html><title>espera</title><body><iframe style='display:none' src='{}'></iframe>", b.url("/uno")));
+    let net = net();
+    let mut p = with_load_priority(Duration::from_secs(3600));
+    let mut seen = Seen::default();
+    let page = load_in_tab(&mut p, &net, &a.url("/"), 1);
+    let frame = frames_at(&mut p, &mut seen, page, &[b.url("/uno")])[0];
+    // Desde antes de que su proceso empiece.
+    assert_eq!(p.background_at_create(frame), Some(false));
+    let settles = |p: &mut Processes, seen: &mut Seen, path: &str, background: bool| {
+        let asked = |p: &Processes, _: &Seen| !b.requests(path).is_empty() && p.page_in_background(frame) == Some(background);
+        assert!(pump(p, seen, Duration::from_secs(60), asked), "{path} {background}: {:?}", p.page_in_background(frame));
+    };
+    let loaded = |p: &mut Processes, seen: &mut Seen, path: &str| {
+        b.release(path);
+        let back = |p: &Processes, _: &Seen| p.page_in_background(frame) == Some(true);
+        assert!(pump(p, seen, Duration::from_secs(60), back), "{path} suelta");
+    };
+    settles(&mut p, &mut seen, "/retenido-1", false);
+    loaded(&mut p, &mut seen, "/retenido-1");
+    // Navega el solo.
+    p.test_eval(page, "frames[0].postMessage(1, '*')");
+    settles(&mut p, &mut seen, "/retenido-2", false);
+    // Con la pestana oculta, como cualquiera.
+    p.set_visible(page, false);
+    assert_eq!(p.page_in_background(frame), Some(true));
+    p.set_visible(page, true);
+    assert_eq!(p.page_in_background(frame), Some(false));
+    loaded(&mut p, &mut seen, "/retenido-2");
+    // Lo navega quien lo contiene.
+    p.test_eval(page, &format!("document.querySelector('iframe').src = '{}'", b.url("/tres")));
+    settles(&mut p, &mut seen, "/retenido-3", false);
+    loaded(&mut p, &mut seen, "/retenido-3");
+    // Una carga que acaba sin documento (un 204) tambien deja de contar.
+    p.test_eval(page, &format!("document.querySelector('iframe').src = '{}'", b.url("/sin-contenido")));
+    settles(&mut p, &mut seen, "/sin-contenido", true);
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Una carga que no acaba no mantiene la prioridad para siempre: pasado el plazo, segundo plano.
+#[test]
+fn a_hidden_frame_that_never_loads_goes_to_background_in_the_end() {
+    let (a, b) = (Site::start("127.0.0.1"), Site::start("127.0.0.2"));
+    b.page("/uno", "<!DOCTYPE html><body><img src=/nunca>");
+    a.page(
+        "/",
+        &format!(
+            "<!DOCTYPE html><title>espera</title><body><iframe style='display:none' src='{}' onload=\"document.title = 'cargado'\"></iframe>",
+            b.url("/uno")
+        ),
+    );
+    let net = net();
+    let mut p = with_load_priority(Duration::from_secs(2));
+    let mut seen = Seen::default();
+    let page = load_in_tab(&mut p, &net, &a.url("/"), 1);
+    let frame = frames_at(&mut p, &mut seen, page, &[b.url("/uno")])[0];
+    // Sin mirar si ya pidio la imagen: en segundo plano y con el equipo ocupado puede tardar.
+    let lowered = |p: &Processes, _: &Seen| p.page_in_background(frame) == Some(true);
+    assert!(pump(&mut p, &mut seen, Duration::from_secs(60), lowered), "{:?}", p.page_in_background(frame));
+    // Seguia cargando.
+    assert_eq!(seen.title(), "espera");
+}
+
 /// Un documento sin su origen de un marco del sitio de la pestana iria, con el, en el proceso de
 /// ella: aunque el marco no se vea, el suyo no pasa a segundo plano mientras la pestana se vea. El
 /// de un marco de otro sitio que no se ve, como antes, si.
@@ -5063,7 +5167,7 @@ fn an_isolated_hidden_frame_of_the_tabs_site_keeps_the_tabs_priority() {
         ),
     );
     let net = net();
-    let mut p = processes("engine_child_entry", vec![]);
+    let mut p = with_load_priority(Duration::ZERO);
     let mut seen = Seen::default();
     let page = load_in_tab(&mut p, &net, &a.url("/"), 1);
     let f = frames_at(&mut p, &mut seen, page, &[a.url("/hijo"), other.url("/ajeno")]);
