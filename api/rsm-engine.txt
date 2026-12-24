@@ -446,6 +446,7 @@ host: ReferrerPolicy::UnsafeUrl
 host: RequestMode::Cors
 host: RequestMode::NoCors
 host: RequestMode::SameOrigin
+host: ResponseHead.constructed: bool
 host: ResponseHead.content_type: String
 host: ResponseHead.cors: bool
 host: ResponseHead.headers: Vec<(String, String)>

@@ -108,6 +108,8 @@ hints: FrameTrack::Relative(f64)
 hints: enum FrameTrack
 hints: fn frameset_template(tracks: &[FrameTrack], gap: u32) -> String
 hints: fn frameset_tracks(list: &str) -> Vec<FrameTrack>
+hints: fn picks_by_media(doc: &Document, img: NodeId) -> bool
+hints: fn source_admitted(source: &Element, device: &Device) -> bool
 impl CssRule
 impl FontFaceRule
 impl Keyframe
@@ -207,6 +209,7 @@ use device::{Contrast, Device, MediaType}
 use engine::implicit_scope_root
 use engine::{PriorPseudos, RestyleStats, SheetId, StyleEngine, VisitedColors, interpolate, ua_stylesheets}
 use hints::{FrameTrack, frameset_template, frameset_tracks}
+use hints::{picks_by_media, source_admitted}
 use matching::{ElementState, MatchContext, NoState, StateFlags, VisitedMode, closest, matches, query_selector, query_selector_all}
 use media::{Cmp, Condition, ContainerCondition, FeatureValue, MediaFeature, MediaList, MediaQuery}
 use properties::*

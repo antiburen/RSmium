@@ -851,6 +851,7 @@ types: ResponseHead.status_text: String
 types: ResponseHead.url: String
 types: ResponseKind::Basic = 0
 types: ResponseKind::Cors = 1
+types: ResponseKind::Default = 4
 types: ResponseKind::Opaque = 2
 types: ResponseKind::OpaqueRedirect = 3
 types: SavedControl.card_code: bool
