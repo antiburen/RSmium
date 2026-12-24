@@ -8,7 +8,7 @@
 //!
 //! De una respuesta opaca, el estado, las cabeceras y el cuerpo los pone el navegador (ver
 //! [`Bodies`]) y no vuelven al renderer. A su tamano en la cuota se le suma un relleno en
-//! `[0, PADDING_RANGE)`, fijado al guardarla a partir de una clave de la particion, para que no
+//! `[0, PADDING_RANGE)`, que pone el navegador al recibirla y se guarda con ella, para que no
 //! revele el tamano real de un recurso de otro origen.
 //!
 //! En el perfil normal todo va a disco ([`DiskStore`]): una carpeta por particion con su indice y un

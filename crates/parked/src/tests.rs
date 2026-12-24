@@ -1,5 +1,8 @@
 use super::*;
+use crate::body::{PIECE, Piece, WINDOW};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::channel;
 
 const MB: u64 = 1 << 20;
 
@@ -10,6 +13,15 @@ fn dir() -> PathBuf {
     let d = std::env::temp_dir().join(format!("rsm-aparcadas-prueba-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     d
+}
+
+impl Parked {
+    /// Espera a que el hilo haya hecho lo pedido hasta ahora.
+    fn flush(&self) {
+        let (to, ran) = channel();
+        self.0.room.send(Job::Barrier(to));
+        ran.recv().unwrap();
+    }
 }
 
 fn files(d: &Path) -> usize {
@@ -60,11 +72,11 @@ fn there(p: &Parked, page: PageId, doc: DocumentId, token: u64) -> bool {
     matches!(p.profile(false).held(client(page, doc), token), Held::Yes(_))
 }
 
-/// Lo que un lector tiene ya de su respuesta: bytes del cuerpo y si ha acabado bien.
+/// Lee una respuesta hasta su fin: bytes del cuerpo y si ha acabado bien.
 fn read(f: &mut Fetch) -> (usize, Option<bool>) {
     let mut bytes = 0;
     loop {
-        match f.try_recv() {
+        match f.recv() {
             Some(Event::Data(d)) => bytes += d.len(),
             Some(Event::Done { .. }) => return (bytes, Some(true)),
             Some(Event::Error(_)) => return (bytes, Some(false)),
@@ -169,6 +181,7 @@ fn nobody_loses_what_someone_is_reading() {
     assert!(there(&p, 1, 1, a) && !there(&p, 1, 1, b), "no cabe la nueva");
     p.drop_page(1);
     assert_eq!(read(&mut reading), (MB as usize, Some(true)), "aunque se vaya su pagina");
+    p.flush();
     let c = hold(&p, 1, "a", 0, 6 * MB);
     assert!(there(&p, 1, 1, c));
     assert_eq!(lock(&p.0.items).items.len(), 1, "leida y sin dueno, se barre");
@@ -186,6 +199,7 @@ fn what_does_not_fit_in_memory_goes_to_sealed_files() {
     }
     let mut r = reader(&p, tokens[1]).unwrap();
     assert_eq!(read(&mut r), (n, Some(true)));
+    p.flush();
     // En el archivo no esta en claro.
     {
         let (body, _) = p.find((1, 1), tokens[1]).unwrap();
@@ -195,7 +209,7 @@ fn what_does_not_fit_in_memory_goes_to_sealed_files() {
             Piece::Disk { at, .. } => Some(*at),
             Piece::Ram(_) => None,
         });
-        body.file.as_ref().unwrap().0.read_at(&mut raw, at.unwrap()).unwrap();
+        body.file.as_ref().unwrap().read_at(&mut raw, at.unwrap()).unwrap();
         assert!(!pattern(n).windows(64).any(|w| w == &raw[..64]));
     }
     // En incognito, nada a disco.
@@ -204,6 +218,7 @@ fn what_does_not_fit_in_memory_goes_to_sealed_files() {
     assert!(matches!(p.profile(true).held(client(2, 1), private), Held::Yes(o) if o.body == pattern(n)));
     p.drop_page(1);
     p.drop_page(2);
+    p.flush();
     assert_eq!((files(&d), p.0.room.ram.load(Ordering::Relaxed)), (0, 0));
     let _ = std::fs::remove_dir_all(&d);
 }
@@ -213,7 +228,8 @@ fn leftovers_of_a_browser_that_died_are_swept_on_start() {
     let d = dir();
     std::fs::create_dir_all(&d).unwrap();
     std::fs::write(d.join("0123.tmp"), b"resto").unwrap();
-    let _p = Parked::new(d.clone(), LIMITS, RAM_BYTES);
+    let p = Parked::new(d.clone(), LIMITS, RAM_BYTES);
+    p.flush();
     assert_eq!(files(&d), 0);
     let _ = std::fs::remove_dir_all(&d);
 }
@@ -278,6 +294,7 @@ fn a_parked_answer_that_does_not_fit_is_given_once() {
         // Si ese la suelta antes de llegar al resto, se sueltan sus trozos y la descarga.
         if !early {
             drop(only);
+            p.flush();
             assert!(!network.send(Event::Data(vec![0; 5])));
             assert!(lock(&p.find((1, 1), token).unwrap().0).pieces.is_empty());
             assert!(matches!(p.profile(false).held(client(1, 1), token), Held::TooLarge { .. }));
@@ -295,6 +312,7 @@ fn a_parked_answer_given_to_many_who_do_not_read_is_held_once() {
     let p = roomy();
     let token = hold(&p, 1, "a", MAX_BODY, 0);
     let mut waiting: Vec<Fetch> = (0..64).map(|_| reader(&p, token).unwrap()).collect();
+    p.flush();
     let body = p.find((1, 1), token).unwrap().0;
     let pending = |n: usize| {
         let b = lock(&body);
@@ -304,6 +322,7 @@ fn a_parked_answer_given_to_many_who_do_not_read_is_held_once() {
     };
     assert!(pending(64) < WINDOW + PIECE);
     assert_eq!(read(&mut waiting.pop().unwrap()), (MAX_BODY, Some(true)), "quien lee la tiene entera");
+    p.flush();
     assert!(pending(63) < WINDOW + PIECE);
     waiting.clear();
     assert_eq!(pending(0), 0, "quien la suelta deja de contar");
@@ -317,8 +336,9 @@ fn a_download_that_no_longer_fits_is_cut() {
         let (token, filling, network, fetch) = open(&p);
         let mut first = early.then(|| reader(&p, token).expect("llegando"));
         lock(&filling.body).download = Some(fetch.canceller());
-        run(lock(&filling.body).feed(vec![0; 10]));
+        body::feed(&filling.body, &[0; 10]);
         p.grow(token, 10);
+        p.flush();
         // Sin lector se va para dejar sitio a otra; con lector no, y solo se corta si es ella la
         // que al crecer deja de caber.
         let budget = if early { 1 } else { 30 * MB };
@@ -329,6 +349,7 @@ fn a_download_that_no_longer_fits_is_cut() {
             hold(&p, 1, "a", 0, 30 * MB);
         }
         assert!(reader(&p, token).is_none() && lock(&filling.body).pieces.is_empty(), "{early}");
+        p.flush();
         assert!(!network.send(Event::Data(vec![0; 5])), "{early}: cortada");
         assert!(matches!(filling.fill(fetch, || false), Some(Filled::Over)));
         assert_eq!(first.as_mut().map(read), early.then_some((10, Some(false))));
@@ -338,4 +359,33 @@ fn a_download_that_no_longer_fits_is_cut() {
     let (token, filling, _network, fetch) = open(&p);
     assert!(reader(&p, token).is_none());
     assert!(matches!(filling.fill(fetch, || false), Some(Filled::Over)));
+}
+
+/// Con el disco parado, la interfaz entrega y suelta sin esperarlo.
+#[test]
+fn the_interface_never_waits_for_the_disk() {
+    let (p, _) = parked(64 * MB, 64 * MB, 0);
+    let a = hold(&p, 1, "a", 100, 0);
+    // Cada lectura o escritura avisa y no sigue hasta que se suelta `go`.
+    let (entered, stuck) = channel();
+    let (go, wait) = channel::<()>();
+    let wait = Mutex::new(wait);
+    *lock(&p.0.room.stall) = Some(Arc::new(move || {
+        let _ = entered.send(());
+        let _ = lock(&wait).recv();
+    }));
+    let other = p.clone();
+    let writer = std::thread::spawn(move || hold(&other, 1, "a", 100, 0));
+    stuck.recv().unwrap();
+    // Entregar no lee: lo hace el hilo del almacen, que tambien se queda.
+    let mut reading = reader(&p, a).expect("esta entera");
+    stuck.recv().unwrap();
+    let bodies: Vec<_> = lock(&p.0.items).items.iter().map(|x| x.body.clone()).collect();
+    assert_eq!(bodies.len(), 2);
+    assert!(bodies.iter().all(|b| b.try_lock().is_ok()), "ningun cerrojo cogido mientras tanto");
+    p.drop_page(1);
+    assert!(p.0.items.try_lock().is_ok());
+    drop(go);
+    writer.join().unwrap();
+    assert_eq!(read(&mut reading), (100, Some(true)));
 }

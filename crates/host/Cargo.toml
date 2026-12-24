@@ -18,6 +18,7 @@ rsm-sw.workspace = true
 rsm-coord.workspace = true
 rsm-cache.workspace = true
 rsm-cache-wire.workspace = true
+rsm-parked.workspace = true
 rsm-gfx.workspace = true
 rsm-text.workspace = true
 rsm-webgl.workspace = true

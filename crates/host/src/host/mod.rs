@@ -3208,7 +3208,7 @@ impl Processes {
                 let doc = (worker == 0 && !keepalive).then_some(page);
                 // Solo `fetch()` sin CORS deja una opaca que la pagina puede guardar.
                 let script = destination == rsm_protocol::Destination::Empty && mode == rsm_protocol::RequestMode::NoCors && !keepalive;
-                let place = crate::parked::Place { incognito: p.net.incognito, key: idb::origin_key(ctx, &p.net) };
+                let place = rsm_parked::Place { incognito: p.net.incognito, key: idb::origin_key(ctx, &p.net) };
                 let park = script.then(|| (self.sw.parked.clone(), (page, p.doc), place));
                 let fetch = self.fetch_as(Asker::Subresource { top, client: doc }, &client, req);
                 let Some(p) = self.pages.get_mut(&page) else { return };

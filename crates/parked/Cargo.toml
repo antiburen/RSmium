@@ -1,0 +1,22 @@
+[package]
+name = "rsm-parked"
+description = "Respuestas opacas que guarda el navegador: reparto, memoria y temporales cifrados"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+rsm-sys.workspace = true
+rsm-url.workspace = true
+rsm-net.workspace = true
+rsm-idb.workspace = true
+rsm-cache.workspace = true
+rsm-protocol.workspace = true
+
+[dev-dependencies]
+rsm-sw.workspace = true
+rsm-cache-wire.workspace = true
+
+[lints]
+workspace = true

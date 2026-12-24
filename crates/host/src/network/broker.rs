@@ -632,7 +632,7 @@ pub(crate) fn pump_parking(
     mut log: Option<crate::netlog::Entry>,
     gone: &Mutex<bool>,
     pace: Option<Arc<Pace>>,
-    park: Option<(crate::parked::Parked, crate::parked::Owner, crate::parked::Place)>,
+    park: Option<(rsm_parked::Parked, rsm_parked::Owner, rsm_parked::Place)>,
 ) {
     // Nada sale hacia el renderer una vez que el documento que la pidio se fue (`gone`).
     let send = |chan: &AsyncChannel, m: &p::ToRenderer, patience: &mut Option<Patience>| send_unless(chan, m, patience, Some(gone));
@@ -829,9 +829,9 @@ pub(crate) fn pump_parking(
         head.headers.push((format!("{}{token}", rsm_cache_wire::MARK_PARKED), "1".into()));
         if send(&chan, &p::ToRenderer::NetResponse { page, request, head, timing }, &mut patience) {
             let (error, body) = match filling.fill(fetch, || *gone.lock().unwrap_or_else(PoisonError::into_inner)) {
-                Some(crate::parked::Filled::Whole(t)) => (None, Some(crate::timing::body_timing(&t, hide))),
-                Some(crate::parked::Filled::Over) => (None, None),
-                Some(crate::parked::Filled::Failed(e)) => (Some(error_code(&e)), None),
+                Some(rsm_parked::Filled::Whole(t)) => (None, Some(crate::timing::body_timing(&t, hide))),
+                Some(rsm_parked::Filled::Over) => (None, None),
+                Some(rsm_parked::Filled::Failed(e)) => (Some(error_code(&e)), None),
                 None => (Some(p::NetErrorCode::Aborted), None),
             };
             send(&chan, &p::ToRenderer::NetEnd { page, request, error, body }, &mut patience);

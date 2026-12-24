@@ -108,7 +108,7 @@ pub(crate) struct ServiceWorkers {
     intercepts: HashMap<u64, fetch::Intercept>,
     credits: Credits,
     /// Las opacas que pidieron los hilos, por si las dan de respuesta.
-    pub(crate) parked: crate::parked::Parked,
+    pub(crate) parked: rsm_parked::Parked,
 }
 
 impl ServiceWorkers {

@@ -84,6 +84,7 @@ rsm-crypto = { path = "crates/crypto" }
 rsm-tls = { path = "crates/tls" }
 rsm-cache-wire = { path = "crates/cache-wire" }
 rsm-cache = { path = "crates/cache" }
+rsm-parked = { path = "crates/parked" }
 
 [workspace.lints.rust]
 # Solo los crates de la lista de `cargo x comprobar` (RULES, regla 3) tienen sus propios lints sin esto.

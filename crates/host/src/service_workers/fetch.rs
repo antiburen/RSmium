@@ -6,14 +6,14 @@
 //! alimentado desde aqui. Del hilo no se fia nada: cada mensaje se juzga contra la peticion del
 //! cliente ([`rsm_sw::answer`]), no manda mas cuerpo del credito que se le da
 //! ([`rsm_sw::credits`]) y de una respuesta opaca no sale de el ni un byte: se entrega la que
-//! descargo la red, que guarda el navegador ([`crate::parked`]).
+//! descargo la red, que guarda el navegador ([`rsm_parked`]).
 
 use super::*;
-use crate::parked::{allowed, done};
 use rsm_net::{
     BlockReason, Body, CacheMode as Cache, CredentialsMode, Destination as Dest, Event, Feed, Feeder, Fetch, Headers, Mode, NetError, RedirectMode as Redirect,
     ReferrerPolicy as Referrer, Request, ResponseHead, ResponseType,
 };
+use rsm_parked::{allowed, done};
 use rsm_sw::answer::{self, Answer, Kind, Verdict};
 
 /// Quien pide: de ello depende que service worker puede responder y el cupo de hilos de red.

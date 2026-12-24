@@ -196,6 +196,7 @@ dependencies = [
  "rsm-media",
  "rsm-mediaproc",
  "rsm-net",
+ "rsm-parked",
  "rsm-profile",
  "rsm-protocol",
  "rsm-strings",
@@ -296,6 +297,20 @@ dependencies = [
  "rsm-net",
  "rsm-sys",
  "rsm-tls",
+ "rsm-url",
+]
+
+[[package]]
+name = "rsm-parked"
+version = "0.1.0"
+dependencies = [
+ "rsm-cache",
+ "rsm-cache-wire",
+ "rsm-idb",
+ "rsm-net",
+ "rsm-protocol",
+ "rsm-sw",
+ "rsm-sys",
  "rsm-url",
 ]
 
