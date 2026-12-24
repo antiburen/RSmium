@@ -12,7 +12,10 @@
 //! no este disponible), `esperar_video_gpu <n> [s]` (a que haya `n`
 //! videos decodificandose en el proceso de GPU), `esperar_video_compuesto [s]` (a que la ventana
 //! presente por GPU un fotograma de video compuesto debajo de la pagina), `esperar_video_perdido [s]`
-//! (a que algun video deje la GPU por la ultima `gpu_matar`), `esperar_permiso [s] [n]` (a que la pestana pregunte un
+//! (a que algun video deje la GPU por la ultima `gpu_matar`), `esperar_gdi [s]` (a que alguna
+//! ventana se haya pintado por GDI desde la ultima `gpu_matar`), `esperar_incognito_sin_gpu [s]`
+//! (a que el proceso de GPU de incognito se haya cerrado), `esperar_color <rrggbb> <n> [s]` (a que
+//! la captura de la ventana tenga al menos `n` pixeles de ese color), `esperar_permiso [s] [n]` (a que la pestana pregunte un
 //! permiso, o a que tenga `n` preguntas entre la visible y la cola; se contesta con `orden permitir|bloquear`), `tecla <combinacion>` (p. ej. `ctrl+shift+n`, `alt+left`,
 //! `f5`, `enter`), `teclear <texto>`, `clic <x> <y> [derecho|central|doble]`, `mover <x> <y>`,
 //! `esperar_colgada [s]` y `esperar_respuesta [s]` (a que se avise de que la pestana activa no
@@ -122,6 +125,14 @@ pub struct Runner {
     wait_gpu_frames: Option<(u32, Instant)>,
     /// Videos perdidos por el proceso de GPU (`gpu_stats`) al ejecutar la ultima `gpu_matar`.
     lost_at_kill: u32,
+    /// Pinturas por GDI al ejecutar la ultima `gpu_matar`.
+    gdi_at_kill: u64,
+    /// `esperar_gdi`: plazo (solo un tope contra cuelgues).
+    wait_gdi: Option<Instant>,
+    /// `esperar_incognito_sin_gpu`: plazo (solo un tope contra cuelgues).
+    wait_incognito_off: Option<Instant>,
+    /// `esperar_color`: ventana, color (rojo, verde, azul), pixeles que tiene que haber y plazo.
+    wait_color: Option<(usize, [u8; 3], usize, Instant)>,
     /// `capturar` a la espera de que la pagina haya pintado en su superficie actual y la ventana
     /// lo presente: archivo, ventana, si ya se repinto con lo de la pagina y plazo (solo un tope
     /// contra cuelgues).
@@ -219,6 +230,10 @@ impl Runner {
             wait_video_lost: None,
             wait_gpu_frames: None,
             lost_at_kill: 0,
+            gdi_at_kill: 0,
+            wait_gdi: None,
+            wait_incognito_off: None,
+            wait_color: None,
             wait_capture: None,
             wait_floating: None,
             wait_floating_frames: None,
@@ -429,6 +444,37 @@ impl Runner {
             }
             self.wait_video_lost = None;
             if !lost && self.gave_up("ningun video dejo la GPU") {
+                return true;
+            }
+        }
+        if let Some(limit) = self.wait_gdi {
+            let painted = crate::app::GDI_FRAMES.load(std::sync::atomic::Ordering::Relaxed) > self.gdi_at_kill;
+            if !painted && now < limit {
+                return false;
+            }
+            self.wait_gdi = None;
+            if !painted && self.gave_up("la ventana no se pinto por GDI") {
+                return true;
+            }
+        }
+        if let Some(limit) = self.wait_incognito_off {
+            let gpu = &app.s.procs.gpu_incognito;
+            let off = matches!(gpu.status(), crate::host::gpu::GpuStatus::Idle) && gpu.pid().is_none();
+            if !off && now < limit {
+                return false;
+            }
+            self.wait_incognito_off = None;
+            if !off && self.gave_up("el proceso de GPU de incognito sigue abierto") {
+                return true;
+            }
+        }
+        if let Some((w, rgb, n, limit)) = self.wait_color {
+            let found = app.windows.get(w).map_or(n, |x| pixels_of(&x.win, rgb));
+            if found < n && now < limit {
+                return false;
+            }
+            self.wait_color = None;
+            if found < n && self.gave_up(&format!("la ventana tiene {found} pixeles del color de {n}")) {
                 return true;
             }
         }
@@ -1455,7 +1501,32 @@ impl Runner {
                         log(&self.base, &format!("captura {}: {e}", path.display()));
                     }
                 }
+                "esperar_gdi" => {
+                    // `esperar_gdi [s]`: hasta que alguna ventana se haya pintado por GDI desde la
+                    // ultima `gpu_matar`.
+                    let secs = args.first().and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
+                    self.wait_gdi = Some(now + Duration::from_secs(secs));
+                    return false;
+                }
+                "esperar_incognito_sin_gpu" => {
+                    // `esperar_incognito_sin_gpu [s]`: hasta que el proceso de GPU de incognito se
+                    // haya cerrado.
+                    let secs = args.first().and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
+                    self.wait_incognito_off = Some(now + Duration::from_secs(secs));
+                    return false;
+                }
+                "esperar_color" => {
+                    // `esperar_color <rrggbb> <n> [s]`: hasta que la captura de la ventana tenga `n`
+                    // pixeles de ese color.
+                    let color = args.first().and_then(|a| u32::from_str_radix(a, 16).ok()).unwrap_or(0);
+                    let [_, r, g, b] = color.to_be_bytes();
+                    let n = args.get(1).and_then(|a| a.parse::<usize>().ok()).unwrap_or(1);
+                    let secs = args.get(2).and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
+                    self.wait_color = Some((w, [r, g, b], n, now + Duration::from_secs(secs)));
+                    return false;
+                }
                 "gpu_matar" => {
+                    self.gdi_at_kill = crate::app::GDI_FRAMES.load(std::sync::atomic::Ordering::Relaxed);
                     self.lost_at_kill = crate::host::media::gpu_stats()[3];
                     app.s.procs.gpu.crash_for_test();
                 }
@@ -1742,6 +1813,16 @@ fn media_report(app: &App, w: usize) -> String {
         ));
     }
     s
+}
+
+/// Pixeles de la captura de `win` de color `rgb`, con 50 de margen en cada canal (la captura de una
+/// ventana por GPU no siempre da el valor exacto).
+fn pixels_of(win: &rsm_sys::window::Window, rgb: [u8; 3]) -> usize {
+    let near = |p: &u32| {
+        let [b, g, r, _] = p.to_le_bytes();
+        [r, g, b].iter().zip(rgb).all(|(a, want)| a.abs_diff(want) <= 50)
+    };
+    win.capture().map_or(0, |img| img.pixels.iter().filter(|p| near(p)).count())
 }
 
 fn capture(win: &rsm_sys::window::Window, path: &Path) -> Result<(), String> {

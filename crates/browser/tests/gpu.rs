@@ -330,7 +330,7 @@ fn presents_by_gpu_and_falls_back_on_crash() {
 gpu gpu.txt
 capturar gpu.png
 gpu_matar
-esperar 200
+esperar_gdi
 capturar tras-caida.png
 gpu gpu.txt
 esperar 1000
@@ -644,9 +644,10 @@ esperar_video_gpu 1
 esperar 2000
 gpu gpu.txt
 capturar a.png
-esperar 1000
+esperar_fotogramas_gpu 10
 gpu gpu.txt
 esperar 4500
+esperar_fotogramas_gpu 1
 gpu gpu.txt
 gpu_matar
 esperar_video_perdido 120
@@ -834,7 +835,7 @@ esperar 3500
 gpu gpu.txt
 cerrar_ventana
 ventana 0
-esperar 500
+esperar_incognito_sin_gpu
 gpu gpu.txt
 tecla ctrl+shift+n
 esperar 1000
@@ -1035,14 +1036,15 @@ fn video_box_never_shows_other_content() {
     }
     let port = leak_server(clip());
     // Tras cada navegacion se espera a que cargue: antes se ve, con razon, la pagina anterior.
-    let mut script = format!("capturar rojo0.png\nesperar_gpu\nesperar 500\ncapturar rojo1.png\nnavegar http://127.0.0.1:{port}/\nesperar_carga\n");
+    let mut script =
+        format!("capturar rojo0.png\nesperar_gpu\nesperar_color ff00ff 10001\ncapturar rojo1.png\nnavegar http://127.0.0.1:{port}/\nesperar_carga\n");
     for i in 0..12 {
         script.push_str(&format!("esperar 250\ncapturar carga{i}.png\n"));
     }
     // Pasado el margen con que un video deja la GPU si no se compone alli (1 s), sigue en ella:
     // la pagina abre el hueco aunque el video empezara directamente en la GPU, sin ningun
     // fotograma en la memoria de la CPU.
-    script.push_str("esperar_video_gpu 1\nesperar 3000\ngpu gpu.txt\ncapturar video.png\n");
+    script.push_str("esperar_video_gpu 1\nesperar_video_compuesto\nesperar 3000\ngpu gpu.txt\ncapturar video.png\n");
     script.push_str("tecla ctrl+t\nesperar 800\ncapturar nueva.png\ntecla ctrl+shift+tab\n");
     for i in 0..6 {
         script.push_str(&format!("esperar 150\ncapturar vuelta{i}.png\n"));
@@ -1156,7 +1158,7 @@ fn a_starting_gpu_process_does_not_stop_the_page() {
         return;
     }
     let url = format!("http://127.0.0.1:{}/", page_server(DRAW_ONCE, &[]));
-    let script = "esperar_titulo vivo 300\ngpu gpu.txt\nesperar_titulo presentado 600\nesperar_gpu 600\nesperar 1000\ncapturar a.png\ngpu gpu.txt\nsalir\n";
+    let script = "esperar_titulo vivo 300\ngpu gpu.txt\nesperar_titulo presentado 600\nesperar_gpu 600\nesperar_color ff00ff 20001\ncapturar a.png\ngpu gpu.txt\nsalir\n";
     let o = run_app_with("sin-esperar", script, Some("lento"), None, false, |opts| opts.urls = vec![url]);
     assert_not_hung(&o);
     let r = o.reports();
