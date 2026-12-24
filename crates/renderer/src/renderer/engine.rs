@@ -15,6 +15,7 @@ use rsm_protocol::{
     LoadState, MediaCommand, MediaCors, MediaEvent, MediaMenuAction, NetErrorCode, PageId, PermissionKind, PlayerId, Rect, RedirectMode, ReferrerPolicy,
     RequestId, RequestMode, ResponseHead, StopFindAction, StorageOp, StorageResult,
 };
+use rsm_sys::ipc::Channel;
 use rsm_text::FontDb;
 use std::sync::Arc;
 use std::time::Instant;
@@ -33,6 +34,9 @@ pub struct EngineInit {
     /// Despierta al hilo principal desde otro hilo: provoca un `tick` de las paginas.
     pub waker: Arc<dyn Fn() + Send + Sync>,
     pub environment: Arc<Environment>,
+    /// Por donde lo que un script escribe (cookies, almacenamiento) sale en el mismo momento de
+    /// escribirlo, por delante de cuanto venga despues. Sin el, sale al acabar la tarea.
+    pub wire: Option<Arc<Channel>>,
 }
 
 /// Preferencias del usuario que ven las paginas.

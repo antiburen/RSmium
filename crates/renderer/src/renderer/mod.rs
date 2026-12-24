@@ -1010,6 +1010,7 @@ impl Process {
                     scheme: self.scheme,
                     waker: self.waker.clone(),
                     environment: self.environment.clone(),
+                    wire: Some(self.chan.clone()),
                 });
                 if !self.formats.is_empty() {
                     engine.set_media_formats(&self.formats);
@@ -1199,6 +1200,7 @@ impl Process {
                 scheme: self.scheme,
                 waker: self.waker.clone(),
                 environment: self.environment.clone(),
+                wire: Some(self.chan.clone()),
             };
             p.engine = if p.pdf { pdf_view::create(init) } else { (self.factory)(init) };
             if !self.formats.is_empty() {
@@ -1754,6 +1756,7 @@ mod tests {
             scheme: ColorScheme::Light,
             waker: Arc::new(|| {}),
             environment: Arc::default(),
+            wire: None,
         });
         (e, PageCtx::for_test(PAGE, 0, fonts))
     }
@@ -2293,12 +2296,13 @@ mod tests {
         assert!(typed.is_some_and(|t| t > leaves), "{sent:?}");
     }
 
+    const PARENT: PageId = 7;
+    const CHILD: PageId = 8;
+
     /// Dos documentos a los que el navegador da el mismo agente: el que contiene (pagina 7) y un
-    /// marco suyo (pagina 8). Devuelve lo que cada uno lee del otro.
-    fn reach_between(child_url: &str, child_origin: &str, child_isolated: bool) -> (String, String) {
-        const PARENT: PageId = 7;
-        const CHILD: PageId = 8;
-        let (mut p, out, _comp) = process();
+    /// marco suyo (pagina 8).
+    fn family(child_url: &str, child_origin: &str, child_isolated: bool) -> (Process, mpsc::Receiver<ToBrowser>, mpsc::Receiver<Msg>) {
+        let (mut p, out, comp) = process();
         let html = "<!DOCTYPE html><body><iframe src='/hijo'></iframe><script>var secreto = 'del padre';</script>";
         let top = Opened { page: PARENT, doc: 1, url: "https://a.ejemplo.test/", agent: 5, isolated: false, frame: None, html };
         open(&mut p, top);
@@ -2339,10 +2343,37 @@ mod tests {
         // Aqui el motor no despierta a nadie: se hace a mano.
         p.wake(Wake::Engine, &AtomicBool::new(false));
         p.tick_and_paint();
+        (p, out, comp)
+    }
+
+    /// Lo que cada documento de [`family`] lee del otro.
+    fn reach_between(child_url: &str, child_origin: &str, child_isolated: bool) -> (String, String) {
+        let (mut p, out, _comp) = family(child_url, child_origin, child_isolated);
         let read = |w: &str| format!("(() => {{ try {{ return String({w}.secreto); }} catch (e) {{ return e.name; }} }})()");
         let from_child = ask(&mut p, &out, CHILD, &read("parent")).0;
         let from_parent = ask(&mut p, &out, PARENT, &read("frames[0]")).0;
         (from_child, from_parent)
+    }
+
+    /// Lo que un script escribe sale al escribirlo, por delante de lo que venga despues: lo que pida
+    /// cualquier otro documento de su agente, o un dialogo que pare el hilo.
+    #[test]
+    fn a_write_leaves_before_whatever_any_document_asks_for_next() {
+        let (mut p, out, _comp) = family("https://a.ejemplo.test/hijo", "https://a.ejemplo.test", false);
+        let code = "console.log('despues'); frames[0].document.cookie = 'marco=1'; frames[0].localStorage.setItem('clave', 'v'); location.href = '/otra'; 1";
+        let (_, mut sent) = ask(&mut p, &out, PARENT, code);
+        while !sent.iter().any(|m| matches!(m, ToBrowser::Navigate { .. })) {
+            // El plazo solo corta un cuelgue.
+            sent.push(out.recv_timeout(Duration::from_secs(60)).expect("la navegacion"));
+        }
+        let at = |want: fn(&ToBrowser) -> bool| sent.iter().position(want).unwrap_or_else(|| panic!("{sent:?}"));
+        let cookie = at(|m| matches!(m, ToBrowser::SetCookie { page: CHILD, doc: 2, line } if line == "marco=1"));
+        let stored = at(|m| matches!(m, ToBrowser::Storage { page: CHILD, doc: 2, .. }));
+        // La consola sale al acabar la tarea: las escrituras no la esperan.
+        let later = at(|m| matches!(m, ToBrowser::Console { message, .. } if message == "despues"));
+        assert!(cookie < later && stored < later, "{sent:?}");
+        let leaves = at(|m| matches!(m, ToBrowser::Navigate { .. }));
+        assert!(cookie < leaves && stored < leaves, "{sent:?}");
     }
 
     /// El agente lo pone el navegador, pero un documento de otro origen o de otro aislamiento no

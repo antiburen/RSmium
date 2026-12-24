@@ -89,7 +89,7 @@ fn build(init: EngineInit) -> Engine {
         frame: None,
         doc: 0,
         opened: None,
-        services: Rc::new(RefCell::new(Services::default())),
+        services: Rc::new(RefCell::new(Services { wire: init.wire, gl: (init.page, 0), ..Services::default() })),
         cookie_request: None,
         cookies_at: now,
         access_requests: Vec::new(),
@@ -181,7 +181,10 @@ struct Services {
     clipboard_read: Option<bool>,
     /// Bits de [`rsm_protocol::frame_features`] que su politica de permisos concede al documento.
     features: u32,
+    /// Lo que aun no salio: lo que excede el cupo y lo que no es una escritura.
     out: VecDeque<Out>,
+    /// Ver [`EngineInit::wire`].
+    wire: Option<Arc<rsm_sys::ipc::Channel>>,
     /// Cupo de mensajes de los scripts: cuantos quedan y cuando se repuso.
     quota: f64,
     quota_at: Option<Instant>,
@@ -224,7 +227,37 @@ impl Out {
 }
 
 impl Services {
+    /// Manda `m` por el canal, si es una escritura y lo hay: el navegador la tiene antes que
+    /// cuanto venga despues, lo pida este documento, otro de su agente o un worker, y antes de que
+    /// un dialogo pare el hilo.
+    fn wired(&self, m: &Out) -> bool {
+        let Some(chan) = &self.wire else { return false };
+        let (page, doc) = self.gl;
+        let m = match m {
+            Out::SetCookie(line) => p::ToBrowser::SetCookie { page, doc, line: line.clone() },
+            // La respuesta a una escritura no la mira nadie.
+            Out::Storage(op) => p::ToBrowser::Storage { page, doc, request: 0, op: op.clone() },
+            Out::SessionStorage(op) => p::ToBrowser::SessionStorage { page, doc, op: op.clone() },
+            _ => return false,
+        };
+        chan.send(&m.encode()).is_ok()
+    }
+
+    /// Como [`Out::write`], por el canal si lo hay: todas las escrituras van por el mismo sitio y
+    /// no se adelantan unas a otras.
+    fn deliver(&self, m: Out, host: &mut dyn EngineHost) -> Option<Out> {
+        if self.wired(&m) { None } else { m.write(host) }
+    }
+
     fn push(&mut self, m: Out) {
+        // Con cupo y nada delante, en el acto.
+        if self.out.is_empty() && self.wire.is_some() {
+            self.refill();
+            if self.quota >= 1.0 && self.wired(&m) {
+                self.quota -= 1.0;
+                return;
+            }
+        }
         if self.out.len() < OUT_QUEUE {
             self.out.push_back(m);
         }
@@ -253,7 +286,7 @@ impl Services {
         while room > 0
             && let Some(m) = self.out.pop_front()
         {
-            match m.write(host) {
+            match self.deliver(m, host) {
                 Some(other) => waiting.push_back(other),
                 None => {
                     room -= 1;
@@ -1056,7 +1089,7 @@ impl Engine {
         while s.quota >= 1.0 {
             let Some(m) = s.out.pop_front() else { break };
             s.quota -= 1.0;
-            match m.write(host) {
+            match s.deliver(m, host) {
                 Some(Out::StorageAccess(id)) => {
                     let request = host.request_permission(p::PermissionKind::StorageAccess);
                     self.access_requests.push((request, id));
@@ -1230,7 +1263,7 @@ impl PageEngine for Engine {
                 break;
             }
             // Los permisos que pedia se quedan sin pedir.
-            sent += usize::from(m.write(host).is_none());
+            sent += usize::from(s.deliver(m, host).is_none());
         }
         s.out.clear();
     }

@@ -700,6 +700,7 @@ mod tests {
             scheme: rsm_protocol::ColorScheme::Light,
             waker: Arc::new(|| {}),
             environment: Arc::default(),
+            wire: None,
         });
         (v, PageCtx::for_test(1, 2, fonts))
     }
