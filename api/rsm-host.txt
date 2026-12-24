@@ -178,6 +178,7 @@ Processes:: fn document_timing(&mut self, page: PageId, doc: DocumentId, body: &
 Processes:: fn drawn(&self, page: PageId) -> bool
 Processes:: fn edit(&mut self, page: PageId, command: EditCommand, contents: Option<Contents>)
 Processes:: fn exit_fullscreen(&mut self, top: PageId) -> bool
+Processes:: fn fetch_as(&mut self, asker: Asker, client: &Client, request: Request) -> Fetch
 Processes:: fn fetch_threads(&self, page: PageId) -> (usize, usize)
 Processes:: fn find(&mut self, page: PageId, find_id: u32, text: &str, forward: bool, match_case: bool, find_next: bool)
 Processes:: fn flush_service_workers(&mut self)
@@ -514,6 +515,7 @@ host: use crate::frames::storage_access
 host: use crate::graphics::gpu
 host: use crate::network::{broker, scripts}
 host: use crate::playback::{gpu_memory, media, mixer}
+host: use crate::service_workers::Asker
 host: use media_panel::{MediaPanelSource, clean_shown}
 host: use rsm_sw::Timeouts as ServiceWorkerTimeouts
 host::fonts: FontShare.db: Arc<FontDb>

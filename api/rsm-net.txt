@@ -81,9 +81,11 @@ Destination:: fn is_navigation(self) -> bool
 Destination:: fn priority(self) -> &'static str
 Feature:: const ALL: [Feature; COUNT] = [Feature::CrossOriginIsolated, Feature::Fullscreen, Feature::PictureInPicture, Feature::ClipboardRead, Feature::ClipboardWrite, Feature::PublicKeyCredentialsCreate, Feature::PublicKeyCredentialsGet]
 Feature:: fn name(self) -> &'static str
+Feeder:: fn send(&self, ev: Event) -> bool
 Fetch:: fn cancel(&self)
 Fetch:: fn canceller(&self) -> Canceller
 Fetch:: fn collect(mut self) -> Result<(ResponseHead, Vec<u8>, Headers), NetError>
+Fetch:: fn fed(listener: impl Fn(Feed) + Send + Sync + 'static) -> (Feeder, Fetch)
 Fetch:: fn recv(&mut self) -> Option<Event>
 Fetch:: fn recv_timeout(&mut self, d: Duration) -> Result<Option<Event>, ()>
 Fetch:: fn stored(head: ResponseHead, body: &[u8]) -> Fetch
@@ -314,6 +316,10 @@ error: enum BlockReason
 error: enum CertErrorKind
 error: enum NetError
 error: enum TimeoutPhase
+fed: Feed::Closed
+fed: Feed::Read(usize)
+fed: enum Feed
+fed: struct Feeder(Arc<Source>)
 headers: fn is_forbidden_request_header(name: &str) -> bool
 headers: fn is_token(name: &str) -> bool
 headers: fn is_valid_value(value: &str) -> bool
@@ -339,10 +345,12 @@ impl CookieJar
 impl Default for ClearFilter
 impl Default for Config
 impl Destination
+impl Drop for Feeder
 impl Drop for Fetch
 impl Drop for Preconnect
 impl Drop for WebSocket
 impl Feature
+impl Feeder
 impl Fetch
 impl From<&str> for Body
 impl From<Vec<u8>> for Body
@@ -544,7 +552,7 @@ response: SecurityInfo.tls: Option<ConnectionInfo>
 response: enum Event
 response: enum HttpVersion
 response: enum ResponseType
-response: struct Canceller(Arc<AtomicBool>)
+response: struct Canceller(Arc<AtomicBool>, Option<Arc<Source>>)
 response: struct ContentRange
 response: struct Fetch
 response: struct ResponseHead
@@ -594,6 +602,7 @@ use connect::address_space
 use connect::test_h2c_port
 use connect::test_public_port
 use error::{BlockReason, CertErrorKind, NetError, TimeoutPhase}
+use fed::{Feed, Feeder}
 use headers::Headers
 use policy::{CHROME_MAJOR, compute_referrer, default_user_agent}
 use request::{AddressSpace, Body, CacheMode, CredentialsMode, Destination, Method, Mode, Priority, RedirectCheck, RedirectMode, ReferrerPolicy, Request}
