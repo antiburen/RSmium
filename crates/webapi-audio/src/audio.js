@@ -1472,7 +1472,7 @@
     get outputBuffer() { return own(this, 'apevent').o; }
   }
 
-  const Stream = streams(N, P, { __proto__: null, AudioNode, KEY, node, ctxOf, own, ex, dict, needC, need, bare, STD });
+  const Stream = streams(N, P, { __proto__: null, AudioNode, KEY, node, ctxOf, own, ex, dict, needC, need, bare, STD, later, DEFAULT_RATE, GAIN: KINDS.gain });
 
   // Los `readonly` de Chrome que son objetos y la forma de sus clases.
   const classes = [
@@ -1491,4 +1491,5 @@
     [AudioProcessingEvent, 'AudioProcessingEvent'],
   ];
   for (let i = 0; i < classes.length; i++) finish(classes[i][0], classes[i][1]);
+  return Stream.play;
 })

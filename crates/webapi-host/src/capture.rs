@@ -40,6 +40,8 @@ pub enum StreamAudio {
         feed: Option<std::sync::Arc<dyn AudioFeed>>,
         /// Si ahora suena: viva y encendida.
         audible: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        /// Si alguna pista del flujo sigue viva.
+        active: bool,
     },
 }
 

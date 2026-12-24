@@ -25,4 +25,6 @@ pub mod remote;
 #[doc(hidden)]
 pub mod session;
 #[doc(hidden)]
+pub mod stream;
+#[doc(hidden)]
 pub mod texttracks;

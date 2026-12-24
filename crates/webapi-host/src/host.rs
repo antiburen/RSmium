@@ -324,6 +324,19 @@ pub enum MediaRanges {
     Seekable,
 }
 
+/// Lo que el motor pide a la web API sobre el sonido de un elemento cuyo `srcObject` es un
+/// `MediaStream`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum StreamPlayback {
+    Open,
+    Run(bool),
+    /// De 0 a 1.
+    Volume(f64),
+    Close,
+    /// Si al flujo le queda alguna pista viva.
+    Active,
+}
+
 /// Lo que un script pide a un elemento multimedia.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MediaAction {
@@ -342,6 +355,9 @@ pub enum MediaAction {
     Volume(f64),
     Muted(bool),
     PreservesPitch(bool),
+    /// `srcObject` pasa a ser un `MediaStream`: el elemento vuelve a cargar, y lo hace sonar la web
+    /// API (ver [`StreamPlayback`]).
+    Stream,
     /// `srcObject` pasa a ser el `MediaSourceHandle` con ese numero (o deja de tener objeto): el
     /// elemento vuelve a cargar.
     Object(Option<u64>),

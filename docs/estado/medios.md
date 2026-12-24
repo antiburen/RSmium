@@ -336,8 +336,10 @@ No soportado o pendiente:
 - DRM (EME): queda fuera.
 - Decodificación por hardware: exige abrir el dispositivo gráfico dentro del sandbox (ver arriba).
 - `captureStream` y `setSinkId`.
-- `srcObject` admite `null` o un `MediaSourceHandle`; como en Chrome, un `MediaSource` da `TypeError`. No hay `MediaStream`
-  en el elemento.
+- `srcObject` admite `null`, un `MediaSourceHandle` o un `MediaStream` (que hoy solo existe en el modo de prueba); como en
+  Chrome, un `MediaSource` da `TypeError`. Con un flujo no hay reproductor: el motor lleva el estado y el reloj, y lo hace
+  sonar un contexto de Web Audio propio (cuenta entre los 64). Suena la primera pista de audio que tenía el flujo al
+  cargarlo; `ended` llega cuando no queda ninguna viva.
 - Abrir un archivo de vídeo o audio directamente en la pestaña: se trata como una descarga.
 - Los giros de vídeo (`rotate` del MP4) se ignoran.
 - Qué cargar se decide tras la tarea del script (estado estable): hasta entonces `networkState` es `NETWORK_NO_SOURCE` y

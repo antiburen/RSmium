@@ -1388,6 +1388,12 @@ impl Window {
         self.run(move |cx, rt| crate::mse::attach(cx, rt, &url, node)).unwrap_or(false)
     }
 
+    /// El motor lleva el elemento `node`, con un `MediaStream` en `srcObject`: le da voz. `false`
+    /// si no se pudo (al abrir) o el flujo ya no tiene pistas vivas (`Active`).
+    pub fn media_stream(&mut self, node: NodeId, op: crate::host::StreamPlayback) -> bool {
+        self.run(move |cx, rt| rsm_webapi_media::stream::control(cx, rt, node, op)).unwrap_or(false)
+    }
+
     /// Adjunta a `node` el `MediaSource` de worker de su `srcObject` (el `MediaSourceHandle` con
     /// ese numero). `false` si ya se uso o su worker no esta.
     pub fn media_object_attach(&mut self, object: u64, node: NodeId) -> bool {
@@ -1825,6 +1831,7 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     permissions_register: crate::permissions::register,
     credentials_register: rsm_webapi_credentials::register,
     capture_register: rsm_webapi_capture::register,
+    stream_play: rsm_webapi_audio::play,
     stream_audio: rsm_webapi_capture::audio_of,
     stream_from_audio: rsm_webapi_capture::from_audio,
     trusted_register: crate::trusted::register,

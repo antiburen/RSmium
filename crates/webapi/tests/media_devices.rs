@@ -495,10 +495,20 @@ fn los_nodos_de_flujo_no_usan_nada_de_la_pagina() {
     let device = entry(DeviceKind::AudioInput, "abc", "Micro", "def");
     event(&mut w, CaptureEvent::Opened { request, stream: 1, device, feed: std::sync::Arc::new(Half) });
     click(&mut w);
+    js(&mut w, "document.body.innerHTML = '<audio id=a></audio>'; var el = document.getElementById('a'); el.srcObject = mic; 0");
+    assert_eq!(js(&mut w, "el.srcObject === mic && el.currentSrc === ''"), "true");
     js(&mut w, &std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../engine/tests/common/traps.js")).unwrap());
+    js(&mut w, "spy(); 0");
+    // Lo que hace sonar un elemento, que ademas es aqui quien carga `audio.js`.
+    let node = w.document().element_by_id("a").unwrap();
+    assert!(w.media_stream(node, StreamPlayback::Open));
+    for op in [StreamPlayback::Run(true), StreamPlayback::Volume(0.5), StreamPlayback::Active, StreamPlayback::Run(false), StreamPlayback::Close] {
+        assert!(w.media_stream(node, op), "{op:?}");
+        w.run_tasks(100);
+    }
     js(
         &mut w,
-        "spy(); var c = new AudioContext(), s = c.createMediaStreamSource(mic), d = c.createMediaStreamDestination();
+        "var c = new AudioContext(), s = c.createMediaStreamSource(mic), d = c.createMediaStreamDestination();
          s.connect(d); var made = [s.mediaStream === mic, d.stream.id.length, new MediaStreamAudioSourceNode(c, { __proto__: null, mediaStream: d.stream }).channelCount];
          var bad = ''; try { c.createMediaStreamSource({ __proto__: null }); } catch (e) { bad = e.name; } 0",
     );

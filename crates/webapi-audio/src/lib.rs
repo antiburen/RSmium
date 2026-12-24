@@ -23,3 +23,5 @@ mod stream;
 pub use audio::{install, running};
 #[doc(hidden)] // interno de rsm-webapi
 pub use script::{pump, ready};
+#[doc(hidden)] // interno de rsm-webapi
+pub use stream::play;

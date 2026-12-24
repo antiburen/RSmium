@@ -261,7 +261,7 @@ else document.title = 'listo';
 
 /// Pide el microfono segun la orden de su direccion y lo cuenta en el titulo.
 const STREAM: &str = r#"<!doctype html><title>lista</title><script>
-let tracks = [];
+let tracks = [], last;
 async function ask() {
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -269,12 +269,31 @@ async function ask() {
     tracks.push(track);
     track.onended = () => document.title = 'acabada ' + track.readyState;
     const s = track.getSettings();
+    last = stream;
     return ['abierto', track.kind, track.label, s.deviceId.length, s.sampleRate, track.readyState, stream.active].join();
   } catch (e) { return 'fallo ' + e.name; }
 }
 const say = async () => document.title = await ask();
 const order = location.search.slice(1);
 if (order === 'pedir') say();
+// Lo hace sonar en un `<audio>` (en silencio), y para la pista cuando el tiempo avanza.
+if (order === 'sonar') say().then(() => {
+  const a = new Audio(), seen = [];
+  for (const n of ['loadedmetadata', 'canplay', 'playing', 'ended', 'error']) a.addEventListener(n, () => seen.push(n));
+  a.muted = true;
+  a.srcObject = last;
+  a.play().catch(e => document.title = 'sin sonar ' + e.name);
+  const wait = () => {
+    if (!(a.currentTime > 0.3)) return setTimeout(wait, 50);
+    const playing = [a.duration, a.readyState, a.paused, a.currentSrc === '', a.srcObject === last].join();
+    // No hay a donde saltar: ni eventos ni cambio de tiempo.
+    a.currentTime = 0;
+    const jumped = [a.seeking, a.currentTime > 0.3].join();
+    a.onended = () => document.title = 'terminado ' + seen.join() + ' ' + playing + ' ' + [a.ended, jumped].join();
+    tracks[0].stop();
+  };
+  wait();
+});
 // Dos a la vez y, contestadas, otra.
 if (order === 'dos') Promise.all([ask(), ask()]).then(async r => { document.title = 'dos ' + r.join(' ') + ' tres ' + await ask(); });
 // Con cada clic suelta la ultima pista que tuvo y vuelve a pedir.
@@ -446,4 +465,15 @@ fn one_question_for_simultaneous_requests_and_none_after_blocking() {
     // Una sola pregunta contesta a las dos, y la tercera no llega a preguntar.
     assert_eq!(lines[0], format!("dos {refused} {refused} tres {refused}"), "{log}");
     assert_eq!(lines[1], "nada ", "{log}");
+}
+
+#[test]
+fn an_audio_element_plays_a_stream_until_its_tracks_end() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let port = server(STREAM.into());
+    let script = [open(port, "sonar"), "esperar_titulo terminado 60\ntitulo titulos.txt\nsalir\n".into()].concat();
+    let (lines, log) = run("sonar", &script);
+    assert_eq!(lines, ["terminado loadedmetadata,canplay,playing,ended Infinity,4,false,true,true true,false,true"], "{log}");
 }

@@ -482,10 +482,15 @@ pub fn audio_of(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<StreamAudio> {
     if !has_streams(cx) || area::<Rc<Stream>>(cx, rt, v, "MediaStream").is_none() {
         return Ok(StreamAudio::NotAStream);
     }
-    let Some(&first) = tracks_of(cx, rt, v)?.first() else { return Ok(StreamAudio::NoAudioTrack) };
+    let tracks = tracks_of(cx, rt, v)?;
+    let Some(&first) = tracks.first() else { return Ok(StreamAudio::NoAudioTrack) };
     let track = track_of(cx, rt, first)?;
     let feed = (!track.ended.get()).then(|| track.source.feed.clone());
-    Ok(StreamAudio::Track { feed, audible: track.audible.clone() })
+    let mut active = false;
+    for t in tracks {
+        active |= !track_of(cx, rt, t)?.ended.get();
+    }
+    Ok(StreamAudio::Track { feed, audible: track.audible.clone(), active })
 }
 
 /// Un `MediaStream` con una pista cuyo sonido es `feed`.

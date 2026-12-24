@@ -26,6 +26,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod extra;
+mod live;
 mod menu;
 mod panel;
 mod pip;
@@ -88,6 +89,8 @@ enum Order {
 
 pub(crate) struct Media {
     pub el: Element,
+    /// Con un `MediaStream` en `srcObject` no hay reproductor: su reloj.
+    live: Option<live::Live>,
     player: Option<u32>,
     control: Option<Control<Mem>>,
     frames: Option<FrameReader<Mem>>,
@@ -143,7 +146,10 @@ pub(crate) struct Media {
 
 impl Media {
     pub fn clock(&self) -> Option<i64> {
-        self.control.as_ref().map(Control::clock)
+        match &self.live {
+            Some(live) => Some(live.clock()),
+            None => self.control.as_ref().map(Control::clock),
+        }
     }
     pub fn time(&self) -> f64 {
         self.el.current_time(self.clock())
@@ -302,6 +308,7 @@ impl Medias {
         }
         let m = self.map.entry(n).or_insert_with(|| Media {
             el: Element::new(doc.attr(n, "muted").is_some()),
+            live: None,
             player: None,
             control: None,
             frames: None,
@@ -378,6 +385,7 @@ impl Medias {
                         Some(_) => MediaCors::Anonymous,
                     };
                     m.player = Some(self.next);
+                    m.live = m.live.as_ref().map(|_| live::Live::default());
                     m.clean = None;
                     m.gpu = false;
                     (m.control, m.frames, m.seen, m.picture) = (None, None, None, None);
@@ -471,14 +479,21 @@ impl Medias {
 
     /// Orden de un script. `false` si el valor no se admite.
     pub fn action(&mut self, doc: &Document, n: NodeId, base: &Url, a: w::MediaAction) -> bool {
-        if let w::MediaAction::Object(object) = a {
+        // El numero de un flujo no se usa: cualquiera distingue su fuente de "no hay objeto".
+        let object = match a {
+            w::MediaAction::Object(object) => Some((object, None)),
+            w::MediaAction::Stream => Some((Some(0), Some(live::Live::default()))),
+            _ => None,
+        };
+        if let Some((object, live)) = object {
             let Some(m) = self.entry(doc, n) else { return false };
-            m.object = object;
+            m.el.stream = live.is_some();
+            (m.object, m.live) = (object, live);
         }
         self.with(doc, n, base, |e, _, activated, clock| {
             match a {
                 // El objeto ya se anoto antes de leer el marcado.
-                w::MediaAction::Load | w::MediaAction::Object(_) => e.load(clock),
+                w::MediaAction::Load | w::MediaAction::Object(_) | w::MediaAction::Stream => e.load(clock),
                 w::MediaAction::Source => e.source_changed(clock),
                 w::MediaAction::Play { promise } => e.play(Some(promise), activated, clock),
                 w::MediaAction::Pause => e.pause(clock),
@@ -819,6 +834,7 @@ impl Doc {
         if redraw {
             self.view.canvas.stale = true;
         }
+        self.live_ended();
         let cue = self.text_tracks(now);
         next.into_iter().chain(cue).min()
     }
@@ -850,6 +866,7 @@ impl Doc {
         }
         for o in orders {
             match o {
+                Order::Open { player, node, .. } if self.is_live(node) => self.live_open(player, node),
                 Order::Open { player, node, object: Some(object), .. } => {
                     // El `MediaSource` de un worker: no es una direccion que la CSP juzgue.
                     if self.dom.scripted() && self.js(|w| w.media_object_attach(object, node)).unwrap_or(false) {
@@ -881,11 +898,15 @@ impl Doc {
                         host.media_open_csp(player, &url, cors, &mime, lists);
                     }
                 }
-                Order::Command(p, c) => host.media_command(p, c),
+                Order::Command(p, c) => match self.live_node(p) {
+                    Some(node) => self.live_command(node, c),
+                    None => host.media_command(p, c),
+                },
                 Order::Close(p, node) => {
                     host.media_close(p);
                     if self.dom.scripted() {
                         self.js(|w| w.media_source_detach(node));
+                        self.js(|w| w.media_stream(node, w::StreamPlayback::Close));
                     }
                 }
                 Order::Release(p) => host.media_close(p),

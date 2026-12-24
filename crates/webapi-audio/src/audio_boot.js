@@ -19,7 +19,9 @@
   const lazy = new WS();
   const P = O.freeze({ __proto__: null, lazy, g, O, dp, gopd, apply, ownKeys, TE, RE, DOMEx, PromiseC, StringC, NumberC, MathFloor, MathCeil, MathFround, MathMin, MathMax, isFiniteF, MapC, mGet, mSet, mDel, WM, wmGet, wmSet, WS, wsHas, wsAdd, F32, U8, ABC, f32Set, f32Sub, f32Slice, abLenG, abDetachedG, isView, taLenG, tagSym, iterSym, ET, EventC, addEL, prevDef, clone, perfNow, perf, MediaEl, WorkletC, mForEach, idxOf, promReject, promResolve, hasOwnF, setProto, create });
   const p = O.getPrototypeOf(g);
-  if (p === null || p === O.prototype) return;
+  // Para quien necesita `audio.js` sin que la pagina haya tocado ningun nombre.
+  const load = () => { install(P); };
+  if (p === null || p === O.prototype) return load;
   for (let i = 0; i < names.length; i++) {
     const n = names[i];
     const d = {
@@ -30,4 +32,5 @@
     apply(wsAdd, lazy, [d.get]);
     dp(p, n, d);
   }
+  return load;
 })

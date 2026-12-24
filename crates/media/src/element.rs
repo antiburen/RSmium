@@ -195,6 +195,8 @@ pub struct Element {
     seekable: bool,
     played: TimeRanges,
     select: Select,
+    /// Lo que suena es un `MediaStream`: no hay a donde saltar.
+    pub stream: bool,
     /// Hay reproductor abierto.
     open: bool,
     /// La carga la pidio `load()`.
@@ -257,6 +259,7 @@ impl Default for Element {
             seekable: false,
             played: TimeRanges::new(),
             select: Select::None,
+            stream: false,
             open: false,
             explicit: false,
             deferred: None,
@@ -420,6 +423,7 @@ impl Element {
             muted: self.muted,
             varies_pitch: self.varies_pitch,
             seq: self.seq,
+            stream: self.stream,
             ..Element::default()
         };
         let out = std::mem::take(&mut self.out);
@@ -671,6 +675,10 @@ impl Element {
         }
         if self.ready == 0 {
             self.start = Some(to.max(0.0));
+            return;
+        }
+        // Como Chrome, sin ningun tramo al que saltar no pasa nada.
+        if self.stream {
             return;
         }
         let potentially_playing = !self.paused && !self.ended && self.ready >= 3;
@@ -1225,6 +1233,21 @@ mod tests {
         assert_eq!(log(&mut e), ["timeupdate", "pause", "no[1, 2]:AbortError"]);
         e.pause(None);
         assert!(log(&mut e).is_empty());
+    }
+
+    #[test]
+    fn a_stream_has_nowhere_to_seek() {
+        let mut e = loaded(&src("a"));
+        e.stream = true;
+        // Sobrevive a una carga nueva del mismo flujo.
+        e.load(None);
+        e.stable(&src("a"));
+        e.update(meta(), &src("a"), false, None);
+        e.update(Update::Ready(4), &src("a"), false, None);
+        e.take();
+        e.seek(3.0, Some(TICKS));
+        assert!(!e.seeking && e.ready == 4);
+        assert!(e.take().is_empty());
     }
 
     /// Mientras el reloj anda, `currentTime` va de 100 en 100 us; lo escrito se lee tal cual.

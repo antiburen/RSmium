@@ -3,7 +3,7 @@
 (function (N, P, A) {
   'use strict';
   const { TE } = P;
-  const { AudioNode, KEY, node, ctxOf, own, ex, dict, needC, need, bare, STD } = A;
+  const { AudioNode, KEY, node, ctxOf, own, ex, dict, needC, need, bare, STD, later, DEFAULT_RATE, GAIN } = A;
   // Los tipos de `stream.rs` para la primitiva `node`.
   const SOURCE = 100, DESTINATION = 101;
   // Estos nodos son solo de un `AudioContext`.
@@ -43,8 +43,36 @@
     get stream() { return own(this, 'node').media; }
   }
 
+  // El sonido de un elemento multimedia con `srcObject`: un contexto propio, que la pagina no ve.
+  const play = stream => {
+    const id = N.ctx(DEFAULT_RATE, 2, true);
+    if (id < 0) return null;
+    const from = N.node(id, SOURCE, stream), gain = N.node(id, GAIN);
+    if (from < 0 || gain < 0) { N.close(id); return null; }
+    N.connect(id, from, 0, gain, 0);
+    N.connect(id, gain, 0, 0, 0);
+    let running = false, timer = false;
+    // Sin hilo de audio lo calculan estos pasos; con el, no hacen nada.
+    const pump = () => {
+      if (timer || !running) return;
+      timer = true;
+      later(() => { timer = false; if (running) { N.pump(id); pump(); } }, 20);
+    };
+    return {
+      __proto__: null,
+      run(on) {
+        if (on === running) return;
+        running = on;
+        if (on) { N.resume(id); pump(); } else N.suspend(id);
+      },
+      volume(v) { N.pset(id, gain, 0, v); },
+      close() { running = false; N.close(id); },
+    };
+  };
+
   return {
     __proto__: null,
+    play,
     MediaStreamAudioSourceNode,
     MediaStreamAudioDestinationNode,
     // `AudioContext.createMediaStreamSource`.

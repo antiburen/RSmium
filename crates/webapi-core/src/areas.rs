@@ -55,6 +55,8 @@ pub struct Areas {
     pub credentials_register: Register,
     /// `navigator.mediaDevices`, si el integrador ofrece camara y microfono.
     pub capture_register: Register,
+    /// Lo que hace sonar un `MediaStream` en un elemento multimedia (ver `webapi-audio`).
+    pub stream_play: fn(&Cx, &mut Runtime, Value) -> Res<Option<Value>>,
     /// La pista de audio de un valor que puede ser un `MediaStream`.
     pub stream_audio: fn(&Cx, &mut Runtime, Value) -> Res<rsm_webapi_host::capture::StreamAudio>,
     /// Un `MediaStream` cuyo audio sale de `feed`, con la etiqueta dada; `None` si no hay flujos.
@@ -284,6 +286,7 @@ static SIN_AREAS: Areas = Areas {
     permissions_register: |_, _, _| Ok(()),
     credentials_register: |_, _, _| Ok(()),
     capture_register: |_, _, _| Ok(()),
+    stream_play: |_, _, _| Ok(None),
     stream_audio: |_, _, _| Ok(rsm_webapi_host::capture::StreamAudio::NotAStream),
     stream_from_audio: |_, _, _, _| Ok(None),
     trusted_register: |_, _, _| Ok(()),

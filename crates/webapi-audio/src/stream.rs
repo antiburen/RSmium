@@ -152,7 +152,7 @@ pub(crate) fn node(cx: &Rc<Cx>, rt: &mut Runtime, c: &CallInfo, st: &RefCell<Sta
     let (context, what) = (c.arg(0), c.arg(2));
     match audio::u(c.arg(1)) {
         SOURCE => {
-            let StreamAudio::Track { feed, audible } = (areas.stream_audio)(cx, rt, what)? else { return Ok(Value::number(-1.0)) };
+            let StreamAudio::Track { feed, audible, .. } = (areas.stream_audio)(cx, rt, what)? else { return Ok(Value::number(-1.0)) };
             // La pista ya acabada no da nada.
             let input: Box<dyn StreamInput> = match feed {
                 Some(feed) => Box::new(Input(feed.reader())),
@@ -197,6 +197,17 @@ pub(crate) fn node(cx: &Rc<Cx>, rt: &mut Runtime, c: &CallInfo, st: &RefCell<Sta
         }
         _ => Ok(Value::number(-1.0)),
     }
+}
+
+/// Hace sonar el audio de `stream`, para un elemento multimedia: un objeto con `run(si)`,
+/// `volume(v)` y `close()`. `None` si no es un flujo con audio o no caben mas contextos.
+pub fn play(cx: &Cx, rt: &mut Runtime, stream: Value) -> Res<Option<Value>> {
+    if !matches!((rsm_webapi_core::areas::areas().stream_audio)(cx, rt, stream)?, StreamAudio::Track { .. }) {
+        return Ok(None);
+    }
+    let Some(f) = audio::player(cx, rt)? else { return Ok(None) };
+    let made = crate::bind::call(cx, rt, f, Value::UNDEFINED, &[stream])?;
+    Ok(made.is_object().then_some(made))
 }
 
 /// `streamCheck(valor)`: 0 si no es un `MediaStream`, 1 si no tiene pista de audio y 2 si vale.

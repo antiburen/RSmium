@@ -256,6 +256,22 @@ pub(crate) struct State {
     /// Y audio comprimido ya decodificado, cuyos canales pasan uno a uno a JS (`decodetake`).
     ready: HashMap<u32, crate::decode::Decoded>,
     next_job: u32,
+    /// Carga `audio.js` si aun no lo esta.
+    load: Option<rsm_js::Rooted>,
+    /// La funcion de `audio.js` que hace sonar un `MediaStream` (ver `stream::play`).
+    play: Option<rsm_js::Rooted>,
+}
+
+/// La funcion que hace sonar un flujo, cargando antes `audio.js`; `None` fuera de una ventana.
+pub(crate) fn player(cx: &Cx, rt: &mut Runtime) -> Res<Option<Value>> {
+    let Some(st) = state_of(cx).cloned() else { return Ok(None) };
+    if st.borrow().play.is_none() {
+        let load = st.borrow().load.as_ref().map(|r| r.get(rt));
+        let Some(load) = load else { return Ok(None) };
+        crate::bind::call(cx, rt, load, Value::UNDEFINED, &[])?;
+    }
+    let play = st.borrow().play.as_ref().map(|r| r.get(rt));
+    Ok(play)
 }
 
 /// `decodeAudioData` a medias: lo decodificado y cuanto se ha remuestreado ya.
@@ -320,7 +336,9 @@ pub fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     let boot = rt.eval_internal(include_str!("audio_boot.js"), "rsm:audio-boot").map_err(|e| cx.jerr(e))?;
     let names: Vec<Value> = NAMES.iter().map(|n| rt.string(n)).collect::<Result<_, _>>()?;
     let arr = rt.array(&names)?;
-    call(cx, rt, boot, Value::UNDEFINED, &[inst, arr])?;
+    let load = call(cx, rt, boot, Value::UNDEFINED, &[inst, arr])?;
+    let st = State { load: Some(rt.root(load)), ..State::default() };
+    let _ = cx.audio.set(Box::new(Rc::new(RefCell::new(st))));
     Ok(())
 }
 
@@ -330,8 +348,7 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime, primordials: Value) -> Res<()> {
     let init = rt.eval_internal(include_str!("audio.js"), "rsm:audio").map_err(|e| cx.jerr(e))?;
     let n = rt.object();
     let keep = rt.root(n);
-    let st = Rc::new(RefCell::new(State::default()));
-    let _ = cx.audio.set(Box::new(st.clone()));
+    let Some(st) = state_of(cx).cloned() else { return Ok(()) };
     for (name, arity, f) in prims() {
         let (c, s) = (cx.clone(), st.clone());
         let v = rt.new_function(name, arity, move |rt, call| {
@@ -342,7 +359,8 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime, primordials: Value) -> Res<()> {
         rt.define_property(n, name, v, false).map_err(|e| cx.jerr(e))?;
     }
     let streams = rt.eval_internal(include_str!("stream.js"), "rsm:audio-stream").map_err(|e| cx.jerr(e))?;
-    call(cx, rt, init, Value::UNDEFINED, &[n, primordials, streams])?;
+    let play = call(cx, rt, init, Value::UNDEFINED, &[n, primordials, streams])?;
+    st.borrow_mut().play = Some(rt.root(play));
     drop((keep, keep_p));
     Ok(())
 }

@@ -18,6 +18,7 @@ use crate::host::{MediaAction, MediaNotice, MediaRanges, MediaState};
 use crate::obj::ObjData;
 use rsm_dom::{Namespace, NodeId};
 use rsm_js::{CallInfo, HostResult, Rooted, Runtime, Value};
+use rsm_webapi_host::capture::StreamAudio;
 use std::rc::Rc;
 
 /// Promesas de `play()` sin resolver.
@@ -151,8 +152,8 @@ pub fn element(c: Cls) -> Cls {
     .getter("paused", b(|s| s.paused))
     .getter("ended", b(|s| s.ended))
     .getter("seeking", b(|s| s.seeking))
-    // Como Chrome: admite un `MediaSourceHandle` (no hay `MediaStream`) o `null`, y al ponerlo
-    // el elemento vuelve a cargar.
+    // Como Chrome: admite un `MediaSourceHandle`, un `MediaStream` o `null`, y al ponerlo el
+    // elemento vuelve a cargar.
     .accessor(
         "srcObject",
         |cx, rt, call| {
@@ -163,10 +164,14 @@ pub fn element(c: Cls) -> Cls {
         |cx, rt, call| {
             let n = this_media(cx, rt, call)?;
             let v = call.arg(0);
-            let object = if v.is_null() || v.is_undefined() {
-                None
+            let mut object = None;
+            let action = if v.is_null() || v.is_undefined() {
+                MediaAction::Object(None)
             } else if let Some(id) = crate::remote::handle_id(cx, rt, v) {
-                Some(id)
+                object = Some(id);
+                MediaAction::Object(object)
+            } else if !matches!((crate::areas::areas().stream_audio)(cx, rt, v)?, StreamAudio::NotAStream) {
+                MediaAction::Stream
             } else {
                 let m = "Failed to set the 'srcObject' property on 'HTMLMediaElement': The provided value is not of type '(MediaSourceHandle or MediaStream)'.";
                 return Err(cx.type_error(rt, m));
@@ -174,9 +179,9 @@ pub fn element(c: Cls) -> Cls {
             if object.is_some() {
                 crate::remote::assign(cx, rt, v);
             }
-            cx.slot_set(rt, call.this, "srcObject", if object.is_some() { v } else { Value::UNDEFINED })?;
+            cx.slot_set(rt, call.this, "srcObject", if v.is_object() { v } else { Value::UNDEFINED })?;
             crate::mse::unload(cx, rt, n);
-            act(cx, rt, n, MediaAction::Object(object))?;
+            act(cx, rt, n, action)?;
             UNDEF
         },
     )
