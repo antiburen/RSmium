@@ -1203,6 +1203,8 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
                 reject_shared(cx, rt, call.arg(0), "Failed to execute 'decode' on 'TextDecoder'")?;
                 match rt.buffer_bytes(call.arg(0)) {
                     Some(b) => b.to_vec(),
+                    // Uno separado (transferido) no tiene bytes, pero sigue siendo un `BufferSource`.
+                    None if rt.is_buffer_source(call.arg(0)) => Vec::new(),
                     None => {
                         return Err(cx.type_error(
                             rt,
