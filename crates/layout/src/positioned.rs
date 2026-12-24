@@ -3,6 +3,7 @@
 use crate::engine::{Engine, margins, ratio_of, rtl};
 use crate::fragment::*;
 use crate::geom::{Rect, snap};
+use crate::grid::GridZones;
 use crate::tree::{Kind, NONE, SeqKind, flag::*};
 use rsm_css::ComputedStyle;
 use rsm_css::values::*;
@@ -149,6 +150,11 @@ impl Engine<'_> {
     /// Coloca en `f`, el fragmento de `b`, los pendientes a los que contiene y devuelve el
     /// resto.
     pub fn resolve_oofs(&mut self, b: u32, f: &mut Frag, oofs: Vec<Oof>) -> Vec<Oof> {
+        self.resolve_oofs_in(b, f, oofs, None)
+    }
+
+    /// Lo mismo; en una rejilla, los que nombran lineas suyas tienen esa zona por contenedor.
+    pub fn resolve_oofs_in(&mut self, b: u32, f: &mut Frag, oofs: Vec<Oof>, zones: Option<&GridZones>) -> Vec<Oof> {
         if oofs.is_empty() {
             return oofs;
         }
@@ -166,7 +172,10 @@ impl Engine<'_> {
             let (cb, reverse) = match holder {
                 Some(h) => (self.inline_cb(f, h).unwrap_or_else(|| f.padding_box()), rtl(&self.t.b(h).style)),
                 None if viewport => (f.padding_box(), false),
-                None if self.contains_oof(b, o.bx) => (f.padding_box(), rtl(&self.t.b(b).style)),
+                None if self.contains_oof(b, o.bx) => {
+                    let own = zones.and_then(|z| z.of(&self.t.b(o.bx).style, f.padding_box()));
+                    (own.unwrap_or_else(|| f.padding_box()), rtl(&self.t.b(b).style))
+                }
                 None => {
                     rest.push(o);
                     continue;

@@ -674,9 +674,9 @@ impl Engine<'_> {
         if self.scrolls(b) {
             self.scroll_padding(&mut f, pd);
         }
-        let area = Rect::new(e.l, e.t, iw, area_h);
-        self.grid_oofs(b, st, (&p, &xs, &ys), area, &mut f, &mut oofs);
-        let mut f = self.settle_oofs(b, f, oofs);
+        let zones = GridZones { placed: &p, xs: &xs, ys: &ys, area: Rect::new(e.l, e.t, iw, area_h), rtl: right };
+        self.grid_oofs(b, st, &zones, f.padding_box(), &mut oofs);
+        let mut f = self.settle_oofs_in(b, f, oofs, Some(&zones));
         let sizes = |t: &[Track]| t.iter().map(|k| k.base).collect();
         f.extra.get_or_insert_with(Default::default).tracks = Some((sizes(&cols), sizes(&rows)));
         f
@@ -804,10 +804,9 @@ impl Engine<'_> {
         }
     }
 
-    /// Absolutos hijos directos, que pueden usar lineas de la rejilla como contenedor.
-    fn grid_oofs(&mut self, b: u32, st: &ComputedStyle, g: (&Placed, TrackLines, TrackLines), area: Rect, f: &mut Frag, oofs: &mut Vec<Oof>) {
-        let (p, xs, ys) = g;
-        let mut kids = Vec::new();
+    /// Absolutos hijos directos: su posicion estatica. La zona de los que piden lineas de la
+    /// rejilla la da `GridZones`, como la de cualquier otro que contenga.
+    fn grid_oofs(&mut self, b: u32, st: &ComputedStyle, zones: &GridZones, padding: Rect, oofs: &mut Vec<Oof>) {
         for i in 0..self.t.b(b).flow.len() {
             let c = self.t.b(b).flow[i];
             if !self.t.b(c).is(OOF) {
@@ -822,47 +821,15 @@ impl Engine<'_> {
                 _ if flip => (start + len, Edge::End),
                 _ => (start, Edge::Start),
             };
-            let mut zone = area;
-            let g = &cst.grid;
-            let (c0, c1) = p.cols.loose(&g.grid_column_start, &g.grid_column_end);
-            let (r0, r1) = p.rows.loose(&g.grid_row_start, &g.grid_row_end);
-            let placed = self.contains_oof(b, c) && [c0, c1, r0, r1].iter().any(Option::is_some);
-            let mut pbox = f.padding_box();
-            if placed {
-                let cut = |lines: &[(f32, f32)], lo: i32, from: f32, box_: (f32, f32), s: Option<i32>, e: Option<i32>| {
-                    let at = |l: i32, end: bool| {
-                        let i = (l - lo) - i32::from(end);
-                        let i = usize::try_from(i).ok()?;
-                        lines.get(i).map(|v| from + if end { v.1 } else { v.0 })
-                    };
-                    let a = s.and_then(|s| at(s, false)).unwrap_or(box_.0);
-                    let z = e.and_then(|e| at(e, true)).unwrap_or(box_.0 + box_.1);
-                    (a, (z - a).max(0.0))
-                };
-                (pbox.x, pbox.w) = cut(xs, p.lo.1, area.x, (pbox.x, pbox.w), c0, c1);
-                (pbox.y, pbox.h) = cut(ys, p.lo.0, area.y, (pbox.y, pbox.h), r0, r1);
-                zone = pbox;
-            }
+            let own = if self.contains_oof(b, c) { zones.of(&cst, padding) } else { None };
+            let zone = own.unwrap_or(zones.area);
             let js = match cst.flex.justify_self.kind {
                 AlignKind::Auto => st.flex.justify_items.kind,
                 k => k,
             };
             let (x, ax) = edge(js, zone.x, zone.w, rtl(st));
             let (y, ay) = edge(self_align(&cst, st).kind, zone.y, zone.h, false);
-            let o = Oof { bx: c, x, y, ax, ay };
-            if placed {
-                let mut k = self.place_oof(&o, pbox, rtl(st));
-                (k.x, k.y) = (k.x + pbox.x, k.y + pbox.y);
-                f.overflow = self.with_child_overflow(f.overflow, &k);
-                kids.push(k);
-            } else {
-                oofs.push(o);
-            }
-        }
-        if !kids.is_empty() {
-            let mut all = std::mem::take(&mut f.kids).into_vec();
-            all.extend(kids);
-            f.kids = all.into();
+            oofs.push(Oof { bx: c, x, y, ax, ay });
         }
     }
 
@@ -993,6 +960,50 @@ fn outward(
 
 /// Principio y final de cada pista.
 type TrackLines<'a> = &'a [(f32, f32)];
+
+/// Lineas de una rejilla ya colocada, para los absolutos que contiene, sean hijos o no.
+pub(crate) struct GridZones<'a> {
+    placed: &'a Placed,
+    xs: TrackLines<'a>,
+    ys: TrackLines<'a>,
+    /// Caja de contenido, donde empiezan las pistas.
+    area: Rect,
+    rtl: bool,
+}
+
+impl GridZones<'_> {
+    /// Zona que pide `st`, con el borde de `padding` en los lados que no dice. `None` si no
+    /// nombra ninguna linea.
+    pub(crate) fn of(&self, st: &ComputedStyle, padding: Rect) -> Option<Rect> {
+        let g = &st.grid;
+        let (c0, c1) = self.placed.cols.loose(&g.grid_column_start, &g.grid_column_end);
+        let (r0, r1) = self.placed.rows.loose(&g.grid_row_start, &g.grid_row_end);
+        if [c0, c1, r0, r1].iter().all(Option::is_none) {
+            return None;
+        }
+        // Donde cae una linea, desde el origen de las pistas: tras el hueco si empieza la zona y
+        // antes si la acaba. Fuera de la rejilla no hay linea.
+        let at = |lines: TrackLines, lo: i32, line: Option<i32>, end: bool| {
+            let i = usize::try_from(line? - lo).ok()?;
+            let before = i.checked_sub(1).and_then(|i| lines.get(i)).map(|v| v.1);
+            let after = lines.get(i).map(|v| v.0);
+            if end { before.or(after) } else { after.or(before) }
+        };
+        let span = |lo: f32, hi: f32| (lo, (hi - lo).max(0.0));
+        let (lo_row, lo_col) = self.placed.lo;
+        let (left, right) = (at(self.xs, lo_col, c0, false), at(self.xs, lo_col, c1, true));
+        let (x, w) = if self.rtl {
+            // Las columnas se cuentan desde la derecha.
+            let turn = |v: f32| self.area.right() - v;
+            span(right.map_or(padding.x, turn), left.map_or(padding.right(), turn))
+        } else {
+            span(left.map_or(padding.x, |v| self.area.x + v), right.map_or(padding.right(), |v| self.area.x + v))
+        };
+        let (top, bottom) = (at(self.ys, lo_row, r0, false), at(self.ys, lo_row, r1, true));
+        let (y, h) = span(top.map_or(padding.y, |v| self.area.y + v), bottom.map_or(padding.bottom(), |v| self.area.y + v));
+        Some(Rect::new(x, y, w, h))
+    }
+}
 
 /// Espacio definido y minimo en cada eje, para las repeticiones automaticas.
 #[derive(Clone, Copy)]

@@ -3,6 +3,7 @@
 use crate::engine::{Engine, Margins, margins, padding, ratio_of, rtl};
 use crate::fragment::*;
 use crate::geom::{Rect, snap};
+use crate::grid::GridZones;
 use crate::positioned::relative_offset;
 use crate::tree::{Kind, NONE, flag::*};
 use rsm_css::ComputedStyle;
@@ -349,8 +350,13 @@ impl Engine<'_> {
     }
 
     /// Coloca los absolutos que contiene `b` y deja el resto para un ancestro.
-    pub fn settle_oofs(&mut self, b: u32, mut f: Frag, oofs: Vec<Oof>) -> Frag {
-        let rest = self.resolve_oofs(b, &mut f, oofs);
+    pub fn settle_oofs(&mut self, b: u32, f: Frag, oofs: Vec<Oof>) -> Frag {
+        self.settle_oofs_in(b, f, oofs, None)
+    }
+
+    /// Lo mismo; en una rejilla, `zones` dice donde caen sus lineas.
+    pub fn settle_oofs_in(&mut self, b: u32, mut f: Frag, oofs: Vec<Oof>, zones: Option<&GridZones>) -> Frag {
+        let rest = self.resolve_oofs_in(b, &mut f, oofs, zones);
         if !rest.is_empty() {
             f.extra.get_or_insert_with(Default::default).oofs = rest;
         }
