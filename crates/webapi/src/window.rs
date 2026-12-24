@@ -1190,6 +1190,13 @@ impl Window {
             let _ = rsm_webapi_navigation::document::fragment(cx, rt, u, false, true, Some(link));
         });
     }
+    /// El usuario envia un formulario desde un campo (Intro): como al pulsar su boton, con
+    /// `submit`, `formdata` y lo que los scripts hayan puesto.
+    pub fn submit_implicitly(&mut self, form: NodeId, submitter: Option<NodeId>) {
+        self.run(move |cx, rt| {
+            let _ = rsm_webapi_core::forms::implicit_submission(cx, rt, form, submitter);
+        });
+    }
     /// El usuario sigue un enlace o envia un formulario a otro documento en esta ventana.
     /// Falso: la pagina lo cancelo o lo intercepto y no hay nada que cargar.
     pub fn navigating(&mut self, url: &str, source: NodeId, post: Option<Option<NodeId>>) -> bool {

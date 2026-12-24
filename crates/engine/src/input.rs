@@ -1212,6 +1212,11 @@ impl Doc {
                 return;
             }
         }
+        // Con scripts envia la ventana, como al pulsar el boton: ella tiene lo que anadan.
+        if self.dom.scripted() {
+            self.js(move |w| w.submit_implicitly(form, submitter));
+            return;
+        }
         if !self.dispatch(form, DomEvent::Simple("submit")) {
             return;
         }

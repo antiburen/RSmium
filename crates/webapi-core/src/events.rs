@@ -184,6 +184,7 @@ pub(crate) const EVENT_CLASSES: &[(&str, &str, &[(&str, F)])] = &[
     ("PageTransitionEvent", "Event", &[("persisted", F::B)]),
     ("StorageEvent", "Event", &[("key", F::Sn), ("oldValue", F::Sn), ("newValue", F::Sn), ("url", F::S), ("storageArea", F::J)]),
     ("SubmitEvent", "Event", &[("submitter", F::J)]),
+    ("FormDataEvent", "Event", &[("formData", F::J)]),
     ("ToggleEvent", "Event", &[("oldState", F::S), ("newState", F::S)]),
     ("BeforeUnloadEvent", "Event", &[]),
     ("MediaQueryListEvent", "Event", &[("media", F::S), ("matches", F::B)]),
@@ -314,6 +315,9 @@ pub fn event_ctor(class: &'static str, members: &'static str) -> impl Fn(&Cx, &m
                     }
                     if name == "promise" && class == "PromiseRejectionEvent" && !v.is_object() {
                         return Err(cx.type_error(rt, "Failed to read the 'promise' property: Required member is undefined."));
+                    }
+                    if name == "formData" && !is_platform_object(cx, rt, v, "FormData") {
+                        return Err(cx.type_error(rt, "Failed to construct 'FormDataEvent': Failed to read the 'formData' property: not a 'FormData'."));
                     }
                     if name == "pictureInPictureWindow" && !v.is_object() {
                         return Err(cx.type_error(rt, "Failed to read the 'pictureInPictureWindow' property: Required member is undefined."));

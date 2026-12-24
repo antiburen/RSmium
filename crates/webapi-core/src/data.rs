@@ -24,6 +24,13 @@ pub struct BlobData {
     pub file: Option<(String, f64)>,
 }
 
+impl BlobData {
+    /// Lo que envia un campo de archivo sin nada elegido.
+    pub(crate) fn no_file() -> BlobData {
+        BlobData { bytes: Arc::from(&[][..]), ty: "application/octet-stream".into(), file: Some((String::new(), 0.0)) }
+    }
+}
+
 #[doc(hidden)] // interno de rsm-webapi
 pub fn blob_of(cx: &Cx, rt: &Runtime, v: Value) -> Option<BlobData> {
     let d = cx.obj_data(rt, v)?;
@@ -364,11 +371,31 @@ fn this_fd(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<u64> {
 fn fd_value(cx: &Cx, rt: &mut Runtime, v: Value, filename: Value) -> Res<FdValue> {
     if let Some(mut b) = blob_of(cx, rt, v) {
         let name = if !filename.is_undefined() { to_str(cx, rt, filename)? } else { b.file.as_ref().map_or_else(|| "blob".to_string(), |f| f.0.clone()) };
-        let lm = b.file.as_ref().map_or(0.0, |f| f.1);
+        let lm = b.file.as_ref().map_or_else(|| (cx.page.borrow().time_origin + cx.now()).floor(), |f| f.1);
         b.file = Some((name, lm));
         return Ok(FdValue::File(b));
     }
     Ok(FdValue::Str(to_str(cx, rt, v)?))
+}
+/// `append` y `set`: con tres argumentos, el segundo ha de ser un `Blob`.
+fn fd_argument(cx: &Cx, rt: &mut Runtime, call: &CallInfo, method: &str) -> Res<FdValue> {
+    if call.args.len() > 2 && blob_of(cx, rt, call.arg(1)).is_none() {
+        return Err(cx.type_error(rt, &format!("Failed to execute '{method}' on 'FormData': parameter 2 is not of type 'Blob'.")));
+    }
+    fd_value(cx, rt, call.arg(1), call.arg(2))
+}
+/// Un `FormData` con la lista de entradas de un formulario, para `formdata`.
+pub(crate) fn new_form_data(cx: &Cx, rt: &mut Runtime, list: Vec<(String, crate::forms::Entry)>) -> HostResult {
+    let c = cx.c().get("FormData");
+    cx.new_obj(rt, c, ObjData::FormData(Box::new(FormDataData { entries: fd_entries(list) })))
+}
+fn fd_entries(list: Vec<(String, crate::forms::Entry)>) -> Vec<(String, FdValue)> {
+    list.into_iter()
+        .map(|(k, v)| match v {
+            crate::forms::Entry::Str(s) => (k, FdValue::Str(s)),
+            crate::forms::Entry::File(b) => (k, FdValue::File(b)),
+        })
+        .collect()
 }
 fn fd_to_js(cx: &Cx, rt: &mut Runtime, v: &FdValue) -> HostResult {
     match v {
@@ -858,17 +885,10 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
                     return Err(cx.type_error(rt, "Failed to construct 'FormData': parameter 1 is not of type 'HTMLFormElement'."));
                 };
                 let sub = if call.arg(1).is_nullish() { None } else { cx.node_of(rt, call.arg(1)) };
-                for (k, v) in crate::forms::entry_list(cx, f, sub, "UTF-8") {
-                    entries.push((
-                        k,
-                        match v {
-                            crate::forms::Entry::Str(s) => FdValue::Str(s),
-                            crate::forms::Entry::EmptyFile => {
-                                FdValue::File(BlobData { bytes: Arc::from(&[][..]), ty: "application/octet-stream".into(), file: Some((String::new(), 0.0)) })
-                            }
-                        },
-                    ));
-                }
+                let Some(list) = crate::forms::construct_entries(cx, rt, f, sub, "UTF-8")? else {
+                    return Err(dom_err(cx, rt, "InvalidStateError", "Failed to construct 'FormData': The form is constructing entry list."));
+                };
+                entries = fd_entries(list);
             }
             let c = cx.c().get("FormData");
             cx.new_obj_for(rt, call, c, ObjData::FormData(Box::new(FormDataData { entries })))
@@ -877,7 +897,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let d = this_fd(cx, rt, call)?;
             need(cx, rt, call, 2, "append")?;
             let k = arg_str(cx, rt, call, 0)?;
-            let v = fd_value(cx, rt, call.arg(1), call.arg(2))?;
+            let v = fd_argument(cx, rt, call, "append")?;
             with_fd(cx, d, |e| {
                 if e.len() < 1 << 20 {
                     e.push((k, v))
@@ -889,7 +909,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let d = this_fd(cx, rt, call)?;
             need(cx, rt, call, 2, "set")?;
             let k = arg_str(cx, rt, call, 0)?;
-            let v = fd_value(cx, rt, call.arg(1), call.arg(2))?;
+            let v = fd_argument(cx, rt, call, "set")?;
             with_fd(cx, d, |e| match e.iter().position(|x| x.0 == k) {
                 Some(i) => {
                     e[i].1 = v;

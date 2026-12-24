@@ -367,8 +367,13 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   ni se enfoca al abrirlo; `popoverTargetElement` guarda el `id` del elemento.
 - `keepalive` y `sendBeacon`, como Chrome: 64 KiB de cuerpos en vuelo por documento entre los dos (`fetch` rechaza con
   `TypeError`, `sendBeacon` devuelve `false`); `sendBeacon` admite texto, `Blob`, búferes, `FormData` y
-  `URLSearchParams` (no flujos) y con un tipo fuera de la lista segura de CORS pide permiso antes (preflight). Los
-  archivos de un `FormData` van vacíos, como en `fetch`. Cómo siguen tras irse el documento: `rsmium.md`.
+  `URLSearchParams` (no flujos) y con un tipo fuera de la lista segura de CORS pide permiso antes (preflight). Cómo
+  siguen tras irse el documento: `rsmium.md`.
+- `multipart/form-data` (`fetch`, XHR, `sendBeacon`, `Request`, `Response` y formularios) lleva los bytes de cada
+  `Blob` y `File`, con `formdata`/`FormDataEvent`. El cuerpo entero tiene como mucho 256 MiB, y lo que sale del
+  renderer (un envío de formulario, `fetch`), 4 MiB: un formulario mayor no se envía y se avisa en la consola. El
+  `formData` del evento `navigate` de la API de navegación solo lleva el nombre de cada archivo, y
+  `Response.formData()` no lee `multipart`.
 - `WebSocket`: sin WebSocket sobre HTTP/2 (RFC 8441), `WebSocketStream` ni `permessage-deflate` con contexto compartido; un
   mensaje recibido de más de 128 MiB hace fallar la conexión. La CSP `connect-src` (con
   `default-src`) se aplica en el renderer a `fetch`, XHR, `EventSource` (que entonces cierra sin reintentar),

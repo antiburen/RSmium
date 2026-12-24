@@ -3,6 +3,7 @@
 
 use crate::bind::*;
 use crate::cx::{Cx, Res, State, UNDEF};
+use crate::data::BlobData;
 use crate::domcore::{self, get_attr, has_attr};
 use crate::element::this_element;
 use crate::elements::{parse_float, parse_int};
@@ -1028,8 +1029,8 @@ pub(crate) fn state_flags(cx: &Cx, d: &Document, s: &State, n: NodeId) -> u32 {
 #[doc(hidden)] // interno de rsm-webapi
 pub enum Entry {
     Str(String),
-    /// Archivo vacio de un `input type=file` sin archivos.
-    EmptyFile,
+    /// Un `Blob` o `File`, con el nombre con el que se envia.
+    File(BlobData),
 }
 
 /// Los pares de un envio como texto (el `formData` del evento `navigate`).
@@ -1076,7 +1077,7 @@ pub(crate) fn entry_list(cx: &Cx, form: NodeId, submitter: Option<NodeId>, chars
                     }
                 }
             }
-            "input" if t == "file" => out.push((name.clone(), Entry::EmptyFile)),
+            "input" if t == "file" => out.push((name.clone(), Entry::File(BlobData::no_file()))),
             "input" if t == "hidden" && name.eq_ignore_ascii_case("_charset_") => out.push((name.clone(), Entry::Str(charset.into()))),
             "textarea" => out.push((name.clone(), Entry::Str(control_value_in(&d, &s, n).replace('\n', "\r\n")))),
             _ => out.push((name.clone(), Entry::Str(control_value_in(&d, &s, n)))),
@@ -1090,33 +1091,96 @@ pub(crate) fn entry_list(cx: &Cx, form: NodeId, submitter: Option<NodeId>, chars
     out
 }
 
+/// Lo que va de una entrada donde solo cabe texto (`urlencoded`, `text/plain`): de un archivo, su
+/// nombre.
 fn entry_str(e: &Entry) -> &str {
     match e {
         Entry::Str(s) => s,
-        Entry::EmptyFile => "",
+        Entry::File(b) => b.file.as_ref().map_or("", |f| f.0.as_str()),
     }
 }
 
-/// Cuerpo `multipart/form-data`, con nombres y valores en `enc` (`&#NNNN;` lo que no cabe).
+/// "construct the entry list": lo reunido de los controles, despues de que el evento `formdata` lo
+/// haya podido cambiar. `None` si ya se esta construyendo la de ese formulario.
+pub(crate) fn construct_entries(cx: &Cx, rt: &mut Runtime, form: NodeId, submitter: Option<NodeId>, charset: &str) -> Res<Option<Vec<(String, Entry)>>> {
+    if cx.s.borrow().node_extra.get(&form).is_some_and(|x| x.flag & BUILDING_ENTRIES != 0) {
+        return Ok(None);
+    }
+    cx.s.borrow_mut().node_extra.entry(form).or_default().flag |= BUILDING_ENTRIES;
+    let out = fire_formdata(cx, rt, form, entry_list(cx, form, submitter, charset));
+    if let Some(x) = cx.s.borrow_mut().node_extra.get_mut(&form) {
+        x.flag &= !BUILDING_ENTRIES;
+    }
+    out.map(Some)
+}
+
+/// Marca de `node_extra.flag` mientras corre `formdata`.
+const BUILDING_ENTRIES: u32 = 4;
+
+fn fire_formdata(cx: &Cx, rt: &mut Runtime, form: NodeId, list: Vec<(String, Entry)>) -> Res<Vec<(String, Entry)>> {
+    let fd = crate::data::new_form_data(cx, rt, list)?;
+    let keep = rt.root(fd);
+    let out = (|| {
+        let fw = cx.wrap(rt, form)?;
+        let (ev, d) = events::new_event(cx, rt, "FormDataEvent", "formdata", true, false)?;
+        events::with_event(cx, d, |e| e.trusted = true);
+        cx.slot_set(rt, ev, "formData", keep.get(rt))?;
+        events::dispatch(cx, rt, Tgt::Node(form), fw, ev, d)?;
+        let v = keep.get(rt);
+        let entries = crate::data::form_data_entries(cx, rt, v).unwrap_or_default();
+        Ok(entries
+            .into_iter()
+            .map(|(k, v)| match v {
+                crate::data::FdValue::Str(s) => (k, Entry::Str(s)),
+                crate::data::FdValue::File(b) => (k, Entry::File(b)),
+            })
+            .collect())
+    })();
+    drop(keep);
+    out
+}
+
+/// Cuerpo `multipart/form-data`, con nombres, nombres de archivo y valores en `enc` (`&#NNNN;` lo
+/// que no cabe) y los bytes de cada archivo tal cual. `None` si pasaria de lo que puede ocupar un
+/// `Blob`: la lista puede repetir uno grande tantas veces como se quiera.
 #[doc(hidden)] // interno de rsm-webapi
-pub fn multipart(entries: &[(String, Entry)], boundary: &str, enc: Encoding) -> Vec<u8> {
+pub fn multipart(entries: &[(String, Entry)], boundary: &str, enc: Encoding) -> Option<Vec<u8>> {
+    let crlf = |s: &str| s.replace("\r\n", "\n").replace('\r', "\n").replace('\n', "\r\n");
     let esc = |s: &str| s.replace('\n', "%0A").replace('\r', "%0D").replace('"', "%22");
     let mut out = Vec::new();
     for (k, v) in entries {
         out.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
         out.extend_from_slice(b"Content-Disposition: form-data; name=\"");
-        out.extend_from_slice(&rsm_html::encoding::encode(enc, &esc(k)));
+        out.extend_from_slice(&rsm_html::encoding::encode(enc, &esc(&crlf(k))));
         match v {
             Entry::Str(s) => {
                 out.extend_from_slice(b"\"\r\n\r\n");
-                out.extend_from_slice(&rsm_html::encoding::encode(enc, &s.replace("\r\n", "\n").replace('\r', "\n").replace('\n', "\r\n")));
+                out.extend_from_slice(&rsm_html::encoding::encode(enc, &crlf(s)));
             }
-            Entry::EmptyFile => out.extend_from_slice(b"\"; filename=\"\"\r\nContent-Type: application/octet-stream\r\n\r\n"),
+            Entry::File(b) => {
+                out.extend_from_slice(b"\"; filename=\"");
+                out.extend_from_slice(&rsm_html::encoding::encode(enc, &esc(entry_str(v))));
+                let ty = if b.ty.is_empty() || b.ty.contains(['\r', '\n']) { "application/octet-stream" } else { &b.ty };
+                out.extend_from_slice(format!("\"\r\nContent-Type: {ty}\r\n\r\n").as_bytes());
+                if out.len().saturating_add(b.bytes.len()) > crate::limits::MAX_BLOB_BYTES {
+                    return None;
+                }
+                out.extend_from_slice(&b.bytes);
+            }
         }
         out.extend_from_slice(b"\r\n");
+        if out.len() > crate::limits::MAX_BLOB_BYTES {
+            return None;
+        }
     }
     out.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
-    out
+    Some(out)
+}
+
+/// El usuario envia el formulario sin pulsar su boton (Intro en un campo).
+#[doc(hidden)] // interno de rsm-webapi
+pub fn implicit_submission(cx: &Cx, rt: &mut Runtime, form: NodeId, submitter: Option<NodeId>) -> Res<()> {
+    submit_form(cx, rt, form, submitter, false)
 }
 
 fn submit_form(cx: &Cx, rt: &mut Runtime, form: NodeId, submitter: Option<NodeId>, from_method: bool) -> Res<()> {
@@ -1158,7 +1222,11 @@ fn submit_form(cx: &Cx, rt: &mut Runtime, form: NodeId, submitter: Option<NodeId
         None => crate::page::doc_encoding(cx),
     }
     .output_encoding();
-    let entries = entry_list(cx, form, submitter, enc.name());
+    let Some(entries) = construct_entries(cx, rt, form, submitter, enc.name())? else { return Ok(()) };
+    // `formdata` pudo quitar el formulario del documento.
+    if !cx.doc().is_connected(form) {
+        return Ok(());
+    }
     let action = attr("action", "formaction").filter(|s| !s.is_empty());
     let url = match action {
         Some(a) => crate::page::resolve(cx, &a),
@@ -1188,7 +1256,11 @@ fn submit_form(cx: &Cx, rt: &mut Runtime, form: NodeId, submitter: Option<NodeId
                 let mut b = [0u8; 12];
                 cx.host().random_bytes(&mut b);
                 let boundary = format!("----RsmFormBoundary{}", b.iter().map(|x| format!("{:02x}", x)).collect::<String>());
-                (multipart(&entries, &boundary, enc), format!("multipart/form-data; boundary={boundary}"))
+                let Some(body) = multipart(&entries, &boundary, enc) else {
+                    cx.console(ConsoleLevel::Warn, "form submission blocked: the files are too large");
+                    return Ok(());
+                };
+                (body, format!("multipart/form-data; boundary={boundary}"))
             }
             "text/plain" => {
                 let text: String = pairs.iter().map(|(k, v)| format!("{k}={v}\r\n")).collect();

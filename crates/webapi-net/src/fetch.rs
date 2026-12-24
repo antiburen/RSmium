@@ -96,12 +96,15 @@ fn extract_body(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<(Vec<u8>, Option<Str
                     k,
                     match v {
                         FdValue::Str(s) => crate::forms::Entry::Str(s),
-                        FdValue::File(_) => crate::forms::Entry::EmptyFile,
+                        FdValue::File(b) => crate::forms::Entry::File(b),
                     },
                 )
             })
             .collect();
-        return Ok((crate::forms::multipart(&list, &boundary, rsm_html::encoding::Encoding::Utf8), Some(format!("multipart/form-data; boundary={boundary}"))));
+        let Some(body) = crate::forms::multipart(&list, &boundary, rsm_html::encoding::Encoding::Utf8) else {
+            return Err(dom_err(cx, rt, "QuotaExceededError", "Request body too large."));
+        };
+        return Ok((body, Some(format!("multipart/form-data; boundary={boundary}"))));
     }
     let tag = cx.misc(rt, "tagOf");
     let t = call(cx, rt, tag, Value::UNDEFINED, &[v])?;

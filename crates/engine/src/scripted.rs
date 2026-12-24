@@ -1035,7 +1035,12 @@ impl Doc {
             let method = if n.method.eq_ignore_ascii_case("post") { "POST" } else { "GET" };
             let target = trim(&n.target).to_ascii_lowercase();
             let disposition = self.disposition(n.user_gesture, target == "_blank");
-            let body = n.body.filter(|b| b.len() <= MAX_FORM_BODY);
+            // Sin parte del cuerpo no se envia nada: llegaria otra cosa que la que se mando.
+            if n.body.as_ref().is_some_and(|b| b.len() > MAX_FORM_BODY) {
+                host.warn("envio de formulario bloqueado: demasiado grande", "");
+                continue;
+            }
+            let body = n.body;
             if method == "POST" && self.view.env.forms_blocked {
                 host.warn("envio de formulario bloqueado: documento aislado sin allow-forms", "");
                 continue;
