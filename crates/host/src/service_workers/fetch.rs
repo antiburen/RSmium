@@ -124,13 +124,13 @@ impl Processes {
             Some((incognito, version, creator, who))
         });
         let Some((incognito, version, creator, who)) = target else { return net.fetch_for(group, request) };
-        let (Some(item), Some(reg)) = (request_item(&request), self.sw.registry(incognito)) else { return net.fetch_for(group, request) };
+        let (Some(item), Some(reg)) = (request_item(&request, net), self.sw.registry(incognito)) else { return net.fetch_for(group, request) };
         let event = reg.dispatch_worker(version, &creator, &who, item);
         self.sw_await((incognito, event, version), (who.host, Some(group), net.clone()), request)
     }
 
     fn sw_intercept(&mut self, (incognito, version, who): (bool, VerId, Client), group: u64, net: &rsm_net::Client, request: Request) -> Fetch {
-        let Some(item) = request_item(&request) else { return net.fetch_for(group, request) };
+        let Some(item) = request_item(&request, net) else { return net.fetch_for(group, request) };
         let Some(reg) = self.sw.registry(incognito) else { return net.fetch_for(group, request) };
         let event = reg.dispatch_fetch(version, &who, item);
         self.sw_await((incognito, event, version), (who.host, Some(group), net.clone()), request)
@@ -141,7 +141,7 @@ impl Processes {
     pub(crate) fn sw_fetch_media(&mut self, (page, doc): (PageId, DocumentId), request: Request) -> Option<Fetch> {
         let client = self.pages.get(&page).filter(|p| p.doc == doc)?.net.client.clone();
         let target = if interceptable(&request) { self.sw_fetch_target(page, 0) } else { None };
-        let Some(((incognito, version, who), item)) = target.zip(request_item(&request)) else { return Some(client.fetch(request)) };
+        let Some(((incognito, version, who), item)) = target.zip(request_item(&request, &client)) else { return Some(client.fetch(request)) };
         let Some(reg) = self.sw.registry(incognito) else { return Some(client.fetch(request)) };
         let event = reg.dispatch_fetch(version, &who, item);
         // El hilo no puede pedirla igual por su cuenta: el `Range` se le quitaria.
@@ -152,7 +152,7 @@ impl Processes {
     /// Lo que un documento ya retirado pide con `keepalive`: pasa por el service worker que lo
     /// controlaba (`target`), si aun responde. Devuelve tambien si paso por el.
     pub(crate) fn sw_fetch_departed(&mut self, target: Option<(VerId, String)>, incognito: bool, net: &rsm_net::Client, request: Request) -> (Fetch, bool) {
-        let target = target.filter(|_| interceptable(&request)).zip(request_item(&request));
+        let target = target.filter(|_| interceptable(&request)).zip(request_item(&request, net));
         let reg = target.as_ref().and_then(|((v, _), _)| self.sw.registry(incognito).filter(|r| r.answers_fetch(*v)));
         let (Some(((version, client), item)), Some(reg)) = (target, reg) else { return (net.fetch(request), false) };
         let event = reg.dispatch_departed(version, &client, item);
@@ -398,8 +398,11 @@ fn redirect(r: Redirect) -> &'static str {
 /// La peticion como la recibe el hilo (ver [`op`]); `None` si no hay memoria para su cuerpo. Las
 /// copias que vienen despues (al despachar, codificar y repartir en mensajes) no pueden fallar sin
 /// acabar con el proceso: solo se intentan si al pedirlo habia sitio para todas.
-pub(super) fn request_item(r: &Request) -> Option<Item> {
-    let headers = r.headers.iter().map(|(n, v)| Item::List(vec![Item::str(n), Item::str(v)])).collect();
+pub(super) fn request_item(r: &Request, net: &rsm_net::Client) -> Option<Item> {
+    // Las suyas y las que el navegador le pondra al salir, que el script tambien ve.
+    let shown = net.visible_headers(r);
+    let all = r.headers.iter().chain(shown.iter().map(|(n, v)| (n.as_str(), v.as_str())));
+    let headers = all.map(|(n, v)| Item::List(vec![Item::str(n), Item::str(v)])).collect();
     let body = match &r.body {
         Body::Empty => Item::Null,
         // Lo que no esta en memoria no cabe en un mensaje: el hilo no la ve.

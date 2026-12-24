@@ -520,6 +520,24 @@ impl Client {
         self.submit(None, request)
     }
 
+    /// Lo que el navegador pone a `request` y un service worker ve en `event.request.headers`, como
+    /// en Chrome: `accept`, las pistas de baja entropia, `upgrade-insecure-requests` y
+    /// `user-agent`. Lo de la red (`host`, `referer`, `sec-fetch-*`, codificaciones) y las cookies
+    /// no se ven.
+    pub fn visible_headers(&self, request: &Request) -> Vec<(String, String)> {
+        let cfg = &self.inner.config;
+        let mut h = crate::headers::Headers::new();
+        if let Some(ch) = cfg.client_hints.as_ref().filter(|_| crate::policy::is_trustworthy(&request.url)) {
+            crate::client_hints::append(&mut h, ch, 0);
+        }
+        if request.destination.is_navigation() {
+            h.append("upgrade-insecure-requests", "1");
+        }
+        h.append("user-agent", &cfg.user_agent);
+        h.append("accept", crate::policy::default_accept(request.destination));
+        h.iter().filter(|(n, _)| !request.headers.contains(n)).map(|(n, v)| (n.to_string(), v.to_string())).collect()
+    }
+
     /// Como [`Client::fetch`], para los subrecursos de `group` (una pestana): no pasan de la mitad
     /// de los hilos, y entre todos los grupos dejan libres los de los documentos. Lo que no cabe
     /// espera sin haberse enviado.

@@ -2963,6 +2963,7 @@ impl Processes {
                     let _ = self.send(host_id, reply_err(NetErrorCode::TooManyRequests));
                     return;
                 };
+                let headers = self.sw.unshow(page, headers);
                 let range = headers.iter().find(|h| h.0.eq_ignore_ascii_case("range")).map(|h| h.1.clone());
                 let mut req = match broker::build_request(ctx, &url, &method, &headers, body, destination, mode, credentials, cache, redirect, referrer_policy)
                 {

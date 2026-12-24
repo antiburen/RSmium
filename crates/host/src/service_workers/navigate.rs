@@ -85,7 +85,7 @@ impl Processes {
         self.sw.reserved.insert(slot, Reserved { incognito: net.incognito, url: request.url.without_fragment(), id: id.clone(), bypass });
         let Some(version) = version else { return send(request) };
         // Sin memoria para darle el cuerpo, a la red.
-        let Some(item) = fetch::request_item(&request) else { return send(request) };
+        let Some(item) = fetch::request_item(&request, &client) else { return send(request) };
         let Some(profile) = self.sw.profiles[usize::from(net.incognito)].as_mut() else { return send(request) };
         let (address_space, _) = connection_of(profile.reg.script_info(version));
         profile.sites.entry(key).or_insert(SiteInfo { top_site, top_origin, address_space });
@@ -162,6 +162,16 @@ impl ServiceWorkers {
             (r.redirect, r.stepwise) = (RedirectMode::Manual, false);
         }
         Some(r)
+    }
+
+    /// De lo que pide el hilo de `page`, sin las cabeceras que se le ensenaron y que no son
+    /// seguras para CORS: las vuelve a poner la red, y dejadas pedirian un preflight (como en
+    /// Chrome, un script no cambia su `user-agent`).
+    pub(crate) fn unshow(&self, page: PageId, mut headers: Vec<(String, String)>) -> Vec<(String, String)> {
+        if self.hidden.contains_key(&page) {
+            headers.retain(|h| !h.0.eq_ignore_ascii_case("user-agent") && !h.0.eq_ignore_ascii_case("upgrade-insecure-requests"));
+        }
+        headers
     }
 
     /// La precarga de navegacion a `url` que espera al hilo de `page`: es suya una vez.
