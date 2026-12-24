@@ -59,6 +59,9 @@ const MAX_PINGS: usize = 64;
 pub const PRESENT_TIMEOUT: Duration = Duration::from_millis(300);
 /// Sin confirmar una presentacion en este tiempo, la ventana vuelve a GDI.
 const STALL_LIMIT: Duration = Duration::from_secs(2);
+/// Cuanto se espera una lectura de lo presentado antes de darla por fallida.
+#[cfg(feature = "pruebas")]
+const READBACK_TIMEOUT: Duration = Duration::from_secs(60);
 /// Caidas que desactivan la GPU hasta reiniciar, y en cuanto tiempo.
 pub const MAX_CRASHES: usize = 3;
 pub const CRASH_WINDOW: Duration = Duration::from_secs(300);
@@ -321,10 +324,58 @@ pub(crate) struct Proc {
     surfaces: Mutex<Surfaces>,
     presented: Mutex<HashMap<u32, u32>>,
     cv: Condvar,
+    /// La lectura pedida de una superficie.
+    #[cfg(feature = "pruebas")]
+    reading: Mutex<Option<Reading>>,
+    #[cfg(feature = "pruebas")]
+    read_cv: Condvar,
     /// Flujos de video abiertos y a quien van sus mensajes.
     videos: Mutex<HashMap<u32, VideoSink>>,
     /// Contextos WebGL abiertos, y los cerrados que aun esperan respuestas en camino.
     gl: Mutex<GlTable>,
+}
+
+/// Lo que va llegando de una `ReadSurface`.
+#[cfg(feature = "pruebas")]
+struct Reading {
+    surface: u32,
+    width: u32,
+    height: u32,
+    /// BGRA, filas seguidas.
+    pixels: Vec<u8>,
+    failed: bool,
+}
+
+#[cfg(feature = "pruebas")]
+impl Reading {
+    fn complete(&self) -> bool {
+        self.pixels.len() == self.width as usize * self.height as usize * 4
+    }
+
+    /// Anota un trozo. Falso si no es lo que se pidio.
+    fn add(&mut self, surface: u32, y: u32, width: u32, height: u32, data: &[u8]) -> bool {
+        if surface != self.surface || self.complete() {
+            return false;
+        }
+        if self.failed {
+            return true;
+        }
+        if data.is_empty() {
+            self.failed = true;
+            return true;
+        }
+        let next = self.pixels.len() / (self.width as usize * 4);
+        // La superficie no llego al tamano pedido (no se pudo cambiar): no hay que leer.
+        if (width, height) != (self.width, self.height) {
+            self.failed = true;
+            return true;
+        }
+        if y as usize != next {
+            return false;
+        }
+        self.pixels.extend_from_slice(data);
+        true
+    }
 }
 
 impl Proc {
@@ -827,6 +878,10 @@ impl Inner {
             surfaces: Mutex::new(Surfaces::default()),
             presented: Mutex::new(HashMap::new()),
             cv: Condvar::new(),
+            #[cfg(feature = "pruebas")]
+            reading: Mutex::new(None),
+            #[cfg(feature = "pruebas")]
+            read_cv: Condvar::new(),
             videos: Mutex::new(HashMap::new()),
             gl: Mutex::new(GlTable::default()),
         });
@@ -883,6 +938,17 @@ impl Inner {
                 p.cv.notify_all();
             }
             FromGpu::DeviceLost { reason } => self.gone(p, &format!("dispositivo perdido: {reason}")),
+            #[cfg(not(feature = "pruebas"))]
+            FromGpu::SurfacePixels { .. } => self.gone(p, "pixeles que no se pidieron"),
+            #[cfg(feature = "pruebas")]
+            FromGpu::SurfacePixels { surface, y, width, height, data } => {
+                let asked = lock(&p.reading).as_mut().is_some_and(|r| r.add(surface, y, width, height, &data.0));
+                if asked {
+                    p.read_cv.notify_all();
+                } else {
+                    self.gone(p, "pixeles que no se pidieron");
+                }
+            }
             m @ (FromGpu::VideoOpened { .. } | FromGpu::VideoFrame { .. } | FromGpu::VideoError { .. } | FromGpu::VideoDrained { .. }) => {
                 let stream = match &m {
                     FromGpu::VideoOpened { stream, .. }
@@ -1184,6 +1250,38 @@ impl GpuWindow {
     /// ni cambios sin subir (pruebas: lo que se ve es lo ultimo que se pinto).
     pub fn up_to_date(&self) -> bool {
         !self.behind && self.waiting.is_none_or(|(seq, _)| self.confirmed(seq))
+    }
+
+    /// Solo con la feature `pruebas`: lo ultimo que presento el proceso de GPU para
+    /// esta ventana, en BGRA y filas seguidas, con su ancho y alto. Lee la cadena de intercambio:
+    /// no depende de que Windows componga la ventana (con la sesion desconectada no siempre lo hace).
+    /// Espera la respuesta.
+    #[cfg(feature = "pruebas")]
+    pub fn read_back(&self) -> std::io::Result<(u32, u32, Vec<u8>)> {
+        let error = |m: &str| Err(std::io::Error::other(m.to_string()));
+        let (width, height) = (self.width, self.height);
+        let mut reading = lock(&self.proc.reading);
+        *reading = Some(Reading { surface: self.id, width, height, pixels: Vec::new(), failed: false });
+        if !self.proc.send(&ToGpu::ReadSurface { surface: self.id }) {
+            return error("proceso de GPU terminado");
+        }
+        let until = Instant::now() + READBACK_TIMEOUT;
+        loop {
+            match reading.as_ref() {
+                Some(r) if r.failed => return error("no hay nada presentado que leer"),
+                Some(r) if r.complete() => break,
+                Some(_) => {}
+                None => return error("lectura abandonada"),
+            }
+            if !self.alive() || Instant::now() >= until {
+                return error("el proceso de GPU no contesta a la lectura");
+            }
+            reading = self.proc.read_cv.wait_timeout(reading, Duration::from_millis(100)).unwrap_or_else(|e| e.into_inner()).0;
+        }
+        match reading.take() {
+            Some(r) => Ok((width, height, r.pixels)),
+            None => error("lectura abandonada"),
+        }
     }
 
     /// Hay cambios sin presentar y ya se pueden subir: conviene repintar.

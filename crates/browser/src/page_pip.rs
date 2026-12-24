@@ -60,6 +60,11 @@ impl Floating {
         self.gpu.is_some()
     }
 
+    /// La superficie por GPU de la ventana (el modo de prueba lee lo presentado).
+    pub(crate) fn gpu(&self) -> Option<&GpuWindow> {
+        self.gpu.as_ref()
+    }
+
     /// Lo ultimo pintado ya se ve.
     pub fn presented(&self) -> bool {
         self.gpu.as_ref().is_none_or(GpuWindow::up_to_date)

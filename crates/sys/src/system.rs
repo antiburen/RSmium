@@ -11,6 +11,33 @@ use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::time::Duration;
 
+w32::dll_api! { struct Wtsapi32 from "wtsapi32.dll" {
+    fn WTSQuerySessionInformationW(server: w32::HANDLE, session: u32, class: i32, buffer: *mut *mut u32, len: *mut u32) -> i32;
+    fn WTSFreeMemory(p: *mut u32);
+}}
+
+/// Si la sesion de este proceso esta desconectada (sin pantalla ni escritorio remoto que la
+/// muestre). Entonces Windows puede no componer lo que DirectComposition pone en una ventana
+/// nueva hasta que se vuelve a conectar. La sesion 0, la de los servicios, nunca cuenta como
+/// desconectada.
+pub fn session_disconnected() -> bool {
+    const CURRENT_SESSION: u32 = u32::MAX;
+    const SESSION_INFO_EX: i32 = 25;
+    const DISCONNECTED: u32 = 4; // WTSDisconnected
+    let Ok(api) = Wtsapi32::get() else { return false };
+    let (mut info, mut len) = (std::ptr::null_mut::<u32>(), 0u32);
+    // SAFETY: las dos salidas son escribibles; NULL es este equipo.
+    if unsafe { (api.WTSQuerySessionInformationW)(std::ptr::null_mut(), CURRENT_SESSION, SESSION_INFO_EX, &mut info, &mut len) } == 0 || info.is_null() {
+        return false;
+    }
+    // WTSINFOEXW de nivel 1: Level (0), relleno, SessionId (8) y SessionState (12).
+    // SAFETY: con al menos 16 bytes devueltos, los cuatro `u32` estan dentro del bloque.
+    let disconnected = len >= 16 && unsafe { *info == 1 && *info.add(2) != 0 && *info.add(3) == DISCONNECTED };
+    // SAFETY: bloque que devolvio la consulta.
+    unsafe { (api.WTSFreeMemory)(info) };
+    disconnected
+}
+
 /// Memoria fisica del sistema en bytes.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MemoryStatus {

@@ -1,5 +1,9 @@
 //! Modo de prueba: un guion inyecta eventos en las propias ventanas (sin tocar el raton ni el
-//! teclado del sistema ni quitar el foco) y las captura con `Window::capture`. El raton real se
+//! teclado del sistema ni quitar el foco) y las captura. De una ventana que presenta por GPU se
+//! captura, en el binario de las pruebas (feature `pruebas`), lo ultimo que presento su proceso,
+//! leido de su cadena de intercambio (`GpuWindow::read_back`), que no depende
+//! de que Windows componga la ventana (con la sesion desconectada no siempre lo hace); de las demas,
+//! la ventana (`Window::capture`). El raton real se
 //! ignora mientras dura: el puntero de la pagina solo lo mueven `mover` y `clic`.
 //!
 //! Una orden por linea (`#` comenta). Un paso que agota su espera (cualquiera que espere algo,
@@ -15,7 +19,9 @@
 //! (a que algun video deje la GPU por la ultima `gpu_matar`), `esperar_gdi [s]` (a que alguna
 //! ventana se haya pintado por GDI desde la ultima `gpu_matar`), `esperar_incognito_sin_gpu [s]`
 //! (a que el proceso de GPU de incognito se haya cerrado), `esperar_color <rrggbb> <n> [s]` (a que
-//! la captura de la ventana tenga al menos `n` pixeles de ese color), `esperar_permiso [s] [n]` (a que la pestana pregunte un
+//! la captura de la ventana tenga al menos `n` pixeles de ese color), `capturar_ventana <archivo.png>`
+//! (la ventana tal como la compone Windows, tambien por GPU: no sirve con la sesion desconectada),
+//! `esperar_compuesta [s]` (a que Windows componga en la ventana lo que presento la GPU), `esperar_permiso [s] [n]` (a que la pestana pregunte un
 //! permiso, o a que tenga `n` preguntas entre la visible y la cola; se contesta con `orden permitir|bloquear`), `tecla <combinacion>` (p. ej. `ctrl+shift+n`, `alt+left`,
 //! `f5`, `enter`), `teclear <texto>`, `clic <x> <y> [derecho|central|doble]`, `mover <x> <y>`,
 //! `esperar_colgada [s]` y `esperar_respuesta [s]` (a que se avise de que la pestana activa no
@@ -73,8 +79,9 @@
 use crate::app::App;
 use crate::app::cmd::{Cmd, MenuItem, PageAction, SettingChange};
 use crate::app::window::{BrowserWindow, Hit, Overlay};
+use crate::host::gpu::GpuWindow;
 use rsm_net::cookies::SiteRule;
-use rsm_sys::window::{EventLoop, HitArea, KeyEvent, Modifiers, MouseButton, WindowEvent, vk};
+use rsm_sys::window::{EventLoop, HitArea, Image, KeyEvent, Modifiers, MouseButton, WindowEvent, vk};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -133,6 +140,8 @@ pub struct Runner {
     wait_incognito_off: Option<Instant>,
     /// `esperar_color`: ventana, color (rojo, verde, azul), pixeles que tiene que haber y plazo.
     wait_color: Option<(usize, [u8; 3], usize, Instant)>,
+    /// `esperar_compuesta`: ventana y plazo.
+    wait_composed: Option<(usize, Instant)>,
     /// `capturar` a la espera de que la pagina haya pintado en su superficie actual y la ventana
     /// lo presente: archivo, ventana, si ya se repinto con lo de la pagina y plazo (solo un tope
     /// contra cuelgues).
@@ -223,6 +232,7 @@ impl Runner {
             wait_gpu: None,
             wait_gpu_off: None,
             wait_pixels: None,
+            wait_composed: None,
             wait_restored: None,
             wait_video_gpu: None,
             wait_gl_layers: None,
@@ -391,7 +401,7 @@ impl Runner {
                     return false;
                 }
             }
-            if open && let Err(e) = capture(&app.windows[w].win, path) {
+            if open && let Err(e) = capture(&app.windows[w].win, app.windows[w].gpu.as_ref(), path) {
                 log(&self.base, &format!("captura {}: {e}", path.display()));
             }
             self.wait_capture = None;
@@ -431,7 +441,7 @@ impl Runner {
                 if !f.presented() && now < *limit {
                     return false;
                 }
-                if let Err(e) = capture(&f.win, path) {
+                if let Err(e) = capture(&f.win, f.gpu(), path) {
                     log(&self.base, &format!("captura {}: {e}", path.display()));
                 }
             }
@@ -469,7 +479,7 @@ impl Runner {
             }
         }
         if let Some((w, rgb, n, limit)) = self.wait_color {
-            let found = app.windows.get(w).map_or(n, |x| pixels_of(&x.win, rgb));
+            let found = app.windows.get(w).map_or(n, |x| pixels_of(&x.win, x.gpu.as_ref(), rgb));
             if found < n && now < limit {
                 return false;
             }
@@ -532,6 +542,16 @@ impl Runner {
             }
             self.wait_restored = None;
             if !ready && self.gave_up("la ventana restaurada no llego a pintarse") {
+                return true;
+            }
+        }
+        if let Some((w, limit)) = self.wait_composed {
+            let same = app.windows.get(w).is_none_or(|x| x.gpu.as_ref().is_some_and(|g| composed(&x.win, g)));
+            if !same && now < limit {
+                return false;
+            }
+            self.wait_composed = None;
+            if !same && self.gave_up("la ventana no muestra lo que presento la GPU") {
                 return true;
             }
         }
@@ -1279,9 +1299,21 @@ impl Runner {
                         self.wait_capture = Some((path, w, drawn, now + Duration::from_secs(60)));
                         return false;
                     }
-                    if let Err(e) = capture(&app.windows[w].win, &path) {
+                    if let Err(e) = capture(&app.windows[w].win, app.windows[w].gpu.as_ref(), &path) {
                         log(&self.base, &format!("captura {}: {e}", path.display()));
                     }
+                }
+                "capturar_ventana" => {
+                    // Lo que compone Windows, sin repintar antes.
+                    let path = self.path(rest);
+                    if let Err(e) = capture(&app.windows[w].win, None, &path) {
+                        log(&self.base, &format!("captura {}: {e}", path.display()));
+                    }
+                }
+                "esperar_compuesta" => {
+                    let secs = args.first().and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
+                    self.wait_composed = Some((w, now + Duration::from_secs(secs)));
+                    return false;
                 }
                 "memoria" => {
                     let path = self.path(rest);
@@ -1500,7 +1532,7 @@ impl Runner {
                 "capturar_tal_cual" => {
                     // Lo que hay en la ventana, sin repintar antes.
                     let path = self.path(rest);
-                    if let Err(e) = capture(&app.windows[w].win, &path) {
+                    if let Err(e) = capture(&app.windows[w].win, app.windows[w].gpu.as_ref(), &path) {
                         log(&self.base, &format!("captura {}: {e}", path.display()));
                     }
                 }
@@ -1818,18 +1850,47 @@ fn media_report(app: &App, w: usize) -> String {
     s
 }
 
+/// Lo que muestra una ventana: por GPU, lo ultimo que presento su proceso (leido de su cadena de
+/// intercambio: no depende de que Windows componga la ventana); por GDI (`gpu` es `None`), la
+/// ventana.
+fn shown(win: &rsm_sys::window::Window, gpu: Option<&GpuWindow>) -> std::io::Result<Image> {
+    match gpu {
+        // El binario publicado no puede leer de su proceso de GPU: captura la ventana.
+        #[cfg(feature = "pruebas")]
+        Some(gpu) => presented_image(gpu),
+        _ => win.capture(),
+    }
+}
+
+/// Lo ultimo presentado, como imagen.
+#[cfg(feature = "pruebas")]
+fn presented_image(gpu: &GpuWindow) -> std::io::Result<Image> {
+    let (width, height, bgra) = gpu.read_back()?;
+    // La superficie es opaca: su alfa no se ve.
+    let pixels = bgra.as_chunks::<4>().0.iter().map(|&[b, g, r, _]| u32::from_le_bytes([b, g, r, 0xFF])).collect();
+    Ok(Image { width, height, pixels })
+}
+
+/// Windows compone en la ventana lo que presento la GPU (con un margen: 1 % de pixeles distintos).
+fn composed(win: &rsm_sys::window::Window, gpu: &GpuWindow) -> bool {
+    let (Ok(window), Ok(presented)) = (win.capture(), shown(win, Some(gpu))) else { return false };
+    let differ = |(a, b): &(&u32, &u32)| a.to_le_bytes().iter().zip(b.to_le_bytes()).take(3).any(|(a, b)| a.abs_diff(b) > 16);
+    (window.width, window.height) == (presented.width, presented.height)
+        && window.pixels.iter().zip(&presented.pixels).filter(differ).count() * 100 <= presented.pixels.len()
+}
+
 /// Pixeles de la captura de `win` de color `rgb`, con 50 de margen en cada canal (la captura de una
 /// ventana por GPU no siempre da el valor exacto).
-fn pixels_of(win: &rsm_sys::window::Window, rgb: [u8; 3]) -> usize {
+fn pixels_of(win: &rsm_sys::window::Window, gpu: Option<&GpuWindow>, rgb: [u8; 3]) -> usize {
     let near = |p: &u32| {
         let [b, g, r, _] = p.to_le_bytes();
         [r, g, b].iter().zip(rgb).all(|(a, want)| a.abs_diff(want) <= 50)
     };
-    win.capture().map_or(0, |img| img.pixels.iter().filter(|p| near(p)).count())
+    shown(win, gpu).map_or(0, |img| img.pixels.iter().filter(|p| near(p)).count())
 }
 
-fn capture(win: &rsm_sys::window::Window, path: &Path) -> Result<(), String> {
-    let img = win.capture().map_err(|e| e.to_string())?;
+fn capture(win: &rsm_sys::window::Window, gpu: Option<&GpuWindow>, path: &Path) -> Result<(), String> {
+    let img = shown(win, gpu).map_err(|e| e.to_string())?;
     let mut rgba = Vec::with_capacity(img.pixels.len() * 4);
     for p in &img.pixels {
         let [b, g, r, _] = p.to_le_bytes();
