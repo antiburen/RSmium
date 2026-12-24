@@ -2354,6 +2354,7 @@ impl App {
                     // Las paginas congeladas y las respuestas y envios guardados tambien son suyos.
                     self.evict_all_bfcache();
                     self.drop_saved_of(incog, &site);
+                    self.s.procs.drop_frame_forms(incog, |u| u.host_str().is_some_and(|h| site.site_matches(h)));
                     self.s.procs.idb.clear(incog, |p, o, _| crate::idb::host_of(p) == host || crate::idb::host_of(o) == host);
                     let h = host.clone();
                     self.s.procs.cache.clear(incog, move |p, o, _| crate::idb::host_of(p) == h || crate::idb::host_of(o) == h);
@@ -2600,6 +2601,9 @@ impl App {
         // Las paginas congeladas guardan copias de cookies y almacenamiento.
         self.evict_all_bfcache();
         self.drop_saved(incognito);
+        if flags & 3 != 0 {
+            self.s.procs.drop_frame_forms(incognito, |_| true);
+        }
         if flags & 1 != 0 && !incognito {
             self.s.profile.clear_history_since(since);
             self.s.closed.retain(|c| c.incognito);

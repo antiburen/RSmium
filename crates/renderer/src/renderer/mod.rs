@@ -371,6 +371,8 @@ pub(crate) struct PageCtx {
     pixels: Vec<u8>,
     /// El documento ha pedido irse desde la ultima vez que se miro.
     navigated: bool,
+    /// Se va o se esconde: falta que los marcos cuenten lo escrito (`report_left_behind`).
+    leaving: bool,
     /// El documento que ya disparo `load`; 0 ninguno.
     loaded: DocumentId,
 }
@@ -389,6 +391,7 @@ impl PageCtx {
             frame_acks: Vec::new(),
             pixels: Vec::new(),
             navigated: false,
+            leaving: false,
             loaded: 0,
         }
     }
@@ -499,7 +502,7 @@ impl EngineHost for PageCtx {
         std::mem::take(&mut self.navigated)
     }
     fn navigate(&mut self, req: NavigationRequest) {
-        self.navigated = true;
+        (self.navigated, self.leaving) = (true, true);
         self.out.push(ToBrowser::Navigate {
             page: self.id,
             doc: self.doc,
@@ -697,6 +700,7 @@ impl EngineHost for PageCtx {
         self.out.push(ToBrowser::Window { page: self.id, doc: self.doc, op });
     }
     fn navigate_frame(&mut self, window: Option<rsm_protocol::WindowRef>, name: &str, req: NavigationRequest) {
+        (self.navigated, self.leaving) = (true, true);
         self.out.push(ToBrowser::NavigateFrame {
             page: self.id,
             doc: self.doc,
@@ -963,6 +967,7 @@ impl Process {
                     frame_acks: Vec::new(),
                     pixels: Vec::new(),
                     navigated: false,
+                    leaving: false,
                     loaded: 0,
                 };
                 let geometry = (*width, *height, *scale, *zoom);
@@ -1085,6 +1090,7 @@ impl Process {
         self.lend(page_id);
         self.handle_page(page_id, m);
         self.give_back(page_id);
+        self.report_left_behind();
         if freezing && self.pages.get(&page_id).is_some_and(|p| p.frozen) {
             self.leave_agent(page_id);
         }
@@ -1164,6 +1170,7 @@ impl Process {
                 h.dirty = true;
             }
             T::Visibility { visible, .. } => {
+                h.leaving |= !visible;
                 p.visible = visible;
                 e.set_visible(h, visible);
                 h.dirty = true;
@@ -1219,7 +1226,10 @@ impl Process {
                 e.restore_same_document(h, &url, index, *history, user, cancelable)
             }
             T::HistoryList { doc, history, .. } if doc == h.doc => e.history_listed(h, *history),
-            T::TraversalLeaving { doc, key, .. } if doc == h.doc => e.traversal_leaving(h, &key),
+            T::TraversalLeaving { doc, key, .. } if doc == h.doc => {
+                h.leaving = true;
+                e.traversal_leaving(h, &key);
+            }
             T::BeforeUnload { page, request } => {
                 let wants = !p.frozen && e.before_unload(h);
                 // Lo que pidieron sus oyentes sale antes que la respuesta.
@@ -1353,6 +1363,24 @@ impl Process {
         Self::flush(&self.chan, &mut self.outbox, &mut p.ctx);
     }
 
+    /// Al irse o esconderse un documento, lo escrito en los demas de este proceso (sus marcos, o
+    /// la pagina que lo contiene) se cuenta ya, como lo suyo: sin esperar a su plazo ni a nadie.
+    fn report_left_behind(&mut self) {
+        let left = self.pages.values_mut().fold(false, |any, p| std::mem::take(&mut p.ctx.leaving) | any);
+        if !left {
+            return;
+        }
+        let pages: Vec<PageId> = self.pages.iter().filter(|(_, p)| !p.frozen).map(|(id, _)| *id).collect();
+        for id in pages {
+            self.lend(id);
+            if let Some(p) = self.pages.get_mut(&id) {
+                p.engine.report_forms(&mut p.ctx);
+                Self::flush(&self.chan, &mut self.outbox, &mut p.ctx);
+            }
+            self.give_back(id);
+        }
+    }
+
     fn next_deadline(&self) -> Option<Instant> {
         let each = |p: &Page| {
             let frame = (p.frame || (p.ctx.raf && !p.asked)).then(Instant::now);
@@ -1428,6 +1456,7 @@ impl Process {
             }
             self.give_back(id);
         }
+        self.report_left_behind();
         for (id, p) in self.pages.iter_mut().filter(|(_, p)| !p.frozen) {
             // Despues del fotograma entregado: el compositor las manda cuando los marcos ya estan
             // en su sitio.
@@ -2164,6 +2193,34 @@ mod tests {
         assert!(p.collect_loaded());
         assert_eq!((p.pages[&TOP].collected, p.pages[&CHILD].collected), (1, 0));
         assert!(!p.collect_loaded(), "una vez por documento, y el marco nunca");
+    }
+
+    /// Lo escrito en un marco no espera su plazo si el documento de arriba se va.
+    #[test]
+    fn a_frame_reports_what_was_typed_when_the_tab_navigates() {
+        const TOP: PageId = 7;
+        const CHILD: PageId = 8;
+        let (mut p, out, _comp) = process();
+        let html = "<!DOCTYPE html><body><iframe src='/hijo'></iframe>";
+        open(&mut p, Opened { page: TOP, doc: 1, url: "https://a.ejemplo.test/", agent: 5, isolated: false, frame: None, html });
+        let (_, sent) = ask(&mut p, &out, TOP, "1");
+        let key = sent.iter().find_map(|m| match m {
+            ToBrowser::FrameNavigate { frame, .. } => Some(*frame),
+            _ => None,
+        });
+        let frame = Some((TOP, "https://a.ejemplo.test"));
+        let html = "<!DOCTYPE html><form><input name=q></form>";
+        open(&mut p, Opened { page: CHILD, doc: 2, url: "https://a.ejemplo.test/hijo", agent: 5, isolated: false, frame, html });
+        p.handle(ToRenderer::FrameLoaded { page: TOP, doc: 1, frame: key.expect("el marco se pidio") });
+        ask(&mut p, &out, CHILD, "document.forms[0].q.value = 'a medias'");
+        let (_, sent) = ask(&mut p, &out, TOP, "location.href = '/otra'");
+        let mut sent: Vec<ToBrowser> = sent.into_iter().collect();
+        // Lo que sale despues de la respuesta del script: hasta la siguiente pregunta.
+        sent.extend(ask(&mut p, &out, TOP, "2").1);
+        let at = |want: fn(&ToBrowser) -> bool| sent.iter().position(want);
+        let leaves = at(|m| matches!(m, ToBrowser::Navigate { .. })).expect("la pestana se va");
+        let typed = at(|m| matches!(m, ToBrowser::FormState { page: CHILD, state, .. } if state.controls.iter().any(|c| c.values == ["a medias"])));
+        assert!(typed.is_some_and(|t| t > leaves), "{sent:?}");
     }
 
     /// Dos documentos a los que el navegador da el mismo agente: el que contiene (pagina 7) y un

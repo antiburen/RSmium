@@ -5,6 +5,10 @@
 //!
 //! No entran los marcos de otro sitio ni los de origen opaco, `about:blank`, `srcdoc`, `data:` y
 //! `blob:`, los de un documento con `no-store` ni lo que hay dentro de ellos.
+//!
+//! Un marco que cambio su direccion con `pushState` no lo recupera: al volver carga la de partida,
+//! que ya no es la guardada, y los marcos no tienen entradas de historial propias con que pedir la
+//! otra.
 
 use crate::host::{PageEvent, Processes};
 use rsm_protocol::{FormState, PageId, ToRenderer};
@@ -98,6 +102,16 @@ impl Processes {
     pub fn set_frame_forms(&mut self, page: PageId, forms: &[FrameForm]) {
         if let Some(p) = self.pages.get_mut(&page) {
             p.tree.forms.next = forms.iter().take(MAX_FRAMES).cloned().collect();
+        }
+    }
+
+    /// Se borraron datos del perfil: lo que faltaba por devolver a sus marcos de una direccion que
+    /// cumple `goes` ya no se entrega, tampoco a uno que la pagina cree despues.
+    pub fn drop_frame_forms(&mut self, incognito: bool, goes: impl Fn(&Url) -> bool) {
+        for p in self.pages.values_mut().filter(|p| p.net.incognito == incognito) {
+            let kept = |f: &FrameForm| !Url::parse(&f.form.url).is_ok_and(|u| goes(&u));
+            p.tree.forms.pending.retain(kept);
+            p.tree.forms.next.retain(kept);
         }
     }
 

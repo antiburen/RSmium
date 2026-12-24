@@ -111,6 +111,11 @@ fn server() -> (u16, Asked) {
         <input name=q style='position:absolute;left:0;top:0;width:300px;height:30px'><script>\
         setInterval(function () { parent.postMessage(name + ':' + document.querySelector('input').value + ':' + location.pathname, '*') }, 20)\
         </script>";
+    // Crea su marco solo cuando se le pide, y pone en el titulo lo escrito en el.
+    const LATE: &str = "<!doctype html><title>tarde</title><body style='margin:0'><style>iframe{position:absolute;left:0;\
+        top:100px;width:400px;height:60px;border:0}</style><script>function pon() {\
+        document.body.appendChild(document.createElement('iframe')).src = '/campo' }\
+        onmessage = function (e) { document.title = 'p_' + e.data.split(':')[1] + '|' }</script>";
     // Pone en el titulo las cookies que ve.
     const COOKIE: &str = "<!doctype html><title>galleta</title><script>document.title = 'c_' + (document.cookie || 'ninguna')</script>";
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -198,6 +203,8 @@ fn server() -> (u16, Asked) {
                         DOC
                     } else if asks("/caja") || asks("/caja/dos") {
                         CAGE
+                    } else if asks("/tarde") {
+                        LATE
                     } else if asks("/marcos") {
                         FRAMES
                     } else if asks("/marcos/mudado") {
@@ -1202,6 +1209,68 @@ fn a_frame_showing_another_document_gets_none_of_the_saved_text() {
     b.run(&moved.concat());
     b.run("esperar_titulo u__/campo/otro 180\nsalir\n");
     b.remove();
+}
+
+/// Lo borrado no vuelve: tampoco a un marco que la pagina cree despues de borrar.
+#[test]
+fn a_frame_created_after_clearing_gets_none_of_what_was_typed() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let b = Browser::new("marco-tarde");
+    let typed = [
+        "orden inicio_continuar\n".to_string(),
+        format!("navegar http://127.0.0.1:{}/tarde\nesperar_carga\nesperar_titulo tarde 180\n", b.port),
+        "js pon()\nesperar_titulo p_| 180\nclic 50 200\nteclear Marco\nesperar_titulo p_Marco| 180\nesperar_formulario Marco 180\nsalir\n".into(),
+    ]
+    .concat();
+    b.run(&typed);
+    // Restaurado, el marco lo recibe al crearse; borrando antes (del sitio o de todo), no.
+    b.run("esperar_carga\njs pon()\nesperar_titulo p_Marco| 180\nsalir\n");
+    for order in ["borrar_sitio", "borrar_datos"] {
+        b.run(&typed);
+        b.run(&format!("esperar_carga\norden {order}\njs pon()\nesperar_titulo p_| 180\nclic 50 200\nteclear Z\nesperar_titulo p_Z| 180\nsalir\n"));
+        let kept = format!("{:?}", Profile::open(&b.dir.join("perfil")).read_session_forms());
+        assert!(!kept.contains("Marco"), "{order}: {kept}");
+    }
+    b.remove();
+}
+
+/// De los marcos no va al disco nada de una pagina con una tarjeta en cualquiera de sus documentos
+/// (ni los campos sueltos del de arriba), ni lo de un marco quitado, ni lo de un sitio que se borra al
+/// salir.
+#[test]
+fn what_is_typed_in_frames_stays_off_the_disk_when_it_must() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    // Teclea arriba y en el marco del mismo sitio, con `before` antes y `after` despues, y devuelve lo
+    // que el perfil se queda de los formularios.
+    let kept = |tag: &str, before: &str, top: &str, frame: &str, after: &str| {
+        let b = Browser::new(tag);
+        let script = [
+            "orden inicio_continuar\n".to_string(),
+            format!("navegar http://127.0.0.1:{}/marcos\nesperar_carga\nesperar_titulo m3____ 180\n{before}", b.port),
+            format!("clic 50 200\nteclear {frame}\nesperar_titulo m3__{frame}__ 180\nesperar_formulario {frame} 180\n"),
+            format!("clic 50 100\nteclear {top}\nesperar_formulario {top} 180\n{after}salir\n"),
+        ];
+        b.run(&script.concat());
+        let kept = format!("{:?}", Profile::open(&b.dir.join("perfil")).read_session_forms());
+        b.remove();
+        kept
+    };
+    let control = kept("marcos-control", "", "Ana", "Marco", "");
+    assert!(control.contains("Ana") && control.contains("Marco"), "{control}");
+    for (tag, top, frame) in [("marcos-tarjeta", "Ana", "4111111111111111"), ("marcos-tarjeta-arriba", "4111111111111111", "Marco")] {
+        let card = kept(tag, "", top, frame, "");
+        assert!(!card.contains("4111") && !card.contains("Ana") && !card.contains("Marco"), "{card}");
+    }
+    // Quitado el marco, lo tecleado arriba despues llega cuando el navegador ya lo sabe.
+    let gone = "js document.querySelector('[name=a]').remove()\nclic 50 100\nteclear x\nesperar_formulario Anax 180\n";
+    let removed = kept("marcos-quitado", "", "Ana", "Marco", gone);
+    assert!(removed.contains("Anax") && !removed.contains("Marco"), "{removed}");
+    let cleared = kept("marcos-al-salir", "orden borrar_al_salir_sitio\n", "Ana", "Marco", "");
+    assert!(!cleared.contains("Ana") && !cleared.contains("Marco"), "{cleared}");
 }
 
 /// Un 303 deja el envio en un GET: su respuesta se vuelve a pedir como cualquiera. Un 307 lo repite:
