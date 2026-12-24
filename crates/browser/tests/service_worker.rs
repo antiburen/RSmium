@@ -387,6 +387,65 @@ fn the_headers_of_a_worker_choose_the_process_of_its_document() {
     t.clean();
 }
 
+const PUERTOS_REGISTRA: &str = "<script>run(async () => {
+  await sw().register('puertos.js');
+  await sw().ready;
+  return 'listo';
+});</script>";
+
+/// Puertos en los dos sentidos, empezando con el hilo parado: lo que se escribe en un puerto antes
+/// de que llegue a su destino no se pierde.
+const PUERTOS: &str = "<script>run(async () => {
+  const box = () => {
+    const got = [], waiting = [];
+    return { put: v => waiting.length ? waiting.shift()(v) : got.push(v), get: () => got.length ? Promise.resolve(got.shift()) : new Promise(r => waiting.push(r)) };
+  };
+  const c = sw().controller;
+  const ch = new MessageChannel(), a = box();
+  ch.port1.onmessage = e => a.put(e);
+  ch.port1.postMessage('antes');
+  c.postMessage('eco', [ch.port2]);
+  ch.port1.postMessage('despues');
+  const out = [(await a.get()).data, (await a.get()).data];
+  const more = await a.get(), b = box();
+  out.push(more.data, more.ports.length, more.ports[0] instanceof MessagePort);
+  more.ports[0].onmessage = e => b.put(e.data);
+  more.ports[0].postMessage('por el segundo');
+  out.push(await b.get());
+  const m = box(), d = box();
+  sw().onmessage = e => m.put(e);
+  c.postMessage('dame');
+  const e = await m.get();
+  out.push(e.data, e.ports.length);
+  e.ports[0].onmessage = x => d.put(x.data);
+  out.push(await d.get());
+  e.ports[0].postMessage('vuelta');
+  out.push(await d.get());
+  return out.join('|');
+});</script>";
+
+const SW_PUERTOS: &str = "
+addEventListener('activate', e => e.waitUntil(clients.claim()));
+addEventListener('message', e => e.waitUntil(new Promise(done => {
+  if (e.data === 'eco') {
+    const p = e.ports[0];
+    let n = 0;
+    p.onmessage = m => {
+      p.postMessage('eco ' + m.data);
+      if (++n === 2) {
+        const ch = new MessageChannel();
+        ch.port1.onmessage = x => { ch.port1.postMessage('eco ' + x.data); done(); };
+        p.postMessage('otro', [ch.port2]);
+      }
+    };
+  } else {
+    const ch = new MessageChannel();
+    ch.port1.onmessage = x => { ch.port1.postMessage('el hilo oyo ' + x.data); done(); };
+    ch.port1.postMessage('desde el hilo');
+    e.source.postMessage('toma', [ch.port2]);
+  }
+})));";
+
 // ---- servidor ----
 
 /// Ayudas de las paginas: `run` pone en el titulo lo que devuelve la prueba, `until` espera un
@@ -869,6 +928,9 @@ fn route(path: &str, state: &Mutex<Served>) -> (&'static str, &'static str, &'st
         "/sw/prototipo.js" => js(SW_PROTOTIPO),
         "/sw/inunda.js" => js(SW_INUNDA),
         "/sw/clientes.js" => js(SW_CLIENTES),
+        "/sw/puertos-registra" => page(PUERTOS_REGISTRA),
+        "/sw/puertos" => page(PUERTOS),
+        "/sw/puertos.js" => js(SW_PUERTOS),
         "/sw/cadena.js" => js(SW_CADENA),
         "/sw/espera.js" => {
             let mut s = state.lock().unwrap();
@@ -1296,6 +1358,19 @@ fn a_page_is_controlled_and_talks_with_its_worker() {
     let (got, other) = second.rsplit_once('|').expect("sin respuesta");
     assert_eq!(got, format!("true|{reply}"), "{second}");
     assert_ne!(id, other);
+    t.clean();
+}
+
+#[test]
+fn ports_travel_between_a_page_and_its_worker() {
+    let (port, _) = server();
+    let mut t = Tabs::new(Some(quick_idle()));
+    let n = net(false);
+    assert_eq!(t.result(&n, &format!("http://127.0.0.1:{port}/sw/puertos-registra")), "listo");
+    // Sin hilo: el mensaje y sus puertos esperan en el navegador a que arranque.
+    t.idle();
+    let got = t.result(&n, &format!("http://127.0.0.1:{port}/sw/puertos"));
+    assert_eq!(got, "eco antes|eco despues|otro|1|true|eco por el segundo|toma|1|desde el hilo|el hilo oyo vuelta");
     t.clean();
 }
 

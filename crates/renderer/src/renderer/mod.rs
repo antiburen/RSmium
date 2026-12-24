@@ -1120,6 +1120,7 @@ impl Process {
             | T::StartServiceWorker { page, .. }
             | T::StartSharedWorker { page, .. }
             | T::SharedWorkerConnect { page, .. }
+            | T::PortsArrive { page, .. }
             | T::SharedWorkerError { page, .. }
             | T::Broadcast { page, .. }
             | T::Locks { page, .. }
@@ -1369,6 +1370,7 @@ impl Process {
                 e.start_shared_worker(h, &url, &name, module, credentials, source)
             }
             T::SharedWorkerConnect { doc, port, peer, .. } if doc == h.doc => e.shared_worker_connect(h, port, peer),
+            T::PortsArrive { doc, ctx, ports, .. } if doc == h.doc => e.sw_ports_arrive(h, ctx, &ports),
             T::SharedWorkerError { doc, id, message, .. } if doc == h.doc => e.shared_worker_error(h, id, &message),
             T::Broadcast { doc, ctx, channels, data, .. } if doc == h.doc => {
                 let data = joined(&mut p.parts, data);

@@ -13,6 +13,7 @@
 mod disk;
 mod fetch;
 pub(crate) mod navigate;
+pub(crate) mod ports;
 mod store;
 
 pub use fetch::Asker;
@@ -115,6 +116,8 @@ pub(crate) struct ServiceWorkers {
     credits: Credits,
     /// Las opacas que pidieron los hilos, por si las dan de respuesta.
     pub(crate) parked: rsm_parked::Parked,
+    /// Puertos de mensajes que esperan.
+    pub(crate) parked_ports: ports::ParkedPorts,
 }
 
 impl ServiceWorkers {
@@ -217,6 +220,9 @@ impl Processes {
                     continue;
                 }
             }
+            let Some(it) = self.sw_park_ports(page, doc, it) else {
+                return self.violation(host, "service workers: puertos mal formados".into(), out);
+            };
             let Some(profile) = self.sw.profiles[usize::from(incognito)].as_mut() else { return };
             if worker.is_none() {
                 profile.sites.insert(key.clone(), info.clone());
@@ -252,7 +258,7 @@ impl Processes {
             }
             for a in actions {
                 match a {
-                    Action::Send(to, it) => self.sw_deliver(to, &it),
+                    Action::Send(to, it) => self.sw_send_action(to, it),
                     Action::Start { version, key, script, module } => {
                         if self.sw_start(incognito, version, key, script, module).is_none()
                             && let Some(reg) = self.sw.registry(incognito)
@@ -634,6 +640,9 @@ impl Processes {
             | B::Locks { .. }
             | B::CoordGone { .. }
             | B::ServiceWorker { .. }
+            // Los puertos que se le dieron (ver `ports`).
+            | B::PortMessage { .. }
+            | B::PortClose { .. }
             | B::WsOpen { .. }
             | B::WsSend { .. }
             | B::WsClose { .. }
@@ -681,6 +690,7 @@ impl Processes {
         let pages: Vec<PageId> = self.sw.hidden.keys().copied().filter(|p| self.pages.get(p).is_some_and(|x| x.host == host)).collect();
         for page in pages {
             self.sw_forget_hidden(page);
+            self.ports.forget(page);
             self.pages.remove(&page);
         }
         self.sw_gone(|c| c.host == host);

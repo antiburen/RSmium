@@ -873,6 +873,7 @@ impl Doc {
                 script::Outgoing::Close(port) => host.port_close(port),
                 script::Outgoing::SharedWorker(request) => host.shared_worker(*request),
                 script::Outgoing::SharedWorkerClosed(failed) => host.shared_worker_closed(failed),
+                script::Outgoing::ServiceWorker(ctx, data) => host.sw_send(ctx, data),
                 script::Outgoing::Op(op) => {
                     let noreferrer = matches!(op, w::WindowOp::Open { noreferrer: true, .. });
                     host.window_op(op, if noreferrer { Some(ReferrerPolicy::NoReferrer) } else { self.policy });
@@ -884,9 +885,6 @@ impl Doc {
         }
         for (ctx, data) in q.cache {
             host.cache_send(ctx, data);
-        }
-        for (ctx, data) in q.sw {
-            host.sw_send(ctx, data);
         }
         for (ctx, op) in q.coord {
             host.coord_send(ctx, op);
@@ -1195,7 +1193,6 @@ impl Queue {
             && self.messages.is_empty()
             && self.idb.is_empty()
             && self.cache.is_empty()
-            && self.sw.is_empty()
             && self.coord.is_empty()
             && self.credentials.is_empty()
             && self.window_navs.is_empty()

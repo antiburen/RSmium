@@ -325,6 +325,13 @@ pub(crate) enum Route {
     Broadcast {
         targets: Vec<(crate::coord::Client, Vec<u32>)>,
     },
+    /// El puerto va en un mensaje de service worker que aun espera: se guarda con el.
+    Parked {
+        from: PageId,
+        doc: DocumentId,
+        port: u64,
+        ports: Vec<(u64, u64)>,
+    },
 }
 
 impl Processes {
@@ -1483,6 +1490,9 @@ impl Processes {
     }
 
     pub(crate) fn port_route(&mut self, page: PageId, port: u64, ports: &[(u64, u64)]) -> Route {
+        if let Some(doc) = self.pages.get(&page).map(|p| p.doc).filter(|&d| self.sw.parked_ports.holds(page, d, port)) {
+            return Route::Parked { from: page, doc, port, ports: ports.to_vec() };
+        }
         let Some((to, port)) = self.ports.target(page, port) else { return Route::Nowhere };
         let Some(doc) = self.pages.get(&to).map(|p| p.doc) else { return Route::Nowhere };
         let Some(ports) = self.ports.translate(page, to, ports) else { return Route::Nowhere };
@@ -1498,6 +1508,10 @@ impl Processes {
             }
             Route::Port { to, doc, port, ports } => {
                 self.send_message_from(sender, to, data, credit, |data| ToRenderer::PortMessage { page: to, doc, port, data, ports });
+            }
+            Route::Parked { from, doc, port, ports } => {
+                let message = crate::service_workers::ports::Held { sender, port, data, ports, credit };
+                self.sw.parked_ports.hold(from, doc, message);
             }
             Route::Broadcast { targets } => {
                 self.coord.post(sender, targets, data.0, credit.map(|c| std::sync::Arc::new(c) as crate::coord::Held));

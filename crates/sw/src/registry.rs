@@ -215,6 +215,8 @@ enum EvKind {
     Message {
         source: Arc<Item>,
         data: Arc<Vec<u8>>,
+        /// El elemento de puertos del mensaje, que para el registro es opaco (ver [`op`]).
+        ports: Option<Arc<Item>>,
     },
     /// `[peticion, clientId, resultingClientId]`.
     Fetch(Arc<[Item; 3]>),
@@ -570,8 +572,8 @@ impl Registry {
                 self.match_all(c, caller.key, caller.worker.unwrap_or(0), req, l[2].bool().unwrap_or(false), &kind);
             }
             op::CLIENT_GET => self.client_get(c, caller.key, req, &op::text(&l[2]).unwrap_or_default()),
-            op::CLIENT_POST => self.client_post(caller.key, caller.worker.unwrap_or(0), &op::text(&l[1]).unwrap_or_default(), &l[2]),
-            op::POST => self.post(&caller, l[1].uint().unwrap_or(0), &l[2]),
+            op::CLIENT_POST => self.client_post(caller.key, caller.worker.unwrap_or(0), &op::text(&l[1]).unwrap_or_default(), &l[2..]),
+            op::POST => self.post(&caller, l[1].uint().unwrap_or(0), &l[2..]),
             _ => {}
         }
         Ok(())
@@ -1533,7 +1535,10 @@ fn dispatch_item(id: u64, kind: &EvKind) -> Item {
     match kind {
         EvKind::Install => l.push(Item::str("install")),
         EvKind::Activate => l.push(Item::str("activate")),
-        EvKind::Message { source, data } => l.extend([Item::str("message"), Item::clone(source), Item::Bytes(data.to_vec())]),
+        EvKind::Message { source, data, ports } => {
+            l.extend([Item::str("message"), Item::clone(source), Item::Bytes(data.to_vec())]);
+            l.extend(ports.iter().map(|p| Item::clone(p)));
+        }
         EvKind::Fetch(request) => {
             l.push(Item::str("fetch"));
             l.extend(request.iter().cloned());

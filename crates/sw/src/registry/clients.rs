@@ -253,8 +253,8 @@ impl Registry {
     /// o que ya no esta, no llega nada.
     /// Lo que no cabe en los topes de lo que va sin entregar se descarta: una pagina lenta o
     /// parada no hace crecer la memoria.
-    pub(super) fn client_post(&mut self, key: &Key, v: VerId, id: &str, data: &Item) {
-        let Item::Bytes(bytes) = data else { return };
+    pub(super) fn client_post(&mut self, key: &Key, v: VerId, id: &str, message: &[Item]) {
+        let Some((data @ Item::Bytes(bytes), ports)) = message.split_first() else { return };
         let Some(to) = self.client_by_id(key, id).map(|x| x.0) else { return };
         let cost = bytes.len() + MESSAGE_COST;
         let total: usize = self.clients.values().filter(|x| &x.key == key).map(|x| x.unread_bytes).sum();
@@ -265,8 +265,9 @@ impl Registry {
         }
         x.unread.push_back(cost);
         x.unread_bytes += cost;
-        let it = Item::List(vec![n(op::MESSAGE), self.ver_desc(Some(v)), data.clone()]);
-        self.send(to, it);
+        let mut it = vec![n(op::MESSAGE), self.ver_desc(Some(v)), data.clone()];
+        it.extend_from_slice(ports);
+        self.send(to, Item::List(it));
     }
 
     /// La pagina de `c` recibio sus `count` mensajes mas antiguos.
@@ -290,8 +291,9 @@ impl Registry {
 
     /// `serviceWorker.postMessage()`: un evento `message` en la version `to`. El origen del
     /// mensaje lo pone este lado.
-    pub(super) fn post(&mut self, caller: &Caller<'_>, to: VerId, data: &Item) {
-        let Item::Bytes(bytes) = data else { return };
+    pub(super) fn post(&mut self, caller: &Caller<'_>, to: VerId, message: &[Item]) {
+        let Some((Item::Bytes(bytes), ports)) = message.split_first() else { return };
+        let ports = ports.first().cloned().map(Arc::new);
         let same = self.vers.get(&to).is_some_and(|x| x.state != State::Redundant && self.regs.get(&x.reg).is_some_and(|r| &r.key == caller.key));
         let source = match caller.worker {
             Some(v) => Some(Item::List(vec![Item::str("serviceworker"), self.ver_desc(Some(v))])),
@@ -304,7 +306,7 @@ impl Registry {
         }
         // Un service worker (a si mismo o a otro) no se alarga la vida con mensajes.
         let limit = caller.worker.and_then(|v| self.vers.get(&v)).map(|x| x.events.values().filter_map(|e| e.deadline).max().unwrap_or(x.idle_until));
-        self.dispatch(to, EvKind::Message { source: Arc::new(source), data: Arc::new(bytes.clone()) }, limit);
+        self.dispatch(to, EvKind::Message { source: Arc::new(source), data: Arc::new(bytes.clone()), ports }, limit);
     }
 
     /// Los clientes que `v` controla reciben su descripcion de ahora. La de una redundante no

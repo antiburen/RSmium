@@ -1307,6 +1307,10 @@ impl Window {
             crate::worker::sw_to_worker(&self.cx, ctx, data);
         }
     }
+    /// El mensaje de service worker que viene detras, para el contexto `ctx`, trae estos puertos.
+    pub fn sw_ports_arrive(&mut self, ctx: u32, ports: &[(u64, u64)]) {
+        crate::worker::sw_ports_arrive(&self.cx, ctx, ports);
+    }
     /// La pagina oculta de un service worker arranca su hilo con el script `url`; `start` es el
     /// primer mensaje que le manda el navegador.
     pub fn start_service_worker(&mut self, url: &str, module: bool, start: Vec<u8>) {

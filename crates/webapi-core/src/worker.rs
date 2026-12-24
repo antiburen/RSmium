@@ -44,7 +44,7 @@ use std::time::{Duration, Instant};
 
 mod service;
 pub(crate) use service::note_uncaught;
-pub use service::{SERVICE_WORKER_ID, shared_connect, start_service_worker, start_shared_worker, sw_to_worker};
+pub use service::{SERVICE_WORKER_ID, expect_ports, shared_connect, start_service_worker, start_shared_worker, sw_export, sw_ports_arrive, sw_to_worker};
 mod shared;
 pub use shared::fire_connect;
 
@@ -861,9 +861,15 @@ fn queue_port_incoming(cx: &Cx, target: u64, items: Vec<Item>) {
 #[doc(hidden)] // para rsm-webapi-frames
 pub fn export(cx: &Cx, from: u32, items: &[Item], max: usize) -> Result<crate::message::Encoded, &'static str> {
     let (data, ports) = crate::message::encode(items, max)?;
+    moved_out(cx, from, &ports);
+    Ok((data, ports))
+}
+
+/// Los puertos `ports`, que tenia `from`, se van de esta ventana.
+fn moved_out(cx: &Cx, from: u32, ports: &[(u64, u64)]) {
     let mut outside = cx.wk.outside.borrow_mut();
     let mut slot = cx.wk.parent.borrow_mut();
-    for &(id, peer) in &ports {
+    for &(id, peer) in ports {
         outside.insert(id);
         // Si el otro extremo tampoco esta aqui, esta ventana ya no pinta nada en el canal.
         let gone = outside.remove(&peer);
@@ -874,7 +880,6 @@ pub fn export(cx: &Cx, from: u32, items: &[Item], max: usize) -> Result<crate::m
             }
         }
     }
-    Ok((data, ports))
 }
 
 /// Lee un mensaje de otra ventana y anota que sus puertos llegan aqui.
@@ -909,7 +914,11 @@ pub(crate) fn port_closed(cx: &Cx, peer: u64) {
 /// Llega un mensaje para un puerto de este hilo.
 #[doc(hidden)] // interno de rsm-webapi
 pub fn port_incoming(cx: &Cx, rt: &mut Runtime, target: u64, items: Vec<Item>) -> Res<()> {
-    let Some(port) = cx.wk.ports.borrow().get(&target).map(|r| r.get(rt)) else { return Ok(()) };
+    let Some(port) = cx.wk.ports.borrow().get(&target).map(|r| r.get(rt)) else {
+        // Aun puede venir dentro de un mensaje sin leer.
+        hold_in_transit(cx, target, items);
+        return Ok(());
+    };
     let (v, ports) = match deserialize_ports(cx, rt, items) {
         Ok(x) => x,
         Err(e) if cx.is_term(e) => return Err(e),
@@ -1008,6 +1017,8 @@ impl From<NetRequest> for FetchRequest {
 /// Del worker a la ventana.
 #[doc(hidden)] // interno de rsm-webapi
 pub enum Up {
+    /// Puertos que salen de este hilo dentro de un mensaje de service worker.
+    Exported(Vec<(u64, u64)>),
     Fetch(u64, Box<NetRequest>),
     Abort(u64),
     /// Lo que el worker consumio del cuerpo de una de sus peticiones.
@@ -1065,6 +1076,9 @@ pub enum MediaDown {
 pub enum Down {
     Message(Vec<Item>),
     Port(u64, Vec<Item>),
+    /// Puertos que llegan en un mensaje de service worker: lo que se les mande antes de que el
+    /// mensaje se lea aqui se guarda.
+    Expect(Vec<u64>),
     Head(u64, ResponseHead),
     /// Bytes enviados del cuerpo de una peticion con `progress`.
     Upload(u64, u64),
@@ -1788,6 +1802,7 @@ pub fn pump(cx: &Cx) -> bool {
                     cx.host().idb_send(id, data);
                 }
             }
+            Up::Exported(ports) => moved_out(cx, id, &ports),
             Up::Sw(data) => {
                 let alive = cx.wk.parent.borrow().as_ref().and_then(|p| p.workers.get(&id)).is_some_and(|h| !h.shared.closing.load(Ordering::SeqCst));
                 if alive {

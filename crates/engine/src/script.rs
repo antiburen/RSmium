@@ -50,6 +50,9 @@ pub(crate) enum Outgoing {
     SharedWorker(Box<w::SharedWorkerRequest>),
     /// El hilo de esta pagina oculta termino (o su script no cargo).
     SharedWorkerClosed(bool),
+    /// Para los service workers: (contexto, bytes). En orden con los mensajes de los puertos que
+    /// pueda llevar dentro. Tampoco se descarta.
+    ServiceWorker(u32, Vec<u8>),
     /// Abrir, cerrar o enfocar una ventana: en orden con sus mensajes.
     Op(w::WindowOp),
 }
@@ -96,8 +99,6 @@ pub(crate) struct Queue {
     pub idb: Vec<(u32, Vec<u8>)>,
     /// Cache Storage: (contexto, bytes). Tampoco se descartan: la pagina ya conto con ellos.
     pub cache: Vec<(u32, Vec<u8>)>,
-    /// Service workers: (contexto, bytes). Tampoco.
-    pub sw: Vec<(u32, Vec<u8>)>,
     /// `BroadcastChannel` y Web Locks: (contexto, orden). Tampoco se descartan (un lock sin
     /// soltar bloquea a otras pestanas).
     pub coord: Vec<(u32, w::CoordOp)>,
@@ -1292,7 +1293,7 @@ impl w::Host for Bridge {
         self.q.borrow_mut().coord.push((ctx, op));
     }
     fn sw_send(&mut self, ctx: u32, data: Vec<u8>) {
-        self.q.borrow_mut().sw.push((ctx, data));
+        self.q.borrow_mut().messages.push(Outgoing::ServiceWorker(ctx, data));
     }
     fn navigate_window(&mut self, target: w::WindowRef, url: &str, replace: bool, user_gesture: bool) {
         let mut q = self.q.borrow_mut();

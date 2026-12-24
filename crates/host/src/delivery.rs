@@ -135,6 +135,8 @@ fn is_control(m: &ToRenderer) -> bool {
         // Lo mismo: el arranque, sus conexiones y los `error`, en orden con sus mensajes.
         | R::StartSharedWorker { .. }
         | R::SharedWorkerConnect { .. }
+        // Delante del mensaje que los trae.
+        | R::PortsArrive { .. }
         | R::SharedWorkerError { .. }
         | R::NetResponse { .. }
         | R::NetData { .. }
@@ -223,6 +225,7 @@ fn page_of(m: &ToRenderer) -> Option<PageId> {
         | R::StartServiceWorker { page, .. }
         | R::StartSharedWorker { page, .. }
         | R::SharedWorkerConnect { page, .. }
+        | R::PortsArrive { page, .. }
         | R::SharedWorkerError { page, .. }
         | R::MediaEvent { page, .. }
         | R::NetResponse { page, .. }

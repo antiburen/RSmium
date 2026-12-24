@@ -237,34 +237,42 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime, start: Value) -> Res<()> {
             }),
         ),
         ("react", 3, Box::new(|cx, rt, call| rt.react(call.arg(0), call.arg(1), call.arg(2)).map_err(|e| cx.jerr(e)))),
-        // Los bytes de un mensaje, o `null` si no puede salir de este proceso.
+        // `[bytes]` de un mensaje, con los puertos que lleva detras si lleva alguno, o `null` si
+        // no puede salir de este proceso.
         (
             "ser",
             2,
             Box::new(|cx, rt, call| {
-                let transfer = call.arg(1);
-                // Un puerto se quedaria sin su otro extremo antes de saberlo: aun no se pasan.
-                if transfer.is_object() && has_port(cx, rt, transfer)? {
+                let items = rsm_webapi_core::worker::serialize(cx, rt, call.arg(0), call.arg(1))?;
+                let Ok((bytes, ports)) = rsm_webapi_core::worker::sw_export(cx, &items, op::MAX_MESSAGE) else { return Ok(Value::NULL) };
+                if bytes.len() > op::MAX_MESSAGE {
                     return Ok(Value::NULL);
                 }
-                let items = rsm_webapi_core::worker::serialize(cx, rt, call.arg(0), transfer)?;
-                match rsm_webapi_core::message::encode(&items, op::MAX_MESSAGE) {
-                    Ok((bytes, ports)) if ports.is_empty() && bytes.len() <= op::MAX_MESSAGE => rt.array_buffer(&bytes).map_err(|e| cx.jerr(e)),
-                    _ => Ok(Value::NULL),
+                let data = rt.array_buffer(&bytes).map_err(|e| cx.jerr(e))?;
+                let keep = rt.root(data);
+                let mut out = vec![data];
+                if !ports.is_empty() {
+                    out.push(rt.array_buffer(&op::ports_bytes(&ports)).map_err(|e| cx.jerr(e))?);
                 }
+                let out = rt.array(&out).map_err(|e| cx.jerr(e));
+                drop(keep);
+                out
             }),
         ),
-        // `[valor]` de los bytes de un mensaje, o `null` si no se puede reconstruir aqui.
+        // `[valor, puertos]` de los bytes de un mensaje, o `null` si no se puede reconstruir aqui.
         (
             "de",
-            1,
+            2,
             Box::new(|cx, rt, call| {
                 let Some(data) = rt.buffer_bytes(call.arg(0)).map(<[u8]>::to_vec) else { return Ok(Value::NULL) };
-                match decode(cx, rt, &data)? {
-                    Some(v) => {
-                        let keep = rt.root(v);
-                        let out = rt.array(&[v]).map_err(|e| cx.jerr(e));
-                        drop(keep);
+                let ports = ports_arg(rt, call.arg(1));
+                match decode(cx, rt, &data, &ports)? {
+                    Some((v, ports)) => {
+                        let keep: Vec<_> = std::iter::once(&v).chain(&ports).map(|&x| rt.root(x)).collect();
+                        let list = rt.array(&ports).map_err(|e| cx.jerr(e))?;
+                        let held = rt.root(list);
+                        let out = rt.array(&[v, list]).map_err(|e| cx.jerr(e));
+                        drop((keep, held));
                         out
                     }
                     None => Ok(Value::NULL),
@@ -274,16 +282,17 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime, start: Value) -> Res<()> {
         // Un mensaje para `ServiceWorkerContainer`, en su tarea.
         (
             "deliver",
-            3,
+            4,
             Box::new(|cx, rt, call| {
                 let Some(data) = rt.buffer_bytes(call.arg(1)).map(<[u8]>::to_vec) else { return Ok(Value::UNDEFINED) };
+                let ports = ports_arg(rt, call.arg(3));
                 let (target, source) = (rt.root(call.arg(0)), rt.root(call.arg(2)));
                 crate::eventloop::queue_task(
                     cx,
                     Box::new(move |cx, rt| {
                         acknowledge(cx);
                         let (t, s) = (target.get(rt), source.get(rt));
-                        deliver(cx, rt, t, &data, s)
+                        deliver(cx, rt, t, &data, &ports, s)
                     }),
                 );
                 Ok(Value::UNDEFINED)
@@ -336,24 +345,17 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime, start: Value) -> Res<()> {
     Ok(())
 }
 
-/// La lista de transferencia lleva un `MessagePort`.
-fn has_port(cx: &Cx, rt: &mut Runtime, list: Value) -> Res<bool> {
-    let len = get(cx, rt, list, "length")?.as_number().unwrap_or(0.0).clamp(0.0, 1024.0) as u32;
-    for i in 0..len {
-        let x = rt.get_index(list, i).map_err(|e| cx.jerr(e))?;
-        let port = cx.obj_data(rt, x).is_some_and(|d| matches!(cx.s.borrow().objs.get(d), Some(rsm_webapi_core::obj::ObjData::Port(_))));
-        if port {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+/// Los puertos de un mensaje, como los da el navegador (un `ArrayBuffer`, o nada).
+fn ports_arg(rt: &mut Runtime, v: Value) -> Vec<(u64, u64)> {
+    rt.buffer_bytes(v).and_then(op::ports_of).unwrap_or_default()
 }
 
-/// El valor de un mensaje en este contexto. `None`: no se puede reconstruir.
-fn decode(cx: &Cx, rt: &mut Runtime, data: &[u8]) -> Res<Option<Value>> {
-    let Some(items) = rsm_webapi_core::message::decode(data, &[]) else { return Ok(None) };
+/// El valor de un mensaje en este contexto y los puertos que trae. `None`: no se puede
+/// reconstruir.
+fn decode(cx: &Cx, rt: &mut Runtime, data: &[u8], ports: &[(u64, u64)]) -> Res<Option<(Value, Vec<Value>)>> {
+    let Some(items) = rsm_webapi_core::message::decode(data, ports) else { return Ok(None) };
     match rsm_webapi_core::worker::deserialize_ports(cx, rt, items) {
-        Ok((v, _)) => Ok(Some(v)),
+        Ok(got) => Ok(Some(got)),
         Err(e) if cx.is_term(e) => Err(e),
         Err(_) => Ok(None),
     }
@@ -361,10 +363,10 @@ fn decode(cx: &Cx, rt: &mut Runtime, data: &[u8]) -> Res<Option<Value>> {
 
 /// `message` en el contenedor de la ventana, o `messageerror` si el valor no se puede
 /// reconstruir.
-fn deliver(cx: &Cx, rt: &mut Runtime, target: Value, data: &[u8], source: Value) -> Res<()> {
+fn deliver(cx: &Cx, rt: &mut Runtime, target: Value, data: &[u8], ports: &[(u64, u64)], source: Value) -> Res<()> {
     let origin = cx.page.borrow().origin().serialize();
-    let value = decode(cx, rt, data)?;
-    let Some(v) = value else {
+    let value = decode(cx, rt, data, ports)?;
+    let Some((v, ports)) = value else {
         let (ev, d) = crate::events::new_event(cx, rt, "MessageEvent", "messageerror", false, false)?;
         let keep = rt.root(ev);
         crate::events::with_event(cx, d, |e| {
@@ -377,8 +379,8 @@ fn deliver(cx: &Cx, rt: &mut Runtime, target: Value, data: &[u8], source: Value)
         drop(keep);
         return out.map(|_| ());
     };
-    let keep = rt.root(v);
-    let out = crate::eventloop::deliver_message_ports(cx, rt, target, v, &origin, source, &[]);
+    let keep: Vec<_> = std::iter::once(&v).chain(&ports).map(|&x| rt.root(x)).collect();
+    let out = crate::eventloop::deliver_message_ports(cx, rt, target, v, &origin, source, &ports);
     drop(keep);
     out
 }

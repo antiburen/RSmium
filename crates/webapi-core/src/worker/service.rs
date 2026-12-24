@@ -131,6 +131,47 @@ pub fn sw_to_worker(cx: &Cx, id: u32, data: &[u8]) {
     }
 }
 
+/// Los bytes de un mensaje de service worker y los puertos que lleva, que dejan de estar aqui.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn sw_export(cx: &Cx, items: &[Item], max: usize) -> Result<(Vec<u8>, Vec<(u64, u64)>), &'static str> {
+    let Some(c) = child(cx) else { return export(cx, 0, items, max) };
+    let (data, ports) = crate::message::encode(items, max)?;
+    if !ports.is_empty() {
+        // La ventana lleva la cuenta; va delante del mensaje.
+        c.send(Up::Exported(ports.clone()));
+    }
+    Ok((data, ports))
+}
+
+/// Antes de un mensaje de service worker que trae los puertos `ports` al contexto `ctx` (0, esta
+/// ventana).
+#[doc(hidden)] // interno de rsm-webapi
+pub fn sw_ports_arrive(cx: &Cx, ctx: u32, ports: &[(u64, u64)]) {
+    let mut slot = cx.wk.parent.borrow_mut();
+    for &(id, peer) in ports {
+        cx.wk.outside.borrow_mut().insert(peer);
+        if let Some(p) = slot.as_mut() {
+            p.owners.insert(id, ctx);
+        }
+    }
+    let ids = ports.iter().map(|p| p.0);
+    if ctx == 0 {
+        for id in ids {
+            cx.wk.transit.borrow_mut().entry(id).or_default();
+        }
+    } else if let Some(h) = slot.as_ref().and_then(|p| p.workers.get(&ctx)) {
+        let _ = h.down.send(Down::Expect(ids.collect()));
+    }
+}
+
+/// En un hilo: los puertos `ids` vienen dentro de un mensaje que aun no se leyo.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn expect_ports(cx: &Cx, ids: &[u64]) {
+    for &id in ids {
+        cx.wk.transit.borrow_mut().entry(id).or_default();
+    }
+}
+
 /// Excepcion sin capturar mientras el hilo de un service worker ejecuta su script principal: la
 /// version no se instala.
 pub(crate) fn note_uncaught(cx: &Cx) {

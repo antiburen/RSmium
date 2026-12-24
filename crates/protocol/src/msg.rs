@@ -240,6 +240,9 @@ wire_enum! {
         /// El objeto `SharedWorker` `id` del documento no se pudo conectar (o su script fallo):
         /// recibe `error`. `message`, para la consola.
         SharedWorkerError = 702 { page: PageId, doc: DocumentId, id: u32, message: String },
+        /// El mensaje de service worker que viene detras, para el documento (`ctx` 0) o su hilo,
+        /// trae los puertos `ports` (puerto, su otro extremo), que el navegador ya enruto.
+        PortsArrive = 703 { page: PageId, doc: DocumentId, ctx: u32, ports: Vec<(u64, u64)> },
         /// Mensaje de un `BroadcastChannel` del mismo origen y particion para los canales
         /// `channels` del documento (`ctx` 0) o de uno de sus workers (structured clone).
         Broadcast = 410 { page: PageId, doc: DocumentId, ctx: u32, channels: Vec<u32>, data: Bytes },
@@ -807,6 +810,7 @@ impl ToRenderer {
             Credentials { event, .. } => check(event.is_valid(), "claves de acceso"),
             Cache { data, .. } => check(data.0.len() <= limits::MAX_CACHE_CHUNK && !data.0.is_empty(), "cache storage"),
             ServiceWorker { data, .. } => check(data.0.len() <= limits::MAX_SW_CHUNK && !data.0.is_empty(), "service worker"),
+            PortsArrive { ports, .. } => check(!ports.is_empty() && ports.len() <= limits::MAX_MESSAGE_PORTS, "puertos"),
             StartSharedWorker { url, name, source, .. } => {
                 check_url(url)?;
                 check(source.as_ref().is_none_or(|s| s.0.len() <= limits::MAX_MESSAGE), "script de un SharedWorker")?;

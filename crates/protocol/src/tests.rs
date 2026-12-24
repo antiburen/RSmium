@@ -280,6 +280,7 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
         },
         ToRenderer::SharedWorkerConnect { page: 1, doc: 2, port: 1 << 63, peer: (1 << 63) + 1 },
         ToRenderer::SharedWorkerError { page: 1, doc: 2, id: 3, message: "no".into() },
+        ToRenderer::PortsArrive { page: 1, doc: 2, ctx: 1, ports: vec![(1 << 63, (1 << 63) + 1)] },
         ToRenderer::Gl { ctx: 1, data: Bytes(vec![1, 2, 3]) },
         ToRenderer::WsOpened { page: 1, doc: 2, socket: 3, protocol: "chat".into(), extensions: "permessage-deflate".into() },
         ToRenderer::WsMessage { page: 1, doc: 2, socket: 3, binary: true, data: Bytes(vec![1, 2, 3]) },

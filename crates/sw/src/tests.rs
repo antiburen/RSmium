@@ -840,6 +840,31 @@ fn mensajes_en_los_dos_sentidos_con_cola() {
 }
 
 #[test]
+fn los_puertos_de_un_mensaje_viajan_con_el() {
+    let mut w = World::active();
+    let v1 = w.version(5).unwrap();
+    let p = w.open(2, "https://a.example/app/a.html");
+    let c = w.thread(v1);
+    let ports = Item::Bytes(vec![7; 8]);
+    let data = Item::Bytes(b"x".to_vec());
+    w.got.remove(&c);
+    w.send(p, Item::List(vec![n(op::POST as f64), n(v1 as f64), data.clone(), ports.clone()])).unwrap();
+    assert_eq!(w.dispatched(c)[0].list().unwrap()[4..], [data.clone(), ports.clone()]);
+    w.send(c, Item::List(vec![n(op::CLIENT_POST as f64), s("c2"), data.clone(), ports.clone()])).unwrap();
+    let m = w.got[&p].iter().find(|i| op::code(i) == Some(op::MESSAGE)).unwrap().list().unwrap().to_vec();
+    assert_eq!(m[2..], [data.clone(), ports]);
+    // Vacio o de mas pares de los que caben, mal formado.
+    for bad in [vec![], vec![0; 16 * op::MAX_PORTS + 1]] {
+        let it = Item::List(vec![n(op::POST as f64), n(v1 as f64), data.clone(), Item::Bytes(bad)]);
+        assert!(w.send(p, it).is_err());
+    }
+    let pairs = [(1 << 63, 2), (3, u64::MAX)];
+    assert_eq!(op::ports_of(&op::ports_bytes(&pairs)).as_deref(), Some(&pairs[..]));
+    assert_eq!(op::ports_of(&[0; 8]), None);
+    assert_eq!(op::ports_of(&vec![0; 16 * (op::MAX_PORTS + 1)]), None);
+}
+
+#[test]
 fn lo_que_va_sin_entregar_a_los_clientes_tiene_tope() {
     let mut w = World::active();
     let v1 = w.version(5).unwrap();

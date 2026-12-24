@@ -2190,7 +2190,7 @@ impl Processes {
             data = whole;
             credit.absorb(held);
         }
-        if matches!(route, frames::Route::Frame { .. } | frames::Route::Port { .. }) && !rsm_webapi::validate_message(&data, 0) {
+        if matches!(route, frames::Route::Frame { .. } | frames::Route::Port { .. } | frames::Route::Parked { .. }) && !rsm_webapi::validate_message(&data, 0) {
             return Err("mensaje entre ventanas mal formado");
         }
         self.send_route(host_id, route, Bytes(data), Some(credit));

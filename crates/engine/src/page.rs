@@ -498,6 +498,14 @@ impl Page {
         self.sync(host);
     }
 
+    /// Puertos que trae el mensaje de service worker que viene detras, para `ctx`.
+    pub fn sw_ports_arrive(&mut self, host: &mut dyn Host, ctx: u32, ports: &[(u64, u64)]) {
+        if let Some(d) = &mut self.doc {
+            d.js(|w| w.sw_ports_arrive(ctx, ports));
+        }
+        self.sync(host);
+    }
+
     /// El documento (la pagina oculta de un `SharedWorker`) arranca su hilo.
     pub fn start_shared_worker(&mut self, host: &mut dyn Host, url: &str, name: &str, module: bool, credentials: &str, source: Option<Vec<u8>>) {
         if let Some(d) = &mut self.doc {

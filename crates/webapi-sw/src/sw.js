@@ -62,7 +62,7 @@
     for (let i = 0; i < list.length; i++) if (list[i] === s) return s;
     throw new TE(`Failed to execute ${what}: The provided value '${s}' is not a valid enum value of type ${type}.`);
   };
-  // Los bytes de `message` para `postMessage`; `options` es la lista de transferencia o
+  // `[bytes, puertos?]` de `message` para `postMessage`; `options` es la lista de transferencia o
   // `{transfer}`.
   const serialize = (message, options, iface) => {
     let transfer = options;
@@ -71,6 +71,7 @@
     if (b === null) throw ex('DataCloneError', `Failed to execute 'postMessage' on '${iface}': The object could not be cloned.`);
     return b;
   };
+  const sendWith = (code, to, b) => N.send(b.length > 1 ? [code, to, b[0], b[1]] : [code, to, b[0]]);
   // Lo que corre al poner `onmessage` en el contenedor.
   let startMessages = () => {};
   // Atributos `on...` de los tipos `names`.
@@ -136,7 +137,7 @@
   method(ServiceWorker.prototype, 'postMessage', function postMessage(message) {
     const d = own(this, 'ver');
     need(arguments.length, 'postMessage', 'ServiceWorker');
-    N.send([POST, d.id, serialize(message, arguments.length > 1 ? arguments[1] : undefined, 'ServiceWorker')]);
+    sendWith(POST, d.id, serialize(message, arguments.length > 1 ? arguments[1] : undefined, 'ServiceWorker'));
   });
   // `[id, script, estado]` o `null`.
   function version(desc) {
@@ -232,7 +233,7 @@
     } else if (code === CONTROLLER && controlled !== null) {
       controlled(m[1], m[2]);
     } else if (code === MESSAGE && message !== null) {
-      message(m[1], m[2]);
+      message(m[1], m[2], m.length > 3 ? m[3] : null);
     }
   }
 
@@ -330,12 +331,12 @@
       if (held === null) return;
       const waiting = held;
       held = null;
-      for (let i = 0; i < waiting.length; i++) N.deliver(container, waiting[i].data, waiting[i].source);
+      for (let i = 0; i < waiting.length; i++) N.deliver(container, waiting[i].data, waiting[i].source, waiting[i].ports);
     };
-    message = (desc, data) => {
+    message = (desc, data, ports) => {
       const source = version(desc);
-      if (held === null) N.deliver(container, data, source);
-      else held[held.length] = { __proto__: null, data, source };
+      if (held === null) N.deliver(container, data, source, ports);
+      else held[held.length] = { __proto__: null, data, source, ports };
     };
     if (apply(W['Document.readyState'], W.document, []) !== 'loading') startMessages();
     else apply(addEL, W.document, ['DOMContentLoaded', () => startMessages()]);
@@ -553,7 +554,7 @@
     method(Client.prototype, 'postMessage', function postMessage(message) {
       const d = own(this, 'client');
       need(arguments.length, 'postMessage', 'Client');
-      N.send([CLIENT_POST, d.id, serialize(message, arguments.length > 1 ? arguments[1] : undefined, 'Client')]);
+      sendWith(CLIENT_POST, d.id, serialize(message, arguments.length > 1 ? arguments[1] : undefined, 'Client'));
     });
     // Sin un clic en una notificacion no hay permiso para dar el foco (como en Chrome).
     method(WindowClient.prototype, 'focus', function focus() {
@@ -646,9 +647,9 @@
         ev = new FetchEvent('fetch', init);
       } else if (type === 'message') {
         const source = m[3], data = m[4];
-        const got = N.de(data);
+        const got = N.de(data, m.length > 5 ? m[5] : null);
         const from = source[0] === 'client' ? client(source[1]) : version(source[1]);
-        const init = { __proto__: null, data: got === null ? null : got[0], origin: N.origin(), source: from };
+        const init = { __proto__: null, data: got === null ? null : got[0], origin: N.origin(), source: from, ports: got === null ? undefined : got[1] };
         ev = new ExtendableMessageEvent(got === null ? 'messageerror' : 'message', init);
       } else if (type === 'install' || type === 'activate') {
         ev = new ExtendableEvent(type);

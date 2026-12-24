@@ -1,6 +1,6 @@
 # Service workers
 
-**Resumen:** conectados el registro, el ciclo de vida, los clientes y el disco (etapas 1 a 4), detras de la opcion
+**Resumen:** conectados el registro, el ciclo de vida, los clientes, el disco y los puertos (etapas 1 a 5), detras de la opcion
 `HostConfig::service_workers`, apagada por defecto: para las webs no existen (`'serviceWorker' in navigator` es
 `false`).
 
@@ -32,6 +32,10 @@ que la pagina lo lea aunque aun no hubiera usado la API. Pruebas: `cargo test -p
   cliente antes de que el anterior deje de serlo: la version que espera no se activa solo por recargar.
 - `matchAll` da primero las ventanas, la ultima con foco delante. El foco y la visibilidad los pone el navegador.
 - Los mensajes a una pagina esperan a `startMessages()`, a `onmessage` o a que se acabe de leer el documento.
+- Un `MessagePort` transferido a o desde un service worker pasa por el navegador, como los de otra ventana. Mientras
+  el mensaje espera (el hilo puede estar arrancando), sus puertos y lo que se les escriba esperan en el navegador
+  (`host/service_workers/ports.rs`), sin devolver su sitio en la ventana a quien escribe. Antes del mensaje, el
+  navegador avisa al destino de que puertos trae (`PortsArrive`, 703).
 - Lo que provoca un service worker (mensajes a si mismo o a otro) no alarga ninguna vida mas alla de la que le
   quedaba a quien lo provoco: ni el hilo que arranca ni el evento.
 - Todo detras de una opcion del integrador, apagada, hasta que se intercepten peticiones: una web que ve la API y
@@ -48,6 +52,7 @@ que la pagina lo lea aunque aun no hubiera usado la API. Pruebas: `cargo test -p
 | Eventos `message` en vuelo por hilo | 16 (los demas esperan) | sin tope propio conocido |
 | Mensajes pendientes por particion y origen | 1024 y 64 MiB (lo de mas se descarta) | sin tope propio conocido |
 | Un mensaje | 64 MiB | |
+| Mensajes con puertos esperando (todo el navegador) / guardados para los de uno | 256 / 256 (el mas antiguo pierde sus puertos: `messageerror`; lo de mas se descarta) | sin tope propio conocido |
 | Scripts: cada uno / por version / por origen | 32 / 128 / 256 MiB | sin tope propio conocido (cuota de disco) |
 | Scripts por version | 1024 | |
 | Trabajos en cola por ambito, promesas pendientes por cliente | 64, 256 | |
@@ -67,7 +72,8 @@ El tope de 32 registros por origen y particion es una decision nuestra, no de Ch
    service worker en los dos sentidos (y de un service worker a otro), `ExtendableMessageEvent`, expulsion de la cache
    de atras/adelante, plazos y un service worker colgado.
 4. Disco (hecho): un archivo cifrado por particion y origen, cuota comun, incognito y borrado de datos.
-5. Puertos transferidos en `postMessage`.
+5. Puertos (hecho): `MessagePort` transferidos en `postMessage` en los dos sentidos. Un puerto no mantiene vivo al
+   service worker: al pararse el hilo, sus puertos se quedan sin nadie al otro lado.
 
 ## Disco
 
@@ -98,7 +104,6 @@ El tope de 32 registros por origen y particion es una decision nuestra, no de Ch
   controla. `clients.get(resultingClientId)` no lo da hasta que el documento existe.
 - `clients.openWindow()` y `WindowClient.focus()` se rechazan (no hay notificaciones en las que pulsar) y
   `WindowClient.navigate()` no existe.
-- `postMessage` con un `MessagePort` en la lista de transferencia da `DataCloneError` (etapa 5).
 - Lo que un service worker tiene en vuelo hacia un cliente no pasa de 64 MiB (128 MiB entre todos los de su origen y
   particion): la pagina avisa de lo que ya recibio y lo que no cabe se descarta. Una pagina parada o cargando no
   hace crecer la memoria. En Chrome no hay este tope.

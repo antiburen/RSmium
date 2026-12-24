@@ -195,6 +195,7 @@ fn event_loop(w: &mut crate::Window, child: &Rc<Child>, net_module: bool) {
                         }
                     }));
                 }
+                Down::Expect(ids) => w.run(move |cx, _| rsm_webapi_core::worker::expect_ports(cx, &ids)).unwrap_or_default(),
                 Down::Port(target, items) => {
                     if !child.started.get() {
                         held.push_back(Down::Port(target, items));

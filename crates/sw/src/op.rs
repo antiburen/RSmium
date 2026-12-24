@@ -35,6 +35,10 @@
 //! Un registro es `[id, scope, updateViaCache, installing, waiting, active]` y cada uno de los
 //! tres ultimos es `null` o una version `[id, script, estado]`. Un cliente es `[id, url, tipo,
 //! frameType, conFoco, visible]`. Los datos de un mensaje son el clonado estructurado en bytes.
+//!
+//! Si un mensaje lleva `MessagePort`, `POST`, `CLIENT_POST`, `MESSAGE` y el `DISPATCH` de `"message"`
+//! tienen un elemento mas: los pares (puerto, su otro extremo) de [`ports_bytes`]. El navegador lo
+//! cambia por un resguardo mientras el mensaje espera, y por los pares del destino al entregarlo.
 
 use rsm_idb::tlv::Item;
 
@@ -76,6 +80,8 @@ pub const ABORT: u32 = 373;
 pub const MAX_URL: usize = 2 << 20;
 /// Bytes de los datos de un mensaje (los de los workers).
 pub const MAX_MESSAGE: usize = 64 << 20;
+/// Puertos que puede llevar un mensaje (los de los mensajes entre ventanas).
+pub const MAX_PORTS: usize = 64;
 /// Longitud maxima de un identificador de cliente.
 pub const MAX_CLIENT_ID: usize = 64;
 /// Bytes de un mensaje con cuerpo de una respuesta.
@@ -112,6 +118,24 @@ fn url_ok(it: &Item) -> bool {
 /// Datos de un mensaje: bytes de como mucho [`MAX_MESSAGE`].
 fn data_ok(it: &Item) -> bool {
     matches!(it, Item::Bytes(b) if b.len() <= MAX_MESSAGE)
+}
+
+/// Los pares de puertos de un mensaje, en bytes.
+pub fn ports_bytes(ports: &[(u64, u64)]) -> Vec<u8> {
+    ports.iter().flat_map(|&(id, peer)| [id.to_le_bytes(), peer.to_le_bytes()]).flatten().collect()
+}
+
+/// Los pares de [`ports_bytes`]. `None`: no lo son, o son demasiados.
+pub fn ports_of(b: &[u8]) -> Option<Vec<(u64, u64)>> {
+    let (words, rest) = b.as_chunks::<8>();
+    let (pairs, odd) = words.as_chunks::<2>();
+    (rest.is_empty() && odd.is_empty() && pairs.len() <= MAX_PORTS)
+        .then(|| pairs.iter().map(|p| (u64::from_le_bytes(p[0]), u64::from_le_bytes(p[1]))).collect())
+}
+
+/// Lo que puede seguir a los datos: los puertos.
+fn ports_ok(l: &[Item], at: usize) -> bool {
+    l.len() == at || l.len() == at + 1 && matches!(&l[at], Item::Bytes(b) if !b.is_empty() && b.len() <= 16 * MAX_PORTS)
 }
 
 /// Identificador de cliente.
@@ -170,8 +194,8 @@ pub fn check(it: &Item) -> Result<(), &'static str> {
         CLAIM => l.len() == 2 && req(),
         MATCH_ALL => l.len() == 4 && req() && l[2].bool().is_some() && matches!(text(&l[3]).as_deref(), Some("window" | "worker" | "sharedworker" | "all")),
         CLIENT_GET => l.len() == 3 && req() && id_ok(&l[2]),
-        CLIENT_POST => l.len() == 3 && id_ok(&l[1]) && data_ok(&l[2]),
-        POST => l.len() == 3 && l[1].uint().is_some() && data_ok(&l[2]),
+        CLIENT_POST => ports_ok(l, 3) && id_ok(&l[1]) && data_ok(&l[2]),
+        POST => ports_ok(l, 3) && l[1].uint().is_some() && data_ok(&l[2]),
         DELIVERED => l.len() == 2 && l[1].uint().is_some(),
         _ => return Err("codigo desconocido"),
     };
