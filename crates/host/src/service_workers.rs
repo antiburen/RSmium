@@ -104,6 +104,8 @@ pub(crate) struct ServiceWorkers {
     saved: BTreeMap<(bool, u64), (VerId, rsm_net::Request)>,
     /// Las precargas de navegacion en camino, hasta que el hilo pide la suya.
     preloads: BTreeMap<(bool, u64), (VerId, Url, rsm_net::Fetch)>,
+    /// La navegacion de cada uno cuyo registro se comprueba al acabar de cargar: perfil, clave y URL.
+    after_load: HashMap<navigate::Slot, Vec<(bool, Key, Url)>>,
     /// `[normal, incognito]`.
     profiles: [Option<Box<Profile>>; 2],
     hidden: HashMap<PageId, Hidden>,
@@ -826,6 +828,7 @@ impl Processes {
         self.sw.saved.retain(|key, _| !key.0);
         self.sw.preloads.retain(|key, _| !key.0);
         self.sw.reserved.retain(|_, r| !r.incognito);
+        self.sw.after_load.values_mut().for_each(|v| v.retain(|u| !u.0));
         let pages: Vec<PageId> = self.sw.hidden.iter().filter(|(_, h)| h.incognito).map(|(&p, _)| p).collect();
         for page in pages {
             self.close_page(page);

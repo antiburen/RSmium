@@ -457,6 +457,7 @@ impl Processes {
     }
 
     fn notify_loaded(&mut self, id: FrameId) {
+        self.sw_loaded(crate::service_workers::navigate::Slot::Frame(id));
         let Some(f) = self.frames.get_mut(&id) else { return };
         if !std::mem::take(&mut f.pending_load) {
             return;

@@ -2844,7 +2844,7 @@ impl Processes {
                 (info.x, info.y) = self.to_top(page, info.x, info.y);
                 out.push(PageEvent::ContextMenu { page: top, frame: page, info });
             }
-            B::LoadStateChanged { state, progress, .. } => out.push(PageEvent::LoadState { page, state, progress }),
+            B::LoadStateChanged { state, progress, .. } => out.push(self.sw_load_state(page, state, progress)),
             B::FindResult { find_id, matches, active, final_update, .. } => out.push(PageEvent::FindResult { page, find_id, matches, active, final_update }),
             B::GetCookies { request, .. } => self.send_cookies(host_id, page, request, true),
             B::SetCookie { line, .. } => {

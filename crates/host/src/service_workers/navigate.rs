@@ -12,6 +12,10 @@ use super::fetch::{self, Intercept};
 use super::*;
 use crate::frames::storage_access::partition_of;
 use rsm_net::{AddressSpace, CacheMode, CertificateInfo, ConnectionInfo, Fetch, Headers, Method, Mode, RedirectMode, Request, ResponseHead, TlsVersion};
+use rsm_protocol::LoadState;
+
+/// Registros que una navegacion deja por comprobar como mucho (los saltos de sus redirecciones).
+const MAX_CHECKS: usize = 20;
 
 /// De quien es una navegacion: su documento sera el cliente reservado.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -80,6 +84,15 @@ impl Processes {
         let usage = self.cache.usage(net.incognito);
         let profile = self.sw.profile(net, timeouts, &key, usage);
         let version = profile.reg.navigation_version(&key, &request.url).filter(|_| !bypass);
+        // La atiende la version de ahora; si hay otra nueva se mira cuando su documento haya
+        // cargado, para no competir con el (como Chrome, que la retrasa).
+        if profile.reg.covers(&key, &request.url) {
+            // Cada salto de una redireccion tiene el suyo; las redirecciones estan acotadas.
+            let checks = self.sw.after_load.entry(slot).or_default();
+            if checks.len() < MAX_CHECKS {
+                checks.push((net.incognito, key.clone(), request.url.clone()));
+            }
+        }
         // Sin generador del sistema no hay identificador que valga.
         let Some(id) = crate::coord::client_id().filter(|_| bypass || version.is_some()) else { return send(request) };
         self.sw.reserved.insert(slot, Reserved { incognito: net.incognito, url: request.url.without_fragment(), id: id.clone(), bypass });
@@ -112,6 +125,26 @@ impl Processes {
     /// hilo aun puede pedir. Para las pruebas y el diagnostico.
     pub fn remembered_navigations(&self) -> (usize, usize) {
         (self.sw.reserved.len(), self.sw.saved.len())
+    }
+
+    /// El documento de `page` cambio de estado de carga; lo que se avisa de ello.
+    pub(crate) fn sw_load_state(&mut self, page: PageId, state: LoadState, progress: f32) -> PageEvent {
+        if matches!(state, LoadState::Complete | LoadState::Failed)
+            && let Some(tab) = self.tab_of(page)
+        {
+            self.sw_loaded(Slot::Tab(tab));
+        }
+        PageEvent::LoadState { page, state, progress }
+    }
+
+    /// El documento de `slot` termino de cargar (o su carga fallo): toca comprobar si hay version
+    /// nueva de los service workers de la navegacion que lo trajo.
+    pub(crate) fn sw_loaded(&mut self, slot: Slot) {
+        for (incognito, key, url) in self.sw.after_load.remove(&slot).unwrap_or_default() {
+            let Some(reg) = self.sw.registry(incognito) else { continue };
+            reg.soft_update(&key, &url);
+            self.sw_run(incognito);
+        }
     }
 
     /// El cliente reservado para el documento de `page`, con URL `url`: su identificador y si nace
@@ -202,6 +235,7 @@ impl ServiceWorkers {
     /// La pestana `tab` se cerro o el marco `frame` ya no existe: sin documento que reservar.
     pub(crate) fn forget_reserved(&mut self, slot: Slot) {
         self.reserved.remove(&slot);
+        self.after_load.remove(&slot);
     }
 }
 

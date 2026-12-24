@@ -733,6 +733,18 @@ const ACTUALIZA: &str = "<script>run(async () => {
   return [same === r, w !== old, old.state, r.active === w, same2 === r, quiet.installing, await count()].join('|');
 });</script>";
 
+const RENUEVA: &str = "<script>run(async () => {
+  const r = await sw().register('version.js');
+  await until(r.installing, 'activated');
+  const old = r.active;
+  const found = new Promise(res => { r.onupdatefound = () => res(r.installing); });
+  const f = document.createElement('iframe');
+  f.src = 'marco';
+  document.body.append(f);
+  const w = await found;
+  return [w !== old, await count()].join('|');
+});</script>";
+
 const ERRORES: &str = "<script>run(async () => {
   const other = 'http://localhost:PORT/sw/';
   const out = [
@@ -1149,6 +1161,7 @@ fn route(path: &str, state: &Mutex<Served>) -> (&'static str, &'static str, &'st
     match path {
         "/sw/ciclo" => page(CICLO),
         "/sw/actualiza" => page(ACTUALIZA),
+        "/sw/renueva" => page(RENUEVA),
         "/sw/errores" => page(ERRORES),
         "/sw/importa" => page(IMPORTA),
         "/sw/colgado" => page(COLGADO),
@@ -1475,6 +1488,18 @@ fn update_installs_the_new_version_and_skips_waiting() {
     let mut t = Tabs::on();
     let got = t.result(&net(false), &format!("http://127.0.0.1:{port}/sw/actualiza"));
     assert_eq!(got, "true|true|redundant|true|true||2");
+    assert!(served.lock().unwrap().versions >= 2);
+    t.clean();
+}
+
+/// Sin `update()`: al cargar un documento del ambito el navegador mira si hay version nueva,
+/// escuche `fetch` o no el service worker.
+#[test]
+fn a_navigation_in_scope_looks_for_a_new_version() {
+    let (port, served) = server();
+    let mut t = Tabs::on();
+    let got = t.result(&net(false), &format!("http://127.0.0.1:{port}/sw/renueva"));
+    assert_eq!(got, "true|1");
     assert!(served.lock().unwrap().versions >= 2);
     t.clean();
 }

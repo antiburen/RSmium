@@ -638,6 +638,31 @@ impl Registry {
         self.schedule(caller.key.clone(), job);
     }
 
+    /// Si algun registro tiene a `url` en su ambito.
+    pub fn covers(&self, key: &Key, url: &Url) -> bool {
+        self.match_reg(key, url).is_some()
+    }
+
+    /// «Soft update» tras una navegacion a `url`: se vuelve a pedir el script del registro que le
+    /// corresponde, escuche `fetch` o no. Sin ella un sitio no recibe su version nueva mientras no
+    /// llame a `update()`: registrar lo mismo no la mira.
+    pub fn soft_update(&mut self, key: &Key, url: &Url) {
+        let Some(x) = self.match_reg(key, url).and_then(|r| self.regs.get(&r)) else { return };
+        let Some(v) = x.installing.or(x.waiting).or(x.active).and_then(|v| self.vers.get(&v)) else { return };
+        let job = Job {
+            kind: JobKind::Update,
+            scope: x.scope.clone(),
+            script: Some(v.script.clone()),
+            module: v.module,
+            via: x.via,
+            referrer: x.scope.clone(),
+            waiters: Vec::new(),
+            settled: false,
+            phase: Phase::Waiting,
+        };
+        self.schedule(key.clone(), job);
+    }
+
     // ---- colas de trabajos ----
 
     fn schedule(&mut self, key: Key, job: Job) {
