@@ -10,7 +10,7 @@ test262 intl402 1185
 
 # web-platform-tests en el arnes de rsm-webapi (subpruebas superadas por carpeta).
 wpt-webapi IndexedDB 1336
-wpt-webapi dom 5881
+wpt-webapi dom 6097
 wpt-webapi domparsing 491
 wpt-webapi html/dom 60841
 # `reflection-original.html`, que no usa testharness.js: comprobaciones superadas segun su propio arnes.
@@ -26,23 +26,23 @@ wpt-engine html/semantics/embedded-content/media-elements 630
 # inicial, como los navegadores). En las demas carpetas suben 73.
 wpt-engine fetch 4836
 wpt-engine streams 2798
-wpt-engine xhr 1292
+wpt-engine xhr 1293
 wpt-engine url 10906
-wpt-engine encoding 240785
+wpt-engine encoding 240789
 wpt-engine css/cssom 2626
-wpt-engine css/cssom-view 1268
+wpt-engine css/cssom-view 1283
 wpt-engine pointerevents 578
 wpt-engine uievents 268
 wpt-engine custom-elements 3278
-wpt-engine shadow-dom 8593
-wpt-engine web-animations 2613
-wpt-engine intersection-observer 236
+wpt-engine shadow-dom 8602
+wpt-engine web-animations 3076
+wpt-engine intersection-observer 248
 wpt-engine resize-observer 80
-wpt-engine html/webappapis 2451
+wpt-engine html/webappapis 2454
 wpt-engine websockets 1548
-wpt-engine workers 686
+wpt-engine workers 693
 wpt-engine webstorage 1232
-wpt-engine FileAPI 1203
+wpt-engine FileAPI 1286
 wpt-engine service-workers/cache-storage 291
 wpt-engine storage 112
 wpt-engine infrastructure 86
@@ -61,7 +61,7 @@ wasm-threads threads 456
 # web-platform-tests a traves del motor (crates/engine/tests/wpt.rs): WebCryptoAPI. Medido 51272 con las operaciones en
 # hilos y las variantes del arnes; el minimo deja margen por los plazos de los workers del arnes segun la carga.
 wpt-engine WebCryptoAPI 52032
-wpt-engine resource-timing 152
+wpt-engine resource-timing 161
 wpt-engine wasm/jsapi 2078
 
 # Wycheproof por la interfaz de WebCrypto de rsm-crypto (crates/crypto/tests/wycheproof.rs): casos conformes por familia.
@@ -90,12 +90,12 @@ codec-vp9 vectores 303
 
 # web-platform-tests en los procesos del navegador, con los marcos cargados (crates/browser/tests/wpt.rs): subpruebas
 # superadas en los archivos que terminan. Linea base con cada documento en su propio entorno JS.
-wpt-browser html/browsers/the-window-object 272
+wpt-browser html/browsers/the-window-object 277
 wpt-browser html/browsers/windows/nested-browsing-contexts 9
 wpt-browser html/browsers/origin 362
 wpt-browser html/browsers/the-windowproxy-exotic-object 32
-wpt-browser html/semantics/embedded-content/the-iframe-element 122
-wpt-browser webmessaging 249
+wpt-browser html/semantics/embedded-content/the-iframe-element 126
+wpt-browser webmessaging 250
 
 # Suites de Khronos de WebGL a traves del motor, en WARP (crates/engine/tests/webgl_cts.rs):
 # comprobaciones superadas y archivos sin fallos.
