@@ -808,11 +808,14 @@ fn many_blank_frame_requests_wait_their_turn() {
     );
     assert_eq!(t.host.requests.len(), 65);
     assert!(t.host.requests.iter().any(|r| r.1.url.ends_with("/pagina.png")));
-    // Cada pasada atiende una tanda de tareas: hasta que no quede ninguna.
-    for _ in 0..200 {
+    // Cada pasada atiende una tanda de tareas: hasta que no quede ninguna. Cuantas pasadas hacen
+    // falta depende de la maquina; solo se deja si en cinco minutos no llega ni una respuesta mas.
+    let (mut heard, mut since) = (t.js("heard"), std::time::Instant::now());
+    while heard != "6000" && since.elapsed() < std::time::Duration::from_secs(300) {
         t.settle();
-        if t.js("heard") == "6000" {
-            break;
+        let now = t.js("heard");
+        if now != heard {
+            (heard, since) = (now, std::time::Instant::now());
         }
     }
     assert_eq!(t.js("heard"), "6000");
@@ -905,14 +908,14 @@ fn blank_frames_share_blob_urls() {
         t.js("const w = f.contentWindow; const u = w.URL.createObjectURL(new w.Blob(['hija'], { type: 'text/plain' }));               const v = URL.createObjectURL(new Blob(['madre'])); var r = [];               fetch(u).then(x => x.text()).then(x => r[0] = x); g.contentWindow.fetch(u).then(x => x.text()).then(x => r[1] = x);               w.fetch(v).then(x => x.text()).then(x => r[2] = x); 0"),
         "0"
     );
-    t.settle();
+    t.wait_until(|t| t.js("r.join()") == "hija,hija,madre");
     assert_eq!(t.js("r.join()"), "hija,hija,madre");
     t.js("URL.revokeObjectURL(u); g.contentWindow.URL.revokeObjectURL(v); r = []; fetch(u).catch(() => r[0] = 'no'); w.fetch(v).catch(() => r[1] = 'no'); 0");
-    t.settle();
+    t.wait_until(|t| t.js("r.join()") == "no,no");
     assert_eq!(t.js("r.join()"), "no,no");
     // Con el documento se van las suyas.
     t.js("const x = w.URL.createObjectURL(new w.Blob(['z'])); f.remove(); r = []; fetch(x).then(() => r[0] = 'si', () => r[0] = 'no'); 0");
-    t.settle();
+    t.wait_until(|t| t.js("r.length === 1") == "true");
     assert_eq!(t.js("r.join()"), "no");
 }
 
