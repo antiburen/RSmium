@@ -17,6 +17,7 @@ mod connect;
 pub mod cookies;
 mod decode;
 mod error;
+mod fed;
 mod fetch;
 mod h1;
 mod h2;
@@ -48,6 +49,7 @@ pub use connect::test_h2c_port;
 #[cfg(feature = "pruebas")]
 pub use connect::test_public_port;
 pub use error::{BlockReason, CertErrorKind, NetError, TimeoutPhase};
+pub use fed::{Feed, Feeder};
 pub use headers::Headers;
 pub use policy::{CHROME_MAJOR, compute_referrer, default_user_agent};
 pub use request::{AddressSpace, Body, CacheMode, CredentialsMode, Destination, Method, Mode, Priority, RedirectCheck, RedirectMode, ReferrerPolicy, Request};

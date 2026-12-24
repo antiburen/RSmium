@@ -1,6 +1,7 @@
 //! Respuesta por eventos y datos de seguridad de la conexion.
 
 use crate::error::NetError;
+use crate::fed::Source;
 use crate::headers::Headers;
 use crate::request::AddressSpace;
 use rsm_sys::tls::ConnectionInfo;
@@ -138,6 +139,8 @@ pub struct Fetch {
     pub(crate) rx: Receiver<Event>,
     pub(crate) cancel: Arc<AtomicBool>,
     pub(crate) finished: bool,
+    /// Solo en las que alimenta otro (ver `Fetch::fed`).
+    pub(crate) source: Option<Arc<Source>>,
 }
 
 impl Fetch {
@@ -152,7 +155,7 @@ impl Fetch {
             let _ = tx.send(Event::Data(chunk.to_vec()));
         }
         let _ = tx.send(Event::Done { trailers: Headers::new(), timing });
-        Fetch { rx, cancel: Arc::default(), finished: false }
+        Fetch { rx, cancel: Arc::default(), finished: false, source: None }
     }
 
     /// Siguiente evento, bloqueando. `None` cuando ya no hay mas.
@@ -204,17 +207,20 @@ impl Fetch {
         if matches!(ev, Event::Done { .. } | Event::Error(_)) {
             self.finished = true;
         }
+        if let (Event::Data(d), Some(source)) = (&ev, &self.source) {
+            source.read(d.len());
+        }
         ev
     }
 
     /// Cancela la peticion. Los eventos pendientes se descartan.
     pub fn cancel(&self) {
-        self.cancel.store(true, Ordering::Relaxed);
+        self.canceller().cancel();
     }
 
     /// Manejador para cancelar desde otro hilo.
     pub fn canceller(&self) -> Canceller {
-        Canceller(self.cancel.clone())
+        Canceller(self.cancel.clone(), self.source.clone())
     }
 
     /// Consume todos los eventos y devuelve la respuesta completa (comodidad para pruebas).
@@ -238,7 +244,7 @@ impl Fetch {
 
 impl Drop for Fetch {
     fn drop(&mut self) {
-        self.cancel.store(true, Ordering::Relaxed);
+        self.cancel();
     }
 }
 
@@ -251,11 +257,14 @@ impl Iterator for Fetch {
 
 /// Permite cancelar una peticion desde otro hilo.
 #[derive(Clone)]
-pub struct Canceller(Arc<AtomicBool>);
+pub struct Canceller(Arc<AtomicBool>, Option<Arc<Source>>);
 
 impl Canceller {
     pub fn cancel(&self) {
         self.0.store(true, Ordering::Relaxed);
+        if let Some(source) = &self.1 {
+            source.close();
+        }
     }
 
     pub fn is_cancelled(&self) -> bool {

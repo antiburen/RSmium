@@ -35,6 +35,7 @@ use crate::keepalive;
 use crate::network::sockets;
 pub use crate::network::{broker, scripts};
 pub use crate::playback::{gpu_memory, media, mixer};
+pub use crate::service_workers::Asker;
 use crate::service_workers::{ServiceWorkers, SwResponse};
 use crate::shared_workers::{self, SharedWorkers};
 
@@ -3155,11 +3156,13 @@ impl Processes {
                     req.redirect_check = Some(crate::csp::redirect_check(lists, own, c.clone()));
                 }
                 let size = req.body.len();
-                // Los de una pestana (y sus marcos) no dejan sin hilos de red a las demas.
-                let fetch = p.net.client.fetch_for(u64::from(top), req);
-                let (id, gone) = (self.keepalive.number(), Arc::new(Mutex::new(false)));
                 let beacon = keepalive.then(|| (size, Site::from_origin(&ctx.origin)));
                 let pace = paced.then(|| broker::Pace::new(h.unread.clone()));
+                // Los de una pestana (y sus marcos) no dejan sin hilos de red a las demas.
+                let client = p.net.client.clone();
+                let fetch = self.fetch_as(Asker::Subresource { top }, &client, req);
+                let Some(p) = self.pages.get_mut(&page) else { return };
+                let (id, gone) = (self.keepalive.number(), Arc::new(Mutex::new(false)));
                 p.fetches.insert(request, keepalive::PageFetch { id, cancel: fetch.canceller(), beacon, gone: gone.clone(), pace: pace.clone() });
                 let inbox = self.inbox.clone();
                 let spawned = std::thread::Builder::new().name("rsm-fetch".into()).stack_size(256 << 10).spawn(move || {

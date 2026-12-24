@@ -10,7 +10,10 @@
 //! Los registros del perfil normal se guardan en disco (`store`) y cada particion y origen se lee
 //! la primera vez que hace falta; los de incognito solo estan en memoria.
 
+mod fetch;
 mod store;
+
+pub use fetch::Asker;
 
 use crate::cache::{INCOGNITO_QUOTA, SharedUsage};
 use crate::frames::storage_access::storage_partition;

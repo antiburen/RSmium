@@ -1234,7 +1234,7 @@ impl App {
         }
         let fetch = match &saved {
             Some(crate::repost::Keep::Replay(s, _)) => s.fetch(&url),
-            _ => self.s.ctx(incog).client.fetch(r),
+            _ => self.s.procs.fetch_as(crate::host::Asker::Tab, &self.s.ctx(incog).client.clone(), r),
         };
         let nav_id = self.s.id();
         let cancel = fetch.canceller();

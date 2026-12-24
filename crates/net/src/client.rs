@@ -530,7 +530,7 @@ impl Client {
         if self.inner.exec.submit(Queued { rank, group, cancel: cancel.clone(), job }).is_err() {
             let _ = tx.try_send(Event::Error(NetError::TooLarge("cola de peticiones")));
         }
-        Fetch { rx, cancel, finished: false }
+        Fetch { rx, cancel, finished: false, source: None }
     }
 
     /// Deja lista la conexion que usaria `request` (resuelve, conecta y negocia TLS) sin enviar

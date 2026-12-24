@@ -102,4 +102,37 @@ El tope de 32 registros por origen y particion es una decision nuestra, no de Ch
 - Los envios no esperan como los de `window.postMessage`: su cupo es el de los envios de WebSocket (80 000 de golpe y
   40 000 por segundo, contando los avisos de recibido); por encima, el renderer se expulsa.
 
-Despues: `FetchEvent` e intercepcion. Fuera: push, sincronizacion, notificaciones y `navigationPreload`.
+Despues: `FetchEvent` e intercepcion (abajo). Fuera: push, sincronizacion, notificaciones y `navigationPreload`.
+
+## Intercepcion de `fetch`
+
+Entregas: (1, hecha) el punto unico y la respuesta alimentada, sin cambio de conducta; (2) subrecursos: el evento,
+`respondWith`, vuelta a la red y cuerpo a trozos; (3) navegaciones, con el cliente reservado al pedir y el controlador
+decidido entonces; (4) workers como clientes, `keepalive` y rangos de medios; (5) encender la opcion, que es decision
+aparte y pide pasar antes `service-workers/` de WPT. Hasta entonces sigue apagada y `navigator.serviceWorker`, oculto.
+
+- Decide el navegador. Toda peticion de un documento controlado y toda navegacion de marco o de pestana pasa por
+  `Processes::fetch_as` (`rsm-host`, `service_workers/fetch.rs`), que devuelve un `rsm_net::Fetch` como el de la red.
+  Sin version activa que escuche `fetch`, es el de la red; con ella, uno que alimenta el hilo (`Fetch::fed`): lo que
+  hay despues (descarga, comprobaciones, redirecciones) no cambia. Las navegaciones se asignan por ambito y los
+  subrecursos por el controlador. No se interceptan las peticiones del propio service worker, sus scripts ni
+  WebSocket.
+- Mensajes: al hilo, el evento con la peticion, `clientId`, `resultingClientId` y el cuerpo; del hilo, «sigue a la
+  red» o la respuesta, sus trozos y el fin. El navegador guarda la peticion original y hace el la vuelta a la red.
+- El hilo no es de fiar. Su respuesta no es de la red (ni `Set-Cookie`, ni HSTS, ni cache HTTP); el tipo se valida
+  contra la peticion guardada y si no cuadra es error de red (opaca solo en `no-cors`, `cors` nunca en `same-origin`,
+  `opaqueredirect` solo en `manual`, redirigida solo en `follow`). CSP, COEP y CORP salen de sus cabeceras por el
+  mismo camino que las de la red; la CSP de la peticion y el contenido mixto se juzgan antes de interceptar.
+- En una navegacion, una respuesta opaca es error de red; la URL del documento es la de la peticion salvo que la
+  respuesta traiga otra, y su origen sale de esa URL ya validada, nunca de lo que diga el hilo. `redirect` es
+  `manual`: cada salto vuelve a buscar service worker por ambito.
+- Una respuesta opaca entregada a un cliente con `require-corp` pasa la comprobacion de CORP con su origen real. Su
+  tamano no se revela: `integrity` y Resource Timing salen de lo que llega.
+- Nunca se controlan: marcos con `sandbox` sin `allow-same-origin`, `data:` y origenes opacos. Los de terceros, en su
+  particion, con la regla de IndexedDB. La recarga forzada no pasa por el service worker. Incognito, aparte.
+- Medios: hasta la entrega 4 van a la red; no se mezclan rangos de respuestas opacas distintas.
+- Fallos: si el hilo no arranca, a la red; si `respondWith` se rechaza o el hilo muere a medias, error de red. Vale el
+  plazo de 5 minutos.
+- Topes: 64 eventos en vuelo por version, 4 MiB sin consumir por respuesta y 32 MiB por renderer entre todas. El
+  hilo manda con credito (lo que se va leyendo, `Feed::Read`): un cliente que no lee lo frena, no acumula.
+- Coste: al evaluar el script se anota si escucha `fetch`; si no, no se arranca el hilo.

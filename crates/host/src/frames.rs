@@ -45,6 +45,7 @@ use crate::delivery::Credit;
 use crate::host::isolation::Isolation;
 use crate::host::{GoneReason, HostMsg, PageEvent, PageNavigation, PageOptions, Processes, SiteKey, embed, image_bytes_mut, push_console};
 use crate::network::broker::{self, DocContext};
+use crate::service_workers::Asker;
 use rsm_net::permissions_policy::Container;
 use rsm_net::{Canceller, Event, Fetch, Request};
 use rsm_protocol::{
@@ -834,7 +835,7 @@ impl Processes {
                     e.request(&r.headers, r.body.len());
                     e
                 });
-                let fetch = net.client.fetch_for(u64::from(top), r);
+                let fetch = self.fetch_as(Asker::Frame { top }, &net.client, r);
                 let nav = self.next_doc;
                 self.next_doc += 1;
                 if let Some(f) = self.frames.get_mut(&id) {
