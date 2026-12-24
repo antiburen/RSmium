@@ -6,6 +6,10 @@
 //! sustituir un archivo lo nuevo queda al lado (`rsm_sys::replace`). En incognito no hay perfil en
 //! disco: nada de esto se escribe.
 
+mod reread;
+
+pub use reread::{Recovered, ResetSites};
+
 use crate::storage::LocalStorage;
 use rsm_protocol::wire::{DecodeError, Reader, Wire, Writer};
 use rsm_protocol::{Bytes, FormState, wire_struct};
@@ -65,6 +69,16 @@ pub fn load_file(path: &Path, entropy: Option<&[u8]>) -> Option<Vec<u8>> {
 /// Lo que hay en un archivo del perfil. Danado: tambien el de otra version.
 pub fn read_file(path: &Path, entropy: Option<&[u8]>) -> Stored<Vec<u8>> {
     rsm_sys::replace::load(path, MAX_FILE, |data| open_file(data, entropy))
+}
+
+/// Los ajustes guardados en el perfil de `dir`, sin tocar nada de el.
+pub fn saved_settings(dir: &Path) -> Settings {
+    load_file(&dir.join(F_SETTINGS), None).and_then(|d| decode(&d).ok()).unwrap_or_default()
+}
+
+/// Como [`read_file`] sin esperar a quien lo tenga tomado: para los reintentos.
+pub fn read_file_now(path: &Path, entropy: Option<&[u8]>) -> Stored<Vec<u8>> {
+    rsm_sys::replace::load_now(path, MAX_FILE, |data| open_file(data, entropy))
 }
 
 /// El contenido de un archivo del perfil ya leido.
@@ -293,6 +307,32 @@ impl History {
         }
     }
 
+    /// Suma las visitas de `session` (lo apuntado sin haber leido lo de antes).
+    fn absorb(&mut self, session: History) {
+        for new in session.entries {
+            match self.index.get(&new.url) {
+                Some(&i) => {
+                    let e = &mut self.entries[i];
+                    e.visits = e.visits.saturating_add(new.visits);
+                    e.typed = e.typed.saturating_add(new.typed);
+                    e.last_visit = e.last_visit.max(new.last_visit);
+                    if !new.title.is_empty() {
+                        e.title = new.title;
+                    }
+                }
+                None => {
+                    self.index.insert(new.url.clone(), self.entries.len());
+                    self.entries.push(new);
+                }
+            }
+        }
+        if self.entries.len() > MAX_HISTORY {
+            self.entries.sort_by_key(|e| std::cmp::Reverse(e.last_visit));
+            self.entries.truncate(MAX_HISTORY);
+            self.reindex();
+        }
+    }
+
     pub fn remove(&mut self, url: &str) {
         if let Some(i) = self.index.remove(url) {
             self.entries.swap_remove(i);
@@ -461,6 +501,8 @@ pub struct Profile {
     pub dirty_history: bool,
     pub dirty_bookmarks: bool,
     pub dirty_downloads: bool,
+    /// Lo que estaba y no se ha podido leer ([`Profile::reread`]).
+    unread: reread::Unread,
 }
 
 const F_SETTINGS: &str = "ajustes.bin";
@@ -516,45 +558,26 @@ impl Profile {
             dirty_history: false,
             dirty_bookmarks: false,
             dirty_downloads: false,
+            unread: reread::Unread::default(),
         }
     }
 
     pub fn open(dir: &Path) -> Profile {
+        Profile::open_with(dir, None)
+    }
+
+    /// Como [`Self::open`], sabiendo ademas como se cumple un «restablecer permisos» que se pidio
+    /// sin haber podido leer los ajustes.
+    pub fn open_with(dir: &Path, reset: Option<ResetSites>) -> Profile {
         let mut p = Profile::memory();
         if std::fs::create_dir_all(dir).is_err() {
             return p;
         }
         p.dir = Some(dir.to_path_buf());
-        // Los ajustes no van cifrados: lo que dice si uno vale es poder leerlo entero.
-        let settings = |data: &[u8]| open_file(data, None).and_then(|d| decode::<Settings>(&d).map_err(|_| Bad::Damaged));
-        if let Stored::Value(s) = rsm_sys::replace::load(&dir.join(F_SETTINGS), MAX_FILE, settings) {
-            p.settings = s;
-        }
-        if let Some(d) = load_file(&dir.join(F_HISTORY), Some(E_HISTORY))
-            && let Some(v) = decode_chunks::<HistoryEntry>(&d, MAX_HISTORY)
-        {
-            p.history = History::from_entries(v);
-        }
-        if let Some(d) = load_file(&dir.join(F_BOOKMARKS), Some(E_BOOKMARKS))
-            && let Some(v) = decode_chunks::<Bookmark>(&d, MAX_BOOKMARKS)
-        {
-            p.bookmarks = v;
-        }
-        if let Some(d) = load_file(&dir.join(F_DOWNLOADS), Some(E_DOWNLOADS))
-            && let Ok(mut v) = decode::<Vec<DownloadRecord>>(&d)
-        {
-            for r in &mut v {
-                if r.state == DL_IN_PROGRESS {
-                    r.state = DL_FAILED;
-                }
-            }
-            p.downloads = v;
-        }
-        if let Some(d) = load_file(&dir.join(F_SESSION), Some(E_SESSION))
-            && let Ok(v) = decode::<Vec<SessionWindow>>(&d)
-        {
-            p.session = v;
-        }
+        p.unread = reread::Unread::all(dir, reset);
+        let saved = p.read_pending();
+        p.session = saved.session;
+        p.downloads = saved.downloads;
         p.session_back_file = rsm_sys::replace::exists(&dir.join(F_SESSION_BACK));
         p.session_storage_file = rsm_sys::replace::exists(&dir.join(F_SESSION_STORAGE));
         p.session_forms_file = rsm_sys::replace::exists(&dir.join(F_SESSION_FORMS));
@@ -580,22 +603,29 @@ impl Profile {
     /// Guarda lo que haya cambiado; `false` si queda algo sin escribir.
     pub fn save(&mut self) -> bool {
         let Some(dir) = self.dir.clone() else { return true };
-        if self.dirty_settings && save_file(&dir.join(F_SETTINGS), None, &encode(&self.settings)).is_ok() {
+        // Lo que no se ha leido no se pisa: queda pendiente.
+        if self.dirty_settings && self.unread.settings.is_none() && save_file(&dir.join(F_SETTINGS), None, &encode(&self.settings)).is_ok() {
             self.dirty_settings = false;
         }
-        if self.dirty_history && save_file(&dir.join(F_HISTORY), Some(E_HISTORY), &encode_chunks(self.history.entries())).is_ok() {
+        if self.dirty_history
+            && self.unread.history.is_none()
+            && save_file(&dir.join(F_HISTORY), Some(E_HISTORY), &encode_chunks(self.history.entries())).is_ok()
+        {
             self.dirty_history = false;
         }
-        if self.dirty_bookmarks && save_file(&dir.join(F_BOOKMARKS), Some(E_BOOKMARKS), &encode_chunks(&self.bookmarks)).is_ok() {
+        if self.dirty_bookmarks
+            && self.unread.bookmarks.is_none()
+            && save_file(&dir.join(F_BOOKMARKS), Some(E_BOOKMARKS), &encode_chunks(&self.bookmarks)).is_ok()
+        {
             self.dirty_bookmarks = false;
         }
-        if self.dirty_downloads {
+        if self.dirty_downloads && self.unread.downloads.is_none() {
             let start = self.downloads.len().saturating_sub(MAX_DOWNLOAD_RECORDS.min(rsm_protocol::wire::MAX_LIST));
             if save_file(&dir.join(F_DOWNLOADS), Some(E_DOWNLOADS), &encode(&self.downloads[start..].to_vec())).is_ok() {
                 self.dirty_downloads = false;
             }
         }
-        if self.session_unsaved && save_file(&dir.join(F_SESSION), Some(E_SESSION), &encode(&self.session)).is_ok() {
+        if self.session_unsaved && self.unread.session.is_none() && save_file(&dir.join(F_SESSION), Some(E_SESSION), &encode(&self.session)).is_ok() {
             self.session_unsaved = false;
         }
         !(self.dirty_settings || self.dirty_history || self.dirty_bookmarks || self.dirty_downloads || self.session_unsaved)
@@ -608,13 +638,13 @@ impl Profile {
         for w in &mut windows {
             w.tabs.truncate(rsm_protocol::wire::MAX_LIST);
         }
-        self.session_unsaved = save_file(&dir.join(F_SESSION), Some(E_SESSION), &encode(&windows)).is_err();
+        self.session_unsaved = self.unread.session.is_some() || save_file(&dir.join(F_SESSION), Some(E_SESSION), &encode(&windows)).is_err();
         self.session = windows;
     }
 
     /// El atras y adelante de las pestanas de la sesion guardada.
     pub fn read_session_back(&self) -> Vec<SessionBack> {
-        let data = self.dir.as_ref().and_then(|d| load_file(&d.join(F_SESSION_BACK), Some(E_SESSION_BACK)));
+        let data = self.tabs_file(F_SESSION_BACK, E_SESSION_BACK, reread::BACK);
         let file = data.and_then(|d| decode::<(u16, Vec<SessionBack>)>(&d).ok());
         file.filter(|f| f.0 == SESSION_BACK_FORMAT).map(|f| f.1).unwrap_or_default()
     }
@@ -628,6 +658,9 @@ impl Profile {
     /// Los desplazamientos sueltos que hubiera quedan atras y se borran. Si no se pudo (disco
     /// lleno, archivo ocupado), `false`: queda lo que habia.
     pub fn save_session_back(&mut self, back: &[SessionBack]) -> bool {
+        if self.keeps_tabs_file(reread::BACK) {
+            return false;
+        }
         let Some(dir) = &self.dir else { return true };
         let data = (!back.is_empty()).then(|| encode(&(SESSION_BACK_FORMAT, back.to_vec())));
         let written = put_file(&dir.join(F_SESSION_BACK), E_SESSION_BACK, data);
@@ -639,7 +672,8 @@ impl Profile {
     }
 
     pub fn read_session_forms(&self) -> Vec<SessionForm> {
-        let data = self.dir.as_ref().and_then(|d| load_file(&d.join(F_SESSION_FORMS), Some(E_SESSION_FORMS)));
+        // Los que se mandaron borrar no se leen.
+        let data = if self.unread.forms.is_some() { None } else { self.tabs_file(F_SESSION_FORMS, E_SESSION_FORMS, reread::FORMS) };
         let file = data.and_then(|d| decode::<(u16, Vec<SessionForm>)>(&d).ok());
         file.filter(|f| f.0 == SESSION_FORMS_FORMAT).map(|f| f.1).unwrap_or_default()
     }
@@ -652,10 +686,17 @@ impl Profile {
     /// Guarda lo escrito en los formularios, cifrado; vacio, borra el archivo. `false` si no se
     /// pudo.
     pub fn save_session_forms(&mut self, forms: &[SessionForm]) -> bool {
+        if self.keeps_tabs_file(reread::FORMS) {
+            return false;
+        }
         let Some(dir) = &self.dir else { return true };
         let data = (!forms.is_empty()).then(|| encode(&(SESSION_FORMS_FORMAT, forms.to_vec())));
         let written = put_file(&dir.join(F_SESSION_FORMS), E_SESSION_FORMS, data);
         if written {
+            // Lo que faltaba por borrar ya esta sustituido.
+            if let Some(notes) = self.unread.forms.take() {
+                notes.done();
+            }
             self.session_forms_file = !forms.is_empty();
         }
         written
@@ -665,7 +706,7 @@ impl Profile {
     pub fn set_keep_form_text(&mut self, on: bool) {
         self.keep_form_text = on;
         if !on {
-            self.save_session_forms(&[]);
+            self.forget_session_forms();
         }
         if let Some(dir) = &self.dir {
             let marker = dir.join(F_NO_FORM_TEXT);
@@ -675,13 +716,16 @@ impl Profile {
 
     /// Los desplazamientos que cambiaron despues de guardar el atras y adelante.
     pub fn read_session_scroll(&self) -> Vec<SessionScroll> {
-        let data = self.dir.as_ref().and_then(|d| load_file(&d.join(F_SESSION_SCROLL), Some(E_SESSION_SCROLL)));
+        let data = self.tabs_file(F_SESSION_SCROLL, E_SESSION_SCROLL, reread::SCROLL);
         let file = data.and_then(|d| decode::<(u16, Vec<SessionScroll>)>(&d).ok());
         file.filter(|f| f.0 == SESSION_SCROLL_FORMAT).map(|f| f.1).unwrap_or_default()
     }
 
     /// `false` si no se pudo escribir.
     pub fn save_session_scroll(&self, scrolls: &[SessionScroll]) -> bool {
+        if self.keeps_tabs_file(reread::SCROLL) {
+            return false;
+        }
         let Some(dir) = &self.dir else { return true };
         let data = encode(&(SESSION_SCROLL_FORMAT, scrolls.to_vec()));
         put_file(&dir.join(F_SESSION_SCROLL), E_SESSION_SCROLL, Some(data))
@@ -689,7 +733,7 @@ impl Profile {
 
     /// El `sessionStorage` de las pestanas de la sesion guardada.
     pub fn read_session_storage(&self) -> Vec<SessionArea> {
-        let data = self.dir.as_ref().and_then(|d| load_file(&d.join(F_SESSION_STORAGE), Some(E_SESSION_STORAGE)));
+        let data = self.tabs_file(F_SESSION_STORAGE, E_SESSION_STORAGE, reread::AREAS);
         data.and_then(|d| decode(&d).ok()).unwrap_or_default()
     }
 
@@ -699,6 +743,9 @@ impl Profile {
 
     /// Cifrado, como la sesion; sin nada que guardar, el archivo se borra. `false` si no se pudo.
     pub fn save_session_storage(&mut self, areas: &[SessionArea]) -> bool {
+        if self.keeps_tabs_file(reread::AREAS) {
+            return false;
+        }
         let Some(dir) = &self.dir else { return true };
         let data = (!areas.is_empty()).then(|| encode(&areas.to_vec()));
         let written = put_file(&dir.join(F_SESSION_STORAGE), E_SESSION_STORAGE, data);
@@ -738,7 +785,7 @@ impl Profile {
     pub fn toggle_bookmark(&mut self, url: &str, title: &str) -> bool {
         self.dirty_bookmarks = true;
         if self.is_bookmarked(url) {
-            self.bookmarks.retain(|b| b.url != url);
+            self.remove_bookmark(url);
             false
         } else {
             if self.bookmarks.len() < MAX_BOOKMARKS {

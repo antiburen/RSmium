@@ -12,7 +12,8 @@ origen (esquema, host y puerto) son los mismos. Un mensaje con otro documento o 
 Si `contrasenas.bin` o `direcciones.bin` están y no se pueden leer (tomados por otro programa, o sin descifrar) no se escribe
 encima: no se ofrece guardar ni rellenar, la página lo dice, exportar e importar no hacen nada y se vuelve a intentar
 (de un segundo a un minuto). «Borrar todo» sí se cumple sin leerlos. Lo que se lee y no se entiende, o no se descifra en tres
-arranques de dos días distintos, se aparta en `<archivo>.apartado` (solo el primero) y se avisa por la salida de errores;
+arranques de dos días distintos, se aparta (se guardan el primero, en `<archivo>.apartado`, y el último, en
+`.apartado-ultimo`) y se avisa por la salida de errores;
 borrar una contraseña o una dirección borra también lo apartado de ese almacén.
 
 - Detección en el motor (`rsm-engine::autofill`), como Chrome: `autocomplete` (`username`, `current-password`,

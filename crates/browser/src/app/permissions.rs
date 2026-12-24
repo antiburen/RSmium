@@ -86,9 +86,11 @@ impl App {
     /// «Restablecer permisos» y borrar los datos del sitio: en la ventana de incognito, solo lo
     /// decidido en ella.
     pub(super) fn forget_site_permissions(&mut self, incognito: bool, origin: &str) {
-        let settings = if incognito { &mut self.s.incog_permissions } else { &mut self.s.profile.settings };
-        settings.permissions.retain(|(o, _)| o != origin);
-        self.s.profile.dirty_settings |= !incognito;
+        if incognito {
+            self.s.incog_permissions.permissions.retain(|(o, _)| o != origin);
+        } else {
+            self.s.profile.remove_permissions(origin);
+        }
     }
 
     /// La pregunta de una pagina que no esta en ninguna pestana a la vista se deniega.

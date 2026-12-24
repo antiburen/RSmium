@@ -49,6 +49,7 @@ mod site_ui;
 pub mod strings;
 pub mod testmode;
 pub mod ui;
+mod unread;
 
 /// Punto de entrada del ejecutable: si es un renderer lanzado por el navegador, ejecuta el
 /// renderer (que verifica su aislamiento antes de nada); si no, la aplicacion.

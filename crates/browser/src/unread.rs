@@ -1,0 +1,60 @@
+//! Lo del perfil que no se pudo leer al arrancar, cuando por fin se lee: el navegador lo pone en su
+//! sitio.
+
+use crate::app::{App, ClosedTab, Download};
+use crate::profile::{self, DownloadRecord};
+
+impl App {
+    /// Vuelve a intentar lo que falte del perfil (`now`: aunque aun no toque).
+    pub(crate) fn reread_profile(&mut self, now: bool) {
+        let got = self.s.profile.reread(now);
+        if got.settings {
+            self.apply_saved_settings();
+        }
+        // La sesion anterior ya no se restaura sola: sus pestanas quedan en las cerradas.
+        for tab in got.session.iter().flat_map(|w| &w.tabs) {
+            self.s.closed.push(ClosedTab { incognito: false, url: tab.url.clone(), post: false });
+        }
+        if !got.downloads.is_empty() {
+            self.adopt_downloads(got.downloads);
+        }
+        if got.settings {
+            for w in &mut self.windows {
+                w.redraw();
+            }
+        }
+    }
+
+    /// Pone en la lista descargas guardadas, delante de las de esta sesion y con numeros que no
+    /// choquen con los de ellas.
+    fn adopt_downloads(&mut self, mut records: Vec<DownloadRecord>) {
+        for r in &mut records {
+            r.id = self.s.id();
+        }
+        let adopted: Vec<Download> = records.iter().map(|r| Download::saved(r.clone())).collect();
+        self.s.downloads.splice(0..0, adopted);
+        self.s.profile.downloads.splice(0..0, records);
+        self.s.profile.dirty_downloads = true;
+    }
+
+    /// Lo que se hace al arrancar con los ajustes, para los que han llegado despues.
+    fn apply_saved_settings(&mut self) {
+        use crate::host::{scripts, storage_access};
+        let settings = &self.s.profile.settings;
+        let permissions = &settings.permissions;
+        let cookies = self.s.normal.client.cookies();
+        storage_access::load(permissions, cookies);
+        storage_access::apply_third_party(permissions, cookies, false);
+        if let Some(incog) = &self.s.incog {
+            storage_access::apply_third_party(permissions, incog.client.cookies(), true);
+        }
+        cookies.set_keep_session(settings.startup == profile::STARTUP_CONTINUE);
+        self.s.procs.media.set_extensions(scripts::webm_allowed(permissions));
+        if !scripts::gpu_enabled(permissions) {
+            self.s.procs.gpu.set_enabled(false);
+        }
+        let languages = crate::locale::navigator_languages(&crate::app::requested_languages());
+        self.s.procs.scripts.load(permissions, &languages);
+        self.apply_theme(None);
+    }
+}

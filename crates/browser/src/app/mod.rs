@@ -66,6 +66,16 @@ pub struct Download {
 }
 
 impl Download {
+    /// Una guardada en el perfil. Lo que quedo a medias en otra sesion no se puede reanudar: fuera
+    /// el temporal.
+    pub(crate) fn saved(rec: DownloadRecord) -> Download {
+        let mut d = Download { id: rec.id, incognito: false, rec, cancel: None, validator: None, partial: None, reason: None };
+        if d.rec.state != profile::DL_COMPLETE {
+            d.remove_partial();
+        }
+        d
+    }
+
     pub fn resumable(&self) -> bool {
         self.rec.state == profile::DL_FAILED && self.partial.is_some()
     }
@@ -208,7 +218,7 @@ pub struct App {
 /// usuario y, si salio de Windows, los de Windows (`locale::site_languages`).
 static LANGUAGES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
-fn requested_languages() -> Vec<String> {
+pub(crate) fn requested_languages() -> Vec<String> {
     let chosen = LANGUAGES.lock().map(|l| l.clone()).unwrap_or_default();
     if chosen.is_empty() { rsm_sys::system::preferred_languages().unwrap_or_default() } else { chosen }
 }
@@ -310,7 +320,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
             return opts.profile_answer == Some(true);
         }
         // En el idioma del navegador; el perfil solo se lee.
-        let settings = profile_dir.as_deref().map(|d| Profile::open(d).settings).unwrap_or_default();
+        let settings = profile_dir.as_deref().map(profile::saved_settings).unwrap_or_default();
         let languages = rsm_sys::system::preferred_languages().unwrap_or_default();
         rsm_strings::set_lang(choose_language(opts.lang, &settings.permissions, &languages));
         crate::instance::dialog(what)
@@ -337,7 +347,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
     }
     let fonts = Arc::new(FontShare::system());
     let profile = match profile_dir.clone() {
-        Some(d) => Profile::open(&d),
+        Some(d) => Profile::open_with(&d, Some(crate::host::scripts::ScriptPolicy::reset_site_settings)),
         None => Profile::memory(),
     };
     let windows_languages = rsm_sys::system::preferred_languages().unwrap_or_default();
@@ -450,14 +460,9 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         exiting: false,
         script_failed: false,
     };
-    for d in app.s.profile.downloads.clone() {
-        let mut d = Download { id: d.id, incognito: false, rec: d, cancel: None, validator: None, partial: None, reason: None };
-        // Lo que quedo a medias en una sesion anterior no se puede reanudar: fuera el temporal.
-        if d.rec.state != profile::DL_COMPLETE {
-            d.remove_partial();
-        }
-        app.s.downloads.push(d);
-        app.s.next_id = app.s.next_id.max(app.s.downloads.last().map_or(0, |d| d.id));
+    for rec in app.s.profile.downloads.clone() {
+        app.s.next_id = app.s.next_id.max(rec.id);
+        app.s.downloads.push(Download::saved(rec));
     }
     if let Some(script) = &opts.test_script {
         match crate::testmode::Runner::load(script) {
@@ -573,7 +578,7 @@ impl App {
         }
     }
 
-    fn apply_theme(&mut self, system: Option<bool>) {
+    pub(crate) fn apply_theme(&mut self, system: Option<bool>) {
         let dark = system.filter(|_| self.s.profile.settings.theme == profile::THEME_SYSTEM).unwrap_or_else(|| self.s.dark());
         self.s.procs.set_color_scheme(dark);
         for win in &mut self.windows {
@@ -746,6 +751,7 @@ impl App {
     }
 
     pub fn save(&mut self) {
+        self.reread_profile(false);
         self.s.profile.save();
         self.s.normal.client.retry_pending();
         self.s.procs.idb.flush();
@@ -778,6 +784,7 @@ impl App {
     }
 
     fn shutdown(&mut self) {
+        self.reread_profile(true);
         self.save();
         if let Some(m) = self.restoring.take() {
             let _ = std::fs::remove_file(m);
@@ -2321,9 +2328,8 @@ impl App {
             }
             Cmd::Page(a) => self.page_action(el, w, a),
             Cmd::RemoveHistory(u) => {
-                self.s.profile.history.remove(&u);
+                self.s.profile.remove_history(&u);
                 self.forget_tab_url(&u);
-                self.s.profile.dirty_history = true;
                 self.windows[w].redraw();
             }
             Cmd::ClearSiteData => {
@@ -2474,8 +2480,7 @@ impl App {
             PageAction::OpenNewTab(u) => self.exec(el, w, Cmd::OpenInNewTab(u, false)),
             PageAction::RemoveHistory(u) => self.exec(el, w, Cmd::RemoveHistory(u)),
             PageAction::RemoveBookmark(u) => {
-                self.s.profile.bookmarks.retain(|b| b.url != u);
-                self.s.profile.dirty_bookmarks = true;
+                self.s.profile.remove_bookmark(&u);
                 for win in &mut self.windows {
                     win.redraw();
                 }
@@ -2536,8 +2541,7 @@ impl App {
                 }
                 self.s.downloads.retain(|d| d.incognito != incog || d.rec.state == profile::DL_IN_PROGRESS);
                 if !incog {
-                    self.s.profile.downloads.clear();
-                    self.s.profile.dirty_downloads = true;
+                    self.s.profile.forget_downloads(0);
                 }
                 self.windows[w].redraw();
             }
@@ -2556,8 +2560,9 @@ impl App {
                 {
                     jar.set_storage_access(&e, &t, None);
                 }
-                self.s.profile.settings.permissions.retain(|(k, _)| incog || *k != key);
-                self.s.profile.dirty_settings |= !incog;
+                if !incog {
+                    self.s.profile.remove_permissions(&key);
+                }
                 for win in &mut self.windows {
                     win.redraw();
                 }
@@ -2587,8 +2592,7 @@ impl App {
         self.evict_all_bfcache();
         self.drop_saved(incognito);
         if flags & 1 != 0 && !incognito {
-            self.s.profile.history.clear_since(since);
-            self.s.profile.dirty_history = true;
+            self.s.profile.clear_history_since(since);
             self.s.closed.retain(|c| c.incognito);
             self.forget_tab_history(since);
         }
@@ -2622,8 +2626,7 @@ impl App {
             ctx.client.cookies().clear_site_rules();
             if !incognito {
                 // La preferencia de JavaScript es un ajuste, no un dato de navegacion.
-                crate::host::scripts::ScriptPolicy::reset_site_settings(&mut self.s.profile.settings.permissions);
-                self.s.profile.dirty_settings = true;
+                self.s.profile.reset_site_settings(crate::host::scripts::ScriptPolicy::reset_site_settings);
             }
         }
         if flags & 4 != 0 {
@@ -2631,14 +2634,13 @@ impl App {
         }
         // Lo escrito en formularios sale del disco tambien sin ventanas que lo vuelvan a escribir.
         if flags & 3 != 0 && !incognito {
-            self.s.profile.save_session_forms(&[]);
+            self.s.profile.forget_session_forms();
             self.written.forget_forms();
         }
         if flags & 8 != 0 {
             self.s.downloads.retain(|d| d.incognito != incognito || d.rec.state == profile::DL_IN_PROGRESS || d.rec.started < since);
             if !incognito {
-                self.s.profile.downloads.retain(|d| d.started < since);
-                self.s.profile.dirty_downloads = true;
+                self.s.profile.forget_downloads(since);
             }
         }
         let _ = ctx.client.flush();

@@ -3,7 +3,7 @@
 //! (esquema, host y puerto), como en Chrome: una de `https://a.example` no vale en
 //! `https://b.a.example` ni en `http://a.example`.
 
-use crate::pending::{self, Backoff};
+use crate::pending::{self, Backoff, Notes};
 use crate::profile;
 use rsm_protocol::autofill::{FormKind, MAX_VALUE, SubmittedForm};
 use rsm_protocol::wire::{Reader, Wire, Writer};
@@ -85,14 +85,14 @@ pub struct PasswordStore {
     /// Bits `PREF_*`.
     pub prefs: u32,
     pub dirty: bool,
-    /// Lo guardado esta y no se ha podido leer: no se ofrece nada ni se escribe encima.
-    unread: bool,
+    /// Con `Some`, lo guardado esta y no se ha podido leer: no se ofrece nada ni se escribe encima.
+    unread: Option<Notes>,
     retry: Backoff,
 }
 
 impl Default for PasswordStore {
     fn default() -> PasswordStore {
-        PasswordStore { entries: Vec::new(), never: Vec::new(), dir: None, prefs: DEFAULT_PREFS, dirty: false, unread: false, retry: Backoff::default() }
+        PasswordStore { entries: Vec::new(), never: Vec::new(), dir: None, prefs: DEFAULT_PREFS, dirty: false, unread: None, retry: Backoff::default() }
     }
 }
 
@@ -108,7 +108,7 @@ impl PasswordStore {
 
     /// Lo guardado no se ha podido leer (todavia).
     pub fn unread(&self) -> bool {
-        self.unread
+        self.unread.is_some()
     }
 
     pub fn set_pref(&mut self, bit: u32, on: bool) {
@@ -119,15 +119,33 @@ impl PasswordStore {
     /// Lee el almacen del perfil; si falta, empieza vacio; si esta danado, lo aparta.
     pub fn open(dir: Option<&Path>) -> PasswordStore {
         let mut s = PasswordStore { dir: dir.map(Path::to_path_buf), ..PasswordStore::default() };
-        s.read();
+        s.read(true);
         s
     }
 
-    fn read(&mut self) {
+    /// Lee lo guardado (`patient`: esperando a quien lo tenga); lo que se mando borrar entero no se
+    /// lee, se borra.
+    fn read(&mut self, patient: bool) {
         let Some(path) = self.dir.as_ref().map(|d| d.join(FILE)) else { return };
-        let stored = profile::read_file(&path, Some(ENTROPY));
-        self.unread = stored == Stored::Unread;
-        let damaged = match stored {
+        let mut notes = self.unread.take().unwrap_or_else(|| Notes::open(&path));
+        if !notes.ready(patient) {
+            self.unread = Some(notes);
+            return;
+        }
+        if notes.all() {
+            if notes.erase(&path) {
+                notes.done();
+            } else {
+                self.unread = Some(notes);
+            }
+            return;
+        }
+        let read = if patient { profile::read_file } else { profile::read_file_now };
+        let damaged = match read(&path, Some(ENTROPY)) {
+            Stored::Unread => {
+                self.unread = Some(notes);
+                return;
+            }
             Stored::Value(data) => match read_saved(&mut Reader::new(&data)) {
                 Ok(saved) => {
                     self.entries = saved.credentials;
@@ -139,18 +157,18 @@ impl PasswordStore {
                 Err(_) => true,
             },
             Stored::Damaged => true,
-            Stored::Missing | Stored::Unread => false,
+            Stored::Missing => false,
         };
-        if damaged {
-            self.unread = !pending::set_aside(&path);
+        if damaged && !pending::set_aside(&path) {
+            self.unread = Some(notes);
         }
     }
 
     /// Escribe si hubo cambios. Sin haber leido lo que habia, vuelve a intentarlo.
     pub fn save(&mut self) {
-        if self.unread {
+        if self.unread.is_some() {
             if self.retry.ready() {
-                self.read();
+                self.read(false);
             }
             return;
         }
@@ -231,7 +249,7 @@ impl PasswordStore {
     /// guardada igual, el sitio esta en «nunca» o el origen no es valido).
     pub fn offer(&self, origin: &Origin, form: &SubmittedForm) -> Option<Offer> {
         // Sin saber lo que hay no se puede decir que una sea nueva.
-        if self.unread || origin.is_opaque() || !form.is_valid() {
+        if self.unread.is_some() || origin.is_opaque() || !form.is_valid() {
             return None;
         }
         let o = origin.serialize();
@@ -311,7 +329,7 @@ impl PasswordStore {
 
     /// Anade o actualiza (importacion). `false` si no cabe o no es valida.
     pub fn upsert(&mut self, origin: &Origin, username: &str, password: &str) -> bool {
-        if self.unread || origin.is_opaque() || password.is_empty() || password.len() > MAX_VALUE || username.len() > MAX_VALUE {
+        if self.unread.is_some() || origin.is_opaque() || password.is_empty() || password.len() > MAX_VALUE || username.len() > MAX_VALUE {
             return false;
         }
         let offer = Offer::Save { origin: origin.serialize(), username: clean(username.trim()), password: clean(password) };
@@ -335,10 +353,13 @@ impl PasswordStore {
     pub fn clear(&mut self) {
         self.purge();
         if let Some(d) = &self.dir
-            && self.unread
-            && rsm_sys::replace::remove(&d.join(FILE)).is_ok()
+            && let Some(mut notes) = self.unread.take()
         {
-            self.unread = false;
+            if notes.erase(&d.join(FILE)) {
+                notes.done();
+            } else {
+                self.unread = Some(notes);
+            }
         }
         self.entries.clear();
         self.never.clear();
@@ -472,6 +493,39 @@ mod tests {
         drop(held);
         assert!(PasswordStore::open(Some(&d)).is_empty());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// «Borrar todo» sin leerlas y sin que se dejen borrar: el reintento borra en vez de leer,
+    /// tambien tras reiniciar.
+    #[cfg(windows)]
+    #[test]
+    fn borrar_todo_que_no_se_deja_se_cumple_despues() {
+        use std::os::windows::fs::OpenOptionsExt;
+        for reinicia in [false, true] {
+            let d = std::env::temp_dir().join(format!("rsm-contrasenas-borrar-{reinicia}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            let mut s = PasswordStore::open(Some(&d));
+            s.upsert(&origin("https://example.org/"), "ana", "uno");
+            s.save();
+            let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(d.join(FILE)).unwrap();
+            let mut s = PasswordStore::open(Some(&d));
+            // Con una carpeta donde iria la marca de borrado, tampoco se puede dejar.
+            let aside = d.join(format!("{FILE}.nuevo"));
+            std::fs::create_dir(&aside).unwrap();
+            s.clear();
+            assert!(s.unread(), "no se ha podido borrar");
+            drop(held);
+            std::fs::remove_dir(&aside).unwrap();
+            if reinicia {
+                s = PasswordStore::open(Some(&d));
+            } else {
+                s.save();
+            }
+            assert!(!s.unread() && s.is_empty(), "han vuelto (reinicia: {reinicia})");
+            s.save();
+            assert!(PasswordStore::open(Some(&d)).is_empty());
+            let _ = std::fs::remove_dir_all(&d);
+        }
     }
 
     #[test]

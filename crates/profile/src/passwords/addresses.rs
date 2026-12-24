@@ -1,7 +1,7 @@
 //! Direcciones y datos personales para el autorrelleno (sin tarjetas de pago). Apagado por
 //! defecto; en disco, cifrado con DPAPI como el resto del perfil.
 
-use crate::pending::{self, Backoff};
+use crate::pending::{self, Backoff, Notes};
 use crate::profile;
 use rsm_protocol::autofill::{FieldRole, MAX_VALUE};
 use rsm_protocol::wire::{Reader, Wire, Writer};
@@ -82,28 +82,37 @@ pub struct AddressBook {
     pub list: Vec<Address>,
     dir: Option<PathBuf>,
     pub dirty: bool,
-    /// Lo guardado esta y no se ha podido leer: no se ofrece nada ni se escribe encima.
-    unread: bool,
+    /// Con `Some`, lo guardado esta y no se ha podido leer: no se ofrece nada ni se escribe encima.
+    unread: Option<Notes>,
     retry: Backoff,
 }
 
 impl AddressBook {
     pub fn open(dir: Option<&Path>) -> AddressBook {
         let mut b = AddressBook { dir: dir.map(Path::to_path_buf), ..AddressBook::default() };
-        b.read();
+        b.read(true);
         b
     }
 
     /// Lo guardado no se ha podido leer (todavia).
     pub fn unread(&self) -> bool {
-        self.unread
+        self.unread.is_some()
     }
 
-    fn read(&mut self) {
+    /// Lee lo guardado (`patient`: esperando a quien lo tenga).
+    fn read(&mut self, patient: bool) {
         let Some(path) = self.dir.as_ref().map(|d| d.join(FILE)) else { return };
-        let stored = profile::read_file(&path, Some(ENTROPY));
-        self.unread = stored == Stored::Unread;
-        let damaged = match stored {
+        let mut notes = self.unread.take().unwrap_or_else(|| Notes::open(&path));
+        if !notes.ready(patient) {
+            self.unread = Some(notes);
+            return;
+        }
+        let read = if patient { profile::read_file } else { profile::read_file_now };
+        let damaged = match read(&path, Some(ENTROPY)) {
+            Stored::Unread => {
+                self.unread = Some(notes);
+                return;
+            }
             Stored::Value(data) => {
                 let mut r = Reader::new(&data);
                 match Vec::<Address>::get(&mut r).ok().filter(|_| r.finish().is_ok()) {
@@ -116,18 +125,18 @@ impl AddressBook {
                 }
             }
             Stored::Damaged => true,
-            Stored::Missing | Stored::Unread => false,
+            Stored::Missing => false,
         };
-        if damaged {
-            self.unread = !pending::set_aside(&path);
+        if damaged && !pending::set_aside(&path) {
+            self.unread = Some(notes);
         }
     }
 
     /// Escribe si hubo cambios. Sin haber leido lo que habia, vuelve a intentarlo.
     pub fn save(&mut self) {
-        if self.unread {
+        if self.unread.is_some() {
             if self.retry.ready() {
-                self.read();
+                self.read(false);
             }
             return;
         }
@@ -146,7 +155,7 @@ impl AddressBook {
     }
 
     pub fn add(&mut self, a: Address) -> bool {
-        if self.unread || a.is_empty() || self.list.len() >= MAX_ADDRESSES {
+        if self.unread.is_some() || a.is_empty() || self.list.len() >= MAX_ADDRESSES {
             return false;
         }
         self.list.push(a);

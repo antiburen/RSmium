@@ -6,6 +6,9 @@
 //! Lo que hay y no se puede leer ahora ([`Stored::Unread`]) no es lo mismo que no tener nada: quien
 //! lo lee no debe escribir encima. Lo que se lee y no se entiende se aparta en
 //! `<archivo>.apartado` ([`set_aside`]) en vez de perderse.
+//!
+//! [`load`] espera un momento a quien tenga el archivo tomado; [`load_now`] no, para los
+//! reintentos que se hacen en el hilo de la interfaz.
 
 use crate::system::{rename_over, write_temp};
 use std::fs::File;
@@ -96,9 +99,9 @@ enum Contents {
     Data(Vec<u8>),
 }
 
-/// El contenido, si no pasa de `max`; insiste un momento si otro lo tiene tomado.
-fn contents(path: &Path, max: u64) -> Contents {
-    for left in (0..TRIES).rev() {
+/// El contenido, si no pasa de `max`; lo intenta `tries` veces si otro lo tiene tomado.
+fn contents(path: &Path, max: u64, tries: u32) -> Contents {
+    for left in (0..tries).rev() {
         match std::fs::metadata(path).and_then(|m| if m.len() > max { Ok(None) } else { std::fs::read(path).map(Some) }) {
             Ok(data) => return data.map_or(Contents::TooBig, Contents::Data),
             Err(e) if e.kind() == ErrorKind::NotFound => return Contents::Missing,
@@ -158,6 +161,15 @@ fn understood<T>(path: &Path, data: &[u8], parse: &impl Fn(&[u8]) -> Result<T, B
 /// su sitio si ya deja); si no, lo del archivo. Si lo de al lado esta y no se puede leer no se da
 /// por bueno lo de antes. No se lee nada de mas de `max` bytes.
 pub fn load<T>(path: &Path, max: u64, parse: impl Fn(&[u8]) -> Result<T, Bad>) -> Stored<T> {
+    load_trying(path, max, TRIES, parse)
+}
+
+/// Como [`load`], con una sola lectura: tomado es [`Stored::Unread`] en el acto.
+pub fn load_now<T>(path: &Path, max: u64, parse: impl Fn(&[u8]) -> Result<T, Bad>) -> Stored<T> {
+    load_trying(path, max, 1, parse)
+}
+
+fn load_trying<T>(path: &Path, max: u64, tries: u32, parse: impl Fn(&[u8]) -> Result<T, Bad>) -> Stored<T> {
     let new = aside(path);
     let pending = newer(path);
     if pending == Some(0) {
@@ -169,7 +181,7 @@ pub fn load<T>(path: &Path, max: u64, parse: impl Fn(&[u8]) -> Result<T, Bad>) -
     }
     let mut damaged = false;
     if pending.is_some() {
-        match contents(&new, max) {
+        match contents(&new, max, tries) {
             Contents::Data(data) => match understood(path, &data, &parse) {
                 Ok(value) => {
                     let _ = rename_over(&new, path);
@@ -183,7 +195,7 @@ pub fn load<T>(path: &Path, max: u64, parse: impl Fn(&[u8]) -> Result<T, Bad>) -
             Contents::Missing => {}
         }
     }
-    let old = match contents(path, max) {
+    let old = match contents(path, max, tries) {
         Contents::Data(data) => match understood(path, &data, &parse) {
             Ok(value) => Stored::Value(value),
             Err(Bad::Unread) => Stored::Unread,
@@ -201,14 +213,15 @@ pub fn load<T>(path: &Path, max: u64, parse: impl Fn(&[u8]) -> Result<T, Bad>) -
     old
 }
 
-/// Aparta lo que no se entiende en `<archivo>.apartado`, y `path` queda sin nada. Se guarda el
-/// primero que se aparto: con uno ya, lo de ahora se borra.
+/// Lo apartado: el primero que se aparto y el ultimo.
+const KEPT: [&str; 2] = [".apartado", ".apartado-ultimo"];
+
+/// Aparta lo que no se entiende, y `path` queda sin nada: el primero en `<archivo>.apartado` y los
+/// siguientes, cada uno sobre el anterior, en `<archivo>.apartado-ultimo`.
 pub fn set_aside(path: &Path) -> io::Result<()> {
-    let kept = with(path, ".apartado");
-    if !kept.exists() {
-        let from = if path.exists() { path.to_path_buf() } else { aside(path) };
-        rename_over(&from, &kept)?;
-    }
+    let [first, last] = KEPT.map(|k| with(path, k));
+    let from = if path.exists() { path.to_path_buf() } else { aside(path) };
+    rename_over(&from, if first.exists() { &last } else { &first })?;
     let _ = gone(&with(path, ".fallos"));
     remove(path)
 }
@@ -216,7 +229,10 @@ pub fn set_aside(path: &Path) -> io::Result<()> {
 /// Borra lo que queda de `path` fuera de el: lo apartado, la cuenta de fallos y los temporales que
 /// un corte dejo. Para quien borra datos; `false` si algo no se deja.
 pub fn purge(path: &Path) -> bool {
-    let mut clean = gone(&with(path, ".apartado")).is_ok() & gone(&with(path, ".fallos")).is_ok();
+    let mut clean = gone(&with(path, ".fallos")).is_ok();
+    for kept in KEPT {
+        clean &= gone(&with(path, kept)).is_ok();
+    }
     let Some((dir, name)) = path.parent().zip(path.file_name().and_then(|n| n.to_str())) else { return clean };
     let prefix = format!(".{name}.");
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -340,16 +356,20 @@ mod tests {
         assert_eq!(stored(&f), Stored::Damaged);
         assert!(!with(&f, ".fallos").exists(), "lo que se descifra olvida la cuenta");
         assert_eq!(load(&f, 3, |_| Ok(())), Stored::Damaged, "demasiado grande");
-        // Se aparta, y solo se guarda el primero.
+        // Se aparta; se guardan el primero y el ultimo.
         set_aside(&f).unwrap();
         assert!(stored(&f) == Stored::Missing && std::fs::read(with(&f, ".apartado")).unwrap() == b"basura");
-        write(&f, b"otra basura").unwrap();
-        set_aside(&f).unwrap();
-        assert!(stored(&f) == Stored::Missing && std::fs::read(with(&f, ".apartado")).unwrap() == b"basura");
+        for later in [&b"otra basura"[..], b"la ultima"] {
+            write(&f, later).unwrap();
+            set_aside(&f).unwrap();
+            assert!(stored(&f) == Stored::Missing && std::fs::read(with(&f, ".apartado-ultimo")).unwrap() == later);
+        }
+        assert_eq!(std::fs::read(with(&f, ".apartado")).unwrap(), b"basura");
         // Borrar datos se lo lleva, con los temporales sueltos.
         std::fs::write(d.join(".datos.0123.tmp"), b"v").unwrap();
         std::fs::write(d.join(".otros.0123.tmp"), b"v").unwrap();
         assert!(purge(&f));
+        assert!(!with(&f, ".apartado").exists() && !with(&f, ".apartado-ultimo").exists());
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1, "solo el temporal de otro");
         std::fs::remove_dir_all(&d).unwrap();
     }

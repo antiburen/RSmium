@@ -143,9 +143,15 @@ No soportado o pendiente:
 - Los enlaces visitados no se guardan entre sesiones.
 - Si otro programa tiene abierto un archivo del perfil y no deja sustituirlo, lo nuevo queda al lado
   (`<archivo>.nuevo`, siempre entero) y es lo que se lee; lo que se borró no vuelve. El archivo tomado conserva lo viejo
-  en disco hasta el siguiente guardado o arranque que pueda sustituirlo. Si no se puede ni leer, no se pisa y se
-  reintenta. Un corte en mitad de una escritura puede dejar un temporal `.*.tmp` que no se lee ni lo quita «borrar
-  datos».
+  en disco hasta el siguiente guardado o arranque que pueda sustituirlo.
+- Ajustes, historial, marcadores, descargas y sesión que están y no se pueden leer (tomados, o sin descifrar) no se
+  escriben encima: el navegador arranca sin ellos, reintenta (de un segundo a un minuto y al salir) y al leerlos los
+  junta con lo de la sesión; lo que se borrara mientras tanto se apunta en `<archivo>.borrar` y se aplica antes, y lo
+  que alcanza a todo se cumple sin leerlos. La sesión sin leer no se restaura sola: sus pestañas quedan en «cerradas»,
+  sin su atrás y adelante. Límites: de los ajustes, un cambio de vuelta al valor de fábrica hecho sin haberlos leído no
+  se conserva, y un permiso o un zoom quitados sin «borrar datos» ni el panel del sitio vuelven; borrar el historial
+  por periodo descarta entera la sesión anterior sin leer. Lo dañado se aparta (se guardan el primero y el último); «borrar datos»
+  quita lo apartado y los temporales `.*.tmp` de lo que borra.
 - «Continuar donde lo dejaste» vuelve con las ventanas y sus pestañas (URL, título, fijadas, orden y activa) y, de cada
   una, su atrás y adelante (6 entradas a cada lado, como Chrome) con `history.state`, el estado de la Navigation API y el
   desplazamiento, en `sesion-historial.bin`, cifrado, con 16 MiB en total. Cada
