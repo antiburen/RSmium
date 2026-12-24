@@ -605,6 +605,8 @@
 0:Window.onerror -ec getset
 0:Window.onfocus -ec getset
 0:Window.onformdata -ec getset
+0:Window.ongamepadconnected -ec getset
+0:Window.ongamepaddisconnected -ec getset
 0:Window.ongotpointercapture -ec getset
 0:Window.onhashchange -ec getset
 0:Window.oninput -ec getset

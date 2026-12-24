@@ -67,6 +67,7 @@
 0:ServiceWorkerGlobalScope.MessageEvent w-c function
 0:ServiceWorkerGlobalScope.MessagePort w-c function
 0:ServiceWorkerGlobalScope.NaN --- number
+0:ServiceWorkerGlobalScope.NavigationPreloadManager w-c function
 0:ServiceWorkerGlobalScope.NetworkInformation w-c function
 0:ServiceWorkerGlobalScope.Number w-c function
 0:ServiceWorkerGlobalScope.Object w-c function
