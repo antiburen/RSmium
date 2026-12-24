@@ -191,6 +191,7 @@ fn processes(entry: &str, env: Vec<(OsString, OsString)>) -> Processes {
         gpu: if env_is(&cfg_env, "aislado") { Default::default() } else { gpu_on() },
         popups_without_gesture: env_is(&cfg_env, "direccion"),
         service_workers: env_is(&cfg_env, "aislado").then(rsmium::host::ServiceWorkerTimeouts::default),
+        devices: if env_is(&cfg_env, "aparatos") { fake_devices() } else { Default::default() },
         ..HostConfig::default()
     };
     Processes::new(cfg, fonts(), Arc::new(|| {}))
@@ -2367,6 +2368,9 @@ fn hostile_main() -> ! {
             }
             _ => {}
         }
+    }
+    if scenario == "aparatos" {
+        hostile_devices(&send, &|| chan.recv().ok(), &say, page, doc, framed);
     }
     let mut hidden_tab = false;
     let mut busy_pings = None::<u32>;
@@ -5838,4 +5842,90 @@ fn a_script_brings_forward_only_the_window_it_opened() {
     click(&mut p, page, 20, 20);
     title_starting(&mut p, &mut seen, "pedida");
     assert_eq!(forward(&seen).iter().map(|f| f.0).collect::<Vec<_>>(), [page]);
+}
+
+/// Los aparatos de mentira de `hostile_renderers_get_no_device_the_browser_does_not_give`: una
+/// ubicacion y un mando con un boton pulsado.
+fn fakes() -> &'static (Arc<rsm_devices::location::fake::Fake>, Arc<rsm_devices::gamepad::fake::Fake>) {
+    static FAKES: OnceLock<(Arc<rsm_devices::location::fake::Fake>, Arc<rsm_devices::gamepad::fake::Fake>)> = OnceLock::new();
+    FAKES.get_or_init(Default::default)
+}
+
+fn fake_devices() -> rsm_devices::Providers {
+    let (location, pads) = fakes();
+    pads.set(0, Some(rsm_sys::gamepad::Pad { buttons: 0x1000, ..Default::default() }));
+    rsm_devices::Providers { location: Some(location.clone()), gamepads: Some(pads.clone()) }
+}
+
+/// El renderer hostil de esa prueba: pide sin mirar politica ni permiso y cuenta lo que le llega.
+fn hostile_devices(
+    send: &dyn Fn(&ToBrowser) -> bool,
+    recv: &dyn Fn() -> Option<Vec<u8>>,
+    say: &dyn Fn(String) -> bool,
+    page: u32,
+    doc: u64,
+    framed: bool,
+) -> ! {
+    use rsm_protocol::devices::DeviceOp;
+    let ask = |op| send(&ToBrowser::Device { page, doc, op });
+    ask(DeviceOp::WatchPads {});
+    ask(DeviceOp::Rumble { slot: 0, delay_ms: 0, duration_ms: 1000, strong: u16::MAX, weak: u16::MAX });
+    ask(DeviceOp::Locate { id: if framed { 2 } else { 1 }, high_accuracy: false, watch: true, maximum_age_ms: 0 });
+    while let Some(b) = recv() {
+        match ToRenderer::decode(&b) {
+            Ok(ToRenderer::Device { event, .. }) => {
+                say(format!("aparato {event:?}"));
+            }
+            Ok(ToRenderer::Ping { seq }) => {
+                send(&ToBrowser::Pong { seq });
+            }
+            Ok(ToRenderer::Shutdown {}) | Err(_) => break,
+            Ok(_) => {}
+        }
+    }
+    std::process::exit(0)
+}
+
+/// Un renderer comprometido pide lo que quiere: sin la politica del documento no sabe nada de los
+/// mandos (ni vibra ninguno), un marco sin la ubicacion delegada no hace preguntar y sin permiso no
+/// hay posicion ni se arranca el proveedor.
+#[test]
+fn hostile_renderers_get_no_device_the_browser_does_not_give() {
+    let net = net();
+    for (policy, pads_expected) in [("Permissions-Policy: gamepad=()\r\n", false), ("", true)] {
+        let (a, b) = (Site::start("127.0.0.1"), Site::start("127.0.0.2"));
+        a.page_with("/", policy, "pestana");
+        b.page("/marco", "marco");
+        let env = vec![("RSM_HOSTIL".into(), "aparatos".into()), ("RSM_MARCO".into(), b.url("/marco").into()), ("RSM_ARRIBA".into(), a.base.clone().into())];
+        let mut p = processes("hostile_child_entry", env);
+        let page = load(&mut p, &net, &a.url("/"));
+        let mut seen = Seen::default();
+        // El marco de otro origen no tiene la ubicacion delegada; la pestana tiene que preguntar.
+        let refused = "aparato LocationFailed { id: 2, error: Policy }";
+        assert!(console_has(&mut p, &mut seen, page, refused), "{:#?}", p.console(page));
+        let tokens = |s: &Seen| {
+            s.events
+                .iter()
+                .filter_map(|e| match e {
+                    PageEvent::LocationRequest { token, .. } => Some(*token),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(30), |_, s| !tokens(s).is_empty()), "{:?}", seen.events);
+        assert!(fakes().0.watches().is_empty());
+        p.location_decision(tokens(&seen)[0], false);
+        assert!(console_has(&mut p, &mut seen, page, "aparato LocationFailed { id: 1, error: Denied }"), "{:#?}", p.console(page));
+        assert_eq!(tokens(&seen).len(), 1);
+        assert!(fakes().0.watches().is_empty());
+        if pads_expected {
+            assert!(console_has(&mut p, &mut seen, page, "aparato Pads"), "{:#?}", p.console(page));
+        } else {
+            // Solo da tiempo a que llegue lo que no debe llegar.
+            pump_progress(&mut p, &mut seen, page, Duration::from_secs(2), |_, _| false);
+            let console = p.console(page).join("\n");
+            assert!(!console.contains("aparato Pads"), "{console}");
+            assert!(fakes().1.rumbles().is_empty());
+        }
+    }
 }

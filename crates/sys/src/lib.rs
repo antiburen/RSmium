@@ -2,6 +2,7 @@
 pub mod alloc;
 pub mod capture;
 pub mod crypto;
+pub mod gamepad;
 pub mod gpu;
 pub mod ipc;
 pub mod location;

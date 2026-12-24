@@ -614,13 +614,15 @@ pub mod frame_features {
     pub const DEVICES: u32 = 1 << 8;
     /// La politica de permisos del documento incluye `geolocation`.
     pub const GEOLOCATION: u32 = 1 << 9;
+    /// La politica de permisos del documento incluye `gamepad`.
+    pub const GAMEPAD: u32 = 1 << 10;
     pub const CAMERA: u32 = 1 << 13;
     pub const MICROPHONE: u32 = 1 << 14;
     /// El navegador ofrece camara y microfono: `navigator.mediaDevices` existe.
     pub const CAPTURE: u32 = 1 << 15;
     /// El navegador puede abrirlos: `navigator.mediaDevices.getUserMedia` existe.
     pub const CAPTURE_STREAMS: u32 = 1 << 16;
-    pub const ALL: u32 = 1023 | CAMERA | MICROPHONE | CAPTURE | CAPTURE_STREAMS;
+    pub const ALL: u32 = 2047 | CAMERA | MICROPHONE | CAPTURE | CAPTURE_STREAMS;
 }
 
 /// Lo que el usuario ya decidio sobre los permisos de un sitio, en una palabra: dos bits por

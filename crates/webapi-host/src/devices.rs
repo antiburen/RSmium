@@ -24,6 +24,25 @@ pub enum LocationError {
     Unavailable,
 }
 
+/// Lo que hay en un puesto de mando, como lo da XInput.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PadState {
+    pub slot: u8,
+    pub buttons: u16,
+    pub left_trigger: u8,
+    pub right_trigger: u8,
+    pub left_x: i32,
+    pub left_y: i32,
+    pub right_x: i32,
+    pub right_y: i32,
+}
+
+/// Lo que la politica de permisos de un documento le deja usar de los dispositivos.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Policy {
+    Gamepad,
+}
+
 /// `id` lo elige la API web, unico en su documento.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum DeviceOp {
@@ -38,9 +57,19 @@ pub enum DeviceOp {
     StopLocating {
         id: u32,
     },
+    /// El documento quiere saber de los mandos de juego.
+    WatchPads {},
+    /// Vibrar el mando del puesto `slot`: a los `delay_ms`, durante `duration_ms`.
+    Rumble {
+        slot: u8,
+        delay_ms: u32,
+        duration_ms: u32,
+        strong: u16,
+        weak: u16,
+    },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum DeviceEvent {
     /// La peticion `id` esta concedida: desde ahora corre su plazo.
     Locating {
@@ -53,5 +82,9 @@ pub enum DeviceEvent {
     LocationFailed {
         id: u32,
         error: LocationError,
+    },
+    /// Los mandos conectados, cuando algo cambia en ellos.
+    Pads {
+        pads: Vec<PadState>,
     },
 }

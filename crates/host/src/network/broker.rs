@@ -90,6 +90,7 @@ impl DocContext {
             | bit(Feature::Camera, p::frame_features::CAMERA)
             | bit(Feature::Microphone, p::frame_features::MICROPHONE)
             | bit(Feature::Geolocation, p::frame_features::GEOLOCATION)
+            | bit(Feature::Gamepad, p::frame_features::GAMEPAD)
     }
 
     /// URL con la que el documento usa la red, las cookies y las politicas: la suya o, si no

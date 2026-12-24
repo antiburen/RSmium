@@ -38,8 +38,8 @@ fn take(sh: &Shared) -> Vec<DeviceOp> {
 }
 
 fn deliver(w: &mut Window, events: &[DeviceEvent]) {
-    for &ev in events {
-        w.device_event(ev);
+    for ev in events {
+        w.device_event(ev.clone());
     }
     w.run_tasks(100);
 }
@@ -246,6 +246,20 @@ fn a_removed_frame_asks_for_nothing() {
     assert_eq!(take(&sh), []);
 }
 
+/// Como en Chrome, `getGamepads` de un marco quitado da los ocho puestos vacios, sin lanzar y sin
+/// pedir nada, aunque la politica ya no se pueda consultar.
+#[test]
+fn a_removed_frame_gets_empty_slots_and_asks_for_no_pads() {
+    let (mut w, sh) = page();
+    let script = "const f = document.createElement('iframe'); document.body.appendChild(f);
+        globalThis.other = f.contentWindow.navigator; f.remove(); 0";
+    js(&mut w, script);
+    sh.gamepads_blocked.set(true);
+    assert_eq!(js(&mut w, "const l = other.getGamepads(); [l.length, l.every(p => p === null)].join()"), "8,true");
+    w.run_tasks(100);
+    assert_eq!(take(&sh), []);
+}
+
 #[test]
 fn a_callback_that_throws_does_not_stop_the_others() {
     let (mut w, sh) = page();
@@ -265,11 +279,12 @@ fn requests_are_limited() {
     assert_eq!(log(&mut w), "65!2 Position update is unavailable");
 }
 
-/// El guion se carga cuando la pagina ya ha cambiado todo lo de fabrica, y no usa nada suyo.
+/// Los guiones se cargan cuando la pagina ya ha cambiado todo lo de fabrica, y no usan nada suyo.
 #[test]
-fn the_script_uses_nothing_of_the_page() {
+fn the_scripts_use_nothing_of_the_page() {
+    let traps = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../engine/tests/common/traps.js")).unwrap();
     let (mut w, _) = open("https://example.com/", true);
-    js(&mut w, &std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../engine/tests/common/traps.js")).unwrap());
+    js(&mut w, &traps);
     let script = "var out = ''; spy(['Geolocation', 'GeolocationCoordinates', 'GeolocationPosition', 'GeolocationPositionError']);
         const geo = navigator.geolocation;
         geo.getCurrentPosition(p => { out += p.coords.latitude + ' '; }, e => { out += e.message; }, { timeout: 5000, maximumAge: 1 });
@@ -281,4 +296,211 @@ fn the_script_uses_nothing_of_the_page() {
     js(&mut w, "geo.clearWatch(id); ''");
     assert_eq!(js(&mut w, "on = false; out"), "40.5 -3.25 1 ");
     assert_eq!(js(&mut w, "String(seen)"), "");
+
+    // Los mandos, en otra ventana: los chivatos se ponen una vez.
+    let (mut w, _) = open("https://example.com/", true);
+    js(&mut w, &traps);
+    js(
+        &mut w,
+        "var out = ''; const quiet = f => { on = false; f(); on = true; };
+        addEventListener('gamepadconnected', e => { const a = e.gamepad.vibrationActuator;
+            out += e.gamepad.index + ' ' + e.gamepad.buttons.length + ' ';
+            const first = a.playEffect('dual-rumble', { duration: 10, strongMagnitude: 1 }), second = a.reset();
+            quiet(() => { first.then(r => { out += r + ' '; }); second.then(r => { out += r; }); }); });
+        addEventListener('gamepaddisconnected', e => { out += ' -' + e.gamepad.index; });
+        spy(['Gamepad', 'GamepadButton', 'GamepadEvent', 'GamepadHapticActuator']);
+        navigator.getGamepads(); ''",
+    );
+    pads(&mut w, &[pad(0, 1)]);
+    pads(&mut w, &[pad(0, 2)]);
+    pads(&mut w, &[]);
+    assert_eq!(js(&mut w, "on = false; out"), "0 16 preempted complete -0");
+    assert_eq!(js(&mut w, "String(seen)"), "");
+}
+
+// Mandos de juego (`gamepad.js`): lo que sale de la ventana y lo que se le dice a mano. Cuando puede
+// saber algo la pagina lo decide el navegador (`rsm-devices`); el recorrido entero esta en
+// `crates/browser/tests/gamepad.rs`.
+
+fn pad(slot: u8, buttons: u16) -> PadState {
+    PadState { slot, buttons, left_trigger: 0, right_trigger: 0, left_x: 0, left_y: 0, right_x: 0, right_y: 0 }
+}
+
+fn pads(w: &mut Window, pads: &[PadState]) {
+    deliver(w, &[DeviceEvent::Pads { pads: pads.to_vec() }]);
+}
+
+#[test]
+fn the_gamepad_api_needs_devices_and_the_policy() {
+    let names = "[typeof Gamepad, typeof GamepadButton, typeof GamepadEvent, typeof GamepadHapticActuator, 'getGamepads' in navigator].join()";
+    let (mut w, _) = open("https://example.test/", false);
+    assert_eq!(js(&mut w, names), "undefined,undefined,undefined,undefined,false");
+    let (mut w, sh) = page();
+    assert_eq!(js(&mut w, names), "function,function,function,function,true");
+    // La politica lo quita: falla como en Chrome y escuchar no pide nada.
+    sh.gamepads_blocked.set(true);
+    assert_eq!(
+        js(&mut w, "thrown(() => navigator.getGamepads())"),
+        "SecurityError: Failed to execute 'getGamepads' on 'Navigator': Access to the feature \"gamepad\" is disallowed by permissions policy."
+    );
+    js(&mut w, "addEventListener('gamepadconnected', () => {}); ongamepaddisconnected = () => {}");
+    assert!(take(&sh).is_empty());
+}
+
+#[test]
+fn asking_for_gamepads_is_all_the_page_says() {
+    let (mut w, sh) = page();
+    js(&mut w, "addEventListener('click', () => {}); onload = () => {}; typeof Gamepad");
+    assert!(take(&sh).is_empty());
+    // Antes de que el usuario pulse nada no se sabe de ningun mando.
+    assert_eq!(
+        js(&mut w, "const list = navigator.getGamepads(); [list.length, list.every(p => p === null), list !== navigator.getGamepads()].join()"),
+        "8,true,true"
+    );
+    assert_eq!(take(&sh), [DeviceOp::WatchPads {}]);
+    // Un juego lo llama en cada cuadro: no se repite hasta pasado un rato.
+    js(&mut w, "for (let i = 0; i < 100; i++) navigator.getGamepads()");
+    assert!(take(&sh).is_empty());
+    sh.now.set(sh.now.get() + 1000.0);
+    js(&mut w, "navigator.getGamepads()");
+    assert_eq!(take(&sh), [DeviceOp::WatchPads {}]);
+    for listen in ["addEventListener('gamepadconnected', () => {})", "ongamepaddisconnected = () => {}"] {
+        js(&mut w, listen);
+        assert_eq!(take(&sh), [DeviceOp::WatchPads {}], "{listen}");
+    }
+    // Escuchar en otro sitio que la ventana no es escuchar a los mandos.
+    js(&mut w, "document.addEventListener('gamepadconnected', () => {})");
+    assert!(take(&sh).is_empty());
+}
+
+#[test]
+fn the_gamepad_interfaces_have_the_shape_of_chrome() {
+    let (mut w, sh) = page();
+    check(
+        &mut w,
+        r#"
+        const d = (o, k) => { const x = Object.getOwnPropertyDescriptor(o, k); return x === undefined ? 'no' : (x.enumerable ? 'e' : '-') + (x.configurable ? 'c' : '-') + ('value' in x ? (x.writable ? 'w' : '-') : 'a'); };
+        for (const n of ['Gamepad', 'GamepadButton', 'GamepadEvent', 'GamepadHapticActuator']) {
+          eq(d(globalThis, n), '-cw', n);
+          eq(self[n].name, n);
+          eq(self[n].length, n === 'GamepadEvent' ? 1 : 0, n);
+          eq(Object.prototype.toString.call(self[n].prototype), '[object ' + n + ']');
+          if (n !== 'GamepadEvent') throws(() => new self[n](), 'TypeError', n);
+        }
+        const members = p => Object.getOwnPropertyNames(p).filter(k => k !== 'constructor').join();
+        eq(members(Gamepad.prototype), 'id,index,connected,timestamp,mapping,axes,buttons,vibrationActuator');
+        eq(members(GamepadButton.prototype), 'pressed,touched,value');
+        eq(members(GamepadEvent.prototype), 'gamepad');
+        eq(members(GamepadHapticActuator.prototype), 'effects,type,playEffect,reset');
+        eq(d(Gamepad.prototype, 'id'), 'eca');
+        eq(Object.getOwnPropertyDescriptor(Gamepad.prototype, 'id').get.name, 'get id');
+        eq(d(GamepadHapticActuator.prototype, 'playEffect'), 'ecw');
+        eq(GamepadHapticActuator.prototype.playEffect.length, 2);
+        eq(GamepadHapticActuator.prototype.reset.length, 0);
+        eq(String(Gamepad).includes('[native code]'), true);
+        eq(String(GamepadHapticActuator.prototype.reset).includes('[native code]'), true);
+        eq(Object.getPrototypeOf(GamepadEvent), Event);
+        eq(d(Navigator.prototype, 'getGamepads'), 'ecw');
+        eq(navigator.getGamepads.length, 0);
+        throws(() => Navigator.prototype.getGamepads.call({}), 'TypeError');
+        throws(() => Gamepad.prototype.id, 'TypeError');
+        const e = new GamepadEvent('gamepadconnected');
+        eq([e.gamepad, e.type, e.isTrusted].join(), ',gamepadconnected,false');
+        eq(thrown(() => new GamepadEvent('x', { gamepad: {} })), "TypeError: Failed to construct 'GamepadEvent': Failed to read the 'gamepad' property from 'GamepadEventInit': Failed to convert value to 'Gamepad'.");
+        "#,
+    );
+    take(&sh);
+}
+
+#[test]
+fn a_pad_appears_changes_and_goes() {
+    let (mut w, sh) = page();
+    js(
+        &mut w,
+        "const seen = e => log.push([e.type, e.gamepad.index, e.gamepad.connected, e.isTrusted, e instanceof GamepadEvent].join(' '));
+         addEventListener('gamepadconnected', seen); ongamepaddisconnected = seen;",
+    );
+    let first = PadState { left_trigger: 255, right_trigger: 51, left_x: 32767, left_y: 32767, right_x: -32768, right_y: -32768, ..pad(1, 0x1001) };
+    pads(&mut w, &[first]);
+    assert_eq!(log(&mut w), "gamepadconnected 1 true true true");
+    check(
+        &mut w,
+        r#"
+        const list = navigator.getGamepads();
+        eq(list[0], null);
+        self.p = list[1];
+        eq(p instanceof Gamepad, true);
+        eq([p.id, p.index, p.connected, p.mapping].join(), 'Xbox 360 Controller (XInput STANDARD GAMEPAD),1,true,standard');
+        eq(p.buttons.length, 16);
+        eq(p.buttons.map(b => b.pressed ? 1 : 0).join(''), '1000001100001000');
+        eq([p.buttons[6].value, p.buttons[7].value, p.buttons[7].pressed, p.buttons[7].touched].join(), '1,0.2,true,true');
+        eq(Object.isFrozen(p.buttons) && Object.isFrozen(p.axes), true);
+        eq(p.axes.join(), '1,-1,-1,1');
+        eq(p.vibrationActuator.type, 'dual-rumble');
+        eq(p.vibrationActuator.effects.join(), 'dual-rumble');
+        eq(p.vibrationActuator, p.vibrationActuator);
+        self.b = p.buttons[0];
+        self.t = p.timestamp;
+        "#,
+    );
+    // Los mismos objetos, con lo nuevo; la lista es otra cada vez.
+    sh.now.set(sh.now.get() + 16.0);
+    pads(&mut w, &[pad(1, 0x2000)]);
+    assert_eq!(log(&mut w), "");
+    check(
+        &mut w,
+        "eq(navigator.getGamepads()[1], p); eq(p.buttons[0], b); eq([b.pressed, p.buttons[1].pressed].join(), 'false,true'); eq(p.timestamp >= t, true)",
+    );
+    pads(&mut w, &[]);
+    assert_eq!(log(&mut w), "gamepaddisconnected 1 false true true");
+    check(&mut w, "eq(navigator.getGamepads()[1], null); eq(p.connected, false)");
+    // El que vuelve es otro objeto.
+    pads(&mut w, &[pad(1, 0)]);
+    assert_eq!(log(&mut w), "gamepadconnected 1 true true true");
+    check(&mut w, "eq(navigator.getGamepads()[1] !== p, true); eq(p.connected, false)");
+}
+
+#[test]
+fn rumble_effects_reach_the_browser_and_end() {
+    let (mut w, sh) = page();
+    js(&mut w, "navigator.getGamepads()");
+    pads(&mut w, &[pad(2, 1)]);
+    js(
+        &mut w,
+        "const a = navigator.getGamepads()[2].vibrationActuator; const note = n => r => log.push(n + ' ' + r), bad = n => e => log.push(n + ' ' + e.name);",
+    );
+    take(&sh);
+    let advance = |w: &mut Window, ms: f64| {
+        sh.now.set(sh.now.get() + ms);
+        w.run_tasks(1000);
+    };
+    js(&mut w, "a.playEffect('dual-rumble', { duration: 200, startDelay: 50, strongMagnitude: 1, weakMagnitude: 0.5 }).then(note(1))");
+    assert_eq!(take(&sh), [DeviceOp::Rumble { slot: 2, delay_ms: 50, duration_ms: 200, strong: 65535, weak: 32767 }]);
+    advance(&mut w, 249.0);
+    assert_eq!(log(&mut w), "");
+    advance(&mut w, 2.0);
+    assert_eq!(log(&mut w), "1 complete");
+    // Otro lo sustituye y `reset` lo corta.
+    js(&mut w, "a.playEffect('dual-rumble', { duration: 1000 }).then(note(2)); a.playEffect('dual-rumble', { duration: 1000 }).then(note(3))");
+    w.run_tasks(10);
+    assert_eq!(log(&mut w), "2 preempted");
+    take(&sh);
+    js(&mut w, "a.reset().then(note(4))");
+    w.run_tasks(10);
+    assert_eq!(log(&mut w), "3 preempted|4 complete");
+    assert_eq!(take(&sh), [DeviceOp::Rumble { slot: 2, delay_ms: 0, duration_ms: 0, strong: 0, weak: 0 }]);
+    // Lo que no vale no llega al navegador.
+    js(
+        &mut w,
+        "a.playEffect('dual-rumble', { duration: 6000 }).catch(bad(5)); a.playEffect('dual-rumble', { strongMagnitude: 2 }).catch(bad(6));
+         a.playEffect('trigger-rumble', {}).catch(bad(7)); a.playEffect('otro', {}).catch(bad(8)); a.playEffect('dual-rumble').catch(bad(9));
+         a.playEffect.call({}, 'dual-rumble', {}).catch(bad(10)); a.playEffect('dual-rumble', { duration: NaN }).catch(bad(11))",
+    );
+    w.run_tasks(10);
+    assert_eq!(log(&mut w), "5 TypeError|6 TypeError|7 NotSupportedError|8 TypeError|9 TypeError|10 TypeError|11 TypeError");
+    assert!(take(&sh).is_empty());
+    // Al quitar el mando, el efecto en curso se corta.
+    js(&mut w, "a.playEffect('dual-rumble', { duration: 1000 }).then(note(12))");
+    pads(&mut w, &[]);
+    assert_eq!(log(&mut w), "12 preempted");
 }

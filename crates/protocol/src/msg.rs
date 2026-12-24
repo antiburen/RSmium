@@ -30,7 +30,7 @@ wire_enum! {
     // rango 700..=799: SharedWorker
     // rango 800..=899: subidas y archivos
     // rango 900..=999: camara y microfono
-    // rango 1200..=1299: dispositivos (ubicacion)
+    // rango 1200..=1299: dispositivos
     /// Del navegador al renderer.
     pub enum ToRenderer {
         /// Primer mensaje tras `Hello`. `font_index` es el indice de caras de `rsm_text::db::encode_index`.
@@ -312,7 +312,7 @@ wire_enum! {
     // rango 700..=799: SharedWorker
     // rango 800..=899: subidas y archivos
     // rango 900..=999: camara y microfono
-    // rango 1200..=1299: dispositivos (ubicacion)
+    // rango 1200..=1299: dispositivos
     /// Del renderer al navegador. Todo se valida como hostil.
     pub enum ToBrowser {
         Hello = 1 { version: u16 },

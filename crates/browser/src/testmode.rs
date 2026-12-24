@@ -1298,6 +1298,13 @@ impl Runner {
                     };
                     app.exec(el, w, Cmd::Page(PageAction::Setting(SettingChange::Theme(v))));
                 }
+                // `mando <puesto> <botones en hexadecimal>` o `mando <puesto> quitar`, en los de mentira.
+                #[cfg(feature = "pruebas")]
+                "mando" => {
+                    let (slot, what) = rest.split_once(' ').unwrap_or((rest, ""));
+                    let pad = u16::from_str_radix(what, 16).ok().map(|buttons| rsm_sys::gamepad::Pad { buttons, ..Default::default() });
+                    crate::devices::fake_pads().set(slot.parse().unwrap_or(0), pad);
+                }
                 "orden" => {
                     let c = match rest {
                         "continuar_http" => Some(Cmd::Page(PageAction::ContinueHttp)),
