@@ -53,9 +53,11 @@ impl Tab {
         }
     }
 
-    /// Saca de la cola las que piden lo mismo que `p`: se contestan a la vez.
+    /// Saca de la cola las que piden lo mismo que `p`: se contestan a la vez. Las de captura no:
+    /// cada respuesta vale solo para el documento que pregunto.
     fn take_same(&mut self, p: &PermissionPrompt) -> Vec<PermissionPrompt> {
-        let (same, rest) = self.permission_queue.drain(..).partition(|q| q.kind == p.kind && q.origin == p.origin);
+        let (same, rest) =
+            self.permission_queue.drain(..).partition(|q| q.kind == p.kind && q.origin == p.origin && q.capture.is_none() && p.capture.is_none());
         self.permission_queue = rest;
         same.into()
     }
@@ -69,6 +71,8 @@ impl App {
         match decide(&self.s.profile.settings, &self.s.incog_permissions, incognito, &p.origin, p.kind) {
             Ask::Reply(granted) => self.reply_permission(&p, granted),
             Ask::Prompt => match self.windows[w].tabs[t].ask_permission(p) {
+                // No caber no es que el usuario haya bloqueado el microfono.
+                Some(PermissionPrompt { capture: Some(token), .. }) => self.s.procs.capture_permission(token, None),
                 Some(extra) => self.reply_permission(&extra, false),
                 None => self.windows[w].redraw(),
             },
@@ -85,7 +89,7 @@ impl App {
 
     /// Manda al motor lo decidido sobre `origin`: lo ven sus documentos (`permissions.query`,
     /// `Notification.permission`, los dispositivos de captura).
-    pub(super) fn send_site_permissions(&mut self, incognito: bool, origin: &str) {
+    pub(crate) fn send_site_permissions(&mut self, incognito: bool, origin: &str) {
         let decided = crate::capture::decided(&self.s.profile.settings, &self.s.incog_permissions, incognito, origin);
         self.s.procs.set_site_permissions(incognito, origin, decided);
     }
@@ -105,6 +109,7 @@ impl App {
         } else {
             self.s.profile.remove_permissions(origin);
         }
+        self.s.procs.revoke_capture(incognito, origin);
         self.sync_permissions();
     }
 
@@ -140,7 +145,9 @@ impl App {
 
     /// Contesta sin que el usuario haya decidido ahora.
     fn reply_permission(&mut self, p: &PermissionPrompt, granted: bool) {
-        if p.kind == PermissionKind::ClipboardRead {
+        if let Some(token) = p.capture {
+            self.s.procs.capture_permission(token, Some(granted));
+        } else if p.kind == PermissionKind::ClipboardRead {
             let result = if !granted {
                 Err(ClipboardStatus::Blocked)
             } else if !self.page_has_focus(p.page) {
@@ -166,7 +173,10 @@ impl App {
         let Some(first) = tb.permission.take() else { return };
         let same = tb.take_same(&first);
         for p in std::iter::once(first).chain(same) {
-            if p.kind == PermissionKind::StorageAccess {
+            if let Some(token) = p.capture {
+                // Vale para ese documento; en el sitio no se guarda nada.
+                self.s.procs.capture_permission(token, Some(granted));
+            } else if p.kind == PermissionKind::StorageAccess {
                 if let Some((embedded, top)) = self.s.procs.storage_access_reply(p.page, p.request, Some(granted))
                     && !incognito
                 {
@@ -195,12 +205,14 @@ impl App {
         if let Some(first) = tb.permission.take() {
             let same = tb.take_same(&first);
             // Cuenta para bloquear el origen (ver `permission_policy`).
-            if first.kind != PermissionKind::StorageAccess {
+            if first.kind != PermissionKind::StorageAccess && first.capture.is_none() {
                 let (normal, private) = (&mut self.s.profile.settings, &mut self.s.incog_permissions);
                 self.s.profile.dirty_settings |= dismissed(normal, private, incognito, &first.origin.serialize(), first.kind as u32, today());
             }
             for p in std::iter::once(first).chain(same) {
-                if p.kind == PermissionKind::StorageAccess {
+                if let Some(token) = p.capture {
+                    self.s.procs.capture_permission(token, None);
+                } else if p.kind == PermissionKind::StorageAccess {
                     let _ = self.s.procs.storage_access_reply(p.page, p.request, None);
                 } else if p.kind == PermissionKind::ClipboardRead {
                     self.s.procs.clipboard_read_reply(p.page, p.request, Err(ClipboardStatus::NotAllowed));
@@ -250,7 +262,7 @@ mod tests {
     use rsm_url::Url;
 
     fn prompt(request: u32, kind: PermissionKind, url: &str) -> PermissionPrompt {
-        PermissionPrompt { page: 1, request, kind, origin: Url::parse(url).unwrap().origin() }
+        PermissionPrompt { page: 1, request, kind, origin: Url::parse(url).unwrap().origin(), capture: None }
     }
 
     /// Una segunda pregunta no pisa la primera: esperan por orden, con un tope.
@@ -271,5 +283,16 @@ mod tests {
         assert!(tab.awaits_permission());
         tab.drop_permissions();
         assert!(!tab.awaits_permission());
+    }
+
+    /// La respuesta a una pregunta de microfono no alcanza a la de otro documento del mismo sitio.
+    #[test]
+    fn a_capture_answer_covers_only_its_own_document() {
+        let mut tab = Tab::new(1);
+        let capture = |token| PermissionPrompt { capture: Some(token), ..prompt(token as u32, PermissionKind::Microphone, "https://a.example/") };
+        assert!(tab.ask_permission(capture(1)).is_none());
+        assert!(tab.ask_permission(capture(2)).is_none());
+        assert!(tab.take_same(&capture(1)).is_empty());
+        assert_eq!(tab.permission_queue.len(), 1);
     }
 }

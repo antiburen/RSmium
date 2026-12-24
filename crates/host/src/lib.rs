@@ -15,6 +15,7 @@ use rsm_mediaproc::media;
 use rsm_profile::storage;
 use rsm_strings as strings;
 
+mod capture_streams;
 mod csp;
 mod delivery;
 pub mod embed;

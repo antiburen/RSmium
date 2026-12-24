@@ -1669,6 +1669,10 @@ pub trait Host {
     fn capture(&mut self) -> bool {
         false
     }
+    /// El integrador puede abrirlos: con ello existe `getUserMedia`.
+    fn capture_streams(&mut self) -> bool {
+        false
+    }
     /// Lo que pide `navigator.mediaDevices`; contesta con `Window::capture_event`.
     fn capture_send(&mut self, op: crate::capture::CaptureOp) {
         let _ = op;

@@ -86,6 +86,13 @@ The list itself is read by the capture process (`rsm-captureproc`), asked withou
 at a time; a driver that crashes or hangs costs that process. Reading real devices from inside its sandbox is not checked
 yet: only the test mode offers capture, with a made-up list.
 
+`getUserMedia` (audio, test mode only) goes permission, then indicator, then device. The browser keeps each request
+(`rsm_capture::sessions`): one question per document, whose answer lasts only as long as the document; the interface is
+told to show the indicator and the device is opened only once it says it was painted. The renderer receives the ring,
+read only, after the capture process confirms the stream. Revoking the permission, "stop using", leaving or closing the
+page and losing its renderer close the stream. The renderer cannot ask for camera or microphone through the generic
+permission message.
+
 ## Clipboard
 The browser owns the clipboard. `navigator.clipboard` (`rsm-webapi/clipboard.js`) checks what the page can check for itself
 and the browser checks it again (`host/clipboard.rs`): secure context, permissions policy, keyboard focus and, to write, a

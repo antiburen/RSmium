@@ -581,7 +581,7 @@ pub struct Processes {
     /// La peticion de `navigator.credentials` en curso (ver [`passkeys`]).
     passkeys: passkeys::Passkeys,
     /// Dispositivos de captura y lo decidido sobre los permisos (ver [`capture`]).
-    captures: capture::Captures,
+    pub(crate) captures: capture::Captures,
     /// Cache Storage de los dos perfiles.
     pub cache: crate::cache::CacheHub,
     /// WebSocket de las paginas (ver [`sockets`]).
@@ -626,6 +626,7 @@ impl Processes {
         let mut script_policy = scripts::ScriptPolicy::offering_passkeys(cfg.passkeys.is_some());
         script_policy.service_workers = cfg.service_workers.is_some();
         script_policy.capture = cfg.capture.is_some();
+        script_policy.capture_streams = cfg.capture.as_ref().is_some_and(|c| c.source.captures());
         let inbox = Inbox::new(waker.clone());
         let uploads = crate::uploads::Uploads::new(cfg.upload_budget, limits::UPLOAD_WINDOW, {
             let inbox = inbox.clone();
@@ -939,6 +940,7 @@ impl Processes {
         self.keepalive.release(p.host, p.net.incognito, &mut p.fetches);
         self.sockets.close_page(page);
         self.media.forget_page(page);
+        self.tick_capture();
         let _ = self.send(p.host, ToRenderer::ClosePage { page });
         let empty = if let Some(h) = self.hosts.get_mut(&p.host) {
             h.pages.retain(|&x| x != page);
@@ -1009,6 +1011,8 @@ impl Processes {
                 out.push(PageEvent::Gone { page, reason: reason.clone() });
             }
         }
+        // Lo que capturaban sus documentos se cierra ya.
+        self.tick_capture();
     }
 
     pub(crate) fn violation(&mut self, host: u32, what: String, out: &mut Vec<PageEvent>) {
@@ -1305,6 +1309,7 @@ impl Processes {
         let _ = self.send_page(page, context);
         let sent = self.send_page(page, ToRenderer::LoadDocument { page, doc, response, secure_context: secure });
         self.sw_document(page, pdf);
+        self.tick_capture();
         sent.then_some(doc)
     }
 
@@ -1323,6 +1328,8 @@ impl Processes {
         // Una pagina en la cache no suena: sin indicador ni silencio de pestana que la alcance.
         // El motor no congela con medios abiertos, pero el renderer no es de fiar.
         self.media.close_page(page);
+        // Ni se captura desde una pagina sin indicador a la vista.
+        self.stop_capture(page);
         self.cancel_dialog(page);
         if let Some(p) = self.pages.get_mut(&page) {
             p.frozen = Frozen::Asked(Silence::new(Instant::now()));
@@ -2824,6 +2831,10 @@ impl Processes {
             }
             // Leer el portapapeles solo se pide con `ClipboardRead`, que comprueba sus condiciones.
             B::PermissionRequest { request, kind: PermissionKind::ClipboardRead, .. } => {
+                let _ = self.send(host_id, ToRenderer::PermissionReply { page, request, granted: Some(false) });
+            }
+            // La camara y el microfono solo se preguntan por `getUserMedia` (ver `capture_streams`).
+            B::PermissionRequest { request, kind: PermissionKind::Camera | PermissionKind::Microphone, .. } => {
                 let _ = self.send(host_id, ToRenderer::PermissionReply { page, request, granted: Some(false) });
             }
             B::PermissionRequest { request, kind, .. } => {

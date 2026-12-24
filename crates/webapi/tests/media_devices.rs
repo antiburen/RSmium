@@ -160,3 +160,127 @@ fn la_politica_de_permisos_y_los_marcos() {
     assert_eq!(ask(1, None, Some(true)), "denied");
     assert_eq!(ask(0, None, Some(true)), "granted");
 }
+
+/// Un flujo de mentira.
+#[derive(Debug)]
+struct Quiet;
+
+impl AudioFeed for Quiet {
+    fn rate(&self) -> u32 {
+        48_000
+    }
+    fn read(&self, _: &mut Vec<f32>, _: usize) -> usize {
+        0
+    }
+    fn reader(&self) -> std::sync::Arc<dyn AudioFeed> {
+        std::sync::Arc::new(Quiet)
+    }
+}
+
+fn with_streams() -> (Window, Rc<Shared>) {
+    let shared = Rc::new(Shared { seed: Cell::new(1), ..Default::default() });
+    shared.capture.set(true);
+    shared.capture_streams.set(true);
+    let options = WindowOptions { url: "https://example.test/".into(), ..Default::default() };
+    window_with_shared(HTML, options, shared)
+}
+
+fn event(w: &mut Window, event: CaptureEvent) {
+    w.capture_event(event);
+    w.run_tasks(10);
+}
+
+fn opened(request: u32, stream: u32) -> CaptureEvent {
+    let device = entry(DeviceKind::AudioInput, "abc", "Micro", "def");
+    CaptureEvent::Opened { request, stream, device, feed: std::sync::Arc::new(Quiet) }
+}
+
+/// Las peticiones de abrir: (numero, `exact`, `ideal`).
+fn asked(sh: &Shared) -> Vec<(u32, String, String)> {
+    let open = |o| if let CaptureOp::Open { request, exact, ideal } = o { Some((request, exact, ideal)) } else { None };
+    take(sh).into_iter().filter_map(open).collect()
+}
+
+#[test]
+fn get_user_media_pide_lo_que_se_le_dice() {
+    let (mut w, sh) = with_streams();
+    assert_eq!(js(&mut w, "navigator.mediaDevices.getUserMedia.length"), "0");
+    assert_eq!(js(&mut w, "navigator.mediaDevices.getSupportedConstraints().deviceId"), "true");
+    js(
+        &mut w,
+        "self.log = [];
+         const ask = c => navigator.mediaDevices.getUserMedia(c).then(() => log.push('ok'), e => log.push(e.name + (e.constraint ? ' ' + e.constraint : '')));
+         ask(); ask({}); ask({audio: false, video: false}); ask(1);
+         ask({video: true}); ask({audio: true, video: {}});
+         ask({audio: {deviceId: {exact: ''}}}); ask({audio: {deviceId: {exact: 'x'.repeat(65)}}});
+         navigator.mediaDevices.getUserMedia.call({}, {audio: true}).catch(e => log.push('this ' + e.name));",
+    );
+    w.run_tasks(10);
+    assert_eq!(
+        js(&mut w, "log.join()"),
+        "TypeError,TypeError,TypeError,TypeError,NotReadableError,NotReadableError,OverconstrainedError deviceId,OverconstrainedError deviceId,this TypeError"
+    );
+    assert!(asked(&sh).is_empty());
+    js(
+        &mut w,
+        "ask({audio: true}); ask({audio: {deviceId: 'a'}}); ask({audio: {deviceId: ['b', 'c']}});
+         ask({audio: {deviceId: {exact: ['d']}, echoCancellation: true}}); ask({audio: {deviceId: {ideal: 'e'.repeat(65)}}});",
+    );
+    let got: Vec<(String, String)> = asked(&sh).into_iter().map(|a| (a.1, a.2)).collect();
+    let want = [("", ""), ("", "a"), ("", "b"), ("d", ""), ("", "")];
+    assert_eq!(got, want.map(|(a, b)| (a.to_string(), b.to_string())));
+}
+
+#[test]
+fn las_pistas_paran_el_flujo_cuando_no_queda_ninguna() {
+    let (mut w, sh) = with_streams();
+    js(&mut w, "self.got = null; navigator.mediaDevices.getUserMedia({audio: true}).then(s => { self.got = s; });");
+    let request = asked(&sh)[0].0;
+    event(&mut w, opened(request, 7));
+    assert_eq!(
+        js(&mut w, "[got instanceof MediaStream, got instanceof EventTarget, got.active, got.getTracks().length, got.getVideoTracks().length].join()"),
+        "true,true,true,1,0"
+    );
+    assert_eq!(js(&mut w, "got.id.length + ' ' + (got.getTrackById(got.getTracks()[0].id) === got.getAudioTracks()[0])"), "36 true");
+    assert_eq!(
+        js(
+            &mut w,
+            "self.t = got.getTracks()[0]; [t.kind, t.label, t.enabled, t.muted, t.readyState, t.getSettings().deviceId, t.getSettings().groupId, t.getSettings().sampleRate].join()"
+        ),
+        "audio,Micro,true,false,live,abc,def,48000"
+    );
+    // El flujo sigue mientras quede un clon.
+    js(&mut w, "self.copy = got.clone(); t.stop(); t.stop();");
+    assert_eq!(
+        js(&mut w, "[t.readyState, got.active, copy.active, copy.id === got.id, copy.getTracks()[0].id === t.id].join()"),
+        "ended,false,true,false,false"
+    );
+    assert!(take(&sh).is_empty());
+    js(&mut w, "copy.getTracks()[0].stop();");
+    assert_eq!(take(&sh), [CaptureOp::Stop { stream: 7 }]);
+}
+
+#[test]
+fn lo_que_cierra_el_navegador_acaba_las_pistas() {
+    let (mut w, sh) = with_streams();
+    js(
+        &mut w,
+        "self.log = [];
+         navigator.mediaDevices.getUserMedia({audio: true}).then(s => {
+             const t = s.getTracks()[0];
+             t.onended = () => log.push('ended ' + t.readyState + ' ' + s.active);
+             const other = t.clone();
+             other.addEventListener('ended', () => log.push('clone'));
+         });
+         navigator.mediaDevices.getUserMedia({audio: true}).catch(e => log.push(e.name));",
+    );
+    let requests: Vec<u32> = asked(&sh).iter().map(|a| a.0).collect();
+    event(&mut w, opened(requests[0], 3));
+    event(&mut w, CaptureEvent::Failed { request: requests[1], error: CaptureError::NotAllowed });
+    event(&mut w, CaptureEvent::Ended { stream: 3 });
+    assert_eq!(js(&mut w, "log.join()"), "NotAllowedError,ended ended false,clone");
+    // Ya no hay nada que parar; y lo que llegue para una peticion de nadie se suelta.
+    assert!(take(&sh).is_empty());
+    event(&mut w, opened(999, 9));
+    assert_eq!(take(&sh), [CaptureOp::Stop { stream: 9 }]);
+}

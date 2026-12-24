@@ -37,6 +37,7 @@ pub mod page_pointer;
 pub(crate) mod permission_policy;
 pub(crate) mod question_guard;
 mod question_keys;
+mod recording;
 mod repost;
 pub use rsm_host::idb;
 pub use rsm_host::inbox;

@@ -32,7 +32,7 @@ rsm-gpuproc.workspace = true
 
 [features]
 # Ganchos de prueba (los activa `rsmium/pruebas` para sus pruebas de integracion); nunca en el binario.
-pruebas = ["rsm-net/pruebas", "rsm-gpuproc/pruebas"]
+pruebas = ["rsm-net/pruebas", "rsm-gpuproc/pruebas", "rsm-capture/pruebas"]
 
 [lints]
 workspace = true

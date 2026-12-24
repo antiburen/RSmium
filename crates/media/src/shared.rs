@@ -690,6 +690,9 @@ const L_BEGIN: usize = 8;
 /// Tramas escritas del todo.
 const L_END: usize = 16;
 
+/// Donde esta, en un anillo en vivo, cuantas tramas lleva escritas (un `u64`).
+pub const LIVE_WRITTEN: usize = L_END;
+
 /// Lado de quien captura: escribe tramas estereo sin mirar quien lee.
 pub struct LiveWriter<M> {
     mem: M,

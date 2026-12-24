@@ -600,7 +600,9 @@ pub mod frame_features {
     pub const MICROPHONE: u32 = 1 << 14;
     /// El navegador ofrece camara y microfono: `navigator.mediaDevices` existe.
     pub const CAPTURE: u32 = 1 << 15;
-    pub const ALL: u32 = 255 | CAMERA | MICROPHONE | CAPTURE;
+    /// El navegador puede abrirlos: `navigator.mediaDevices.getUserMedia` existe.
+    pub const CAPTURE_STREAMS: u32 = 1 << 16;
+    pub const ALL: u32 = 255 | CAMERA | MICROPHONE | CAPTURE | CAPTURE_STREAMS;
 }
 
 /// Lo que el usuario ya decidio sobre los permisos de un sitio, en una palabra: dos bits por

@@ -81,3 +81,24 @@ fn long_names_and_long_lists_are_cut() {
     assert_eq!(v.len(), MAX_DEVICES);
     assert!(v.iter().all(|d| d.is_valid()));
 }
+
+#[test]
+fn the_microphone_asked_for_by_identifier_or_the_default_one() {
+    let mic = |id: &str, default| Device { kind: DeviceKind::AudioInput, system_id: id.into(), label: id.into(), group: String::new(), default };
+    let devices = [mic("a", false), mic("b", true)];
+    let id = |system: &str| {
+        let v = view(&devices, true, false, &key(1), SITE);
+        v.into_iter().find(|d| d.label == system).map(|d| d.id).unwrap_or_default()
+    };
+    let chosen = |exact: &str, ideal: &str| choose(&devices, exact, ideal, &key(1), SITE).map(|d| d.system_id.clone());
+    assert_eq!(chosen("", ""), Ok("b".into()));
+    assert_eq!(chosen("default", ""), Ok("b".into()));
+    assert_eq!(chosen(&id("a"), ""), Ok("a".into()));
+    assert_eq!(chosen("", &id("a")), Ok("a".into()));
+    assert_eq!(chosen("", "nadie"), Ok("b".into()));
+    assert_eq!(chosen("nadie", &id("a")), Err(CaptureError::Overconstrained));
+    // El de otro sitio no vale aqui.
+    let other = choose(&devices, &id("a"), "", &key(1), "https://b.example");
+    assert_eq!(other.map(|d| d.system_id.clone()), Err(CaptureError::Overconstrained));
+    assert_eq!(choose(&[], "", "", &key(1), SITE).err(), Some(CaptureError::NotFound));
+}

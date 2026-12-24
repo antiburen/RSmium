@@ -1435,6 +1435,9 @@ impl w::Host for Bridge {
     fn capture(&mut self) -> bool {
         self.services(false, |s| s.capture())
     }
+    fn capture_streams(&mut self) -> bool {
+        self.services(false, |s| s.capture_streams())
+    }
     fn capture_send(&mut self, op: w::capture::CaptureOp) {
         let mut q = self.q.borrow_mut();
         // La API no deja mas peticiones sin contestar que estas.

@@ -11,8 +11,9 @@
 
 pub mod broker;
 pub mod listing;
+pub mod sessions;
 
-pub use rsm_protocol::capture::{DeviceKind, MediaDevice};
+pub use rsm_protocol::capture::{CaptureError, DeviceKind, MediaDevice};
 use rsm_protocol::capture::{MAX_DEVICES, MAX_LABEL};
 pub use rsm_protocol::captureproc::Device;
 use rsm_sys::crypto::{HashAlg, keys::hmac};
@@ -77,6 +78,23 @@ pub fn view(devices: &[Device], audio: bool, video: bool, ids: &IdKey, origin: &
     }
     out.truncate(MAX_DEVICES);
     out
+}
+
+/// El microfono que abre un `getUserMedia` de `origin`: el que tiene el `deviceId` `exact`; sin
+/// `exact`, el que tiene `ideal` si existe; y si no, el predeterminado.
+pub fn choose<'a>(devices: &'a [Device], exact: &str, ideal: &str, ids: &IdKey, origin: &str) -> Result<&'a Device, CaptureError> {
+    let mut inputs: Vec<&Device> = devices.iter().filter(|d| d.kind == DeviceKind::AudioInput).collect();
+    inputs.sort_by_key(|d| !d.default);
+    let Some(&first) = inputs.first() else { return Err(CaptureError::NotFound) };
+    let named = |id: &str| match id {
+        "default" | "communications" => Some(first),
+        _ => inputs.iter().copied().find(|d| ids.hashed(b'd', origin, &d.system_id) == id),
+    };
+    match (exact, ideal) {
+        ("", "") => Ok(first),
+        ("", ideal) => Ok(named(ideal).unwrap_or(first)),
+        (exact, _) => named(exact).ok_or(CaptureError::Overconstrained),
+    }
 }
 
 /// Como mucho `MAX_LABEL` bytes, sin partir un caracter.

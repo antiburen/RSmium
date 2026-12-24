@@ -9,6 +9,7 @@
 use super::Processes;
 use rsm_capture::broker::{Broker, Source};
 use rsm_capture::listing::{Exposure, Listing};
+use rsm_capture::sessions::Sessions;
 use rsm_capture::{Device, IdKey};
 use rsm_net::permissions_policy::Feature;
 use rsm_protocol::capture::{CaptureEvent, CaptureOp, MediaDevice};
@@ -37,12 +38,22 @@ impl std::fmt::Debug for Config {
 #[derive(Default)]
 pub(crate) struct Captures {
     /// La lista de dispositivos y quien la espera. Se crea al primer uso.
-    listing: Option<Listing<(PageId, DocumentId)>>,
+    pub(crate) listing: Option<Listing<(PageId, DocumentId)>>,
     /// La clave de las ventanas de incognito. Dura lo que sus cookies.
-    private_key: Option<IdKey>,
+    pub(crate) private_key: Option<IdKey>,
     /// Lo decidido, por (incognito, origen superior), de los sitios con documentos (y del que se
     /// va a cargar). Sin entrada, nada.
     sites: HashMap<(bool, String), u32>,
+    /// Lo contestado a la pregunta del microfono: vale solo para ese documento.
+    pub(crate) grants: HashMap<(PageId, DocumentId), bool>,
+    /// Las veces que cada documento ha visto cerrar la pregunta sin contestarla.
+    pub(crate) dismissals: HashMap<(PageId, DocumentId), u8>,
+    #[cfg(feature = "pruebas")]
+    pub(crate) watched: Vec<rsm_sys::ipc::SharedMemory>,
+    /// Los `getUserMedia` en marcha.
+    pub(crate) sessions: Sessions<(PageId, DocumentId)>,
+    /// La pestana de cada documento con indicador.
+    pub(crate) indicated: HashMap<(PageId, DocumentId), PageId>,
 }
 
 impl Processes {
@@ -59,9 +70,19 @@ impl Processes {
         let old = match permissions {
             0 => self.captures.sites.remove(&key),
             _ => self.captures.sites.insert(key, permissions),
-        };
-        if old.unwrap_or(0) == permissions {
+        }
+        .unwrap_or(0);
+        if old == permissions {
             return;
+        }
+        // Bloquear o retirar el microfono corta lo que se este capturando. Cualquier cambio en
+        // los ajustes del sitio vale mas que lo contestado antes en un documento.
+        let microphone = |p| decisions::get(p, PermissionKind::Microphone);
+        let (before, now) = (microphone(old), microphone(permissions));
+        if now == Some(false) || (before == Some(true) && now.is_none()) {
+            self.revoke_capture(incognito, origin);
+        } else if before != now {
+            self.forget_capture_answers(incognito, origin);
         }
         let pages: Vec<PageId> = self
             .pages
@@ -109,7 +130,12 @@ impl Processes {
     pub(crate) fn page_permissions(&self, page: PageId) -> u32 {
         let Some(p) = self.pages.get(&page) else { return 0 };
         let Some(c) = &p.ctx else { return 0 };
-        let site = self.captures.sites.get(&(p.net.incognito, c.top_origin.serialize())).copied().unwrap_or(0);
+        let mut site = self.captures.sites.get(&(p.net.incognito, c.top_origin.serialize())).copied().unwrap_or(0);
+        if let Some(&granted) = self.captures.grants.get(&(page, p.doc))
+            && decisions::get(site, PermissionKind::Microphone).is_none()
+        {
+            site = decisions::with(site, PermissionKind::Microphone, Some(granted));
+        }
         if p.tree.link.is_some() {
             return site & decisions::DELEGABLE;
         }
@@ -141,6 +167,8 @@ impl Processes {
         }
         let Some(listing) = self.listing() else { return };
         match op {
+            CaptureOp::Open { request, exact, ideal } => self.on_capture_open((page, doc), request, exact, ideal),
+            CaptureOp::Stop { stream } => self.on_capture_stop((page, doc), stream),
             CaptureOp::Watch {} => listing.watch((page, doc)),
             CaptureOp::Enumerate { request } => {
                 if let Some(devices) = listing.enumerate((page, doc), request) {
@@ -151,7 +179,7 @@ impl Processes {
     }
 
     /// La lista de dispositivos, si las paginas pueden capturar.
-    fn listing(&mut self) -> Option<&mut Listing<(PageId, DocumentId)>> {
+    pub(crate) fn listing(&mut self) -> Option<&mut Listing<(PageId, DocumentId)>> {
         let config = self.cfg.capture.as_ref()?;
         let inbox = self.inbox.clone();
         let new = || Listing::new(Broker::new(config.source, config.launch_args.clone()), Arc::new(move || inbox.wake()));
@@ -169,39 +197,47 @@ impl Processes {
     /// Las clases que el documento de `page` puede ver ahora.
     fn exposure(&self, page: PageId) -> Exposure {
         let states = self.page_permissions(page);
-        let Some(c) = self.pages.get(&page).and_then(|p| p.ctx.as_ref()) else { return (false, false) };
-        let secure = c.top_origin.is_potentially_trustworthy() && !c.origin.is_opaque() && c.origin.is_potentially_trustworthy();
-        let shown = |kind, feature| secure && c.policy.enabled(feature) && decisions::get(states, kind) == Some(true);
+        let shown = |kind, feature| self.may_use(page, feature) && decisions::get(states, kind) == Some(true);
         (shown(PermissionKind::Microphone, Feature::Microphone), shown(PermissionKind::Camera, Feature::Camera))
     }
 
+    /// Si el documento de `page` es seguro y su politica de permisos admite `feature`.
+    pub(crate) fn may_use(&self, page: PageId, feature: Feature) -> bool {
+        let Some(c) = self.pages.get(&page).and_then(|p| p.ctx.as_ref()) else { return false };
+        let secure = c.top_origin.is_potentially_trustworthy() && !c.origin.is_opaque() && c.origin.is_potentially_trustworthy();
+        secure && c.policy.enabled(feature)
+    }
+
     /// Lo que el documento de `page` ve de `devices` pudiendo ver esas clases.
-    fn device_view(&mut self, page: PageId, (audio, video): Exposure, devices: &[Device]) -> Vec<MediaDevice> {
-        let Some(p) = self.pages.get(&page) else { return Vec::new() };
-        let Some(c) = &p.ctx else { return Vec::new() };
-        // Partidos por el sitio de la pestana: un marco no ve los mismos en dos sitios.
-        let origin = format!("{} {}", c.top_origin.serialize(), c.origin.serialize());
-        let key = if p.net.incognito {
-            if self.captures.private_key.is_none() {
-                self.captures.private_key = IdKey::random();
-            }
-            self.captures.private_key.clone()
-        } else {
-            self.cfg.capture.as_ref().map(|c| c.key.clone())
-        };
-        match key {
-            Some(key) => rsm_capture::view(devices, audio, video, &key, &origin),
+    pub(crate) fn device_view(&mut self, page: PageId, (audio, video): Exposure, devices: &[Device]) -> Vec<MediaDevice> {
+        if self.captures.private_key.is_none() && self.pages.get(&page).is_some_and(|p| p.net.incognito) {
+            self.captures.private_key = IdKey::random();
+        }
+        match self.identity(page) {
+            Some((key, origin)) => rsm_capture::view(devices, audio, video, &key, &origin),
             None => Vec::new(),
         }
     }
 
+    /// Con que se hacen los identificadores que ve el documento de `page`: (clave, sitio).
+    pub(crate) fn identity(&self, page: PageId) -> Option<(IdKey, String)> {
+        let p = self.pages.get(&page)?;
+        let c = p.ctx.as_ref()?;
+        // Partidos por el sitio de la pestana: un marco no ve los mismos en dos sitios.
+        let origin = format!("{} {}", c.top_origin.serialize(), c.origin.serialize());
+        let key = if p.net.incognito { self.captures.private_key.clone() } else { self.cfg.capture.as_ref().map(|c| c.key.clone()) };
+        Some((key?, origin))
+    }
+
     /// Recoge lo que haya llegado del proceso de captura: contesta a quien lo esperaba y avisa de
     /// `devicechange` a quien le cambie lo que ve.
-    pub(super) fn tick_capture(&mut self) {
+    pub(crate) fn tick_capture(&mut self) {
         let Some(mut listing) = self.captures.listing.take() else { return };
         listing.retain(|(page, doc)| self.pages.get(page).is_some_and(|p| p.doc == *doc));
         let update = listing.poll(|(page, _)| self.exposure(page));
+        let acts = self.advance_captures(&mut listing);
         self.captures.listing = Some(listing);
+        self.apply_captures(acts);
         for ((page, doc), request) in update.answers {
             self.answer_devices(page, doc, request, &update.devices);
         }

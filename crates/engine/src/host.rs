@@ -885,6 +885,10 @@ pub trait ScriptServices {
     fn capture(&mut self) -> bool {
         false
     }
+    /// El integrador puede abrirlos (`getUserMedia`).
+    fn capture_streams(&mut self) -> bool {
+        false
+    }
     /// Un permiso que pide la pagina (`Notification.requestPermission()`): `Some` si ya se sabe;
     /// si no, la respuesta llega con `Page::permission_reply(id, ..)`. Sin navegador, denegado.
     fn request_permission(&mut self, what: Permission, id: u32) -> Option<bool> {

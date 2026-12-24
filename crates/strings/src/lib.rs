@@ -189,6 +189,8 @@ pub const PIN: &Text = &Text::new("Fijar", "Pin");
 pub const UNPIN: &Text = &Text::new("No fijar", "Unpin");
 pub const MUTE_TAB: &Text = &Text::new("Silenciar pestaña", "Mute tab");
 pub const UNMUTE_TAB: &Text = &Text::new("Activar el sonido de la pestaña", "Unmute tab");
+pub const STOP_CAPTURE: &Text = &Text::new("Dejar de usar el micrófono", "Stop using the microphone");
+pub const BLOCK_CAPTURE: &Text = &Text::new("Bloquear el micrófono en este sitio", "Block the microphone on this site");
 pub const CLOSE: &Text = &Text::new("Cerrar", "Close");
 pub const CLOSE_OTHERS: &Text = &Text::new("Cerrar otras pestañas", "Close other tabs");
 pub const CLOSE_RIGHT: &Text = &Text::new("Cerrar pestañas a la derecha", "Close tabs to the right");
@@ -620,6 +622,8 @@ pub const ALL: &[(&str, &Text)] = &[
     ("UNPIN", UNPIN),
     ("MUTE_TAB", MUTE_TAB),
     ("UNMUTE_TAB", UNMUTE_TAB),
+    ("STOP_CAPTURE", STOP_CAPTURE),
+    ("BLOCK_CAPTURE", BLOCK_CAPTURE),
     ("CLOSE", CLOSE),
     ("CLOSE_OTHERS", CLOSE_OTHERS),
     ("CLOSE_RIGHT", CLOSE_RIGHT),

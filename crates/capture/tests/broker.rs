@@ -5,6 +5,8 @@
 use rsm_capture::DeviceKind;
 use rsm_capture::broker::{Broker, Deadlines, Reading, Source, StreamEvent, Waker};
 use rsm_capture::listing::{Listing, Update};
+use rsm_capture::sessions::{Act, Sessions};
+use rsm_capture::{CaptureError, Device};
 use rsm_media::shared::{LiveReader, SharedBytes};
 use rsm_protocol::captureproc::{CAPTURE_PROTOCOL_VERSION, FromCapture, ToCapture};
 use rsm_sys::ipc::{Limits, SharedAccess, SharedHandle, SharedMemory};
@@ -441,4 +443,127 @@ fn an_end_that_crosses_a_close_costs_nothing() {
     assert!(broker.running() && broker.streams() == 1 && broker.take_stream_events().is_empty());
     broker.close(second);
     assert!(!broker.running());
+}
+
+/// Sesiones y su lista, con los documentos numerados.
+struct Asked {
+    sessions: Sessions<u8>,
+    listing: Listing<u8>,
+    woken: mpsc::Receiver<()>,
+}
+
+impl Asked {
+    fn new() -> Asked {
+        let (waker, woken) = waker();
+        let listing = Listing::new(Broker::new(Source::Fake, Some(args("capture_child_entry"))), waker);
+        Asked { sessions: Sessions::default(), listing, woken }
+    }
+
+    fn advance(&mut self) -> Vec<Act<u8>> {
+        let _ = self.listing.poll(|_| (false, false));
+        let select = |_, devices: &[Device], exact: &str, _: &str| match exact {
+            "" => devices.iter().find(|d| d.kind == DeviceKind::AudioInput).cloned().ok_or(CaptureError::NotFound),
+            _ => Err(CaptureError::Overconstrained),
+        };
+        self.sessions.advance(&mut self.listing, select)
+    }
+
+    /// Sondea hasta que haya algo que hacer.
+    fn next(&mut self) -> Vec<Act<u8>> {
+        let end = Instant::now() + Duration::from_secs(60);
+        loop {
+            let acts = self.advance();
+            if !acts.is_empty() {
+                return acts;
+            }
+            assert!(Instant::now() < end, "sin noticias de las sesiones");
+            let _ = self.woken.recv_timeout(Duration::from_millis(50));
+        }
+    }
+
+    /// Lo lleva desde la pregunta hasta capturar: devuelve el flujo.
+    fn open(&mut self, who: u8, request: u32) -> u32 {
+        let asked = self.sessions.start(who, request, String::new(), String::new());
+        let [Act::Ask { token, .. }] = asked[..] else { panic!("{asked:?}") };
+        assert!(self.sessions.answer(token, true).is_empty());
+        let mut acts = self.next();
+        if let [Act::Indicate { token, .. }] = acts[..] {
+            // Antes de que el indicador se vea no hay nada abierto.
+            let _ = self.advance();
+            assert_eq!(self.listing.broker().streams(), self.streams_of_others(who));
+            assert!(self.sessions.indicated(token, true, &mut self.listing).is_empty());
+            acts = self.next();
+        }
+        match acts[..] {
+            [Act::Opened { stream, .. }] => stream,
+            _ => panic!("{acts:?}"),
+        }
+    }
+
+    fn streams_of_others(&self, who: u8) -> usize {
+        (0..=u8::MAX).filter(|w| *w != who).map(|w| self.sessions.live(w).count()).sum()
+    }
+}
+
+#[test]
+fn one_question_and_nothing_opens_before_it_and_the_indicator() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let mut a = Asked::new();
+    let asked = a.sessions.start(1, 1, String::new(), String::new());
+    let [Act::Ask { token, .. }] = asked[..] else { panic!("{asked:?}") };
+    // Las que llegan mientras tanto comparten la pregunta.
+    assert!(a.sessions.start(1, 2, String::new(), String::new()).is_empty());
+    let _ = a.advance();
+    assert!(!a.listing.broker().running(), "sin permiso no se lanza nada");
+    let refused = |request| Act::Failed { who: 1, request, error: CaptureError::NotAllowed };
+    assert_eq!(a.sessions.answer(token, false), [refused(1), refused(2)]);
+    assert!(a.sessions.answer(token, true).is_empty() && !a.listing.broker().running());
+
+    // Indicador que no se puede mostrar: no se abre.
+    let asked = a.sessions.start(1, 3, String::new(), String::new());
+    let [Act::Ask { token, .. }] = asked[..] else { panic!("{asked:?}") };
+    a.sessions.answer(token, true);
+    let acts = a.next();
+    let [Act::Indicate { token, .. }] = acts[..] else { panic!("{acts:?}") };
+    assert_eq!(a.listing.broker().streams(), 0);
+    assert_eq!(a.sessions.indicated(token, false, &mut a.listing), [refused(3)]);
+    assert!(!a.sessions.indicating(|_| true));
+    assert_eq!(a.listing.broker().streams(), 0);
+    assert!(a.sessions.indicated(token, true, &mut a.listing).is_empty());
+
+    // Un `deviceId` que no hay.
+    let asked = a.sessions.start(1, 4, "otro".into(), String::new());
+    let [Act::Ask { token, .. }] = asked[..] else { panic!("{asked:?}") };
+    a.sessions.answer(token, true);
+    assert_eq!(a.next(), [Act::Failed { who: 1, request: 4, error: CaptureError::Overconstrained }]);
+}
+
+#[test]
+fn revoking_forgetting_and_stopping_stop_the_ring() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let mut a = Asked::new();
+    let (first, second, third) = (a.open(1, 1), a.open(2, 2), a.open(3, 3));
+    let mut rings: Vec<_> = [first, second, third].iter().map(|&s| listener(a.listing.broker(), s)).collect();
+    for ring in &mut rings {
+        hear(ring, 480);
+    }
+    // Revocar: acaba y se le dice.
+    let acts = a.sessions.revoke(|who| who == 1, Some(&mut a.listing));
+    assert_eq!(acts, [Act::Ended { who: 1, stream: first }, Act::Idle { who: 1 }]);
+    silence(&mut rings[0]);
+    hear(&mut rings[1], 480);
+    // El documento ya no esta: se cierra sin decirle nada.
+    assert_eq!(a.sessions.retain(|who| who != 2, Some(&mut a.listing)), [Act::Idle { who: 2 }]);
+    silence(&mut rings[1]);
+    hear(&mut rings[2], 480);
+    // Otro documento no puede parar un flujo ajeno.
+    assert!(a.sessions.stop(1, third, &mut a.listing).is_empty());
+    assert_eq!(a.listing.broker().streams(), 1);
+    assert_eq!(a.sessions.stop(3, third, &mut a.listing), [Act::Idle { who: 3 }]);
+    silence(&mut rings[2]);
+    assert!(!a.listing.broker().running());
 }

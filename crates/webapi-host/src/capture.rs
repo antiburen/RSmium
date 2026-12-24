@@ -18,16 +18,42 @@ pub struct MediaDevice {
     pub group: String,
 }
 
-/// Lo que pide el documento (ver [`Host::capture_send`](crate::host::Host::capture_send)).
+/// Lo capturado por un microfono, tal como va llegando.
+pub trait AudioFeed: std::fmt::Debug + Send + Sync {
+    /// Tramas por segundo; 0 si aun no se sabe.
+    fn rate(&self) -> u32;
+    /// Anade a `out` hasta `max` tramas estereo que no se hayan leido ya por este lector y
+    /// devuelve cuantas. No espera.
+    fn read(&self, out: &mut Vec<f32>, max: usize) -> usize;
+    /// Otro lector del mismo flujo, con su propia posicion, que empieza por lo que llegue a
+    /// partir de ahora.
+    fn reader(&self) -> std::sync::Arc<dyn AudioFeed>;
+}
+
+/// Por que no se abrio un dispositivo: el nombre de la excepcion.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptureError {
+    NotAllowed,
+    NotFound,
+    NotReadable,
+    Overconstrained,
+}
+
+/// Lo que pide el documento (ver [`Host::capture_send`](crate::host::Host::capture_send)).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CaptureOp {
     /// `enumerateDevices()`; se contesta con [`CaptureEvent::Devices`] y el mismo `request`.
     Enumerate { request: u32 },
     /// El documento tiene `navigator.mediaDevices`: hay que avisarle de `devicechange`.
     Watch,
+    /// `getUserMedia({audio})`; `exact` e `ideal`: el `deviceId` pedido asi, o vacio. Se
+    /// contesta con [`CaptureEvent::Opened`] o [`CaptureEvent::Failed`].
+    Open { request: u32, exact: String, ideal: String },
+    /// Ya no queda ninguna pista viva del flujo.
+    Stop { stream: u32 },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub enum CaptureEvent {
     Devices {
         request: u32,
@@ -35,4 +61,18 @@ pub enum CaptureEvent {
     },
     /// Cambio lo que el documento puede ver.
     Changed,
+    Opened {
+        request: u32,
+        stream: u32,
+        device: MediaDevice,
+        feed: std::sync::Arc<dyn AudioFeed>,
+    },
+    Failed {
+        request: u32,
+        error: CaptureError,
+    },
+    /// El integrador cerro el flujo: sus pistas acaban.
+    Ended {
+        stream: u32,
+    },
 }
