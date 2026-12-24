@@ -139,7 +139,7 @@ fn budget(tab: p::PageId) -> e::PageBudget {
 /// Mensaje pendiente de enviar al navegador.
 enum Out {
     SetCookie(String),
-    Storage(p::StorageOp),
+    Storage(area::Write),
     SessionStorage(p::StorageOp),
     /// `document.requestStorageAccess()` con este numero de la pagina.
     StorageAccess(u32),
@@ -205,12 +205,25 @@ fn web_body_timing(b: &p::BodyTiming) -> rsm_webapi::BodyTiming {
 }
 
 impl Out {
+    /// Los bytes que cuentan para el cupo: los de las claves y valores que lleva.
+    fn weight(&self) -> usize {
+        match self {
+            Out::Storage(area::Write { op, .. }) | Out::SessionStorage(op) => match op {
+                p::StorageOp::Set { key, value } => key.len() + value.len(),
+                p::StorageOp::Get { key } | p::StorageOp::Remove { key } => key.len(),
+                p::StorageOp::Clear {} | p::StorageOp::Keys {} => 0,
+            },
+            _ => 0,
+        }
+    }
+
     /// Si es una escritura, la manda; lo demas, que necesita al motor, lo devuelve.
     fn write(self, host: &mut dyn EngineHost) -> Option<Out> {
         match self {
             Out::SetCookie(line) => host.set_cookie(&line),
-            Out::Storage(op) => {
-                host.storage(op);
+            Out::Storage(w) => {
+                w.sent.set(true);
+                host.storage(w.n, w.op.clone());
             }
             Out::SessionStorage(op) => host.session_storage(op),
             other => return Some(other),
@@ -221,19 +234,23 @@ impl Out {
 
 impl Services {
     /// Manda `m` por el canal, si es una escritura y lo hay: el navegador la tiene antes que
-    /// cuanto venga despues, lo pida este documento, otro de su agente o un worker, y antes de que
-    /// un dialogo pare el hilo.
-    fn wired(&self, m: &Out) -> bool {
+    /// cuanto venga despues, lo pida este documento u otro de su agente, y antes de que un dialogo
+    /// pare el hilo. (Un worker pide por el hilo de la ventana, que manda lo escrito antes de
+    /// atenderle.)
+    fn wired(&self, out: &Out) -> bool {
         let Some(chan) = &self.wire else { return false };
         let (page, doc) = self.gl;
-        let m = match m {
+        let m = match out {
             Out::SetCookie(line) => p::ToBrowser::SetCookie { page, doc, line: line.clone() },
-            // La respuesta a una escritura no la mira nadie.
-            Out::Storage(op) => p::ToBrowser::Storage { page, doc, request: 0, op: op.clone() },
+            Out::Storage(w) => p::ToBrowser::Storage { page, doc, request: w.n, op: w.op.clone() },
             Out::SessionStorage(op) => p::ToBrowser::SessionStorage { page, doc, op: op.clone() },
             _ => return false,
         };
-        chan.send(&m.encode()).is_ok()
+        let sent = chan.send(&m.encode()).is_ok();
+        if let (true, Out::Storage(w)) = (sent, out) {
+            w.sent.set(true);
+        }
+        sent
     }
 
     /// Como [`Out::write`], por el canal si lo hay: todas las escrituras van por el mismo sitio y
@@ -246,7 +263,7 @@ impl Services {
         // Con cupo y nada delante, en el acto.
         if self.out.is_empty() && self.wire.is_some() {
             self.refill();
-            if self.quota >= 1.0 && self.wired(&m) {
+            if self.quota >= 1.0 && area::spend(m.weight(), 0, Instant::now()) && self.wired(&m) {
                 self.quota -= 1.0;
                 return;
             }
@@ -277,6 +294,7 @@ impl Services {
         let mut room = (self.quota + OUT_DEBT).max(OUT_AHEAD) as usize;
         let mut waiting = VecDeque::new();
         while room > 0
+            && self.out.front().is_some_and(|m| area::spend(m.weight(), area::BYTE_DEBT, Instant::now()))
             && let Some(m) = self.out.pop_front()
         {
             match self.deliver(m, host) {
@@ -488,8 +506,8 @@ impl e::ScriptServices for Services {
         if !self.storage_allowed {
             return Err(e::StorageError::Denied);
         }
-        let local = self.local.clone();
-        let mut local = local.borrow_mut();
+        let shared = self.local.clone();
+        let mut local = shared.borrow_mut();
         let (area, bytes) = if session {
             let a = self.session.entry(self.origin.clone()).or_default();
             (&mut a.0, &mut a.1)
@@ -527,12 +545,15 @@ impl e::ScriptServices for Services {
                 p::StorageOp::Clear {}
             }
         };
+        drop(local);
         if !session || self.session_synced {
-            if matches!(sent, p::StorageOp::Clear {}) {
+            let clear = matches!(sent, p::StorageOp::Clear {});
+            let message = if session { Out::SessionStorage(sent) } else { Out::Storage(area::Write::new(&shared, sent)) };
+            if clear {
                 // Lo que quedara por enviar de esta area ya no importa.
                 self.out.retain(|m| !matches!((m, session), (Out::Storage(_), false) | (Out::SessionStorage(_), true)));
             }
-            self.push(if session { Out::SessionStorage(sent) } else { Out::Storage(sent) });
+            self.push(message);
         }
         Ok(e::StorageReply::Done)
     }
@@ -1089,7 +1110,7 @@ impl Engine {
         self.forms.report(&self.page, host, leaving);
         let mut s = self.services.borrow_mut();
         s.refill();
-        while s.quota >= 1.0 {
+        while s.quota >= 1.0 && s.out.front().is_some_and(|m| area::spend(m.weight(), 0, Instant::now())) {
             let Some(m) = s.out.pop_front() else { break };
             s.quota -= 1.0;
             match s.deliver(m, host) {
@@ -1140,6 +1161,33 @@ impl PageEngine for Engine {
     }
     fn script_context(&mut self, _host: &mut dyn EngineHost, ctx: ScriptContext) {
         self.context = Some(ctx);
+    }
+    fn storage_changed(&mut self, host: &mut dyn EngineHost, doc: p::DocumentId, change: &p::StorageChange, tell: bool) {
+        let (key, new) = (change.key.as_deref(), change.new.as_deref());
+        // La copia con la que un documento que aun carga va a empezar.
+        if let Some(c) = self.context.as_mut().filter(|c| c.doc == doc) {
+            c.local.retain(|i| key.is_some_and(|k| i.0 != k));
+            if let (Some(k), Some(v)) = (key, new) {
+                c.local.push((k.to_string(), v.to_string()));
+            }
+        }
+        if host.document() != doc {
+            return;
+        }
+        let s = self.services.borrow();
+        if !s.storage_allowed {
+            return;
+        }
+        let old = match key {
+            Some(k) if change.old_omitted => s.local.borrow().items.get(k).cloned(),
+            _ => change.old.clone(),
+        };
+        s.local.borrow_mut().remote(key, new);
+        drop(s);
+        if tell {
+            let (key, new, url) = (change.key.clone(), change.new.clone(), change.url.clone());
+            self.page.storage_changed(&mut Bridge(host, &self.services), key, old, new, url);
+        }
     }
     fn window_state(&mut self, host: &mut dyn EngineHost, doc: u64, state: p::WindowState) {
         let state = match state {
@@ -1778,7 +1826,7 @@ mod tests {
         assert_eq!(s.storage(true, e::StorageOp::Set("s", "1")), Ok(e::StorageReply::Done));
         assert_eq!(s.out.len(), 1);
         assert_eq!(s.storage(false, e::StorageOp::Clear), Ok(e::StorageReply::Done));
-        assert!(matches!(s.out.back(), Some(Out::Storage(p::StorageOp::Clear {}))) && s.out.len() == 1);
+        assert!(matches!(s.out.back(), Some(Out::Storage(area::Write { op: p::StorageOp::Clear {}, .. }))) && s.out.len() == 1);
         s.storage_allowed = false;
         assert_eq!(s.storage(false, e::StorageOp::Keys), Err(e::StorageError::Denied));
     }

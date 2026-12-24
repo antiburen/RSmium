@@ -34,6 +34,7 @@ mod network;
 pub mod page_events;
 mod service_workers;
 mod shared_workers;
+mod storage_events;
 pub mod timing;
 mod uploads;
 mod windows;

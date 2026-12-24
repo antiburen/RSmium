@@ -8,6 +8,7 @@
 //! falta un gesto del usuario en el propio marco y se le pregunta; la decision se recuerda.
 
 use crate::host::{DocContext, NetContext, PageEvent, PageState, Processes};
+use crate::storage_events::{Writer, is_write};
 use rsm_net::cookies::{CookieContext, CookieJar, SameSiteContext, SiteRule};
 use rsm_protocol::{DocumentId, PageId, RequestId, StorageOp, ToRenderer, limits, sandbox};
 use rsm_url::{Origin, Site, Url};
@@ -86,10 +87,8 @@ pub(crate) fn retire(p: &mut PageState, cross: bool, csp: Vec<String>, window: s
 
 /// Escritura del documento retirado `doc` de `p` desde el renderer `host`. Lo demas, o fuera de
 /// plazo o de presupuesto, se ignora.
-pub(crate) fn retired_write(p: &mut PageState, host: u32, doc: DocumentId, m: &rsm_protocol::ToBrowser) {
-    if let Some(r) = p.retired.as_mut() {
-        write(r, &p.net, host, doc, m);
-    }
+pub(crate) fn retired_write(p: &mut PageState, host: u32, doc: DocumentId, m: &rsm_protocol::ToBrowser) -> Option<Writer> {
+    write(p.retired.as_mut()?, &p.net, host, doc, m)
 }
 
 /// Paginas cerradas que pueden enviar aun lo de su documento retirado: el renderer corre sus
@@ -132,17 +131,18 @@ impl ClosedPages {
     }
 
     /// Escritura de la pagina cerrada `page` (ver [`retired_write`]).
-    pub(crate) fn write(&mut self, host: u32, page: PageId, doc: DocumentId, m: &rsm_protocol::ToBrowser) {
-        if let Some((net, r)) = self.get(host, page) {
-            write(r, net, host, doc, m);
-        }
+    pub(crate) fn write(&mut self, host: u32, page: PageId, doc: DocumentId, m: &rsm_protocol::ToBrowser) -> Option<Writer> {
+        let (net, r) = self.get(host, page)?;
+        write(r, net, host, doc, m)
     }
 }
 
-fn write(r: &mut Retired, net: &NetContext, host: u32, doc: DocumentId, m: &rsm_protocol::ToBrowser) {
+/// Aplica la escritura `m` del documento retirado, salvo las de `localStorage`: esas se devuelven
+/// a quien las reparte entre procesos.
+fn write(r: &mut Retired, net: &NetContext, host: u32, doc: DocumentId, m: &rsm_protocol::ToBrowser) -> Option<Writer> {
     use rsm_protocol::ToBrowser as B;
     if r.doc != doc || r.host != host || r.left == 0 || std::time::Instant::now() >= r.until {
-        return;
+        return None;
     }
     match m {
         B::SetCookie { line, .. } => {
@@ -162,14 +162,16 @@ fn write(r: &mut Retired, net: &NetContext, host: u32, doc: DocumentId, m: &rsm_
                 let _ = store.apply("", &r.ctx.origin.serialize(), op);
             }
         }
-        B::Storage { op: op @ (StorageOp::Set { .. } | StorageOp::Remove { .. } | StorageOp::Clear {}), .. } => {
+        B::Storage { op, .. } if is_write(op) => {
             r.left -= 1;
             if !r.ctx.origin.is_opaque() && !r.data_blocked {
-                let _ = net.storage.apply(&r.partition, &r.ctx.origin.serialize(), op);
+                let (store, partition) = (net.storage.clone(), r.partition.clone());
+                return Some(Writer { doc, store, partition, origin: r.ctx.origin.serialize(), url: r.ctx.url.as_str().to_string() });
             }
         }
         _ => {}
     }
+    None
 }
 
 /// El documento actual de la pagina tiene acceso concedido a sus cookies sin particionar

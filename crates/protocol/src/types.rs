@@ -488,6 +488,29 @@ wire_enum! {
     }
 }
 
+wire_struct! {
+    /// Un cambio de un area de `localStorage`, contado a un proceso que la tiene: la escritura de un
+    /// documento, o el borrado de los datos por el usuario. Es tambien la respuesta a cada escritura.
+    #[derive(Default)]
+    pub struct StorageChange {
+        /// El numero de la escritura de este proceso que se contesta, o 0.
+        pub write: RequestId,
+        /// El documento que escribio, si es de este proceso, o 0: a el no se le avisa.
+        pub writer: DocumentId,
+        /// `None`: se vacio el area.
+        pub key: Option<String>,
+        /// El valor anterior. Con `old_omitted`, no cabia en el mensaje: es el que el proceso tenia.
+        pub old: Option<String>,
+        pub old_omitted: bool,
+        /// El que tiene ahora (con una escritura rechazada, el que manda).
+        pub new: Option<String>,
+        /// La direccion del documento que escribio.
+        pub url: String,
+        /// Si sus documentos reciben el evento `storage` (cambio algo que hizo un script).
+        pub event: bool,
+    }
+}
+
 wire_enum! {
     pub enum StorageResult {
         Value = 1 { value: Option<String> },

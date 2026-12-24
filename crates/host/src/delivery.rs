@@ -66,6 +66,8 @@ fn page_of(m: &ToRenderer) -> Option<PageId> {
         | R::SetColorScheme { .. }
         | R::MessageCredit { .. }
         | R::CookiesChanged {}
+        // Lleva sus documentos: el renderer mira si cada uno sigue en su pagina.
+        | R::StorageChanged { .. }
         | R::Gl { .. } => None,
         R::CreatePage { page, .. }
         | R::ClosePage { page }

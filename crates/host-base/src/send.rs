@@ -88,6 +88,8 @@ pub fn is_control(m: &ToRenderer) -> bool {
         | R::Capture { .. }
         | R::CookieReply { .. }
         | R::StorageReply { .. }
+        // Detras del contexto de los documentos a los que cuenta lo que cambio despues.
+        | R::StorageChanged { .. }
         | R::Idb { .. }
         | R::Cache { .. }
         // El arranque del hilo va detras de su documento, y sus mensajes en orden.

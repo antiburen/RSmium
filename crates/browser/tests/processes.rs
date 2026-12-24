@@ -1252,6 +1252,10 @@ fn hostile_main() -> ! {
             while let Ok(b) = chan.recv() {
                 match ToRenderer::decode(&b) {
                     Ok(ToRenderer::CookieReply { cookies, .. }) => send(&report(format!("cookies [{cookies}]"))),
+                    // A una escritura se contesta con su numero y en que quedo la clave.
+                    Ok(ToRenderer::StorageChanged { to, change }) => {
+                        send(&report(format!("escritura {} {:?} {:?} {}", change.write, change.old, change.new, to.len())))
+                    }
                     Ok(ToRenderer::StorageReply { request, result, .. }) => {
                         send(&report(format!("almacen {request} {result:?}")));
                         if request == 3 {
@@ -2627,7 +2631,7 @@ fn a_renderer_asking_for_a_blocked_sites_data_gets_nothing() {
         }
         let said = p.console(page).join("\n");
         assert!(said.contains("contexto bloqueado=true cookies=[] local=0"), "{said}");
-        assert!(said.contains("cookies []") && said.contains("almacen 2 Failed") && said.contains("almacen 3 Failed"), "{said}");
+        assert!(said.contains("cookies []") && said.contains("escritura 2 None None 0") && said.contains("almacen 3 Failed"), "{said}");
         assert!(p.violations.is_empty(), "{:?}", p.violations);
         // Ni se ha escrito nada, ni se ha borrado lo que habia.
         assert_eq!(stored(&net, "antes"), StorageResult::Value { value: Some("1".into()) });

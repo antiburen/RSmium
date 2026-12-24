@@ -430,3 +430,149 @@ fn a_script_reads_the_cookies_of_a_response_as_soon_as_it_learns_of_it() {
     });
     assert_eq!(got.as_deref(), Some("vuelta bien"));
 }
+
+fn area_pages(path: &str, _: u16) -> &'static str {
+    if !path.starts_with("/area") {
+        return "";
+    }
+    r#"<!DOCTYPE html><body><script>
+let n = 0;
+const corto = v => v && v.length > 20 ? v.length : v;
+onstorage = e => {
+  n++;
+  document.title = ['ev', n, e.key, corto(e.oldValue), corto(e.newValue), e.url.split('/').pop(), e.storageArea === localStorage, e.isTrusted].join('|');
+};
+// Lee la copia del proceso hasta que tenga `k`: llega cuando el navegador lo cuenta.
+function cuando(k, f) { localStorage.getItem(k) ? f() : setTimeout(cuando, 5, k, f); }
+document.title = 'listo';
+</script>"#
+}
+
+impl Browser {
+    /// Dos pestanas de la misma area en renderers distintos.
+    fn two_in_one_area(tune: impl FnOnce(&mut HostConfig)) -> (Browser, u32, u32) {
+        let port = serve(area_pages);
+        let mut b = Browser::with(tune);
+        let one = b.open(&format!("http://127.0.0.1:{port}/area?a"), "");
+        let two = b.open(&format!("http://127.0.0.1:{port}/area?b"), "aparte");
+        b.title(one, "listo");
+        b.title(two, "listo");
+        (b, one, two)
+    }
+
+    fn eval(&mut self, page: u32, code: &str) {
+        self.p.test_eval(page, code);
+    }
+
+    /// El primer titulo de `page` que empiece por `prefix`.
+    fn answer(&mut self, page: u32, prefix: &str) -> String {
+        let find = |evs: &[PageEvent]| {
+            evs.iter().find_map(|e| match e {
+                PageEvent::Title { page: p, title } if *p == page && title.starts_with(prefix) => Some(title.clone()),
+                _ => None,
+            })
+        };
+        self.until(prefix, |_, evs| find(evs).is_some());
+        find(&self.events).unwrap_or_default()
+    }
+}
+
+/// Lo que escribe un documento lo leen los de su area en otro proceso, que reciben el evento
+/// `storage`; quien escribe, no.
+#[test]
+fn what_one_process_stores_the_others_of_its_area_hear_of() {
+    let (mut b, one, two) = Browser::two_in_one_area(|_| {});
+    b.eval(one, "localStorage.setItem('k', '1')");
+    b.title(two, "ev|1|k||1|area?a|true|true");
+    b.eval(two, "document.title = 'lee ' + localStorage.getItem('k'); localStorage.setItem('k', '2')");
+    b.title(two, "lee 1");
+    b.title(one, "ev|1|k|1|2|area?b|true|true");
+    b.eval(one, "localStorage.removeItem('k')");
+    b.title(two, "ev|2|k|2||area?a|true|true");
+    b.eval(one, "localStorage.setItem('j', 'x'); localStorage.clear()");
+    b.title(two, "ev|4||||area?a|true|true");
+    // Quien escribio no oyo lo suyo: solo lo de `two`.
+    b.eval(one, "setTimeout(() => document.title = 'oidos ' + n + ' ' + localStorage.length)");
+    b.title(one, "oidos 1 0");
+}
+
+/// Dos procesos que escriben a la vez la misma clave acaban viendo lo mismo.
+#[test]
+fn two_processes_writing_at_once_end_with_the_same_value() {
+    let (mut b, one, two) = Browser::two_in_one_area(|_| {});
+    let write = |me: &str, other: &str| {
+        format!(
+            "onstorage = null; for (let i = 0; i < 300; i++) localStorage.setItem('k', '{me}' + i); localStorage.setItem('fin-{me}', '1'); \
+             cuando('fin-{other}', () => {{ localStorage.setItem('tras-{me}', '1'); cuando('tras-{other}', () => document.title = 'queda ' + localStorage.getItem('k')); }});"
+        )
+    };
+    b.eval(one, &write("a", "b"));
+    b.eval(two, &write("b", "a"));
+    let (seen_one, seen_two) = (b.answer(one, "queda "), b.answer(two, "queda "));
+    assert_eq!(seen_one, seen_two);
+    assert!(seen_one.ends_with("299"), "{seen_one}");
+}
+
+/// Dos escrituras que caben cada una pero no juntas: la que el navegador rechaza se deshace en el
+/// proceso que la hizo, y los dos quedan con lo que el navegador guarda.
+#[test]
+fn a_write_over_the_quota_between_two_processes_is_undone_where_it_was_made() {
+    let (mut b, one, two) = Browser::two_in_one_area(|_| {});
+    let write = |me: &str, other: &str| {
+        format!(
+            "onstorage = null; localStorage.setItem('{me}', 'x'.repeat(3 << 20)); localStorage.setItem('fin-{me}', '1'); \
+             cuando('fin-{other}', () => {{ localStorage.setItem('tras-{me}', '1'); \
+             cuando('tras-{other}', () => document.title = 'quedan ' + ['a', 'b'].filter(k => localStorage.getItem(k)).join()); }});"
+        )
+    };
+    // Las dos ordenes salen antes de que el navegador atienda ninguna escritura.
+    b.eval(one, &write("a", "b"));
+    b.eval(two, &write("b", "a"));
+    let (seen_one, seen_two) = (b.answer(one, "quedan "), b.answer(two, "quedan "));
+    assert_eq!(seen_one, seen_two);
+    assert!(seen_one == "quedan a" || seen_one == "quedan b", "{seen_one}");
+}
+
+/// Al borrar los datos, las copias de los procesos se vacian; lo que escribe una pagina al cerrarse
+/// llega a las demas, y una congelada se pone al dia sin eventos.
+#[test]
+fn clearing_closing_and_freezing_keep_every_copy_up_to_date() {
+    let (mut b, one, two) = Browser::two_in_one_area(|_| {});
+    b.eval(one, "localStorage.setItem('k', '1')");
+    b.title(two, "ev|1|k||1|area?a|true|true");
+
+    b.net.storage.clear_origins(|_| true);
+    // El borrado sale en la siguiente vuelta, delante de la orden de despues.
+    let mut out = Vec::new();
+    b.p.poll(&mut out);
+    b.events.extend(out);
+    b.eval(two, "document.title = 'borrado ' + localStorage.length + ' ' + n");
+    b.title(two, "borrado 0 1");
+
+    b.p.freeze(two);
+    b.until("congelada", |_, evs| evs.iter().any(|e| matches!(e, PageEvent::Frozen { page, ok: true } if *page == two)));
+    b.eval(one, "localStorage.setItem('k', 'mientras'); onpagehide = () => localStorage.setItem('adios', 'si'); document.title = 'puesto'");
+    b.title(one, "puesto");
+    b.p.set_visible(two, true);
+    b.p.thaw(two);
+    b.eval(two, "setTimeout(() => document.title = 'vuelve ' + localStorage.getItem('k') + ' ' + n)");
+    b.title(two, "vuelve mientras 1");
+
+    b.p.close_page(one);
+    b.title(two, "ev|2|adios||si|area?a|true|true");
+}
+
+/// El que mas escribe sin saltarse su cupo de bytes (claves de 4 MiB una tras otra) no hace que el
+/// navegador expulse a nadie, y todo llega.
+#[test]
+fn the_heaviest_writer_that_keeps_to_its_budget_is_not_expelled() {
+    let (mut b, one, two) = Browser::two_in_one_area(|_| {});
+    b.eval(one, "const v = 'x'.repeat(4 << 20); for (let i = 0; i < 40; i++) { localStorage.setItem('k', v.slice(i)); }");
+    // De cinco en cinco: el plazo de cada espera es contra un cuelgue, no contra una maquina lenta.
+    for done in (5..=40).step_by(5) {
+        b.answer(two, &format!("ev|{done}|k|"));
+    }
+    assert!(b.p.violations.is_empty() && !b.gone(one) && !b.gone(two), "{:?}", b.p.violations);
+    b.eval(two, "document.title = 'largo ' + localStorage.getItem('k').length");
+    b.title(two, &format!("largo {}", (4 << 20) - 39));
+}

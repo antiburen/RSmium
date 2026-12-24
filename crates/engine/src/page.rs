@@ -435,6 +435,14 @@ impl Page {
         self.sync(host);
     }
 
+    /// Otro documento cambio el `localStorage` de este: el evento `storage`.
+    pub fn storage_changed(&mut self, host: &mut dyn Host, key: Option<String>, old: Option<String>, new: Option<String>, url: String) {
+        if let Some(d) = &mut self.doc {
+            d.js(|w| w.storage_changed(key, old, new, url));
+        }
+        self.sync(host);
+    }
+
     fn apply_window_context(&mut self) {
         if let (Some(s), Some(state)) = (self.doc.as_mut().and_then(|d| d.dom.script_mut()), &self.window_context) {
             s.window.window_state(state.clone());

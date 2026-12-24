@@ -45,6 +45,7 @@ pub use rsm_mediahost::{gpu_memory, media, mixer};
 
 use crate::inbox::{Inbox, Waker};
 use crate::storage::LocalStorage;
+use crate::storage_events::{self, STORAGE_BURST};
 pub(crate) use broker::DocContext;
 use rsm_net::Client;
 use rsm_net::permissions_policy::Feature;
@@ -193,7 +194,7 @@ impl Default for HostConfig {
 }
 
 /// Cupo de mensajes de un renderer: se gasta con cada mensaje y se repone a ritmo constante.
-struct MessageQuota {
+pub(crate) struct MessageQuota {
     updated: Instant,
     left: f64,
 }
@@ -205,9 +206,14 @@ impl MessageQuota {
 
     /// Gasta un mensaje. `false` si el cupo esta agotado.
     fn take(&mut self, now: Instant, burst: u32, rate: u32) -> bool {
+        self.spend(1.0, now, burst, rate)
+    }
+
+    /// Gasta `amount` del cupo. `false` si no quedaba tanto.
+    pub(crate) fn spend(&mut self, amount: f64, now: Instant, burst: u32, rate: u32) -> bool {
         let elapsed = now.saturating_duration_since(self.updated).as_secs_f64();
-        self.updated = now;
-        self.left = (self.left + elapsed * f64::from(rate)).min(f64::from(burst)) - 1.0;
+        self.updated = self.updated.max(now);
+        self.left = (self.left + elapsed * f64::from(rate)).min(f64::from(burst)) - amount;
         self.left >= 0.0
     }
 }
@@ -294,6 +300,9 @@ pub(crate) enum HostMsg {
     Renderer {
         host: u32,
         msg: Result<Vec<u8>, String>,
+        /// Cuando se leyo del canal: los cupos de bytes miden el ritmo de quien manda, no el de
+        /// quien atiende.
+        at: Instant,
     },
     FetchDone {
         page: PageId,
@@ -381,6 +390,8 @@ pub(crate) struct RendererHost {
     unacked: Option<Unacked>,
     quota: MessageQuota,
     bulk_quota: MessageQuota,
+    /// Bytes de escrituras de almacenamiento (ver `storage_events`).
+    storage_quota: MessageQuota,
     /// Mensaje de ventana o puerto que llega en trozos: de que pagina y documento, lo que va y el
     /// sitio de la ventana que ocupa.
     parts: Option<((PageId, DocumentId), Vec<u8>, delivery::Credit)>,
@@ -804,10 +815,10 @@ impl Processes {
                 }
                 if c2.pending.fetch_add(1, Ordering::AcqRel) >= max_pending {
                     c2.flooded.store(true, Ordering::Release);
-                    inbox.push(HostMsg::Renderer { host: id, msg: Err("inundacion de mensajes".into()) });
+                    inbox.push(HostMsg::Renderer { host: id, msg: Err("inundacion de mensajes".into()), at: Instant::now() });
                     return;
                 }
-                inbox.push(HostMsg::Renderer { host: id, msg: r.map_err(|e| e.to_string()) });
+                inbox.push(HostMsg::Renderer { host: id, msg: r.map_err(|e| e.to_string()), at: Instant::now() });
             })
             .map_err(|e| e.to_string())?;
         let chan = Arc::new(chan);
@@ -842,6 +853,7 @@ impl Processes {
                 hung: false,
                 unacked: None,
                 quota: MessageQuota::new(now, self.cfg.message_burst),
+                storage_quota: MessageQuota::new(now, STORAGE_BURST),
                 bulk_quota: MessageQuota::new(now, self.cfg.message_burst.saturating_mul(4)),
                 background: None,
                 boosted: false,
@@ -1306,6 +1318,7 @@ impl Processes {
         let response = broker::to_document_head(head);
         // Antes del documento, lo que sus scripts pueden usar con respuesta inmediata.
         let decided = self.page_permissions(page);
+        self.storage_cleared();
         let p = self.pages.get(&page)?;
         let mut context = self.scripts.context(page, doc, p.ctx.as_ref()?, &p.net, referrer, history_length);
         // El documento de la pestana estrena agente: sus marcos anteriores ya no estan.
@@ -1760,6 +1773,7 @@ impl Processes {
     /// Procesa mensajes pendientes y la vigilancia periodica.
     pub fn poll(&mut self, out: &mut Vec<PageEvent>) {
         out.append(&mut self.deferred);
+        self.storage_cleared();
         self.idb.tick();
         self.tick_capture();
         self.pump_storage(out);
@@ -1767,12 +1781,12 @@ impl Processes {
         let msgs = self.inbox.drain(MAX_MESSAGES_PER_POLL);
         for m in msgs {
             match m {
-                HostMsg::Renderer { host, msg } => {
+                HostMsg::Renderer { host, msg, at } => {
                     if let Some(h) = self.hosts.get(&host) {
                         h.counters.pending.fetch_sub(1, Ordering::AcqRel);
                     }
                     match msg {
-                        Ok(data) => self.on_message(host, &data, out),
+                        Ok(data) => self.on_message(host, &data, at, out),
                         Err(e) => self.on_channel_error(host, e, out),
                     }
                 }
@@ -2047,7 +2061,7 @@ impl Processes {
         }
     }
 
-    fn on_message(&mut self, host_id: u32, data: &[u8], out: &mut Vec<PageEvent>) {
+    fn on_message(&mut self, host_id: u32, data: &[u8], at: Instant, out: &mut Vec<PageEvent>) {
         let Some(h) = self.hosts.get_mut(&host_id) else { return };
         let msg = match ToBrowser::decode(data) {
             Ok(m) => m,
@@ -2075,6 +2089,9 @@ impl Processes {
         };
         if !within {
             return self.violation(host_id, "demasiados mensajes por segundo".into(), out);
+        }
+        if !h.storage_quota.storage(&msg, data.len(), at) {
+            return self.violation(host_id, "demasiados bytes de almacenamiento por segundo".into(), out);
         }
         if !h.hello {
             return match msg {
@@ -2504,7 +2521,8 @@ impl Processes {
                 if matches!(m, B::Fetch { keepalive: true, .. }) {
                     return self.retired_keepalive(host_id, page, d, m);
                 }
-                self.closed.write(host_id, page, d, &m);
+                let writer = self.closed.write(host_id, page, d, &m);
+                self.late_storage(host_id, writer, &m);
             }
             return;
         };
@@ -2527,9 +2545,8 @@ impl Processes {
                 if let B::GetCookies { request, .. } = m {
                     return self.send_cookies(host_id, page, request, false);
                 }
-                if let Some(p) = self.pages.get_mut(&page) {
-                    storage_access::retired_write(p, host_id, d, &m);
-                }
+                let writer = self.pages.get_mut(&page).and_then(|p| storage_access::retired_write(p, host_id, d, &m));
+                self.late_storage(host_id, writer, &m);
                 return;
             }
         }
@@ -2847,6 +2864,7 @@ impl Processes {
                     p.net.client.cookies().set_from_script(&storage_access::script_cookies(p, c, &url, cross), &line);
                 }
             }
+            B::Storage { request, op, .. } if storage_events::is_write(&op) => self.storage_message(host_id, page, request, &op),
             B::Storage { request, op, .. } => {
                 let result = match &p.ctx {
                     Some(c) if !c.origin.is_opaque() && !p.data_blocked => {

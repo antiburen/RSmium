@@ -1089,6 +1089,7 @@ impl Processes {
         let agent = self.agent_for(top, page);
         self.set_agent(page, agent);
         let decided = self.page_permissions(page);
+        self.storage_cleared();
         let p = self.pages.get(&page)?;
         let mut context = self.scripts.context(page, doc, p.ctx.as_ref()?, &p.net, referrer.unwrap_or_default(), 1);
         // Donde las cookies de terceros estan bloqueadas, el documento solo ve y escribe las

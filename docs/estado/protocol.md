@@ -28,6 +28,15 @@ de otro sitio o de cookies `HttpOnly`, que el renderer no puede ver, no lo provo
 que esta pide. Preguntar tiene además un tope en el renderer (1 000 de golpe y 500 por segundo), por debajo del ritmo que
 el navegador admite.
 
+## `localStorage`
+El renderer lee y escribe en su copia; cada escritura sale numerada (`Storage`) y el navegador, que las pone en orden,
+la contesta siempre con un `StorageChanged` (también si la rechaza: trae el valor que manda). A los demás procesos del
+área (perfil, partición y origen) se lo cuenta solo si algo cambió. Lo escrito y sin contestar no lo pisa lo ajeno,
+que el navegador aplicó antes. El mensaje lleva el valor anterior salvo con más de 7 MiB entre todo (el proceso usa el
+que tenía). Cada proceso manda como mucho 32 MiB de golpe y 8 MiB/s (con otros 32 MiB de deuda cuando lo escrito tiene
+que salir antes que una petición) y lo demás espera; el navegador expulsa al que pase de 128 MiB y 16 MiB/s, medidos
+según se leen del canal, así que un navegador atascado no expulsa a quien cumple.
+
 ## Cuerpos de petición
 Hasta 1 MiB van dentro de `Fetch`, `Navigate` o `NavigateFrame`. Los mayores se anuncian (`upload`: número y total) y
 salen detrás en `UploadChunk`, en orden y según admite el navegador (`UploadCredit`, con 4 MiB de ventana; 0: que lo

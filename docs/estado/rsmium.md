@@ -140,8 +140,12 @@ No soportado o pendiente:
   de la pestaña, con un máximo de 50.
 - `beforeunload` de lo que empieza la propia página llega cuando termina el script que navega; en Chrome, dentro de
   la misma llamada (antes de que vuelva `location.href = ...`).
-- No hay evento `storage`. Las pestañas y marcos de un origen en un mismo proceso comparten `localStorage`; los de
-  procesos distintos (documentos aislados frente a los que no lo son) ven lo ajeno al cargar.
+- Las pestañas y marcos de un origen comparten `localStorage`; entre procesos las escrituras pasan por el navegador, que
+  las pone en orden, y cada documento menos el que escribió recibe el evento `storage`. No lo reciben los `about:blank` de
+  un marco sin cargar (se dispara en la ventana de la pestaña o del marco), ni hay evento al borrar datos del sitio; una
+  escritura de un `about:blank` así tampoco avisa a la ventana que lo contiene.
+- Con varias escrituras sin contestar y el cupo de envío agotado, las que un documento que se va no llegó a mandar se
+  pierden: su copia las tuvo y el navegador no.
 - Los enlaces visitados no se guardan entre sesiones.
 - Si otro programa tiene abierto un archivo del perfil y no deja sustituirlo, lo nuevo queda al lado
   (`<archivo>.nuevo`, siempre entero) y es lo que se lee; lo que se borró no vuelve. El archivo tomado conserva lo viejo

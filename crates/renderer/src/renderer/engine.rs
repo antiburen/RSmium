@@ -228,7 +228,8 @@ pub trait EngineHost {
     fn load_state(&mut self, state: LoadState, progress: f32);
     fn find_result(&mut self, find_id: u32, matches: u32, active: u32, final_update: bool);
     fn set_cookie(&mut self, line: &str);
-    fn storage(&mut self, op: StorageOp) -> RequestId;
+    /// Escritura numerada en el `localStorage` (ver `area`).
+    fn storage(&mut self, request: RequestId, op: StorageOp);
     /// Una escritura del `sessionStorage` que guarda el navegador.
     fn session_storage(&mut self, op: StorageOp);
     fn console(&mut self, level: ConsoleLevel, message: &str, source: &str, line: u32);
@@ -476,6 +477,9 @@ pub trait PageEngine {
     fn thaw(&mut self, host: &mut dyn EngineHost) {}
     /// El `sessionStorage` que guarda el navegador cambio mientras la pagina estaba congelada.
     fn session_storage_changed(&mut self, items: Vec<(String, String)>) {}
+    /// El `localStorage` del documento `doc` cambio en el navegador (ver `area`); con `tell`, lo hizo
+    /// otro documento y este recibe el evento `storage`.
+    fn storage_changed(&mut self, host: &mut dyn EngineHost, doc: rsm_protocol::DocumentId, change: &rsm_protocol::StorageChange, tell: bool) {}
     /// El navegador va a dejar el documento: `beforeunload`, con plazo. Verdadero si sus oyentes
     /// piden confirmar la salida.
     fn before_unload(&mut self, host: &mut dyn EngineHost) -> bool {

@@ -26,7 +26,7 @@ use engine::{EngineFactory, EngineHost, EngineInit, Environment, FetchRequest, N
 use rsm_engine::host::{Clipboard, WsNotice};
 use rsm_protocol::{
     Bytes, ColorScheme, ConsoleLevel, ContextMenuInfo, Credentials, Cursor, DocumentId, InputEvent, LoadState, MediaCommand, MediaCors, PROTOCOL_VERSION,
-    PageId, PermissionKind, PlayerId, Rect, RequestId, StorageOp, ToBrowser, ToRenderer, limits,
+    PageId, PermissionKind, PlayerId, Rect, RequestId, StorageChange, StorageOp, ToBrowser, ToRenderer, limits,
 };
 use rsm_sys::ipc::{Channel, IpcError, Limits};
 use rsm_sys::sandbox;
@@ -597,10 +597,8 @@ impl EngineHost for PageCtx {
     fn set_cookie(&mut self, line: &str) {
         self.out.push(ToBrowser::SetCookie { page: self.id, doc: self.doc, line: line.into() });
     }
-    fn storage(&mut self, op: StorageOp) -> RequestId {
-        let request = self.id();
+    fn storage(&mut self, request: RequestId, op: StorageOp) {
         self.out.push(ToBrowser::Storage { page: self.id, doc: self.doc, request, op });
-        request
     }
     fn session_storage(&mut self, op: StorageOp) {
         self.out.push(ToBrowser::SessionStorage { page: self.id, doc: self.doc, op });
@@ -962,6 +960,27 @@ impl Process {
         }
     }
 
+    /// Un cambio de un area de `localStorage`, para los documentos `to` que sigan en su pagina. Una
+    /// congelada pone al dia su copia sin recibir el evento.
+    fn storage_changed(&mut self, to: &[(PageId, DocumentId)], change: &StorageChange) {
+        if change.write != 0 {
+            crate::area::settle(change.write);
+        }
+        for &(page, doc) in to {
+            self.lend(page);
+            if let Some(p) = self.pages.get_mut(&page) {
+                let tell = change.event && doc != change.writer && !p.frozen;
+                p.engine.storage_changed(&mut p.ctx, doc, change, tell);
+                if tell {
+                    p.engine.settle(&mut p.ctx);
+                    p.next_tick = Some(Instant::now());
+                }
+                Self::flush(&self.chan, &mut self.outbox, &mut p.ctx);
+            }
+            self.give_back(page);
+        }
+    }
+
     /// Devuelve `false` para terminar.
     fn handle(&mut self, m: ToRenderer) -> bool {
         use ToRenderer as T;
@@ -972,6 +991,10 @@ impl Process {
                 return true;
             }
             T::Init { .. } | T::FontData { .. } | T::Gl { .. } | T::CookiesChanged {} => return true,
+            T::StorageChanged { to, change } => {
+                self.storage_changed(to, change);
+                return true;
+            }
             T::MessageCredit { bytes, messages } => {
                 let chan = &self.chan;
                 self.outbox.credit(*bytes, *messages, &mut |m| {

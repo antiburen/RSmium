@@ -87,6 +87,9 @@ wire_enum! {
         /// Pudo cambiar lo que dijo algun `CookieReply`: una vez por cada lectura pedida.
         CookiesChanged = 36 {},
         StorageReply = 24 { page: PageId, request: RequestId, result: StorageResult },
+        /// El `localStorage` de un area cambio, o se contesta una escritura de este proceso. `to`:
+        /// sus documentos en este proceso (vacio si ya no queda ninguno).
+        StorageChanged = 37 { to: Vec<(PageId, DocumentId)>, change: Box<StorageChange> },
         /// Recorrido del historial dentro del mismo documento (fragmentos, `pushState`). `index`:
         /// posicion de la entrada entre las del documento, empezando por la que lo cargo.
         /// `user`: lo pidio el usuario desde la interfaz; `cancelable`: la pagina puede
@@ -353,6 +356,8 @@ wire_enum! {
         FindResult = 12 { page: PageId, find_id: u32, matches: u32, active: u32, final_update: bool },
         GetCookies = 13 { page: PageId, doc: DocumentId, request: RequestId },
         SetCookie = 14 { page: PageId, doc: DocumentId, line: String },
+        /// Lectura o escritura del `localStorage`. En una escritura, `request` la numera y el
+        /// navegador la contesta siempre con un `StorageChanged` (0: sin respuesta).
         Storage = 15 { page: PageId, doc: DocumentId, request: RequestId, op: StorageOp },
         /// Desplazamiento del documento, para volver a el desde el historial o al restaurar la sesion.
         ScrollPosition = 38 { page: PageId, doc: DocumentId, x: f32, y: f32 },
@@ -790,6 +795,12 @@ impl ToRenderer {
             ClipboardReply { data, .. } => check(data.is_valid(), "portapapeles"),
             DialogReply { text, .. } => text.as_ref().map_or(Ok(()), |t| max_len(t, limits::MAX_DIALOG_TEXT, "respuesta")),
             CookieReply { cookies, .. } => max_len(cookies, limits::MAX_COOKIE_STRING, "cookies"),
+            StorageChanged { change, .. } => {
+                for text in [&change.key, &change.old, &change.new].into_iter().flatten() {
+                    max_len(text, limits::MAX_STORAGE_ITEM, "almacenamiento")?;
+                }
+                max_len(&change.url, limits::MAX_URL, "url")
+            }
             RestoreSameDocument { url, history, .. } => {
                 check(history.is_valid(), "historial")?;
                 check_url(url)

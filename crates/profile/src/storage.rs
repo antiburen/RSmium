@@ -2,7 +2,7 @@
 
 use crate::pending::{self, Note};
 use rsm_protocol::{StorageOp, StorageResult};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Mutex;
 
 /// Bytes maximos por area (claves y valores, en UTF-8).
@@ -28,12 +28,39 @@ struct Inner {
     version: u64,
     /// Con `Some`, retenido: lo guardado no se ha leido y lo que se borre se apunta.
     held: Option<Vec<Note>>,
+    /// Las areas con algo que el usuario borro y aun no se han contado (ver [`LocalStorage::take_cleared`]).
+    cleared: BTreeSet<(String, String)>,
+}
+
+/// En que quedo una escritura (ver [`LocalStorage::write`]).
+#[derive(Debug, PartialEq, Eq, Default)]
+pub struct Written {
+    /// El valor de la clave antes.
+    pub old: Option<String>,
+    /// El que tiene ahora: con la escritura rechazada, el de antes.
+    pub new: Option<String>,
+    /// El area cambio.
+    pub changed: bool,
 }
 
 impl Inner {
     fn changed(&mut self) {
         self.dirty = true;
         self.version += 1;
+    }
+
+    /// Quita las areas que `goes`, apuntando las que tenian algo.
+    fn drop_areas(&mut self, goes: impl Fn(&str, &str) -> bool) -> bool {
+        let before = self.areas.len();
+        let cleared = &mut self.cleared;
+        self.areas.retain(|key, area| {
+            let goes = goes(&key.0, &key.1);
+            if goes && !area.items.is_empty() {
+                cleared.insert(key.clone());
+            }
+            !goes
+        });
+        self.areas.len() != before
     }
 
     fn note(&mut self, kind: u8, what: impl FnOnce() -> String) {
@@ -125,6 +152,36 @@ impl LocalStorage {
         r
     }
 
+    /// [`apply`](LocalStorage::apply) de una escritura, diciendo ademas en que quedo la clave.
+    pub fn write(&self, partition: &str, origin: &str, op: &StorageOp) -> Written {
+        let key = match op {
+            StorageOp::Set { key, .. } | StorageOp::Remove { key } => Some(key),
+            _ => None,
+        };
+        let value = || {
+            let g = self.lock();
+            let area = g.areas.get(&(partition.to_string(), origin.to_string()))?;
+            match key {
+                Some(k) => area.items.get(k).cloned(),
+                // Vaciar un area vacia no la cambia.
+                None => (!area.items.is_empty()).then(String::new),
+            }
+        };
+        let old = value();
+        let accepted = matches!(self.apply(partition, origin, op), StorageResult::Done {});
+        let new = value();
+        let changed = accepted && old != new;
+        match key {
+            Some(_) => Written { old, new, changed },
+            None => Written { old: None, new: None, changed },
+        }
+    }
+
+    /// Las areas (particion, origen) que un borrado del usuario dejo sin nada desde la ultima vez.
+    pub fn take_cleared(&self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.lock().cleared).into_iter().collect()
+    }
+
     /// Cambia cada vez que lo guardado puede haber cambiado.
     pub fn version(&self) -> u64 {
         self.lock().version
@@ -156,16 +213,14 @@ impl LocalStorage {
     pub fn clear(&self) {
         let mut g = self.lock();
         g.note(pending::ALL, String::new);
-        g.areas.clear();
+        g.drop_areas(|_, _| true);
         g.changed();
     }
 
     /// Borra las areas de los origenes que cumplen `goes`, esten en la particion que esten.
     pub fn clear_origins(&self, goes: impl Fn(&str) -> bool) {
         let mut g = self.lock();
-        let before = g.areas.len();
-        g.areas.retain(|(_, origin), _| !goes(origin));
-        if g.areas.len() != before {
+        if g.drop_areas(|_, origin| goes(origin)) {
             g.changed();
         }
     }
@@ -175,7 +230,7 @@ impl LocalStorage {
         let pat = format!("://{host}");
         let mut g = self.lock();
         g.note(HOST, || host.to_string());
-        g.areas.retain(|(p, o), _| !(o.contains(&pat) || p.contains(&pat)));
+        g.drop_areas(|p, o| o.contains(&pat) || p.contains(&pat));
         g.changed();
     }
 
@@ -267,6 +322,27 @@ mod tests {
         assert_eq!(s.apply("p", "o", &set("k", &big[..QUOTA - 1])), StorageResult::Done {});
         s.clear_host("a.example");
         assert_eq!(s.apply("https://a.example", "https://a.example", &StorageOp::Keys {}), StorageResult::Keys { keys: vec![] });
+    }
+
+    /// Una escritura dice en que quedo la clave, y lo que borra el usuario se cuenta una vez.
+    #[test]
+    fn writes_say_what_they_changed_and_clears_are_reported_once() {
+        let s = LocalStorage::new();
+        let set = |v: &str| StorageOp::Set { key: "k".into(), value: v.into() };
+        let done = |old: Option<&str>, new: Option<&str>, changed| Written { old: old.map(Into::into), new: new.map(Into::into), changed };
+        assert_eq!(s.write("p", "o", &set("1")), done(None, Some("1"), true));
+        assert_eq!(s.write("p", "o", &set("1")), done(Some("1"), Some("1"), false));
+        assert_eq!(s.write("p", "o", &set(&"x".repeat(QUOTA))), done(Some("1"), Some("1"), false), "rechazada");
+        assert_eq!(s.write("p", "o", &StorageOp::Remove { key: "k".into() }), done(Some("1"), None, true));
+        assert_eq!(s.write("p", "o", &StorageOp::Clear {}), done(None, None, false), "ya estaba vacia");
+        assert_eq!(s.write("p", "o", &set("2")), done(None, Some("2"), true));
+        assert_eq!(s.write("p", "o", &StorageOp::Clear {}), done(None, None, true));
+        assert_eq!(s.take_cleared(), [], "lo que vacia un script no es un borrado del usuario");
+        s.write("p", "o", &set("3"));
+        s.write("p", "otro", &set("3"));
+        s.clear_origins(|o| o == "o");
+        assert_eq!(s.take_cleared(), [("p".to_string(), "o".to_string())]);
+        assert_eq!(s.take_cleared(), []);
     }
 
     /// Por origen, sin mirar la particion: lo de un origen dentro de otros sitios tambien.

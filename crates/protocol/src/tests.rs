@@ -222,6 +222,10 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
         ToRenderer::PermissionReply { page: 1, request: 2, granted: None },
         ToRenderer::CookieReply { page: 1, request: 3, cookies: "a=b".into(), fresh_for: u32::MAX },
         ToRenderer::CookiesChanged {},
+        ToRenderer::StorageChanged {
+            to: vec![(1, 9)],
+            change: Box::new(StorageChange { write: 3, writer: 9, key: Some("k".into()), new: Some("v".into()), event: true, ..StorageChange::default() }),
+        },
         ToRenderer::StorageReply { page: 1, request: 3, result: StorageResult::Keys { keys: vec!["k".into()] } },
         ToRenderer::RestoreSameDocument {
             page: 1,
