@@ -191,11 +191,14 @@ struct State {
     /// Los `id` de `marker-start`, `marker-mid` y `marker-end`.
     markers: [Option<Rc<str>>; 3],
     baseline: DominantBaseline,
+    /// `vector-effect: non-scaling-stroke`.
+    non_scaling: bool,
 }
 
 impl State {
     fn new(color: Color) -> Self {
         Self {
+            non_scaling: false,
             color,
             fill: Ink::Color(Color::BLACK),
             fill_opacity: 1.0,
@@ -243,6 +246,8 @@ struct Renderer<'a> {
     /// Dentro de un archivo que cita la pagina: ella y la URL del archivo, para sus `<image>`.
     file: Option<(&'a dyn Resources, Rc<str>)>,
     pics: Pictures,
+    /// De las coordenadas en curso a las del `<svg>` exterior.
+    host: Transform,
 }
 
 /// El punto de un atributo `transform-origin` en una vista de `w` por `h`.
@@ -278,7 +283,20 @@ pub fn render(
     let ids = Ids::around(doc, node);
     let color = styles.and_then(|s| s.style(node)).map_or(Color::BLACK, |s| util::color(s.resolve_color(&s.text.color)));
     let pics_in = std::mem::take(pics);
-    let mut r = Renderer { doc, styles, hidden, shaper, out: Builder::new(), items: 0, ids, view: (w, h), shared, file: None, pics: pics_in };
+    let mut r = Renderer {
+        doc,
+        styles,
+        hidden,
+        shaper,
+        out: Builder::new(),
+        items: 0,
+        ids,
+        view: (w, h),
+        shared,
+        file: None,
+        pics: pics_in,
+        host: Transform::IDENTITY,
+    };
     // El `<svg>` exterior hereda tambien de lo que lo rodea en la pagina.
     let st = r.state_from(node, &State::new(color), true);
     r.viewport(node, &st, w, h, 0);
@@ -475,7 +493,20 @@ impl<'a> Renderer<'a> {
     fn detached(doc: &'a Document, styles: Option<(&'a StyleEngine, &'a Hidden)>, shaper: &'a TextShaper, view: (f32, f32)) -> Self {
         let (styles, hidden) = (styles.map(|s| s.0), styles.map(|s| s.1));
         let pics = Pictures::default();
-        Renderer { doc, styles, hidden, shaper, out: Builder::new(), items: 0, ids: Ids::Doc(doc), view, shared: None, file: None, pics }
+        Renderer {
+            doc,
+            styles,
+            hidden,
+            shaper,
+            out: Builder::new(),
+            items: 0,
+            ids: Ids::Doc(doc),
+            view,
+            shared: None,
+            file: None,
+            pics,
+            host: Transform::IDENTITY,
+        }
     }
 
     fn computed(&self, n: NodeId) -> Option<Rc<ComputedStyle>> {
@@ -628,6 +659,8 @@ impl<'a> Renderer<'a> {
         if let Some(v) = get("paint-order") {
             s.order = paint_order(&v);
         }
+        // No se hereda.
+        s.non_scaling = get("vector-effect").is_some_and(|v| v.trim() == "non-scaling-stroke");
         // Sin hojas, la abreviatura de `style` no la ha desplegado nadie.
         if computed.is_none()
             && let Some(v) = self.doc.attr(n, "style").and_then(|a| inline_value(a, "marker"))
@@ -652,6 +685,19 @@ impl<'a> Renderer<'a> {
         s
     }
 
+    /// Entra en una transformacion de lo que se dibuja; [`Self::pop`] recibe lo que devuelve.
+    fn push(&mut self, t: Transform) -> Transform {
+        let old = self.host;
+        self.host = old.pre(&t);
+        self.out.push_transform(t);
+        old
+    }
+
+    fn pop(&mut self, old: Transform) {
+        self.out.pop_transform();
+        self.host = old;
+    }
+
     fn diagonal(&self) -> f32 {
         let (w, h) = self.view;
         (w * w + h * h).sqrt() / std::f32::consts::SQRT_2
@@ -674,10 +720,11 @@ impl<'a> Renderer<'a> {
         let old = self.view;
         self.out.push_clip_rect(Rect::new(0.0, 0.0, w, h));
         let zoom = self.pics.zoom;
+        let host = self.host;
         if let Some(vb) = vb {
             let t = fit(vb, w, h, self.doc.attr(n, "preserveAspectRatio"));
             self.pics.enter(&t);
-            self.out.push_transform(t);
+            self.push(t);
             self.view = (vb.w, vb.h);
         } else {
             self.view = (w, h);
@@ -685,7 +732,7 @@ impl<'a> Renderer<'a> {
         self.children(n, st, depth);
         self.pics.zoom = zoom;
         if vb.is_some() {
-            self.out.pop_transform();
+            self.pop(host);
         }
         self.out.pop_clip();
         self.view = old;
@@ -740,8 +787,9 @@ impl<'a> Renderer<'a> {
         let t = self.own_transform(n);
         let moved = !t.is_identity();
         let zoom = self.pics.enter(&t);
+        let host = self.host;
         if moved {
-            self.out.push_transform(t);
+            self.push(t);
         }
         let clip = self.prop(n, "clip-path").and_then(|v| self.clip(&v, n, &st, depth));
         if let Some((p, rule)) = &clip {
@@ -770,9 +818,9 @@ impl<'a> Renderer<'a> {
                 let dim = |a: &str, base: f32| self.prop(n, a).and_then(|v| length(&v, base, st.font_size)).unwrap_or(base);
                 let (w, h) = (dim("width", self.view.0), dim("height", self.view.1));
                 let (x, y) = (self.len(n, "x", self.view.0, st.font_size), self.len(n, "y", self.view.1, st.font_size));
-                self.out.push_transform(Transform::translate(x, y));
+                let host = self.push(Transform::translate(x, y));
                 self.viewport(n, &st, w, h, depth);
-                self.out.pop_transform();
+                self.pop(host);
             }
             "use" => self.reference(n, &st, depth),
             "text" => self.text(n, &st),
@@ -799,7 +847,7 @@ impl<'a> Renderer<'a> {
             self.out.pop_clip();
         }
         if moved {
-            self.out.pop_transform();
+            self.pop(host);
         }
         self.pics.zoom = zoom;
     }
@@ -885,7 +933,7 @@ impl<'a> Renderer<'a> {
         let dim = |s: &Self, a: &str, base: f32| s.prop(n, a).and_then(|v| length(&v, base, st.font_size));
         let size = (dim(self, "width", self.view.0), dim(self, "height", self.view.1));
         let (x, y) = (self.len(n, "x", self.view.0, st.font_size), self.len(n, "y", self.view.1, st.font_size));
-        self.out.push_transform(Transform::translate(x, y));
+        let host = self.push(Transform::translate(x, y));
         let st = &State { context: Some(Rc::new((st.fill.clone(), st.stroke.clone()))), ..st.clone() };
         if let Some(target) = self.href(n) {
             self.instance(target, st, size, depth);
@@ -902,13 +950,14 @@ impl<'a> Renderer<'a> {
                 shared: None,
                 file: self.shared.map(|s| (s, sprite.url.clone())),
                 pics: std::mem::take(&mut self.pics),
+                host: self.host,
             };
             if let Some(target) = r.ids.get(id) {
                 r.instance(target, st, size, depth);
             }
             (self.out, self.items, self.pics) = (r.out, r.items, r.pics);
         }
-        self.out.pop_transform();
+        self.pop(host);
     }
 
     /// Archivo ya cargado e identificador de un `href` a otro documento.

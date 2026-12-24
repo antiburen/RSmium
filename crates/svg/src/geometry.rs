@@ -58,7 +58,8 @@ fn chain<'a>(
     let color = styles.and_then(|s| s.style(nodes[0])).map_or(Color::BLACK, |s| util::color(s.resolve_color(&s.text.color)));
     let pics = super::Pictures::default();
     let ids = super::Ids::around(doc, node);
-    let mut r = Renderer { doc, styles, hidden, shaper, out: Builder::new(), items: 0, ids, view: viewport, shared, file: None, pics };
+    let mut r =
+        Renderer { doc, styles, hidden, shaper, out: Builder::new(), items: 0, ids, view: viewport, shared, file: None, pics, host: Transform::IDENTITY };
     let mut st = State::new(color);
     let mut out = Vec::with_capacity(nodes.len());
     for a in nodes {
@@ -248,7 +249,8 @@ impl Renderer<'_> {
             return None;
         }
         *budget -= 1;
-        let outline = stroked && !matches!(st.stroke, Ink::None) && st.width > 0.0;
+        // Con `non-scaling-stroke`, `stroke-box` es `fill-box` (CSS Transforms).
+        let outline = stroked && !st.non_scaling && !matches!(st.stroke, Ink::None) && st.width > 0.0;
         match &*e.name.as_str() {
             "g" | "a" | "switch" | "svg" => self.children_box(n, st, stroked, depth, budget),
             "use" => {

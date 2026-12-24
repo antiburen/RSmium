@@ -20,6 +20,7 @@ keywords! {
         ResetSize = "reset-size", TextAfterEdge = "text-after-edge", TextBeforeEdge = "text-before-edge",
     }
     PaintLayer { Fill = "fill", Stroke = "stroke", Markers = "markers" }
+    VectorEffect { None = "none", NonScalingStroke = "non-scaling-stroke" }
 }
 
 /// Una longitud de SVG: tambien admite numeros sin unidad (pixeles), y se escribe como se dio.

@@ -10,6 +10,7 @@
 //! propio `<use>`, como en el estandar. Las mascaras no se tienen en cuenta.
 
 use super::geometry::flatten;
+use super::path::transformed;
 use super::{Hidden, Ids, Ink, MAX_DEPTH, Renderer, State, fit, view_box};
 use crate::Resources;
 use crate::limits::MAX_SVG_ITEMS;
@@ -17,7 +18,7 @@ use crate::util;
 use rsm_css::StyleEngine;
 use rsm_css::values::{Display, PointerEvents};
 use rsm_dom::{Document, Namespace, NodeId};
-use rsm_gfx::{Builder, Color, FillRule, Path, Point, Rect};
+use rsm_gfx::{Builder, Color, FillRule, Path, Point, Rect, Transform};
 use rsm_text::TextShaper;
 
 /// Elemento de SVG bajo (`x`, `y`) en el `<svg>` `node` dibujado en una caja de `w` x `h` px con
@@ -39,7 +40,7 @@ pub fn hit_test(
     let ids = if refers { Ids::around(doc, node) } else { Ids::None };
     let color = styles.and_then(|s| s.style(node)).map_or(Color::BLACK, |s| util::color(s.resolve_color(&s.text.color)));
     let pics = super::Pictures::default();
-    let mut r = Renderer { doc, styles, hidden, shaper, out: Builder::new(), items: 0, ids, view: (w, h), shared, file: None, pics };
+    let mut r = Renderer { doc, styles, hidden, shaper, out: Builder::new(), items: 0, ids, view: (w, h), shared, file: None, pics, host: Transform::IDENTITY };
     let st = r.state(node, &State::new(color));
     r.hit_viewport(node, &st, w, h, Point::new(x, y), 0)
 }
@@ -50,16 +51,18 @@ impl Renderer<'_> {
             return None;
         }
         let vb = view_box(self.doc, n);
-        let old = self.view;
+        let (old, host) = (self.view, self.host);
         let mut q = p;
         if let Some(vb) = vb {
-            q = fit(vb, w, h, self.doc.attr(n, "preserveAspectRatio")).invert()?.apply(p);
+            let t = fit(vb, w, h, self.doc.attr(n, "preserveAspectRatio"));
+            q = t.invert()?.apply(p);
             self.view = (vb.w, vb.h);
+            self.host = host.pre(&t);
         } else {
             self.view = (w, h);
         }
         let found = self.hit_children(n, st, q, depth);
-        self.view = old;
+        (self.view, self.host) = (old, host);
         found
     }
 
@@ -100,29 +103,40 @@ impl Renderer<'_> {
         let st = self.state(n, up);
         let t = self.own_transform(n);
         let p = if t.is_identity() { p } else { t.invert()?.apply(p) };
-        if let Some((clip, rule)) = self.prop(n, "clip-path").and_then(|v| self.clip(&v, n, &st, depth))
+        let host = self.host;
+        self.host = host.pre(&t);
+        let found = self.hit_inside(n, &st, p, depth);
+        self.host = host;
+        found
+    }
+
+    /// Como [`Self::hit_element`], ya en las coordenadas del elemento.
+    fn hit_inside(&mut self, n: NodeId, st: &State, p: Point, depth: usize) -> Option<NodeId> {
+        let name = self.doc.element(n)?.name.as_str();
+        if let Some((clip, rule)) = self.prop(n, "clip-path").and_then(|v| self.clip(&v, n, st, depth))
             && !inside(&clip, rule, p)
         {
             return None;
         }
         match &*name {
-            "g" | "a" | "switch" => self.hit_children(n, &st, p, depth),
+            "g" | "a" | "switch" => self.hit_children(n, st, p, depth),
             "svg" => {
                 let dim = |a: &str, base: f32| self.prop(n, a).and_then(|v| super::length(&v, base, st.font_size)).unwrap_or(base);
                 let (w, h) = (dim("width", self.view.0), dim("height", self.view.1));
                 let (x, y) = (self.len(n, "x", self.view.0, st.font_size), self.len(n, "y", self.view.1, st.font_size));
-                self.hit_viewport(n, &st, w, h, Point::new(p.x - x, p.y - y), depth)
+                self.host = self.host.pre(&Transform::translate(x, y));
+                self.hit_viewport(n, st, w, h, Point::new(p.x - x, p.y - y), depth)
             }
-            "use" => self.hit_reference(n, &st, p, depth).then_some(n),
-            "text" => self.hit_text(n, &st, p).then_some(n),
+            "use" => self.hit_reference(n, st, p, depth).then_some(n),
+            "text" => self.hit_text(n, st, p).then_some(n),
             // Toda su caja, tambien donde la proporcion deja hueco.
             "image" => {
-                let b = self.own_box(n, &st)?;
-                (mode(&st).is_some() && p.x >= b.x && p.y >= b.y && p.x < b.x + b.w && p.y < b.y + b.h).then_some(n)
+                let b = self.own_box(n, st)?;
+                (mode(st).is_some() && p.x >= b.x && p.y >= b.y && p.x < b.x + b.w && p.y < b.y + b.h).then_some(n)
             }
             _ => {
-                let shape = self.shape(n, &st)?;
-                hits(&shape, &st, p).then_some(n)
+                let shape = self.shape(n, st)?;
+                hits(&shape, st, p, self.host).then_some(n)
             }
         }
     }
@@ -133,6 +147,8 @@ impl Renderer<'_> {
         let size = (dim(self, "width", self.view.0), dim(self, "height", self.view.1));
         let (x, y) = (self.len(n, "x", self.view.0, st.font_size), self.len(n, "y", self.view.1, st.font_size));
         let p = Point::new(p.x - x, p.y - y);
+        // Lo repone quien llama.
+        self.host = self.host.pre(&Transform::translate(x, y));
         if let Some(target) = self.href(n) {
             return self.hit_instance(target, st, size, p, depth).is_some();
         }
@@ -149,6 +165,7 @@ impl Renderer<'_> {
             shared: None,
             file: self.shared.map(|s| (s, sprite.url.clone())),
             pics: Default::default(),
+            host: self.host,
         };
         let found = r.ids.get(id).and_then(|target| r.hit_instance(target, st, size, p, depth));
         self.items = r.items;
@@ -217,7 +234,7 @@ fn painted(i: &Ink) -> bool {
 }
 
 /// La forma `p` (en su espacio) esta bajo el punto.
-fn hits(p: &Path, st: &State, at: Point) -> bool {
+fn hits(p: &Path, st: &State, at: Point, host: Transform) -> bool {
     let Some(m) = mode(st) else { return false };
     if m.bbox {
         return within(p.bounds(), at);
@@ -225,7 +242,9 @@ fn hits(p: &Path, st: &State, at: Point) -> bool {
     let fill = m.fill || (m.painted && painted(&st.fill));
     let stroke = (m.stroke || (m.painted && painted(&st.stroke))) && st.width > 0.0;
     let rule = if st.even_odd { FillRule::EvenOdd } else { FillRule::NonZero };
-    (fill && inside(p, rule, at)) || (stroke && near(p, st.width / 2.0, at))
+    let half = st.width / 2.0;
+    let on_stroke = || if st.non_scaling { near(&transformed(p, &host), half, host.apply(at)) } else { near(p, half, at) };
+    (fill && inside(p, rule, at)) || (stroke && on_stroke())
 }
 
 /// El punto esta dentro del relleno, con la regla dada. Los subtrazados abiertos se cierran.
@@ -285,13 +304,13 @@ mod tests {
     fn transparente_cuenta_y_none_no() {
         let mut st = State::new(Color::BLACK);
         st.fill = Ink::Color(Color::TRANSPARENT);
-        assert!(hits(&square(), &st, Point::new(5.0, 5.0)));
+        assert!(hits(&square(), &st, Point::new(5.0, 5.0), Transform::IDENTITY));
         st.fill = Ink::None;
-        assert!(!hits(&square(), &st, Point::new(5.0, 5.0)));
+        assert!(!hits(&square(), &st, Point::new(5.0, 5.0), Transform::IDENTITY));
         st.pointer = PointerEvents::Fill;
-        assert!(hits(&square(), &st, Point::new(5.0, 5.0)));
+        assert!(hits(&square(), &st, Point::new(5.0, 5.0), Transform::IDENTITY));
         st.pointer = PointerEvents::None;
         st.fill = Ink::Color(Color::BLACK);
-        assert!(!hits(&square(), &st, Point::new(5.0, 5.0)));
+        assert!(!hits(&square(), &st, Point::new(5.0, 5.0), Transform::IDENTITY));
     }
 }

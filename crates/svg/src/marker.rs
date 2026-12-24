@@ -187,7 +187,14 @@ impl Renderer<'_> {
         let attr = |name: &str| self.doc.attr(m, name).map(str::trim);
         let size = |name: &str, base: f32| attr(name).and_then(|s| length(s, base, state.font_size)).unwrap_or(3.0);
         let (w, h) = (size("markerWidth", self.view.0), size("markerHeight", self.view.1));
-        let scale = if attr("markerUnits") == Some("userSpaceOnUse") { 1.0 } else { st.width };
+        let scale = if attr("markerUnits") == Some("userSpaceOnUse") {
+            1.0
+        } else if st.non_scaling {
+            // El grosor que se ve, en unidades del elemento.
+            st.width / self.host.mean_scale().max(1e-6)
+        } else {
+            st.width
+        };
         if !(w > 0.0 && h > 0.0 && scale > 0.0) {
             return;
         }
@@ -218,17 +225,17 @@ impl Renderer<'_> {
         let visible = matches!(self.prop(m, "overflow").as_deref().map(str::trim), Some("visible" | "auto"));
         let old = self.view;
         self.view = (area.w, area.h);
-        self.out.push_transform(place);
+        let host = self.push(place);
         if !visible {
             self.out.push_clip_rect(Rect::new(0.0, 0.0, w, h));
         }
-        self.out.push_transform(content);
+        let inner = self.push(content);
         self.children(m, &state, depth + 1);
-        self.out.pop_transform();
+        self.pop(inner);
         if !visible {
             self.out.pop_clip();
         }
-        self.out.pop_transform();
+        self.pop(host);
         self.view = old;
     }
 }

@@ -88,15 +88,16 @@ impl Renderer<'_> {
         }
         self.out.push_clip_rect(Rect::new(x, y, w, h));
         let zoom = self.pics.zoom;
+        let host = self.host;
         if content_by_box {
             let t = Transform::new(bbox.w, 0.0, 0.0, bbox.h, bbox.x, bbox.y);
             self.pics.enter(&t);
-            self.out.push_transform(t);
+            self.push(t);
         }
         let state = self.inherited_state(mask);
         self.children(mask, &state, depth + 1);
         if content_by_box {
-            self.out.pop_transform();
+            self.pop(host);
         }
         self.pics.zoom = zoom;
         self.out.pop_clip();

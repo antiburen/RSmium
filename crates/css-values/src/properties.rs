@@ -590,6 +590,7 @@ properties! {
         rx "rx": SvgRadius = SvgRadius::Auto;
         ry "ry": SvgRadius = SvgRadius::Auto;
         mask_type "mask-type": MaskType = MaskType::Luminance;
+        vector_effect "vector-effect": VectorEffect = VectorEffect::None;
         svg_x "x": SvgLength = SvgLength::ZERO;
         svg_y "y": SvgLength = SvgLength::ZERO;
         contain_intrinsic_width "contain-intrinsic-width": ContainIntrinsic = ContainIntrinsic::NONE;

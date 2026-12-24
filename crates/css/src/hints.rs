@@ -116,7 +116,7 @@ fn url(v: &str) -> String {
 
 /// Atributos de presentacion de SVG que son propiedades CSS con el mismo valor. `d` no: puede
 /// ser enorme y cambiar a cada fotograma, y quien lo dibuja ya lee el atributo.
-const SVG_PRESENTATION: [&str; 37] = [
+const SVG_PRESENTATION: [&str; 38] = [
     "clip-rule",
     "color",
     "color-interpolation-filters",
@@ -152,6 +152,7 @@ const SVG_PRESENTATION: [&str; 37] = [
     "stroke-width",
     "text-anchor",
     "transform-origin",
+    "vector-effect",
     "visibility",
     "word-spacing",
 ];

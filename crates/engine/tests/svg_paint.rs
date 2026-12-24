@@ -471,3 +471,39 @@ fn offset_path_moves_svg_elements_along_their_path() {
     assert_eq!(p.at(25, 75), BLUE);
     assert_eq!(p.at(5, 45), WHITE);
 }
+
+#[test]
+fn non_scaling_strokes_are_as_wide_as_they_say_on_screen() {
+    let p = Picture::of(
+        "<svg width=100 height=100 viewBox='0 0 10 10'><line y1=5 x2=10 y2=5 stroke=red stroke-width=4 vector-effect=non-scaling-stroke /></svg>\
+         <svg width=100 height=100><g transform='scale(2)'><line y1=25 x2=50 y2=25 stroke=blue stroke-width=4 stroke-dasharray=20 \
+           style='vector-effect: non-scaling-stroke'/></g></svg>\
+         <svg width=100 height=100><marker id=m refY=5 markerWidth=10 markerHeight=10><rect width=10 height=10 fill=lime /></marker>\
+           <line x2=10 y1=5 y2=5 stroke=red stroke-width=10 marker-start='url(#m)' transform='scale(10)' vector-effect=non-scaling-stroke /></svg>",
+    );
+    // Cuatro pixeles de grueso, no cuarenta.
+    assert_eq!(p.at(50, 49), RED);
+    assert_eq!(p.at(50, 51), RED);
+    assert_eq!(p.at(50, 45), WHITE);
+    assert_eq!(p.at(50, 55), WHITE);
+    // Los guiones tambien se miden en pantalla.
+    assert_eq!(p.at(10, 150), BLUE);
+    assert_eq!(p.at(30, 150), WHITE);
+    assert_eq!(p.at(50, 150), BLUE);
+    assert_eq!(p.at(50, 154), WHITE);
+    // `markerUnits=strokeWidth` usa el grosor que se ve: la marca mide 100 px, no 1000.
+    assert_eq!(p.at(95, 295), LIME);
+    assert_eq!(p.at(105, 250), WHITE);
+}
+
+#[test]
+fn non_scaling_strokes_are_hit_where_they_are_painted() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><style>body { margin: 0 } svg { display: block }</style><body>\
+         <svg id=s width=100 height=100 viewBox='0 0 10 10'><line id=l y1=5 x2=10 y2=5 stroke=red stroke-width=4 vector-effect=non-scaling-stroke /></svg>",
+    );
+    t.tick(20);
+    assert_eq!(t.js("[[50, 51], [50, 35]].map(p => document.elementFromPoint(...p).id).join()"), "l,s");
+    assert_eq!(t.js("getComputedStyle(l).vectorEffect + ' ' + CSS.supports('vector-effect', 'non-scaling-stroke')"), "non-scaling-stroke true");
+}

@@ -6,7 +6,7 @@
 use super::geometry::flatten;
 use super::path::parse_transform;
 use super::props::{length, opacity, parse_color_in};
-use super::{Ink, MAX_DEPTH, Renderer, State, fit, view_box};
+use super::{Ink, MAX_DEPTH, Renderer, State, fit, transformed, view_box};
 use crate::limits::MAX_SVG_ITEMS;
 use rsm_dom::{Namespace, NodeId};
 use rsm_gfx::list::{GradientKind, Spread};
@@ -264,29 +264,30 @@ impl Renderer<'_> {
         if alpha < 1.0 {
             self.out.push_layer(alpha.min(1.0), rsm_gfx::BlendMode::Normal, Vec::new());
         }
+        let host = self.host;
         if !transform.is_identity() {
-            self.out.push_transform(transform);
+            self.push(transform);
         }
         let mut first: Option<(usize, usize)> = None;
         let zoom = self.pics.enter(&transform.pre(&inner));
         'rows: for j in 0..rows {
             for i in 0..columns {
                 let (tx, ty) = (x + (i0 + i as f32) * w, y + (j0 + j as f32) * h);
-                self.out.push_transform(Transform::translate(tx, ty));
+                let tiles = self.push(Transform::translate(tx, ty));
                 self.out.push_clip_rect(Rect::new(0.0, 0.0, w, h));
                 match first {
                     // Las demas teselas repiten las ordenes de la primera.
                     Some((from, to)) => self.out.replay(from, to),
                     None => {
                         let from = self.out.mark();
-                        self.out.push_transform(inner);
+                        let tile = self.push(inner);
                         self.children(content, &state, depth + 1);
-                        self.out.pop_transform();
+                        self.pop(tile);
                         first = Some((from, self.out.mark()));
                     }
                 }
                 self.out.pop_clip();
-                self.out.pop_transform();
+                self.pop(tiles);
                 if self.out.mark() > MAX_TILED_ITEMS {
                     break 'rows;
                 }
@@ -294,7 +295,7 @@ impl Renderer<'_> {
         }
         self.pics.zoom = zoom;
         if !transform.is_identity() {
-            self.out.pop_transform();
+            self.pop(host);
         }
         if alpha < 1.0 {
             self.out.pop_layer();
@@ -316,32 +317,52 @@ impl Renderer<'_> {
             return;
         }
         let style = Stroke { width: st.width, cap: st.cap, join: st.join, miter_limit: st.miter, dashes: st.dashes.to_vec(), dash_offset: st.dash_offset };
-        let Some(n) = self.pattern_of(&st.stroke) else {
+        // `non-scaling-stroke`: el contorno se traza en las coordenadas del `<svg>` exterior y
+        // vuelve a las del elemento, donde van la pintura y las transformaciones.
+        let host = st.non_scaling.then(|| self.host.invert().map(|back| (self.host, back))).flatten();
+        let pattern = self.pattern_of(&st.stroke);
+        if pattern.is_none() && host.is_none() {
             if let Some(paint) = self.ink(&st.stroke, st.stroke_opacity, p.bounds()) {
                 self.out.stroke_path(p.clone(), style, paint);
             }
             return;
-        };
-        // Con patron, se recorta al contorno del trazo.
-        let lines: Vec<(Vec<(f32, f32)>, bool)> = flatten(p)
-            .into_iter()
-            .map(|l| {
-                let closed = l.len() > 2 && l.first() == l.last();
-                (l.into_iter().map(|q| (q.x, q.y)).collect(), closed)
-            })
-            .collect();
-        let mut outline = Path::new();
-        for poly in stroke_polygons(&lines, &style, 0.1) {
-            let mut points = poly.into_iter();
-            let Some((x, y)) = points.next() else { continue };
-            outline.move_to(x, y);
-            for (x, y) in points {
-                outline.line_to(x, y);
-            }
-            outline.close();
         }
-        if !outline.verbs.is_empty() {
-            self.tile(n, outline, FillRule::NonZero, p.bounds(), st.stroke_opacity, depth);
+        let outline = outline(p, &style, host);
+        if outline.verbs.is_empty() {
+            return;
+        }
+        match pattern {
+            // Con patron, se recorta al contorno del trazo.
+            Some(n) => self.tile(n, outline, FillRule::NonZero, p.bounds(), st.stroke_opacity, depth),
+            None => {
+                if let Some(paint) = self.ink(&st.stroke, st.stroke_opacity, p.bounds()) {
+                    self.out.fill_path(outline, FillRule::NonZero, paint);
+                }
+            }
         }
     }
+}
+
+/// El trazo de `p` como contorno que rellenar. Con `host`, la transformacion al espacio donde
+/// se traza y su inversa.
+fn outline(p: &Path, style: &Stroke, host: Option<(Transform, Transform)>) -> Path {
+    let moved = host.map(|(to, _)| transformed(p, &to));
+    let lines: Vec<(Vec<(f32, f32)>, bool)> = flatten(moved.as_ref().unwrap_or(p))
+        .into_iter()
+        .map(|l| {
+            let closed = l.len() > 2 && l.first() == l.last();
+            (l.into_iter().map(|q| (q.x, q.y)).collect(), closed)
+        })
+        .collect();
+    let mut outline = Path::new();
+    for poly in stroke_polygons(&lines, style, 0.1) {
+        let mut points = poly.into_iter().map(|(x, y)| host.map_or((x, y), |(_, back)| back.apply_xy(x, y)));
+        let Some((x, y)) = points.next() else { continue };
+        outline.move_to(x, y);
+        for (x, y) in points {
+            outline.line_to(x, y);
+        }
+        outline.close();
+    }
+    outline
 }
