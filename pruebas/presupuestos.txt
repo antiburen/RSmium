@@ -83,6 +83,6 @@ binario-crate rsm-webgl-gpu 142684
 binario-crate rsmium 4564763
 
 ram navegador-dinamica 13660
-ram navegador-texto 10010
+ram navegador-texto 12165
 ram renderers-dinamica 18253
 ram renderers-texto 11187
