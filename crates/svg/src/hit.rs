@@ -98,7 +98,7 @@ impl Renderer<'_> {
             return None;
         }
         let st = self.state(n, up);
-        let t = self.transform(n, computed.as_deref(), &st);
+        let t = self.own_transform(n);
         let p = if t.is_identity() { p } else { t.invert()?.apply(p) };
         if let Some((clip, rule)) = self.prop(n, "clip-path").and_then(|v| self.clip(&v, n, &st, depth))
             && !inside(&clip, rule, p)

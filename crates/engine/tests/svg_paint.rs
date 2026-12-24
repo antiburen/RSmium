@@ -396,3 +396,45 @@ fn html_elements_take_svg_filters_and_svg_elements_take_css_functions() {
     assert_eq!(p.at(10, 30), [255, 255, 0]);
     assert_eq!(p.at(10, 50), [0, 255, 255]);
 }
+
+#[test]
+fn transform_origin_moves_the_center_of_svg_transforms() {
+    // Sin decir nada, se gira sobre la esquina; el atributo, las hojas y `transform-box` la
+    // cambian, tambien para el atributo `transform`.
+    let p = Picture::of(
+        "<style>.f { transform-box: fill-box; transform-origin: center }</style>\
+         <svg width=40 height=40><rect width=10 height=10 fill=red transform='rotate(90)'/></svg>\
+         <svg width=40 height=40><rect width=10 height=10 fill=red transform='rotate(90)' transform-origin='10'/></svg>\
+         <svg width=40 height=40><rect x=20 width=10 height=10 fill=blue class=f transform='rotate(180)'/></svg>\
+         <svg width=40 height=40 viewBox='0 0 40 40'><rect width=10 height=10 fill=lime style='transform: rotate(180deg); transform-origin: 50%'/></svg>",
+    );
+    // La primera sale fuera de la vista, a la izquierda.
+    assert_eq!(p.at(5, 5), WHITE);
+    // Sobre (10, 20): el cuadrado cae en (20..30, 10..20).
+    assert_eq!(p.at(25, 55), RED);
+    assert_eq!(p.at(5, 45), WHITE);
+    // Sobre su propio centro, no se mueve.
+    assert_eq!(p.at(25, 85), BLUE);
+    assert_eq!(p.at(5, 85), WHITE);
+    // Sobre el centro de la vista, pasa a la otra esquina.
+    assert_eq!(p.at(35, 155), LIME);
+    assert_eq!(p.at(5, 125), WHITE);
+}
+
+#[test]
+fn svg_takes_individual_transforms_and_reference_box_percentages() {
+    let p = Picture::of(
+        "<svg width=40 height=40><rect width=10 height=10 fill=red style='translate: 50% 25%'/></svg>\
+         <svg width=40 height=40><rect x=10 width=10 height=10 fill=blue style='transform-box: fill-box; transform: translateX(100%)'/></svg>\
+         <svg width=40 height=40><rect width=10 height=10 fill=lime transform='translate(10 0)' style='scale: 2'/></svg>",
+    );
+    // Del 50% y el 25% de la vista.
+    assert_eq!(p.at(25, 15), RED);
+    assert_eq!(p.at(5, 5), WHITE);
+    // Del 100% de su propia caja.
+    assert_eq!(p.at(25, 45), BLUE);
+    assert_eq!(p.at(15, 45), WHITE);
+    // `scale` se suma al atributo: el cuadrado queda en (20..40, 0..20).
+    assert_eq!(p.at(35, 95), LIME);
+    assert_eq!(p.at(15, 85), WHITE);
+}

@@ -116,7 +116,7 @@ fn url(v: &str) -> String {
 
 /// Atributos de presentacion de SVG que son propiedades CSS con el mismo valor. `d` no: puede
 /// ser enorme y cambiar a cada fotograma, y quien lo dibuja ya lee el atributo.
-const SVG_PRESENTATION: [&str; 36] = [
+const SVG_PRESENTATION: [&str; 37] = [
     "clip-rule",
     "color",
     "color-interpolation-filters",
@@ -151,6 +151,7 @@ const SVG_PRESENTATION: [&str; 36] = [
     "stroke-opacity",
     "stroke-width",
     "text-anchor",
+    "transform-origin",
     "visibility",
     "word-spacing",
 ];
@@ -183,7 +184,13 @@ fn svg_hints(e: &Element, css: &mut String) {
             // Un parentesis o unas comillas sin cerrar valen hasta el final del atributo: no se
             // tragan las declaraciones siguientes.
             let v = crate::token::close_open_constructs(v);
-            let _ = write!(css, "{}:{v}{};", &*n, if px { "px" } else { "" });
+            if &*n == "transform-origin" {
+                let part = |p: &str| if p.parse::<f32>().is_ok() { format!("{p}px") } else { p.to_string() };
+                let v = v.split_ascii_whitespace().map(part).collect::<Vec<_>>().join(" ");
+                let _ = write!(css, "{}:{v};", &*n);
+            } else {
+                let _ = write!(css, "{}:{v}{};", &*n, if px { "px" } else { "" });
+            }
         }
     }
 }

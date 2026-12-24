@@ -506,6 +506,12 @@ svg|script {
   display: none;
 }
 svg|foreignObject { display: block; overflow: hidden; }
+/* Sin caja CSS, las transformaciones giran sobre la esquina, como en Chrome. */
+svg|a, svg|circle, svg|clipPath, svg|defs, svg|ellipse, svg|foreignObject, svg|g, svg|image, svg|line,
+svg|path, svg|polygon, svg|polyline, svg|rect, svg|*:not(svg|foreignObject) > svg|svg, svg|switch,
+svg|symbol, svg|text, svg|use {
+  transform-origin: 0 0;
+}
 svg|a:any-link { cursor: pointer; }
 
 math|math { display: inline; font-family: math; }

@@ -155,7 +155,7 @@ pub fn ctm(
         let svg = doc.element(*n).is_some_and(|e| e.name == *"svg");
         r.view = view;
         // El `<svg>` externo parte de su caja de contenido.
-        let mut own = if depth == 0 { Transform::IDENTITY } else { r.transform(*n, r.computed(*n).as_deref(), st) };
+        let mut own = if depth == 0 { Transform::IDENTITY } else { r.own_transform(*n) };
         if svg {
             let (w, h) = if depth == 0 {
                 viewport

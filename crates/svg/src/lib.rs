@@ -39,7 +39,7 @@ pub use text::CharBox;
 use crate::limits::{MAX_SVG_BYTES, MAX_SVG_ITEMS};
 use path::{Numbers, parse_path, parse_transform, transformed};
 use props::{inline_value, length, opacity, reference_id};
-use rsm_css::values::{Display, DominantBaseline, PathData, PointerEvents, TransformBox, Visibility};
+use rsm_css::values::{Display, DominantBaseline, IDENTITY, PathData, PointerEvents, TransformBox, Visibility, multiply};
 use rsm_css::{ComputedStyle, Device, ElementState, LonghandId, NoState, Origin, ParseOptions, PropertyId, PropertyValue, StyleEngine, StyleSheet};
 use rsm_dom::{Document, Namespace, NodeId};
 use rsm_gfx::{BlendMode, Builder, Color, DisplayList, FillRule, LineCap, LineJoin, Path, Point, Radii, Rect, Transform};
@@ -242,6 +242,23 @@ struct Renderer<'a> {
     /// Dentro de un archivo que cita la pagina: ella y la URL del archivo, para sus `<image>`.
     file: Option<(&'a dyn Resources, Rc<str>)>,
     pics: Pictures,
+}
+
+/// El punto de un atributo `transform-origin` en una vista de `w` por `h`.
+fn origin_attribute(value: &str, (w, h): (f32, f32)) -> (f32, f32) {
+    let at = |part: &str, base: f32| match part {
+        "left" | "top" => Some(0.0),
+        "center" => Some(base / 2.0),
+        "right" | "bottom" => Some(base),
+        part => length(part, base, 16.0),
+    };
+    let mut parts = value.split_ascii_whitespace();
+    let (mut a, mut b) = (parts.next().unwrap_or("0"), parts.next().unwrap_or("center"));
+    // Las palabras pueden ir en cualquier orden.
+    if matches!(a, "top" | "bottom") || matches!(b, "left" | "right") {
+        (a, b) = (b, a);
+    }
+    (at(a, w).unwrap_or(0.0), at(b, h).unwrap_or(0.0))
 }
 
 /// Dibuja el elemento `<svg>` `node` en una caja de `size` px con el origen en (0, 0).
@@ -643,10 +660,6 @@ impl<'a> Renderer<'a> {
         self.prop(n, name).and_then(|v| length(&v, base, em)).unwrap_or(0.0)
     }
 
-    fn own_transform(&self, n: NodeId) -> Transform {
-        self.prop(n, "transform").map_or(Transform::IDENTITY, |v| parse_transform(&v))
-    }
-
     /// Contenido de un `<svg>` o `<symbol>` ajustado a su caja.
     fn viewport(&mut self, n: NodeId, st: &State, w: f32, h: f32, depth: usize) {
         if !(w > 0.0 && h > 0.0) {
@@ -723,7 +736,7 @@ impl<'a> Renderer<'a> {
         if !filters.is_empty() && self.without_geometry(n, &st) {
             return;
         }
-        let t = self.transform(n, computed.as_deref(), &st);
+        let t = self.own_transform(n);
         let moved = !t.is_identity();
         let zoom = self.pics.enter(&t);
         if moved {
@@ -799,20 +812,44 @@ impl<'a> Renderer<'a> {
         }
     }
 
-    /// Transformacion propia: la de las hojas (con su origen) o, si no hay, el atributo.
-    fn transform(&self, n: NodeId, computed: Option<&ComputedStyle>, st: &State) -> Transform {
-        let Some(s) = computed.filter(|s| !s.effects.transform.is_none()) else {
-            return self.own_transform(n);
+    /// Transformacion propia: `translate`, `rotate`, `scale` y `transform`, alrededor de su
+    /// origen. Sin `transform` en las hojas vale la del atributo.
+    fn own_transform(&self, n: NodeId) -> Transform {
+        let computed = self.computed(n);
+        let css = computed.as_deref().map(|s| &s.effects);
+        let attribute = match css {
+            Some(e) if !e.transform.is_none() => None,
+            _ => self.prop(n, "transform").map(|v| parse_transform(&v)).filter(|m| !m.is_identity()),
         };
-        let m = s.effects.transform.to_matrix(self.view.0, self.view.1);
-        let o = &s.effects.transform_origin;
-        let (x, y) = if s.effects.transform_box == TransformBox::FillBox {
-            let b = self.own_box(n, st).unwrap_or_default();
-            (b.x + o.x.resolve(b.w), b.y + o.y.resolve(b.h))
-        } else {
-            (o.x.as_px().unwrap_or(0.0), o.y.as_px().unwrap_or(0.0))
+        if attribute.is_none() && css.is_none_or(|e| e.transform.is_none() && e.translate.0.is_none() && e.rotate.0.is_none() && e.scale.0.is_none()) {
+            return Transform::IDENTITY;
+        }
+        // La caja a la que se refieren el origen y los porcentajes: la de la geometria del
+        // elemento o la de la vista.
+        let reference = match css.map(|e| e.transform_box) {
+            Some(TransformBox::FillBox | TransformBox::ContentBox) => self.own_box(n, &self.state(n, &State::new(Color::BLACK))).unwrap_or_default(),
+            _ => Rect::new(0.0, 0.0, self.view.0, self.view.1),
         };
-        let m = Transform::new(m[0], m[1], m[4], m[5], m[12], m[13]);
+        let mut m = IDENTITY;
+        if let Some(e) = css {
+            for op in [&e.translate.0, &e.rotate.0, &e.scale.0].into_iter().flatten() {
+                m = multiply(&m, &op.to_matrix(reference.w, reference.h));
+            }
+            m = multiply(&m, &e.transform.to_matrix(reference.w, reference.h));
+        }
+        let mut m = Transform::new(m[0], m[1], m[4], m[5], m[12], m[13]);
+        if let Some(a) = attribute {
+            m = m.pre(&a);
+        }
+        // Un desplazamiento es el mismo se gire donde se gire.
+        if (m.a, m.b, m.c, m.d) == (1.0, 0.0, 0.0, 1.0) {
+            return m;
+        }
+        let (x, y) = match css {
+            Some(e) => (reference.x + e.transform_origin.x.resolve(reference.w), reference.y + e.transform_origin.y.resolve(reference.h)),
+            // Un SVG sin hojas solo tiene el atributo.
+            None => self.prop(n, "transform-origin").map_or((0.0, 0.0), |v| origin_attribute(&v, self.view)),
+        };
         Transform::translate(x, y).pre(&m).pre(&Transform::translate(-x, -y))
     }
 
