@@ -462,6 +462,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         exiting: false,
         script_failed: false,
     };
+    app.close_older_session();
     for rec in app.s.profile.downloads.clone() {
         app.s.next_id = app.s.next_id.max(rec.id);
         app.s.downloads.push(Download::saved(rec));
