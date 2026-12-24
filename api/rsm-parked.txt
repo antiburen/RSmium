@@ -1,0 +1,21 @@
+# Interfaz publica de rsm-parked (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Filled::Failed(NetError)
+Filled::Over
+Filled::Whole(BodyTiming)
+Filling:: fn fill(self, mut fetch: Fetch, stopped: impl Fn() -> bool) -> Option<Filled>
+Parked:: fn deliver(&self, owner: Owner, token: u64, feeder: Feeder, request: &Request) -> Result<(), Feeder>
+Parked:: fn drop_page(&self, page: PageId)
+Parked:: fn open(&self, owner: Owner, place: &Place, head: Box<ResponseHead>) -> (u64, Filling)
+Parked:: fn profile(&self, incognito: bool) -> Arc<dyn Bodies>
+Place.incognito: bool
+Place.key: OriginKey
+enum Filled
+fn allowed(request: &Request, url: &Url) -> bool
+fn done(bytes: u64, started: Instant) -> Event
+impl Default for Parked
+impl Filling
+impl Parked
+struct Filling
+struct Parked(Arc<Shared>)
+struct Place
+type Owner = (PageId, DocumentId)
