@@ -21,10 +21,13 @@ struct Link {
     changed: Condvar,
 }
 
+/// La pagina que lee y, al llegar, lo leido (`None` dentro: no se pudo).
+type Waiting = (PageId, Option<Option<Vec<u8>>>);
+
 #[derive(Default)]
 struct State {
     /// Lecturas con un hilo esperando: de que pagina y, al llegar, lo leido.
-    waiting: HashMap<u32, (PageId, Option<Option<Vec<u8>>>)>,
+    waiting: HashMap<u32, Waiting>,
     closed: bool,
 }
 

@@ -14,6 +14,7 @@ const FUNCIONES: &[&str] = &["new_trusted_event", "new_event_by", "dispatch_trus
 pub const PERMITIDOS: &[&str] = &[
     "crates/webapi-audio/src/audio.rs",
     "crates/webapi-capture/src/lib.rs",
+    "crates/webapi-capture/src/stream.rs",
     "crates/webapi-coord/src/lib.rs",
     "crates/webapi-core/src/data.rs",
     "crates/webapi-core/src/eventloop.rs",
