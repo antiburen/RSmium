@@ -49,7 +49,7 @@ fn message(g: &mut Pg, sh: &Shared, x: f32, y: &mut f32, cw: f32) {
     }
 }
 
-/// Sin haber podido leer lo guardado la pagina no ensena ni deja cambiar nada.
+/// Sin haber podido leer lo guardado, el aviso; debajo, lo anadido desde entonces.
 fn unread(g: &mut Pg, text: &str, x: f32, y: f32, cw: f32) {
     let t = g.t;
     let card = g.r(x, y, cw, 72.0);
@@ -65,7 +65,11 @@ pub(super) fn passwords(g: &mut Pg, w: &BrowserWindow, sh: &Shared) {
     let mut y = page_title(g, x, cw, s::PASSWORDS);
     message(g, sh, x, &mut y, cw);
     if a.store.unread() {
-        return unread(g, s::PW_UNREAD, x, y, cw);
+        unread(g, s::PW_UNREAD, x, y, cw);
+        if a.store.blocked() {
+            return;
+        }
+        y += 84.0;
     }
     // Preferencias.
     let card = g.r(x, y, cw, 96.0);
@@ -181,7 +185,11 @@ pub(super) fn addresses(g: &mut Pg, w: &BrowserWindow, sh: &Shared) {
     let mut y = page_title(g, x, cw, s::ADDRESSES);
     message(g, sh, x, &mut y, cw);
     if a.addresses.unread() {
-        return unread(g, s::ADDR_UNREAD, x, y, cw);
+        unread(g, s::ADDR_UNREAD, x, y, cw);
+        if a.addresses.blocked() {
+            return;
+        }
+        y += 84.0;
     }
     let on = a.store.pref(PREF_ADDRESSES);
     let card = g.r(x, y, cw, 84.0);

@@ -3,7 +3,7 @@
 //! (esquema, host y puerto), como en Chrome: una de `https://a.example` no vale en
 //! `https://b.a.example` ni en `http://a.example`.
 
-use crate::pending::{self, Backoff, Notes};
+use crate::pending::{self, Backoff, Note, Notes};
 use crate::profile;
 use rsm_protocol::autofill::{FormKind, MAX_VALUE, SubmittedForm};
 use rsm_protocol::wire::{Reader, Wire, Writer};
@@ -25,6 +25,9 @@ pub const PREF_ADDRESSES: u32 = 2;
 pub const PREF_INCOGNITO: u32 = 4;
 pub const DEFAULT_PREFS: u32 = PREF_OFFER_SAVE;
 const ENTROPY: &[u8] = b"rsmium-contrasenas-v1";
+/// Clases de borrado apuntado: una credencial (origen y usuario) y un sitio de «nunca».
+const CREDENTIAL: u8 = 1;
+const NEVER: u8 = 2;
 
 wire_struct! {
     pub struct Credential {
@@ -85,14 +88,29 @@ pub struct PasswordStore {
     /// Bits `PREF_*`.
     pub prefs: u32,
     pub dirty: bool,
-    /// Con `Some`, lo guardado esta y no se ha podido leer: no se ofrece nada ni se escribe encima.
+    /// Con `Some`, lo guardado esta y no se ha podido leer: no se escribe encima, y lo nuevo se
+    /// guarda al lado hasta poder juntarlo.
     unread: Option<Notes>,
+    /// Hay algo guardado al lado.
+    beside: bool,
+    /// Lo de al lado esta y tampoco se puede leer: no se ofrece nada ni se guarda.
+    blocked: bool,
     retry: Backoff,
 }
 
 impl Default for PasswordStore {
     fn default() -> PasswordStore {
-        PasswordStore { entries: Vec::new(), never: Vec::new(), dir: None, prefs: DEFAULT_PREFS, dirty: false, unread: None, retry: Backoff::default() }
+        PasswordStore {
+            entries: Vec::new(),
+            never: Vec::new(),
+            dir: None,
+            prefs: DEFAULT_PREFS,
+            dirty: false,
+            unread: None,
+            beside: false,
+            blocked: false,
+            retry: Backoff::default(),
+        }
     }
 }
 
@@ -111,6 +129,18 @@ impl PasswordStore {
         self.unread.is_some()
     }
 
+    /// No se puede leer ni guardar nada: tampoco lo de al lado.
+    pub fn blocked(&self) -> bool {
+        self.unread.is_some() && self.blocked
+    }
+
+    /// Apunta que se ha quitado algo que puede estar en lo que no se ha leido.
+    fn forget(&mut self, kind: u8, what: String) {
+        if let Some(notes) = &mut self.unread {
+            notes.add(Note { kind, what, since: 0 });
+        }
+    }
+
     pub fn set_pref(&mut self, bit: u32, on: bool) {
         self.prefs = if on { self.prefs | bit } else { self.prefs & !bit };
         self.dirty = true;
@@ -119,8 +149,45 @@ impl PasswordStore {
     /// Lee el almacen del perfil; si falta, empieza vacio; si esta danado, lo aparta.
     pub fn open(dir: Option<&Path>) -> PasswordStore {
         let mut s = PasswordStore { dir: dir.map(Path::to_path_buf), ..PasswordStore::default() };
+        s.read_beside();
         s.read(true);
         s
+    }
+
+    fn read_beside(&mut self) {
+        let Some(path) = self.dir.as_ref().map(|d| d.join(FILE)) else { return };
+        let (saved, blocked) = pending::read_beside(&path, ENTROPY, |d| read_saved(&mut Reader::new(d)).ok());
+        self.blocked = blocked;
+        if let Some(saved) = saved {
+            self.entries = saved.credentials;
+            self.never = saved.never;
+            self.prefs = saved.prefs;
+            self.beside = true;
+        }
+    }
+
+    /// Junta lo leido, menos lo que se ha quitado desde entonces, con lo de ahora, que manda.
+    fn join(&mut self, mut saved: Saved, gone: &[Note]) {
+        let was = |kind: u8, what: &str| gone.iter().any(|n| n.kind == kind && n.what == what);
+        saved.credentials.retain(|c| !was(CREDENTIAL, &format!("{}\t{}", c.origin, c.username)));
+        saved.never.retain(|o| !was(NEVER, o));
+        saved.credentials.truncate(MAX_CREDENTIALS);
+        for c in std::mem::replace(&mut self.entries, saved.credentials) {
+            match self.entries.iter().position(|d| d.origin == c.origin && d.username == c.username) {
+                Some(i) => self.entries[i] = c,
+                None if self.entries.len() < MAX_CREDENTIALS => self.entries.push(c),
+                None => {}
+            }
+        }
+        for o in std::mem::replace(&mut self.never, saved.never) {
+            if !self.never.contains(&o) && self.never.len() < MAX_NEVER {
+                self.never.push(o);
+            }
+        }
+        if self.prefs == DEFAULT_PREFS {
+            self.prefs = saved.prefs;
+        }
+        self.dirty |= !gone.is_empty();
     }
 
     /// Lee lo guardado (`patient`: esperando a quien lo tenga); lo que se mando borrar entero no se
@@ -135,6 +202,8 @@ impl PasswordStore {
         if notes.all() {
             if notes.erase(&path) {
                 notes.done();
+                // Lo anadido despues de borrar se ha ido con lo de al lado.
+                self.dirty |= self.beside;
             } else {
                 self.unread = Some(notes);
             }
@@ -148,10 +217,7 @@ impl PasswordStore {
             }
             Stored::Value(data) => match read_saved(&mut Reader::new(&data)) {
                 Ok(saved) => {
-                    self.entries = saved.credentials;
-                    self.never = saved.never;
-                    self.prefs = saved.prefs;
-                    self.entries.truncate(MAX_CREDENTIALS);
+                    self.join(saved, notes.list());
                     false
                 }
                 Err(_) => true,
@@ -161,18 +227,18 @@ impl PasswordStore {
         };
         if damaged && !pending::set_aside(&path) {
             self.unread = Some(notes);
+            return;
         }
+        notes.done();
+        self.dirty |= self.beside;
     }
 
     /// Escribe si hubo cambios. Sin haber leido lo que habia, vuelve a intentarlo.
     pub fn save(&mut self) {
-        if self.unread.is_some() {
-            if self.retry.ready() {
-                self.read(false);
-            }
-            return;
+        if self.unread.is_some() && self.retry.ready() {
+            self.read(false);
         }
-        if !self.dirty {
+        if !self.dirty || self.blocked() {
             return;
         }
         let Some(d) = self.dir.clone() else {
@@ -181,8 +247,16 @@ impl PasswordStore {
         };
         let mut w = Writer::new();
         write_saved(&mut w, &self.entries, &self.never, self.prefs);
-        if std::fs::create_dir_all(&d).is_ok() && profile::save_file(&d.join(FILE), Some(ENTROPY), &w.buf).is_ok() {
+        let file = d.join(FILE);
+        let side = rsm_sys::replace::beside(&file);
+        let target = if self.unread.is_some() { &side } else { &file };
+        if std::fs::create_dir_all(&d).is_ok() && profile::save_file(target, Some(ENTROPY), &w.buf).is_ok() {
             self.dirty = false;
+            if self.unread.is_some() {
+                self.beside = true;
+            } else if !self.blocked && rsm_sys::replace::remove(&side).is_ok() {
+                self.beside = false;
+            }
         }
     }
 
@@ -238,6 +312,9 @@ impl PasswordStore {
     }
 
     pub fn set_never(&mut self, origin: &str, never: bool) {
+        if !never {
+            self.forget(NEVER, origin.to_string());
+        }
         self.never.retain(|o| o != origin);
         if never && self.never.len() < MAX_NEVER {
             self.never.push(origin.to_string());
@@ -248,8 +325,7 @@ impl PasswordStore {
     /// Que ofrecer al enviarse `form` en `origin`. `None` si no hay nada que hacer (ya
     /// guardada igual, el sitio esta en «nunca» o el origen no es valido).
     pub fn offer(&self, origin: &Origin, form: &SubmittedForm) -> Option<Offer> {
-        // Sin saber lo que hay no se puede decir que una sea nueva.
-        if self.unread.is_some() || origin.is_opaque() || !form.is_valid() {
+        if self.blocked() || origin.is_opaque() || !form.is_valid() {
             return None;
         }
         let o = origin.serialize();
@@ -292,6 +368,7 @@ impl PasswordStore {
                 }
             }
         }
+        self.forget(NEVER, offer.origin().to_string());
         self.never.retain(|o| o != offer.origin());
         self.dirty = true;
     }
@@ -312,6 +389,9 @@ impl PasswordStore {
         if p.is_empty() || self.entries.iter().enumerate().any(|(j, c)| j != i && c.origin == origin && c.username == u) {
             return false;
         }
+        if self.entries[i].username != u {
+            self.forget(CREDENTIAL, format!("{origin}\t{}", self.entries[i].username));
+        }
         let c = &mut self.entries[i];
         c.username = u;
         c.password = p;
@@ -323,13 +403,15 @@ impl PasswordStore {
         (i < self.entries.len()).then(|| {
             self.purge();
             self.dirty = true;
-            self.entries.remove(i)
+            let gone = self.entries.remove(i);
+            self.forget(CREDENTIAL, format!("{}\t{}", gone.origin, gone.username));
+            gone
         })
     }
 
     /// Anade o actualiza (importacion). `false` si no cabe o no es valida.
     pub fn upsert(&mut self, origin: &Origin, username: &str, password: &str) -> bool {
-        if self.unread.is_some() || origin.is_opaque() || password.is_empty() || password.len() > MAX_VALUE || username.len() > MAX_VALUE {
+        if self.blocked() || origin.is_opaque() || password.is_empty() || password.len() > MAX_VALUE || username.len() > MAX_VALUE {
             return false;
         }
         let offer = Offer::Save { origin: origin.serialize(), username: clean(username.trim()), password: clean(password) };
@@ -338,6 +420,7 @@ impl PasswordStore {
         }
         let never = self.never.clone();
         self.accept(&offer);
+        // Importar no quita el «nunca», tampoco el que aun no se ha leido.
         self.never = never;
         true
     }
@@ -462,7 +545,8 @@ mod tests {
         assert_eq!(s.len(), 2);
     }
 
-    /// Con el archivo tomado no se ofrece nada ni se escribe encima; en cuanto se puede, vuelve.
+    /// Con el archivo tomado no se escribe encima: lo nuevo va al lado y, en cuanto se puede, se
+    /// junta con lo que habia.
     #[cfg(windows)]
     #[test]
     fn sin_poder_leer_no_se_pisa_y_se_reintenta() {
@@ -475,14 +559,17 @@ mod tests {
         let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(d.join(FILE)).unwrap();
         let mut s = PasswordStore::open(Some(&d));
         assert!(s.unread() && s.is_empty());
-        assert_eq!(s.offer(&origin("https://example.org/"), &form(FormKind::Login, "ana", "dos", "")), None);
-        assert!(!s.upsert(&origin("https://otra.example/"), "luis", "x"));
+        assert!(s.upsert(&origin("https://otra.example/"), "luis", "x"));
         s.set_never("https://nunca.example", true);
-        drop(held);
         s.save();
+        assert!(s.unread() && d.join(format!("{FILE}.entretanto")).exists());
+        drop(held);
+        let mut s = PasswordStore::open(Some(&d));
         assert!(!s.unread());
-        assert_eq!((s.len(), s.all()[0].password.as_str()), (1, "uno"));
-        assert!(!s.is_never("https://nunca.example"), "vale lo del disco");
+        assert_eq!(s.all().iter().map(|c| (c.username.as_str(), c.password.as_str())).collect::<Vec<_>>(), [("ana", "uno"), ("luis", "x")]);
+        assert!(s.is_never("https://nunca.example"));
+        s.save();
+        assert!(!d.join(format!("{FILE}.entretanto")).exists(), "ya esta junto");
         // «Borrar todo» se cumple sin haberlo leido.
         let held = std::fs::OpenOptions::new().read(true).share_mode(4).open(d.join(FILE)).unwrap();
         let mut s = PasswordStore::open(Some(&d));
@@ -492,6 +579,28 @@ mod tests {
         s.save();
         drop(held);
         assert!(PasswordStore::open(Some(&d)).is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Una contrasena quitada sin haber leido lo de antes no vuelve al juntarlo.
+    #[cfg(windows)]
+    #[test]
+    fn lo_quitado_sin_leer_no_vuelve() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = std::env::temp_dir().join(format!("rsm-contrasenas-quitada-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let mut s = PasswordStore::open(Some(&d));
+        s.upsert(&origin("https://example.org/"), "ana", "uno");
+        s.upsert(&origin("https://example.org/"), "eva", "tres");
+        s.save();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(d.join(FILE)).unwrap();
+        let mut s = PasswordStore::open(Some(&d));
+        s.upsert(&origin("https://example.org/"), "ana", "dos");
+        s.remove(0);
+        s.save();
+        drop(held);
+        let s = PasswordStore::open(Some(&d));
+        assert_eq!(s.all().iter().map(|c| c.username.as_str()).collect::<Vec<_>>(), ["eva"]);
         let _ = std::fs::remove_dir_all(&d);
     }
 

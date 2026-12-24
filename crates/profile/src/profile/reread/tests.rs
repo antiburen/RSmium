@@ -203,7 +203,7 @@ fn el_archivo_de_pestanas_tomado_no_se_reescribe() {
     let mut p = Profile::open(&d);
     assert!(p.read_session_storage().is_empty());
     drop(held);
-    assert!(!p.save_session_storage(&[]));
+    assert!(p.save_session_storage(&[]), "lo de ahora va al lado");
     assert_eq!(std::fs::read(&file).unwrap(), original);
     let _ = std::fs::remove_dir_all(&d);
 }
@@ -264,6 +264,31 @@ fn borrar_todo_que_no_se_deja_se_cumple_despues() {
         assert!(p.history.entries().is_empty() && p.downloads.is_empty());
         let _ = std::fs::remove_dir_all(&d);
     }
+}
+
+/// En un perfil de otra cuenta, «borrar datos» se lleva lo de antes, lo nuevo y lo apartado.
+#[test]
+fn borrar_datos_se_lleva_lo_de_antes_lo_nuevo_y_lo_apartado() {
+    let d = folder("copiado-borrar");
+    let mut p = Profile::open(&d);
+    visit(&mut p, "https://a.example/");
+    assert!(p.save());
+    let file = d.join(F_HISTORY);
+    let mut other = std::fs::read(&file).unwrap();
+    *other.last_mut().unwrap() ^= 1;
+    std::fs::write(&file, &other).unwrap();
+    let kept = d.join(format!("{F_HISTORY}.apartado"));
+    std::fs::write(&kept, &other).unwrap();
+    let mut p = Profile::open(&d);
+    visit(&mut p, "https://b.example/");
+    assert!(!p.save(), "queda pendiente");
+    let side = rsm_sys::replace::beside(&file);
+    assert!(side.exists());
+    p.clear_history_since(-1);
+    assert!(p.save());
+    assert!(!side.exists() && !kept.exists());
+    assert!(Profile::open(&d).history.entries().is_empty());
+    let _ = std::fs::remove_dir_all(&d);
 }
 
 #[test]

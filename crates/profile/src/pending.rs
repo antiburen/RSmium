@@ -136,6 +136,20 @@ impl Notes {
     }
 }
 
+/// Lo guardado al lado de `file` mientras no se podia leer ([`rsm_sys::replace::beside`]), y si
+/// esta ahi sin que se pueda leer tampoco: entonces no se escribe encima.
+pub fn read_beside<T>(file: &Path, entropy: &[u8], decode: impl Fn(&[u8]) -> Option<T>) -> (Option<T>, bool) {
+    let path = rsm_sys::replace::beside(file);
+    let value = match profile::read_file(&path, Some(entropy)) {
+        Stored::Value(data) => decode(&data),
+        Stored::Missing => return (None, false),
+        Stored::Unread => return (None, true),
+        Stored::Damaged => None,
+    };
+    let blocked = value.is_none() && !set_aside(&path);
+    (value, blocked)
+}
+
 /// Primera y mas larga espera entre reintentos.
 const FIRST_WAIT: Duration = Duration::from_secs(1);
 const LONGEST_WAIT: Duration = Duration::from_secs(60);

@@ -10,8 +10,10 @@ origen (esquema, host y puerto) son los mismos. Un mensaje con otro documento o 
 (1 KiB por valor), expulsa al renderer; hay pruebas con un renderer hostil en `crates/browser/tests/autofill.rs`.
 
 Si `contrasenas.bin` o `direcciones.bin` están y no se pueden leer (tomados por otro programa, o sin descifrar) no se escribe
-encima: no se ofrece guardar ni rellenar, la página lo dice, exportar e importar no hacen nada y se vuelve a intentar
-(de un segundo a un minuto). «Borrar todo» sí se cumple sin leerlos. Lo que se lee y no se entiende, o no se descifra en tres
+encima y se vuelve a intentar (de un segundo a un minuto); lo que se guarde mientras tanto va a `<archivo>.entretanto`,
+cifrado con la clave de ahora, sirve en los arranques siguientes y se junta con lo de antes al leerlo (manda lo nuevo).
+La página dice que lo de antes no se puede leer y enseña lo nuevo. «Borrar todo» sí se cumple sin leerlos. Si tampoco se
+puede leer lo de al lado, no se ofrece guardar ni rellenar. Lo que se lee y no se entiende, o no se descifra en tres
 arranques de dos días distintos, se aparta (se guardan el primero, en `<archivo>.apartado`, y el último, en
 `.apartado-ultimo`) y se avisa por la salida de errores;
 borrar una contraseña o una dirección borra también lo apartado de ese almacén.

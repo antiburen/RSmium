@@ -1,6 +1,7 @@
 //! El navegador entero con archivos del perfil tomados por otro proceso al arrancar: la sesion va
 //! sin ellos, no los pisa, y al soltarlos se junta todo y sigue ahi al volver a abrir. Los ajustes
 //! tomados se sustituyen por su copia; sin ninguna de las dos no corre JavaScript y se avisa.
+//! Y en un perfil copiado a otro equipo, donde lo de antes no se descifra, lo nuevo no se olvida.
 //!
 //! Servidor solo en 127.0.0.1 (`localhost` es el otro sitio).
 #![cfg(windows)]
@@ -8,6 +9,7 @@
 
 use rsm_sys::sandbox;
 use rsmium::app::{ChildLaunch, Options};
+use rsmium::passwords::store::PasswordStore;
 use rsmium::profile::Profile;
 use std::fs::File;
 use std::io::{Read, Write};
@@ -54,6 +56,9 @@ fn script(path: &str) -> String {
         "/mira" => report,
         // Se vuelve a pedir hasta que aparece lo que estaba guardado.
         "/soltar-espera" => format!("{report}if(!(v.includes('c')&&v.includes('s')))setTimeout(()=>location.reload(),300)"),
+        "/galletas" => "document.title='galletas-'+['kv','k1','k2','k3'].filter(k=>document.cookie.includes(k+'=1')).join('')".into(),
+        // Cada `/v...` deja su cookie.
+        p if p.starts_with("/v") => format!("document.cookie='k{}=1; max-age=3600';document.title='{p}-corre'", &p[2..]),
         _ => format!("document.title='{path}-corre'"),
     }
 }
@@ -63,6 +68,10 @@ fn body(path: &str) -> &'static str {
     match path {
         "/escribe" | "/campo" => "<input style='position:fixed;left:0;top:0;width:100%;height:100%'>",
         "/marco" => "<iframe src=/campo style='position:fixed;left:0;top:0;width:100%;height:100%;border:0'></iframe>",
+        "/login" => {
+            "<form action=/dentro method=post><input name=u style='position:fixed;left:0;top:0;width:100%;height:40%'>\
+             <input type=password name=p style='position:fixed;left:0;top:50%;width:100%;height:40%'><button></button></form>"
+        }
         _ => "",
     }
 }
@@ -86,14 +95,18 @@ fn server(held: Arc<Mutex<Vec<File>>>) -> u16 {
                             Ok(n) => buf.extend_from_slice(&b[..n]),
                         }
                     }
-                    let path = String::from_utf8_lossy(&buf).split_whitespace().nth(1).unwrap_or("/").to_string();
+                    let head = String::from_utf8_lossy(&buf);
+                    let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
+                    // El cuerpo de un envio no se lee: la conexion se cierra tras contestar.
+                    let posted = head.starts_with("POST");
                     buf.clear();
                     if path.starts_with("/soltar") {
                         held.lock().unwrap().clear();
                     }
                     let page = format!("<!doctype html><title>{path}-quieto</title><script>{}</script>{}", script(&path), body(&path));
-                    let out = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{page}", page.len());
-                    if s.write_all(out.as_bytes()).is_err() {
+                    let close = if posted { "Connection: close\r\n" } else { "" };
+                    let out = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n{close}Content-Length: {}\r\n\r\n{page}", page.len());
+                    if s.write_all(out.as_bytes()).is_err() || posted {
                         return;
                     }
                 }
@@ -315,5 +328,121 @@ fn held_cookies_and_local_storage_come_back_in_the_middle_of_the_session() {
     let (_, log) = run_in(&dir, &script);
     eprintln!("libre: {free}; con {} archivos tomados: {}", all.len(), first_paint(&dir));
     assert!(held.lock().unwrap().is_empty(), "{log}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Lo que se cifra en el perfil y se comprueba aqui.
+const SEALED: [&str; 4] = ["historial.bin", "marcadores.bin", "contrasenas.bin", "red/cookies.bin"];
+
+/// Deja los archivos como los de otra cuenta: estan y no se descifran. Devuelve lo que tenian.
+fn seal_away(perfil: &Path) -> Vec<(PathBuf, Vec<u8>, Vec<u8>)> {
+    SEALED
+        .iter()
+        .map(|name| {
+            let path = perfil.join(name);
+            let own = std::fs::read(&path).unwrap();
+            let mut other = own.clone();
+            *other.last_mut().unwrap() ^= 1;
+            std::fs::write(&path, &other).unwrap();
+            (path, own, other)
+        })
+        .collect()
+}
+
+/// Un arranque en el que se visita `/v{n}` (que deja la cookie `k{n}`), se marca y se guarda la
+/// contrasena de `u{n}`.
+fn used(dir: &Path, port: u16, n: &str, then: &str) -> (Vec<String>, String) {
+    let script = [
+        go("127.0.0.1", port, &format!("/v{n}")),
+        "orden marcador\n".into(),
+        format!("navegar http://127.0.0.1:{port}/login\nesperar_titulo /login-corre 180\n"),
+        format!("clic 100 200\nteclear u{n}\nclic 100 480\nteclear secreto\ntecla intro\nesperar_titulo /dentro-corre 180\n"),
+        format!("contrasenas burbuja guardar\n{then}salir\n"),
+    ]
+    .concat();
+    run_in(dir, &script)
+}
+
+/// Estan la visita, el marcador y la contrasena de cada uno de `all`.
+fn all_there(perfil: &Path, all: &[&str], log: &str) {
+    let p = Profile::open(perfil);
+    let paths = history(&p);
+    let passwords = PasswordStore::open(Some(perfil));
+    for n in all {
+        let page = format!("/v{n}");
+        assert!(paths.contains(&page), "falta la visita {n}: {paths:?}\n{log}");
+        assert!(p.bookmarks.iter().any(|b| b.url.ends_with(&page)), "falta el marcador {n}\n{log}");
+        assert!(passwords.all().iter().any(|c| c.username == format!("u{n}")), "falta la contrasena {n}\n{log}");
+    }
+}
+
+/// Como si desde el primer fallo hubieran pasado dos dias.
+fn two_days_later(files: &[(PathBuf, Vec<u8>, Vec<u8>)]) {
+    for (path, ..) in files {
+        let mut name = path.clone().into_os_string();
+        name.push(".fallos");
+        let text = std::fs::read_to_string(&name).unwrap();
+        let f: Vec<u64> = text.split_whitespace().map(|x| x.parse().unwrap()).collect();
+        std::fs::write(&name, format!("{} {} {} {}", f[0], f[1], f[2] - 2 * 86_400, f[3])).unwrap();
+    }
+}
+
+fn beside(path: &Path) -> PathBuf {
+    rsm_sys::replace::beside(path)
+}
+
+#[test]
+fn in_a_copied_profile_what_is_new_is_not_forgotten_at_each_exit() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let port = server(Arc::default());
+    let (dir, perfil) = folder("otro-equipo");
+    used(&dir, port, "v", "");
+    let old = seal_away(&perfil);
+
+    used(&dir, port, "1", "");
+    used(&dir, port, "2", "");
+    let (titles, log) = used(&dir, port, "3", &go("127.0.0.1", port, "/galletas").replace("esperar_titulo /galletas", "esperar_titulo galletas-"));
+    assert_eq!(titles.last().map(String::as_str), Some("galletas-k1k2k3"), "{titles:?}\n{log}");
+    all_there(&perfil, &["1", "2", "3"], &log);
+    for (path, _, other) in &old {
+        assert_eq!(&std::fs::read(path).unwrap(), other, "pisado: {path:?}");
+    }
+
+    // Dados por perdidos: lo de antes se aparta y lo nuevo queda en su sitio.
+    two_days_later(&old);
+    let (titles, log) = run_in(&dir, &format!("navegar http://127.0.0.1:{port}/galletas\nesperar_titulo galletas- 180\ntitulo titulos.txt\nsalir\n"));
+    assert_eq!(titles, ["galletas-k1k2k3"], "{log}");
+    all_there(&perfil, &["1", "2", "3"], &log);
+    for (path, _, other) in &old {
+        let mut aside = path.clone().into_os_string();
+        aside.push(".apartado");
+        assert_eq!(&std::fs::read(aside).unwrap(), other, "{path:?}\n{log}");
+        assert!(path.exists() && !beside(path).exists(), "{path:?}\n{log}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn when_the_old_files_can_be_read_again_they_are_joined_with_what_is_new() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let port = server(Arc::default());
+    let (dir, perfil) = folder("vuelve");
+    used(&dir, port, "v", "");
+    let old = seal_away(&perfil);
+    used(&dir, port, "1", "");
+    for (path, own, _) in &old {
+        assert!(beside(path).exists(), "{path:?}");
+        std::fs::write(path, own).unwrap();
+    }
+    let (titles, log) = used(&dir, port, "2", &go("127.0.0.1", port, "/galletas").replace("esperar_titulo /galletas", "esperar_titulo galletas-"));
+    assert_eq!(titles.last().map(String::as_str), Some("galletas-kvk1k2"), "{titles:?}\n{log}");
+    all_there(&perfil, &["v", "1", "2"], &log);
+    for (path, ..) in &old {
+        assert!(!beside(path).exists(), "{path:?}\n{log}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

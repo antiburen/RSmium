@@ -155,8 +155,13 @@ No soportado o pendiente:
 - Ajustes, historial, marcadores, descargas y sesión que están y no se pueden leer (tomados, o sin descifrar) no se
   escriben encima: el navegador arranca sin ellos, reintenta (de un segundo a un minuto y al salir) y al leerlos los
   junta con lo de la sesión; lo que se borrara mientras tanto se apunta en `<archivo>.borrar` y se aplica antes, y lo
-  que alcanza a todo se cumple sin leerlos. La sesión sin leer no se restaura sola: sus pestañas quedan en «cerradas»,
-  sin su atrás y adelante. Límites: sin haber leído los ajustes ni su copia, un cambio de vuelta al valor de fábrica no
+  que alcanza a todo se cumple sin leerlos. La sesión de antes sin leer no se restaura sola: al leerla, sus pestañas
+  quedan en «cerradas», sin su atrás y adelante.
+- Lo nuevo de mientras tanto se guarda al lado, en `<archivo>.entretanto` (también contraseñas, direcciones, cookies,
+  HSTS y `localStorage`), se carga en los arranques siguientes (la sesión guardada ahí es la que se restaura) y pasa a ser
+  el archivo cuando lo de antes se junta o se aparta: en un perfil copiado a otro equipo, que no se descifrará nunca, no
+  se olvida lo hecho allí. «Borrar datos» alcanza a los dos. IndexedDB, Cache Storage y los service workers no tienen
+  esto: el sitio con datos de antes ilegibles recibe un error hasta que se apartan. Límites: sin haber leído los ajustes ni su copia, un cambio de vuelta al valor de fábrica no
   se conserva, y un permiso o un zoom quitados sin «borrar datos» ni el panel del sitio vuelven; borrar el historial
   por periodo descarta entera la sesión anterior sin leer. Lo dañado se aparta (se guardan el primero y el último); «borrar datos»
   quita lo apartado y los temporales `.*.tmp` de lo que borra.

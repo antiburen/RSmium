@@ -1,8 +1,11 @@
 //! Cookies y HSTS guardados que estan y no se han podido leer: no se escriben encima, lo que se
 //! borre mientras tanto se apunta en `<archivo>.borrar` y se aplica al leerlos, y entonces se
-//! juntan con lo de ahora. Las cookies se retienen igual mientras no se sepan las reglas del usuario.
+//! juntan con lo de ahora. Mientras tanto lo de ahora se guarda al lado
+//! ([`rsm_sys::replace::beside`]) y se carga al arrancar, asi que no se olvida aunque lo de antes no
+//! se lea nunca. Las cookies se retienen igual mientras no se sepan las reglas del usuario.
 
 use crate::ClearFilter;
+use crate::error::NetError;
 use crate::store::{self, escape};
 use rsm_sys::replace::Stored;
 use std::path::{Path, PathBuf};
@@ -70,6 +73,10 @@ pub(crate) trait Keep {
     /// El contenido del archivo sin lo borrado.
     fn filtered(file: &[u8], gone: &[Gone]) -> Vec<u8>;
     fn load(&self, file: &[u8]);
+    /// El contenido a guardar, si ha cambiado.
+    fn snapshot(&self) -> Option<Vec<u8>>;
+    /// Lo ultimo que dio [`Self::snapshot`] no se ha podido escribir.
+    fn unsaved(&self);
 }
 
 fn notes_path(path: &Path) -> PathBuf {
@@ -102,19 +109,53 @@ fn set_aside(path: &Path) -> bool {
     done
 }
 
-/// Carga `path` al arrancar; si no se puede, `keeper` queda retenido.
-pub(crate) fn open(keeper: &impl Keep, path: &Path, entropy: &[u8]) {
+/// Carga `path` al arrancar, y lo que quedo al lado; si no se puede, `keeper` queda retenido.
+/// `true` si lo de al lado esta y no se puede leer: entonces no se escribe encima.
+pub(crate) fn open(keeper: &impl Keep, path: &Path, entropy: &[u8]) -> bool {
+    let side = rsm_sys::replace::beside(path);
+    let (mut newer, mut blocked) = (false, false);
+    match store::load(&side, entropy, true) {
+        Stored::Value(data) => {
+            keeper.load(&data);
+            newer = true;
+        }
+        Stored::Missing => {}
+        Stored::Damaged => blocked = !set_aside(&side),
+        Stored::Unread => blocked = true,
+    }
     let kept = notes(path, true);
     let file = store::load(path, entropy, true);
     match (file, kept) {
-        (Stored::Value(data), Some(gone)) if gone.is_empty() => keeper.load(&data),
-        (Stored::Missing, Some(gone)) if gone.is_empty() => {}
+        (Stored::Value(data), Some(gone)) if gone.is_empty() && !newer => keeper.load(&data),
+        (Stored::Missing, Some(gone)) if gone.is_empty() && !newer => {}
         (_, gone) => {
             keeper.hold();
             gone.into_iter().flatten().for_each(|g| keeper.note(g));
             settle(keeper, path, entropy, true, false);
         }
     }
+    blocked
+}
+
+/// Guarda lo que haya cambiado: en su sitio o, sin haber leido lo que habia, al lado (`blocked`: ni
+/// ahi, que lo de al lado tampoco se lee).
+pub(crate) fn persist(keeper: &impl Keep, path: &Path, entropy: &[u8], blocked: bool, rules_unknown: bool) -> Result<(), NetError> {
+    let held = keeper.gone().is_some();
+    if held && (blocked || rules_unknown) {
+        return Ok(());
+    }
+    let Some(snap) = keeper.snapshot() else { return Ok(()) };
+    let side = rsm_sys::replace::beside(path);
+    let done = store::save(if held { &side } else { path }, entropy, &snap);
+    if done.is_err() {
+        keeper.unsaved();
+    } else if !held {
+        written(path);
+        if !blocked {
+            let _ = rsm_sys::replace::remove(&side);
+        }
+    }
+    done
 }
 
 /// Lo que se pueda hacer ahora con un almacen retenido. Con `rules_unknown` no deja de estarlo, pero

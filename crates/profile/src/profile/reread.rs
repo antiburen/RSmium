@@ -1,6 +1,10 @@
 //! Lo del perfil que estaba y no se pudo leer (tomado por otro programa, o sin descifrar): no se
 //! escribe encima, se vuelve a intentar y, al leerlo, se junta con lo de esta sesion. Lo que se
 //! borro mientras tanto se aplica antes de juntar, y se recuerda entre arranques.
+//!
+//! Lo nuevo de mientras tanto se guarda al lado ([`rsm_sys::replace::beside`]) y se carga al
+//! arrancar, asi que no se olvida aunque lo de antes no se lea nunca. En cuanto este se lee (o se
+//! da por perdido y se aparta) y lo junto queda escrito en su sitio, el de al lado sobra.
 
 use super::*;
 use crate::pending::{self, Backoff, Note, Notes};
@@ -19,6 +23,13 @@ pub(super) const BACK: u8 = 1;
 pub(super) const FORMS: u8 = 2;
 pub(super) const AREAS: u8 = 4;
 pub(super) const SCROLL: u8 = 8;
+
+/// Los demas archivos que pueden tener algo guardado al lado.
+pub(super) const HISTORY: u16 = 16;
+pub(super) const BOOKMARKS: u16 = 32;
+pub(super) const DOWNLOADS: u16 = 64;
+pub(super) const SESSION: u16 = 128;
+pub(super) const STORAGE: u16 = 256;
 
 /// Quita de unos permisos las decisiones de los sitios.
 pub type ResetSites = fn(&mut Vec<(String, u32)>);
@@ -41,6 +52,12 @@ pub(super) struct Unread {
     storage_retry: Backoff,
     /// Los de las pestanas que no se han podido leer: no se reescriben.
     pub tabs: Cell<u8>,
+    /// Los que tienen lo nuevo guardado al lado.
+    pub beside: Cell<u16>,
+    /// Los de al lado que no se han podido leer: tampoco esos se reescriben.
+    pub blocked: Cell<u16>,
+    /// La sesion de antes, leida cuando ya habia otra mas nueva al lado.
+    pub older: Vec<SessionWindow>,
     pub reset: Option<ResetSites>,
     retry: Backoff,
     /// Esperar a quien tenga tomado un archivo: al arrancar y al salir, no a media sesion.
@@ -117,13 +134,103 @@ pub(super) fn apply_notes(settings: &mut Settings, notes: &Notes, reset: Option<
     }
 }
 
+fn set(bits: &Cell<u16>, bit: u16, on: bool) {
+    bits.set(if on { bits.get() | bit } else { bits.get() & !bit });
+}
+
 impl Profile {
+    /// Lo que se guardo al lado de `name` mientras no se podia leer (`bit` lo identifica).
+    pub(super) fn read_beside<T>(&self, name: &str, entropy: &[u8], bit: u16, decode: impl Fn(&[u8]) -> Option<T>) -> Option<T> {
+        let path = rsm_sys::replace::beside(&self.dir.as_ref()?.join(name));
+        match read_state(&path, Some(entropy), true, decode) {
+            Some(value) => {
+                set(&self.unread.beside, bit, value.is_some());
+                value
+            }
+            None => {
+                set(&self.unread.blocked, bit, true);
+                None
+            }
+        }
+    }
+
+    /// Guarda lo de `name`: en su sitio o, sin haber leido lo que habia (`unread`), al lado. `None`
+    /// borra el archivo. `false` si no se ha podido.
+    pub(super) fn put(&self, name: &str, entropy: &[u8], bit: u16, unread: bool, data: Option<Vec<u8>>) -> bool {
+        let Some(dir) = &self.dir else { return true };
+        let path = dir.join(name);
+        let side = rsm_sys::replace::beside(&path);
+        let blocked = self.unread.blocked.get() & bit != 0;
+        if unread {
+            let written = !blocked && put_file(&side, entropy, data);
+            if written {
+                set(&self.unread.beside, bit, true);
+            }
+            return written;
+        }
+        let written = put_file(&path, entropy, data);
+        // Lo de al lado ya esta junto con lo escrito.
+        if written && !blocked && rsm_sys::replace::remove(&side).is_ok() {
+            set(&self.unread.beside, bit, false);
+        }
+        written
+    }
+
+    /// Hay algo que solo esta al lado, porque lo de antes sigue sin leer.
+    pub(super) fn only_beside(&self) -> bool {
+        let u = &self.unread;
+        let waiting = [(&u.history, HISTORY), (&u.bookmarks, BOOKMARKS), (&u.downloads, DOWNLOADS), (&u.session, SESSION)];
+        waiting.iter().any(|(notes, bit)| notes.is_some() && u.beside.get() & bit != 0)
+    }
+
+    /// Antes de leer: lo que quedo al lado en arranques anteriores.
+    pub(super) fn read_all_beside(&mut self) {
+        if let Some(entries) = self.read_beside(F_HISTORY, E_HISTORY, HISTORY, |d| decode_chunks::<HistoryEntry>(d, MAX_HISTORY)) {
+            self.history = History::from_entries(entries);
+        }
+        if let Some(bookmarks) = self.read_beside(F_BOOKMARKS, E_BOOKMARKS, BOOKMARKS, |d| decode_chunks::<Bookmark>(d, MAX_BOOKMARKS)) {
+            self.bookmarks = bookmarks;
+        }
+        if let Some(mut downloads) = self.read_beside(F_DOWNLOADS, E_DOWNLOADS, DOWNLOADS, |d| decode::<Vec<DownloadRecord>>(d).ok()) {
+            for r in downloads.iter_mut().filter(|r| r.state == DL_IN_PROGRESS) {
+                r.state = DL_FAILED;
+            }
+            self.downloads = downloads;
+        }
+        if let Some(windows) = self.read_beside(F_SESSION, E_SESSION, SESSION, |d| decode::<Vec<SessionWindow>>(d).ok()) {
+            self.session = windows;
+        }
+    }
+
+    /// Junta lo leido al arrancar (`saved`) con lo que habia al lado, ya puesto.
+    pub(super) fn join_saved(&mut self, saved: Recovered) {
+        let mut fresh = std::mem::take(&mut self.downloads);
+        self.downloads = saved.downloads;
+        fresh.retain(|f| !self.downloads.iter().any(|d| d.url == f.url && d.path == f.path && d.started == f.started));
+        let mut id = self.downloads.iter().map(|d| d.id).max().unwrap_or(0);
+        for mut r in fresh {
+            id = id.saturating_add(1);
+            r.id = id;
+            self.downloads.push(r);
+        }
+        if self.unread.beside.get() & SESSION != 0 {
+            // La de al lado es la mas nueva: se restaura ella; la de antes, a las cerradas.
+            self.unread.older = saved.session;
+            self.session_unsaved = self.unread.session.is_none();
+        } else {
+            self.session = saved.session;
+        }
+    }
+
     /// Carga en `storage` el `localStorage` guardado. Si no se puede leer queda retenido: no se
     /// escribe encima y lo que se borre se apunta.
     pub fn open_storage(&mut self, storage: &LocalStorage) {
         let Some(dir) = &self.dir else { return };
         self.unread.storage = Some(Notes::open(&dir.join(F_STORAGE)));
         storage.hold();
+        if let Some(items) = self.read_beside(F_STORAGE, E_STORAGE, STORAGE, decode_storage) {
+            storage.load(items);
+        }
         self.reread_storage(storage, true, |_| false);
     }
 
@@ -204,6 +311,7 @@ impl Profile {
             disk.absorb(std::mem::take(&mut self.history));
             self.history = disk;
         }
+        self.dirty_history |= self.unread.beside.get() & HISTORY != 0;
         notes.done();
     }
 
@@ -225,6 +333,7 @@ impl Profile {
             }
             self.bookmarks = disk;
         }
+        self.dirty_bookmarks |= self.unread.beside.get() & BOOKMARKS != 0;
         notes.done();
     }
 
@@ -240,7 +349,7 @@ impl Profile {
         for note in notes.list().iter().filter(|n| n.kind == SINCE) {
             disk.retain(|d| d.started < note.since);
         }
-        self.dirty_downloads |= !notes.list().is_empty();
+        self.dirty_downloads |= !notes.list().is_empty() || self.unread.beside.get() & DOWNLOADS != 0;
         // Lo que quedo a medias en otra sesion ya no sigue.
         for r in disk.iter_mut().filter(|r| r.state == DL_IN_PROGRESS) {
             r.state = DL_FAILED;
@@ -252,16 +361,14 @@ impl Profile {
     /// Vuelve a intentar lo que no se pudo leer, si ya toca (`now`: aunque no toque). Las descargas
     /// recuperadas las pone quien llama, con sus numeros.
     pub fn reread(&mut self, now: bool) -> Recovered {
-        if !self.unread.any() {
-            return Recovered::default();
-        }
-        let due = self.unread.retry.ready();
-        if !due && !now {
-            return Recovered::default();
+        let older = std::mem::take(&mut self.unread.older);
+        if !self.unread.any() || (!self.unread.retry.ready() && !now) {
+            return Recovered { session: older, ..Recovered::default() };
         }
         let had_session = self.unread.session.is_some();
         self.unread.patient = now;
-        let got = self.read_pending();
+        let mut got = self.read_pending();
+        got.session.splice(0..0, older);
         // La sesion de ahora ya se puede escribir.
         if had_session && self.unread.session.is_none() {
             self.session_unsaved = !self.session.is_empty();
@@ -272,17 +379,31 @@ impl Profile {
     /// El archivo de pestanas `name`; si no se puede leer, no se reescribe en esta sesion.
     pub(super) fn tabs_file(&self, name: &str, entropy: &[u8], bit: u8) -> Option<Vec<u8>> {
         let path = self.dir.as_ref()?.join(name);
-        match read_file(&path, Some(entropy)) {
-            Stored::Value(data) => return Some(data),
-            Stored::Unread => self.unread.tabs.set(self.unread.tabs.get() | bit),
+        let own = match read_file(&path, Some(entropy)) {
+            Stored::Value(data) => Some(data),
+            Stored::Unread => {
+                self.unread.tabs.set(self.unread.tabs.get() | bit);
+                None
+            }
             Stored::Damaged => {
                 if !pending::set_aside(&path) {
                     self.unread.tabs.set(self.unread.tabs.get() | bit);
                 }
+                None
+            }
+            Stored::Missing => None,
+        };
+        // Lo de al lado, si lo hay, es lo mas nuevo.
+        let side = rsm_sys::replace::beside(&path);
+        match read_file(&side, Some(entropy)) {
+            Stored::Value(data) => return Some(data),
+            Stored::Unread => set(&self.unread.blocked, bit.into(), true),
+            Stored::Damaged => {
+                pending::set_aside(&side);
             }
             Stored::Missing => {}
         }
-        None
+        own
     }
 
     /// Si el archivo de pestanas `bit` es el de una sesion que no se ha leido.

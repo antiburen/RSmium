@@ -7,6 +7,10 @@
 //! lo lee no debe escribir encima. Lo que se lee y no se entiende se aparta en
 //! `<archivo>.apartado` ([`set_aside`]) en vez de perderse.
 //!
+//! Lo nuevo de un archivo que no se puede leer se guarda en otro ([`beside`]), que se carga al
+//! arrancar y se junta con el de antes cuando este vuelve a leerse. Sin eso, en un perfil copiado
+//! a otro equipo (no se descifrara nunca) lo del primer dia se olvidaria en cada cierre.
+//!
 //! [`load`] espera un momento a quien tenga el archivo tomado; [`load_now`] no, para los
 //! reintentos que se hacen en el hilo de la interfaz. Con [`share_wait`], las esperas de varias
 //! lecturas seguidas (las del arranque) tienen un plazo comun.
@@ -81,6 +85,13 @@ fn with(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
     name.push(suffix);
     PathBuf::from(name)
+}
+
+/// Donde se guarda lo nuevo de `path` mientras lo que hay no se puede leer. Es un archivo como
+/// cualquier otro (se escribe con [`write`] y se lee con [`load`]); borrar o purgar `path` se lo
+/// lleva, apartar `path` no.
+pub fn beside(path: &Path) -> PathBuf {
+    with(path, ".entretanto")
 }
 
 /// Donde queda lo nuevo de `path`.
@@ -265,12 +276,17 @@ pub fn set_aside(path: &Path) -> io::Result<()> {
     let from = if path.exists() { path.to_path_buf() } else { aside(path) };
     rename_over(&from, if first.exists() { &last } else { &first })?;
     let _ = gone(&with(path, ".fallos"));
-    remove(path)
+    remove_one(path)
 }
 
 /// Borra lo que queda de `path` fuera de el: lo apartado, la cuenta de fallos y los temporales que
-/// un corte dejo. Para quien borra datos; `false` si algo no se deja.
+/// un corte dejo, tambien los de [`beside`]. Para quien borra datos; `false` si algo no se deja.
 pub fn purge(path: &Path) -> bool {
+    let side = purge_one(&beside(path));
+    purge_one(path) && side
+}
+
+fn purge_one(path: &Path) -> bool {
     let mut clean = gone(&with(path, ".fallos")).is_ok();
     for kept in KEPT {
         clean &= gone(&with(path, kept)).is_ok();
@@ -287,11 +303,18 @@ pub fn purge(path: &Path) -> bool {
 
 /// Si hay algo guardado, en su sitio o al lado.
 pub fn exists(path: &Path) -> bool {
-    path.exists() || aside(path).exists()
+    let side = beside(path);
+    [path, &side].iter().any(|p| p.exists() || aside(p).exists())
 }
 
-/// Borra el archivo y lo que haya al lado. Si no se deja, queda un `.nuevo` vacio; `Err`: ni eso.
+/// Borra el archivo y lo que haya al lado, tambien [`beside`]. Si no se deja, queda un `.nuevo`
+/// vacio; `Err`: ni eso.
 pub fn remove(path: &Path) -> io::Result<()> {
+    let (file, side) = (remove_one(path), remove_one(&beside(path)));
+    file.and(side)
+}
+
+fn remove_one(path: &Path) -> io::Result<()> {
     let new = aside(path);
     let (file, beside) = (gone(path), gone(&new));
     if file.is_ok() && beside.is_ok() {
@@ -478,6 +501,28 @@ mod tests {
         drop(held);
         assert_eq!(text(&f).as_deref(), Some("v2"));
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1, "sin temporales sueltos");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn lo_guardado_mientras_tanto_se_borra_con_el_archivo_y_no_se_aparta_con_el() {
+        let d = folder("entretanto");
+        let f = d.join("datos");
+        let side = beside(&f);
+        write(&side, b"v-nuevo").unwrap();
+        assert!(exists(&f) && !f.exists());
+        write(&f, b"?viejo").unwrap();
+        set_aside(&f).unwrap();
+        assert_eq!(text(&side).as_deref(), Some("v-nuevo"), "apartar no se lo lleva");
+        write(&f, b"v1").unwrap();
+        remove(&f).unwrap();
+        assert!(!f.exists() && !side.exists() && !exists(&f));
+        // Purgar quita lo apartado de los dos, no lo vigente.
+        write(&side, b"?otro").unwrap();
+        set_aside(&side).unwrap();
+        write(&side, b"v2").unwrap();
+        assert!(purge(&f));
+        assert!(!with(&side, ".apartado").exists() && !with(&f, ".apartado").exists() && side.exists());
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

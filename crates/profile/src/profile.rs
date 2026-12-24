@@ -583,9 +583,9 @@ impl Profile {
         }
         p.dir = Some(dir.to_path_buf());
         p.unread = reread::Unread::all(dir, reset);
+        p.read_all_beside();
         let saved = p.read_pending();
-        p.session = saved.session;
-        p.downloads = saved.downloads;
+        p.join_saved(saved);
         p.session_back_file = rsm_sys::replace::exists(&dir.join(F_SESSION_BACK));
         p.session_storage_file = rsm_sys::replace::exists(&dir.join(F_SESSION_STORAGE));
         p.session_forms_file = rsm_sys::replace::exists(&dir.join(F_SESSION_FORMS));
@@ -613,38 +613,43 @@ impl Profile {
         let Some(dir) = self.dir.clone() else { return true };
         // Lo que no se ha leido no se pisa: queda pendiente.
         self.write_settings(&dir);
-        if self.dirty_history
-            && self.unread.history.is_none()
-            && save_file(&dir.join(F_HISTORY), Some(E_HISTORY), &encode_chunks(self.history.entries())).is_ok()
-        {
-            self.dirty_history = false;
+        if self.dirty_history {
+            let data = encode_chunks(self.history.entries());
+            self.dirty_history = !self.put(F_HISTORY, E_HISTORY, reread::HISTORY, self.unread.history.is_some(), Some(data));
         }
-        if self.dirty_bookmarks
-            && self.unread.bookmarks.is_none()
-            && save_file(&dir.join(F_BOOKMARKS), Some(E_BOOKMARKS), &encode_chunks(&self.bookmarks)).is_ok()
-        {
-            self.dirty_bookmarks = false;
+        if self.dirty_bookmarks {
+            let data = encode_chunks(&self.bookmarks);
+            self.dirty_bookmarks = !self.put(F_BOOKMARKS, E_BOOKMARKS, reread::BOOKMARKS, self.unread.bookmarks.is_some(), Some(data));
         }
-        if self.dirty_downloads && self.unread.downloads.is_none() {
+        if self.dirty_downloads {
             let start = self.downloads.len().saturating_sub(MAX_DOWNLOAD_RECORDS.min(rsm_protocol::wire::MAX_LIST));
-            if save_file(&dir.join(F_DOWNLOADS), Some(E_DOWNLOADS), &encode(&self.downloads[start..].to_vec())).is_ok() {
-                self.dirty_downloads = false;
-            }
+            let data = encode(&self.downloads[start..].to_vec());
+            self.dirty_downloads = !self.put(F_DOWNLOADS, E_DOWNLOADS, reread::DOWNLOADS, self.unread.downloads.is_some(), Some(data));
         }
-        if self.session_unsaved && self.unread.session.is_none() && save_file(&dir.join(F_SESSION), Some(E_SESSION), &encode(&self.session)).is_ok() {
-            self.session_unsaved = false;
+        if self.session_unsaved {
+            let data = encode(&self.session);
+            self.session_unsaved = !self.put(F_SESSION, E_SESSION, reread::SESSION, self.unread.session.is_some(), Some(data));
         }
-        !(self.dirty_settings || self.settings_file.copy_due() || self.dirty_history || self.dirty_bookmarks || self.dirty_downloads || self.session_unsaved)
+        // Lo que solo esta al lado sigue pendiente de quedar en su sitio.
+        !(self.dirty_settings
+            || self.settings_file.copy_due()
+            || self.dirty_history
+            || self.dirty_bookmarks
+            || self.dirty_downloads
+            || self.session_unsaved
+            || self.only_beside())
     }
 
     pub fn save_session(&mut self, windows: Vec<SessionWindow>) {
-        let Some(dir) = self.dir.clone() else { return };
+        if self.dir.is_none() {
+            return;
+        }
         let mut windows = windows;
         windows.truncate(64);
         for w in &mut windows {
             w.tabs.truncate(rsm_protocol::wire::MAX_LIST);
         }
-        self.session_unsaved = self.unread.session.is_some() || save_file(&dir.join(F_SESSION), Some(E_SESSION), &encode(&windows)).is_err();
+        self.session_unsaved = !self.put(F_SESSION, E_SESSION, reread::SESSION, self.unread.session.is_some(), Some(encode(&windows)));
         self.session = windows;
     }
 
@@ -664,15 +669,16 @@ impl Profile {
     /// Los desplazamientos sueltos que hubiera quedan atras y se borran. Si no se pudo (disco
     /// lleno, archivo ocupado), `false`: queda lo que habia.
     pub fn save_session_back(&mut self, back: &[SessionBack]) -> bool {
-        if self.keeps_tabs_file(reread::BACK) {
-            return false;
-        }
-        let Some(dir) = &self.dir else { return true };
+        let Some(dir) = self.dir.clone() else { return true };
         let data = (!back.is_empty()).then(|| encode(&(SESSION_BACK_FORMAT, back.to_vec())));
-        let written = put_file(&dir.join(F_SESSION_BACK), E_SESSION_BACK, data);
+        let keeps = self.keeps_tabs_file(reread::BACK);
+        let written = self.put(F_SESSION_BACK, E_SESSION_BACK, reread::BACK.into(), keeps, data);
         if written {
-            let _ = rsm_sys::replace::remove(&dir.join(F_SESSION_SCROLL));
-            self.session_back_file = !back.is_empty();
+            let scroll = dir.join(F_SESSION_SCROLL);
+            let scroll = if self.keeps_tabs_file(reread::SCROLL) { rsm_sys::replace::beside(&scroll) } else { scroll };
+            let _ = rsm_sys::replace::remove(&scroll);
+            // Lo de antes sin leer sigue ahi aunque lo de ahora este vacio.
+            self.session_back_file = !back.is_empty() || keeps && rsm_sys::replace::exists(&dir.join(F_SESSION_BACK));
         }
         written
     }
@@ -692,18 +698,16 @@ impl Profile {
     /// Guarda lo escrito en los formularios, cifrado; vacio, borra el archivo. `false` si no se
     /// pudo.
     pub fn save_session_forms(&mut self, forms: &[SessionForm]) -> bool {
-        if self.keeps_tabs_file(reread::FORMS) {
-            return false;
-        }
-        let Some(dir) = &self.dir else { return true };
+        let Some(dir) = self.dir.clone() else { return true };
         let data = (!forms.is_empty()).then(|| encode(&(SESSION_FORMS_FORMAT, forms.to_vec())));
-        let written = put_file(&dir.join(F_SESSION_FORMS), E_SESSION_FORMS, data);
+        let keeps = self.keeps_tabs_file(reread::FORMS);
+        let written = self.put(F_SESSION_FORMS, E_SESSION_FORMS, reread::FORMS.into(), keeps, data);
         if written {
             // Lo que faltaba por borrar ya esta sustituido.
-            if let Some(notes) = self.unread.forms.take() {
+            if !keeps && let Some(notes) = self.unread.forms.take() {
                 notes.done();
             }
-            self.session_forms_file = !forms.is_empty();
+            self.session_forms_file = !forms.is_empty() || keeps && rsm_sys::replace::exists(&dir.join(F_SESSION_FORMS));
         }
         written
     }
@@ -729,12 +733,8 @@ impl Profile {
 
     /// `false` si no se pudo escribir.
     pub fn save_session_scroll(&self, scrolls: &[SessionScroll]) -> bool {
-        if self.keeps_tabs_file(reread::SCROLL) {
-            return false;
-        }
-        let Some(dir) = &self.dir else { return true };
         let data = encode(&(SESSION_SCROLL_FORMAT, scrolls.to_vec()));
-        put_file(&dir.join(F_SESSION_SCROLL), E_SESSION_SCROLL, Some(data))
+        self.put(F_SESSION_SCROLL, E_SESSION_SCROLL, reread::SCROLL.into(), self.keeps_tabs_file(reread::SCROLL), Some(data))
     }
 
     /// El `sessionStorage` de las pestanas de la sesion guardada.
@@ -749,28 +749,35 @@ impl Profile {
 
     /// Cifrado, como la sesion; sin nada que guardar, el archivo se borra. `false` si no se pudo.
     pub fn save_session_storage(&mut self, areas: &[SessionArea]) -> bool {
-        if self.keeps_tabs_file(reread::AREAS) {
-            return false;
-        }
-        let Some(dir) = &self.dir else { return true };
+        let Some(dir) = self.dir.clone() else { return true };
         let data = (!areas.is_empty()).then(|| encode(&areas.to_vec()));
-        let written = put_file(&dir.join(F_SESSION_STORAGE), E_SESSION_STORAGE, data);
+        let keeps = self.keeps_tabs_file(reread::AREAS);
+        let written = self.put(F_SESSION_STORAGE, E_SESSION_STORAGE, reread::AREAS.into(), keeps, data);
         if written {
-            self.session_storage_file = !areas.is_empty();
+            self.session_storage_file = !areas.is_empty() || keeps && rsm_sys::replace::exists(&dir.join(F_SESSION_STORAGE));
         }
         written
     }
 
     /// `false` si no se pudo escribir.
     pub fn save_storage(&self, items: Vec<(String, String, String, String)>) -> bool {
-        let Some(dir) = &self.dir else { return true };
+        self.put_storage(items, false)
+    }
+
+    fn put_storage(&self, items: Vec<(String, String, String, String)>, unread: bool) -> bool {
         let flat: Vec<((String, String), (String, String))> = items.into_iter().map(|(a, b, c, d)| ((a, b), (c, d))).collect();
-        save_file(&dir.join(F_STORAGE), Some(E_STORAGE), &encode_chunks(&flat)).is_ok()
+        self.put(F_STORAGE, E_STORAGE, reread::STORAGE, unread, Some(encode_chunks(&flat)))
     }
 
     /// Guarda `localStorage` si cambio; lo que no se pueda escribir sigue pendiente.
     pub fn flush_storage(&self, storage: &LocalStorage) -> bool {
+        // Sin haber leido lo que habia, lo nuevo va al lado y sigue pendiente.
         if storage.is_held() {
+            if let Some(items) = storage.take_dirty()
+                && !self.put_storage(items, true)
+            {
+                storage.mark_dirty();
+            }
             return false;
         }
         let Some(items) = storage.take_dirty() else { return true };

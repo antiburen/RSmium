@@ -1057,6 +1057,14 @@ impl Keep for CookieJar {
     fn load(&self, file: &[u8]) {
         self.load_snapshot(file);
     }
+
+    fn snapshot(&self) -> Option<Vec<u8>> {
+        self.take_dirty_snapshot()
+    }
+
+    fn unsaved(&self) {
+        self.mark_dirty();
+    }
 }
 
 #[cfg(test)]

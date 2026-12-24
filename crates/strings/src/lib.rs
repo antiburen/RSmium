@@ -544,12 +544,12 @@ pub const PW_SAVE_CHANGES: &Text = &Text::new("Guardar cambios", "Save changes")
 pub const PW_EXPORTED: &Text = &Text::new("Contraseñas exportadas.", "Passwords exported.");
 pub const PW_FILE_ERROR: &Text = &Text::new("No se ha podido usar el archivo.", "The file couldn't be used.");
 pub const PW_UNREAD: &Text = &Text::new(
-    "Ahora no se pueden leer las contraseñas guardadas. No se han perdido: se volverá a intentar. Mientras tanto no se ofrece guardarlas ni rellenarlas.",
-    "Saved passwords can't be read right now. They aren't lost: we'll keep trying. Meanwhile, none are offered to be saved or filled in.",
+    "Ahora no se pueden leer las contraseñas guardadas antes. No se han perdido: se volverá a intentar. Las que guardes mientras tanto se conservan.",
+    "Previously saved passwords can't be read right now. They aren't lost: we'll keep trying. Anything you save meanwhile is kept.",
 );
 pub const ADDR_UNREAD: &Text = &Text::new(
-    "Ahora no se pueden leer las direcciones guardadas. No se han perdido: se volverá a intentar.",
-    "Saved addresses can't be read right now. They aren't lost: we'll keep trying.",
+    "Ahora no se pueden leer las direcciones guardadas antes. No se han perdido: se volverá a intentar. Las que añadas mientras tanto se conservan.",
+    "Previously saved addresses can't be read right now. They aren't lost: we'll keep trying. Anything you add meanwhile is kept.",
 );
 pub const ADDR_ENABLE: &Text = &Text::new("Guardar y rellenar direcciones", "Save and fill addresses");
 pub const ADDR_ENABLE_TEXT: &Text = &Text::new(

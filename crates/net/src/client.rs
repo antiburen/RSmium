@@ -376,6 +376,8 @@ pub(crate) struct Inner {
     unsaved: AtomicBool,
     /// Las reglas de cookies del usuario aun no se saben (ver [`Client::hold_cookies`]).
     rules_unknown: AtomicBool,
+    /// Lo guardado al lado de las cookies y de HSTS que no se puede leer: no se escribe encima.
+    blocked: [bool; 2],
 }
 
 /// Resultado de un preflight guardado.
@@ -416,31 +418,10 @@ impl Inner {
     fn persist(&self) -> Result<(), NetError> {
         let Some(dir) = &self.persist_dir else { return Ok(()) };
         self.settle(false);
-        let mut result = Ok(());
-        let file = dir.join(COOKIE_FILE);
-        if self.cookies.gone().is_none()
-            && let Some(snap) = self.cookies.take_dirty_snapshot()
-        {
-            match crate::store::save(&file, COOKIE_ENTROPY, &snap) {
-                Ok(()) => crate::held::written(&file),
-                Err(e) => {
-                    self.cookies.mark_dirty();
-                    result = Err(e);
-                }
-            }
-        }
-        let file = dir.join(HSTS_FILE);
-        if self.hsts.gone().is_none()
-            && let Some(snap) = self.hsts.take_dirty_snapshot()
-        {
-            match crate::store::save(&file, HSTS_ENTROPY, &snap) {
-                Ok(()) => crate::held::written(&file),
-                Err(e) => {
-                    self.hsts.mark_dirty();
-                    result = Err(e);
-                }
-            }
-        }
+        let rules_unknown = self.rules_unknown.load(Ordering::Relaxed);
+        let cookies = crate::held::persist(&self.cookies, &dir.join(COOKIE_FILE), COOKIE_ENTROPY, self.blocked[0], rules_unknown);
+        let hsts = crate::held::persist(&self.hsts, &dir.join(HSTS_FILE), HSTS_ENTROPY, self.blocked[1], false);
+        let result = cookies.and(hsts);
         let held = self.cookies.gone().is_some() || self.hsts.gone().is_some();
         self.unsaved.store(result.is_err() || held, Ordering::Relaxed);
         result
@@ -499,10 +480,11 @@ impl Client {
         let cookies = CookieJar::new(config.block_third_party_cookies);
         cookies.set_keep_session(config.keep_session_cookies);
         let hsts = HstsStore::new();
+        let mut blocked = [false; 2];
         if let Some(dir) = &persist_dir {
             // Lo que no se puede leer no impide arrancar, pero tampoco se pisa (ver `held`).
-            crate::held::open(&cookies, &dir.join(COOKIE_FILE), COOKIE_ENTROPY);
-            crate::held::open(&hsts, &dir.join(HSTS_FILE), HSTS_ENTROPY);
+            blocked[0] = crate::held::open(&cookies, &dir.join(COOKIE_FILE), COOKIE_ENTROPY);
+            blocked[1] = crate::held::open(&hsts, &dir.join(HSTS_FILE), HSTS_ENTROPY);
         }
         let held = cookies.gone().is_some() || hsts.gone().is_some();
         let cache = HttpCache::new(config.memory_cache_bytes, if cache_dir.is_some() { config.disk_cache_bytes } else { 0 }, cache_dir);
@@ -527,6 +509,7 @@ impl Client {
                 persist_dir,
                 unsaved: AtomicBool::new(held),
                 rules_unknown: AtomicBool::new(false),
+                blocked,
             }),
         })
     }
