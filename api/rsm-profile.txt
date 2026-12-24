@@ -311,7 +311,6 @@ profile: fn now() -> i64
 profile: fn read_file(path: &Path, entropy: Option<&[u8]>) -> Stored<Vec<u8>>
 profile: fn read_file_now(path: &Path, entropy: Option<&[u8]>) -> Stored<Vec<u8>>
 profile: fn save_file(path: &Path, entropy: Option<&[u8]>, payload: &[u8]) -> std::io::Result<()>
-profile: fn saved_settings(dir: &Path) -> Settings
 profile: struct Bookmark
 profile: struct DownloadRecord
 profile: struct History
@@ -326,11 +325,13 @@ profile: struct SessionTab
 profile: struct SessionWindow
 profile: struct Settings
 profile: use reread::{Recovered, ResetSites}
+profile: use settings_file::saved_settings
 profile::reread: Recovered.downloads: Vec<DownloadRecord>
 profile::reread: Recovered.session: Vec<SessionWindow>
 profile::reread: Recovered.settings: bool
 profile::reread: struct Recovered
 profile::reread: type ResetSites = fn(&mut Vec<(String, u32)>)
+profile::settings_file: fn saved_settings(dir: &Path) -> Settings
 storage: const MAX_AREAS: usize
 storage: const QUOTA: usize
 storage: struct LocalStorage

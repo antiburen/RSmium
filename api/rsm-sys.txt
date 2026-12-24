@@ -690,6 +690,7 @@ impl Drop for Hasher
 impl Drop for RsaPrivate
 impl Drop for SandboxedProcess
 impl Drop for SharedMemory
+impl Drop for SharedWait
 impl Drop for VideoFrame
 impl Drop for Window
 impl EventLoop
@@ -930,7 +931,9 @@ replace: fn load_now<T>(path: &Path, max: u64, parse: impl Fn(&[u8]) -> Result<T
 replace: fn purge(path: &Path) -> bool
 replace: fn remove(path: &Path) -> io::Result<()>
 replace: fn set_aside(path: &Path) -> io::Result<()>
+replace: fn share_wait(total: Duration) -> SharedWait
 replace: fn write(path: &Path, data: &[u8]) -> io::Result<()>
+replace: struct SharedWait(Option<Instant>)
 sandbox: MediaProfile::Extensions
 sandbox: MediaProfile::Strict
 sandbox: Relax.capabilities: Vec<String>
