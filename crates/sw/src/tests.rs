@@ -328,6 +328,25 @@ fn actualizar_compara_byte_a_byte() {
 }
 
 #[test]
+fn an_identical_script_renews_what_is_noted_of_its_connection() {
+    let mut w = World::new();
+    let came = |info: f64, from_cache| Fetched { info: Some(n(info)), from_cache, ..js("v1") };
+    w.net.insert("https://a.example/app/sw.js".into(), came(1.0, false));
+    w.register(1, "https://a.example/app/sw.js", None);
+    let id = w.take()[2].list().unwrap()[2].list().unwrap()[0].clone();
+    let (v, _) = w.running.iter().next().map(|(v, c)| (*v, *c)).unwrap();
+    let update = |req: f64| Item::List(vec![n(op::UPDATE as f64), n(req), id.clone()]);
+    assert_eq!(w.r.script_info(v), Some(&n(1.0)));
+    w.net.insert("https://a.example/app/sw.js".into(), came(2.0, false));
+    w.send(page(1), update(2.0)).unwrap();
+    assert_eq!(w.r.script_info(v), Some(&n(2.0)), "la de ahora, sin version nueva");
+    // De la cache no viene de ninguna conexion.
+    w.net.insert("https://a.example/app/sw.js".into(), came(3.0, true));
+    w.send(page(1), update(3.0)).unwrap();
+    assert_eq!(w.r.script_info(v), Some(&n(2.0)));
+}
+
+#[test]
 fn trabajos_equivalentes_se_unen() {
     let mut w = World::new();
     w.sw = Sw::Hangs;

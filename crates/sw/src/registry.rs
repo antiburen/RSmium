@@ -794,10 +794,18 @@ impl Registry {
             }
             self.dirty.insert(qk.0.clone());
         }
-        let main = Script { url: script.as_str().to_string(), content_type: f.content_type, body: Arc::new(f.body), csp: f.csp, info: f.info };
-        let old = self.newest(r).and_then(|v| self.vers.get(&v));
-        match old {
+        let mut main = Script { url: script.as_str().to_string(), content_type: f.content_type, body: Arc::new(f.body), csp: f.csp, info: f.info };
+        let newest = self.newest(r);
+        match newest.and_then(|v| self.vers.get_mut(&v)) {
             Some(o) if o.scripts.first().is_some_and(|s| s.body == main.body) => {
+                // El mismo script, pero por otra conexion: lo apuntado de ella es lo de ahora (el
+                // certificado caduca). De la cache no viene de ninguna: vale lo que habia.
+                if f.from_cache {
+                    main.info = o.scripts[0].info.clone();
+                } else if o.scripts[0].info != main.info {
+                    o.scripts[0].info = main.info.clone();
+                    self.dirty.insert(qk.0.clone());
+                }
                 let left: VecDeque<String> = o.scripts.iter().skip(1).map(|s| s.url.clone()).collect();
                 if left.is_empty() {
                     self.settle_reg(qk);

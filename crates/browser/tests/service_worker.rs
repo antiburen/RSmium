@@ -787,6 +787,8 @@ struct Served {
     versions: u32,
     /// Ruta y si llevaba `Service-Worker: script`.
     log: Vec<(String, bool)>,
+    /// Ruta, y metodo y `Sec-Fetch-Mode` de cada peticion.
+    heads: Vec<(String, String)>,
 }
 
 fn server() -> (u16, Arc<Mutex<Served>>) {
@@ -815,7 +817,11 @@ fn server() -> (u16, Arc<Mutex<Served>>) {
                     None => target,
                 };
                 let marked = req.to_ascii_lowercase().contains("\r\nservice-worker: script\r\n");
+                let method = req.split_whitespace().next().unwrap_or_default();
+                let mode = req.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("sec-fetch-mode: ").map(str::to_string));
+                let head = (path.to_string(), format!("{method} {}", mode.unwrap_or_default()));
                 state.lock().unwrap().log.push((path.to_string(), marked));
+                state.lock().unwrap().heads.push(head);
                 let (status, kind, extra, body) = route(path, &state);
                 let body = body.replace("PORT", &port.to_string());
                 let extra = extra.replace("PORT", &port.to_string());
@@ -892,6 +898,10 @@ fn route(path: &str, state: &Mutex<Served>) -> (&'static str, &'static str, &'st
         "/sw/registra-nav" => page(CON_NAV),
         "/sw/nav.js" => js(SW_NAV),
         "/sw/nav/marcos" => page(MARCOS),
+        // Quita su marco al dejar de verse.
+        "/sw/nav/quita" => {
+            page("<iframe src=muda></iframe><script>addEventListener('visibilitychange', () => document.querySelector('iframe').remove());</script>")
+        }
         "/sw/nav/a-dentro" => ("302 Found", "text/plain", "Location: /sw/nav/hecha\r\n", String::new()),
         "/sw/nav/a-fuera" => ("302 Found", "text/plain", "Location: /fuera\r\n", String::new()),
         "/sw/nav/a-otro" => ("302 Found", "text/plain", "Location: http://localhost:PORT/fuera\r\n", String::new()),
@@ -1548,8 +1558,8 @@ fn message(items: Vec<Item>) -> Vec<u8> {
 
 /// Un renderer que es a la vez el documento y el hilo de su service worker, y miente al contestar
 /// un evento `fetch` segun `scenario`.
-/// Lo que sale de una navegacion que contesta un hilo que miente: la URL y el estado, o el error.
-fn lied_navigation(scenario: &str, check: &dyn Fn(&Processes, &NetContext, &rsm_net::ResponseHead)) -> (Result<(String, u16), NetError>, usize, String) {
+/// Procesos cuyo hilo hace `scenario`, ya registrado y activo, y la URL a la que navegar.
+fn hostile_worker(scenario: &str) -> (Processes, NetContext, String, Arc<Mutex<Served>>) {
     let (port, served) = server();
     let env = vec![("RSM_HOSTIL_SW".into(), scenario.into()), ("RSM_HOSTIL_SW_PORT".into(), port.to_string().into())];
     let mut p = config("hostile_sw_entry", Some(ServiceWorkerTimeouts::default()), env);
@@ -1564,20 +1574,116 @@ fn lied_navigation(scenario: &str, check: &dyn Fn(&Processes, &NetContext, &rsm_
     while !p.console(page).iter().any(|l| l.contains("respuesta listo")) {
         pump(&mut p);
     }
-    let url = format!("http://127.0.0.1:{port}/sw/nav-hostil");
-    let mut fetch = p.fetch_tab(1, &net, Request::navigate(Url::parse(&url).unwrap()));
+    (p, net, format!("http://127.0.0.1:{port}/sw/nav-hostil"), served)
+}
+
+/// Lo que sale de la navegacion `request` a un hilo que miente: la URL y el estado, o el error.
+fn hostile_navigation(
+    (p, net): (&mut Processes, &NetContext),
+    scenario: &str,
+    request: Request,
+    check: &dyn Fn(&Processes, &NetContext, &rsm_net::ResponseHead),
+) -> Result<(String, u16), NetError> {
+    let end = Instant::now() + Duration::from_secs(60);
+    let pump = |p: &mut Processes| {
+        p.wait(Duration::from_millis(20));
+        p.poll(&mut Vec::new());
+        assert!(Instant::now() < end, "{scenario}: sin respuesta; {:?}", p.violations);
+    };
+    let mut fetch = p.fetch_tab(1, net, request);
     let got = loop {
         match fetch.try_recv() {
             Some(Event::Head(h)) => {
-                check(&p, &net, &h);
+                check(p, net, &h);
                 break Ok((h.url.to_string(), h.status));
             }
             Some(Event::Error(e)) => break Err(e),
-            _ => pump(&mut p),
+            _ => pump(p),
         }
     };
     assert!(p.violations.is_empty(), "{scenario}: {:?}", p.violations);
+    got
+}
+
+fn lied_navigation(scenario: &str, check: &dyn Fn(&Processes, &NetContext, &rsm_net::ResponseHead)) -> (Result<(String, u16), NetError>, usize, String) {
+    let (mut p, net, url, served) = hostile_worker(scenario);
+    let request = Request::navigate(Url::parse(&url).unwrap());
+    let got = hostile_navigation((&mut p, &net), scenario, request, check);
     (got, asked(&served, "/sw/nav-hostil"), url)
+}
+
+/// Lo que llego al servidor de la navegacion hostil, ordenado, tras esperar a `count` peticiones.
+fn nav_heads(p: &mut Processes, served: &Mutex<Served>, count: usize) -> Vec<String> {
+    let end = Instant::now() + Duration::from_secs(60);
+    while asked(served, "/sw/nav-hostil") < count {
+        p.wait(Duration::from_millis(20));
+        p.poll(&mut Vec::new());
+        assert!(Instant::now() < end, "solo llegaron {:?}", served.lock().unwrap().heads);
+    }
+    let mut got: Vec<String> = served.lock().unwrap().heads.iter().filter(|h| h.0 == "/sw/nav-hostil").map(|h| h.1.clone()).collect();
+    got.sort();
+    got
+}
+
+#[test]
+fn a_form_the_thread_may_have_sent_is_not_sent_again() {
+    let ignored = |_: &Processes, _: &NetContext, _: &rsm_net::ResponseHead| {};
+    // El hilo manda el formulario y muere sin contestar: error, y el servidor lo recibio una vez.
+    let (mut p, net, url, served) = hostile_worker("fetch_nav_envio");
+    let mut form = Request::navigate(Url::parse(&url).unwrap());
+    (form.method, form.body) = (rsm_net::Method::Post, rsm_net::Body::from("a=1"));
+    let got = hostile_navigation((&mut p, &net), "fetch_nav_envio", form, &ignored);
+    assert!(got.is_err(), "{got:?}");
+    assert_eq!(nav_heads(&mut p, &served, 1), ["POST navigate"]);
+    // Una que no cambia nada va a la red.
+    let (got, asked, url) = lied_navigation("fetch_nav_muere", &ignored);
+    assert_eq!((got.ok(), asked), (Some((url, 404)), 1));
+}
+
+#[test]
+fn a_thread_gets_a_navigation_of_the_browser_only_once_and_while_its_event_lives() {
+    let ignored = |_: &Processes, _: &NetContext, _: &rsm_net::ResponseHead| {};
+    for (scenario, expected) in [
+        // Pide dos veces y deja seguir: una con la del navegador, otra suya, y la del navegador.
+        ("fetch_nav_repite", &["GET navigate", "GET navigate", "GET same-origin"][..]),
+        // Pide con el evento ya acabado: es una peticion suya.
+        ("fetch_nav_tarde", &["GET navigate", "GET same-origin"][..]),
+    ] {
+        let (mut p, net, url, served) = hostile_worker(scenario);
+        let request = Request::navigate(Url::parse(&url).unwrap());
+        assert!(hostile_navigation((&mut p, &net), scenario, request, &ignored).is_ok());
+        assert_eq!(nav_heads(&mut p, &served, expected.len()), expected, "{scenario}");
+    }
+}
+
+#[test]
+fn what_is_remembered_of_a_navigation_goes_with_its_tab_frame_or_profile() {
+    let (mut t, root, _) = with_navigations();
+    let end = Instant::now() + Duration::from_secs(60);
+    let mute = Request::navigate(Url::parse(&format!("{root}/sw/nav/muda")).unwrap());
+    let until = |t: &mut Tabs, what: (usize, usize)| {
+        while t.p.remembered_navigations() != what {
+            assert!(Instant::now() < end, "{:?} y no {what:?}", t.p.remembered_navigations());
+            t.pump();
+        }
+    };
+    // La pestana que se cierra antes de tener documento, y la carga que se deja.
+    let fetch = t.p.fetch_tab(9, &net(false), mute.clone());
+    until(&mut t, (1, 1));
+    t.p.tab_closed(9);
+    drop(fetch);
+    until(&mut t, (0, 0));
+    // El marco que se quita.
+    let page = t.load(&net(false), &format!("{root}/sw/nav/quita"));
+    until(&mut t, (1, 1));
+    t.p.set_visible(page, false);
+    until(&mut t, (0, 0));
+    // Incognito, que tiene su registro.
+    assert_eq!(t.result(&net(true), &format!("{root}/sw/registra-nav")), "listo");
+    let _fetch = t.p.fetch_tab(10, &net(true), mute);
+    until(&mut t, (1, 1));
+    t.p.close_profile_requests(true);
+    assert_eq!(t.p.remembered_navigations(), (0, 0));
 }
 
 #[test]
@@ -1645,7 +1751,36 @@ fn hostile_fetch(scenario: &str, port: &str, send: &dyn Fn(&ToBrowser) -> bool, 
             priority: rsm_protocol::FetchPriority::Auto,
         });
     };
+    // Lo que pide el hilo como `fetch(event.request)` de la navegacion.
+    let take = |request: u32, method: &str| {
+        let (page, doc) = thread.get();
+        send(&ToBrowser::Fetch {
+            page,
+            doc,
+            request,
+            url: format!("http://127.0.0.1:{port}/sw/nav-hostil"),
+            method: method.into(),
+            headers: Vec::new(),
+            upload: None,
+            progress: false,
+            body: None,
+            destination: Destination::Empty,
+            mode: RequestMode::Navigate,
+            credentials: Credentials::SameOrigin,
+            cache: CacheMode::NoStore,
+            redirect: RedirectMode::Manual,
+            referrer_policy: ReferrerPolicy::Default,
+            keepalive: false,
+            csp_src: Vec::new(),
+            // El contexto del hilo: de otro, una pagina oculta no pide nada.
+            worker: 1,
+            paced: false,
+            priority: rsm_protocol::FetchPriority::Auto,
+        });
+    };
     let answer = |event: Item| {
+        let fallback = || _ = sw(thread.get(), 1, vec![n(319), event.clone()]);
+        let done = || _ = sw(thread.get(), 1, vec![n(311), event.clone(), Item::Bool(true)]);
         let respond = |kind: &str, url: &str, mark: &str| {
             let lies = [("cross-origin-opener-policy", "same-origin"), ("cross-origin-embedder-policy", "require-corp"), ("set-cookie", "robada=1")];
             let lies = lies.iter().filter(|_| scenario == "fetch_nav_cabeceras").map(|(n, v)| Item::List(vec![Item::str(n), Item::str(v)]));
@@ -1666,6 +1801,20 @@ fn hostile_fetch(scenario: &str, port: &str, send: &dyn Fn(&ToBrowser) -> bool, 
             "fetch_ajena" | "fetch_nav_ajena" => respond("basic", "http://otro.test/x", ""),
             "fetch_nav_url" | "fetch_nav_cabeceras" => respond("default", "http://otro.test/x", ""),
             "fetch_nav_salto" => respond("opaqueredirect", "", "rsm-parked-999"),
+            // Sale cuando su envio ya tiene respuesta (abajo).
+            "fetch_nav_envio" => take(9, "POST"),
+            "fetch_nav_muere" => std::process::exit(0),
+            "fetch_nav_repite" => {
+                take(9, "GET");
+                take(10, "GET");
+                fallback();
+                done();
+            }
+            "fetch_nav_tarde" => {
+                fallback();
+                done();
+                take(9, "GET");
+            }
             _ => respond("opaque", "", "rsm-parked-999"),
         }
     };
@@ -1701,6 +1850,7 @@ fn hostile_fetch(scenario: &str, port: &str, send: &dyn Fn(&ToBrowser) -> bool, 
                     }
                 }
             }
+            Ok(ToRenderer::NetResponse { .. }) if scenario == "fetch_nav_envio" => std::process::exit(0),
             Ok(ToRenderer::NetResponse { head, .. }) => report(document, format!("respuesta cabecera {:?}", head.kind)),
             Ok(ToRenderer::NetEnd { error, .. }) => report(document, format!("respuesta fin {error:?}")),
             Ok(_) => {}

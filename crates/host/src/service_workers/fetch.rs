@@ -10,8 +10,8 @@
 
 use super::*;
 use rsm_net::{
-    BlockReason, Body, CacheMode as Cache, CredentialsMode, Destination as Dest, Event, Feed, Feeder, Fetch, Headers, Mode, NetError, RedirectMode as Redirect,
-    ReferrerPolicy as Referrer, Request, ResponseHead, ResponseType,
+    BlockReason, Body, CacheMode as Cache, CredentialsMode, Destination as Dest, Event, Feed, Feeder, Fetch, Headers, Method, Mode, NetError,
+    RedirectMode as Redirect, ReferrerPolicy as Referrer, Request, ResponseHead, ResponseType,
 };
 use rsm_parked::{allowed, done};
 use rsm_sw::answer::{self, Answer, Kind, Verdict};
@@ -111,16 +111,14 @@ impl Processes {
         fetch
     }
 
-    /// El registro dio por acabado el evento `event`. Lo que no llego a salir va a la red, y tambien
-    /// una navegacion sin contestar; lo demas que salio y quedo a medias es un error de red.
+    /// El registro dio por acabado el evento `event`. Sin respuesta, va a la red lo que
+    /// [`resendable`] deja; lo demas es un error de red.
     pub(super) fn sw_unanswered(&mut self, incognito: bool, event: u64, sent: bool) {
         let key = key_of(incognito, event);
+        self.sw.navigations.remove(&(incognito, event));
         let Some(mut i) = self.sw.intercepts.remove(&key) else { return };
         let reader = i.reader;
-        if let Some(r) = i.request.as_deref() {
-            self.sw.settled(incognito, r);
-        }
-        if let Some(r) = i.request.take().filter(|r| !sent || r.mode == Mode::Navigate) {
+        if let Some(r) = i.request.take().filter(|r| resendable(r, sent)) {
             i.fall_back(*r);
         }
         self.sw.credits.end(key);
@@ -142,9 +140,6 @@ impl Processes {
         }
         let Some(mut i) = self.sw.intercepts.remove(&key) else { return Ok(()) };
         let reader = i.reader;
-        if let Some(r) = i.request.as_deref() {
-            self.sw.settled(incognito, r);
-        }
         match (op::code(it), i.request.take()) {
             (Some(op::RESPOND), Some(request)) => self.sw_respond(key, i, *request, (hidden, thread), l),
             (Some(op::FALLBACK), Some(request)) => i.fall_back(*request),
@@ -220,7 +215,9 @@ impl Processes {
             // La redireccion que la red dio al hilo: se sigue la `Location` que vio el navegador.
             (Verdict::Parked(token), _) if navigation => match token.and_then(|t| self.sw.parked.redirect((hidden, thread.doc), t, &request.url)) {
                 Some((status, headers)) => super::navigate::redirect(i, request, status, headers.iter()),
-                None => i.fall_back(request),
+                // Sin la suya, se vuelve a pedir lo que se puede; si no, al soltarla, error de red.
+                None if resendable(&request, true) => i.fall_back(request),
+                None => {}
             },
             (Verdict::Parked(token), _) => {
                 // La guardada es de la pagina del hilo. Si ya no esta: a la red.
@@ -228,7 +225,10 @@ impl Processes {
                     Some(t) => self.sw.parked.deliver((hidden, thread.doc), t, i.feeder, &request),
                     None => Err(i.feeder),
                 };
-                if let Err(feeder) = back {
+                // Como arriba. Fuera de una navegacion solo se repite un `GET` o un `HEAD`.
+                if let Err(feeder) = back
+                    && safe(&request)
+                {
                     Intercept { feeder, ..i }.fall_back(request);
                 }
             }
@@ -248,11 +248,9 @@ impl Processes {
             Feed::Closed => {
                 self.sw.credits.close(key);
                 let (incognito, event) = (key & 1 == 1, key >> 1);
-                let removed = self.sw.intercepts.remove(&key);
-                if let Some(r) = removed.as_ref().and_then(|i| i.request.as_deref()) {
-                    self.sw.settled(incognito, r);
-                }
-                if let Some(i) = removed
+                // Nadie la espera: tampoco se guarda para el hilo.
+                self.sw.navigations.remove(&(incognito, event));
+                if let Some(i) = self.sw.intercepts.remove(&key)
                     && let Some(reg) = self.sw.registry(incognito)
                 {
                     let thread = reg.fetch_worker(i.version, event);
@@ -278,6 +276,18 @@ impl Processes {
             }
         }
     }
+}
+
+/// Pedirlo dos veces no cambia nada.
+fn safe(r: &Request) -> bool {
+    matches!(r.method, Method::Get | Method::Head)
+}
+
+/// Si una peticion sin respuesta puede ir a la red. Lo entregado al hilo (`sent`) pudo salir ya con
+/// su `fetch(event.request)`: solo se repite una navegacion, y si no cambia nada (un formulario
+/// enviado dos veces es una compra repetida).
+fn resendable(r: &Request, sent: bool) -> bool {
+    !sent || (r.mode == Mode::Navigate && safe(r))
 }
 
 /// Un service worker puede responderla: HTTP(S) de un origen seguro y lo que cabe en un mensaje.
@@ -398,4 +408,30 @@ fn head_of(a: Answer, url: Url, request: &Request, origin: &str) -> ResponseHead
     let mut head = ResponseHead::supplied(url, from, a.status, a.status_text, headers, kind);
     head.timing.timing_allow_passed = own;
     head
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_thread_may_have_sent_is_not_sent_again() {
+        let url = rsm_url::Url::parse("https://a.example/comprar").unwrap();
+        let request = |method: Method, mode| {
+            let mut r = Request::navigate(url.clone());
+            (r.method, r.mode) = (method, mode);
+            r
+        };
+        for (method, mode, delivered) in [
+            (Method::Get, Mode::Navigate, true),
+            (Method::Head, Mode::Navigate, true),
+            (Method::Post, Mode::Navigate, false),
+            (Method::Get, Mode::Cors, false),
+            (Method::Post, Mode::NoCors, false),
+        ] {
+            let r = request(method, mode);
+            assert!(resendable(&r, false), "sin entregar, a la red");
+            assert_eq!(resendable(&r, true), delivered, "{:?} {:?}", r.method, r.mode);
+        }
+    }
 }

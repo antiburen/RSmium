@@ -33,7 +33,7 @@ use rsm_sw::credits::Credits;
 use rsm_sw::registry::{ClientInfo, ClientKind, FrameKind, Timeouts};
 use rsm_sw::{Action, Caller, Fetched, Key, Registry, Script, ScriptAnswer, VerId, op, rules};
 use rsm_url::{Origin, Site, Url};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -97,8 +97,9 @@ pub(crate) enum SwResponse {
 pub(crate) struct ServiceWorkers {
     /// El cliente que tendra el documento de cada navegacion en curso.
     reserved: HashMap<navigate::Slot, navigate::Reserved>,
-    /// Las ultimas navegaciones que se dieron a un hilo, con su version y si es de incognito.
-    navigations: VecDeque<(bool, VerId, rsm_net::Request)>,
+    /// Las navegaciones con su evento vivo, por perfil (`true`, incognito) y numero de evento, con
+    /// la version que las atiende.
+    navigations: BTreeMap<(bool, u64), (VerId, rsm_net::Request)>,
     /// `[normal, incognito]`.
     profiles: [Option<Box<Profile>>; 2],
     hidden: HashMap<PageId, Hidden>,
@@ -774,7 +775,8 @@ impl Processes {
         self.sw.profiles[1] = None;
         // Sin su registro nadie las contestaria: al soltarlas, error de red.
         self.sw.intercepts.retain(|key, _| key & 1 == 0);
-        self.sw.navigations.retain(|n| !n.0);
+        self.sw.navigations.retain(|key, _| !key.0);
+        self.sw.reserved.retain(|_, r| !r.incognito);
         let pages: Vec<PageId> = self.sw.hidden.iter().filter(|(_, h)| h.incognito).map(|(&p, _)| p).collect();
         for page in pages {
             self.close_page(page);

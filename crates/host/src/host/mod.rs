@@ -2905,7 +2905,7 @@ impl Processes {
                 // El `fetch(event.request)` de una navegacion desde un hilo: sale la peticion del
                 // navegador.
                 if mode == rsm_protocol::RequestMode::Navigate
-                    && let Some(saved) = self.sw.saved_navigation(page, &req.url)
+                    && let Some(saved) = self.sw.saved_navigation(page, &req.url, req.method.as_str())
                 {
                     req = saved;
                 }

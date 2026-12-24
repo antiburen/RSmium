@@ -13,9 +13,6 @@ use super::*;
 use crate::frames::storage_access::partition_of;
 use rsm_net::{AddressSpace, CacheMode, CertificateInfo, ConnectionInfo, Fetch, Headers, Method, RedirectMode, Request, ResponseHead, TlsVersion};
 
-/// Peticiones de navegacion que se recuerdan para el `fetch(event.request)` de los hilos.
-const MAX_NAVIGATIONS: usize = 8;
-
 /// De quien es una navegacion: su documento sera el cliente reservado.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Slot {
@@ -25,6 +22,7 @@ pub(crate) enum Slot {
 
 /// El cliente que tendra el documento de una navegacion.
 pub(super) struct Reserved {
+    pub(super) incognito: bool,
     url: Url,
     id: String,
     /// Recarga forzada: nace sin controlador.
@@ -84,7 +82,7 @@ impl Processes {
         let version = profile.reg.navigation_version(&key, &request.url).filter(|_| !bypass);
         // Sin generador del sistema no hay identificador que valga.
         let Some(id) = crate::coord::client_id().filter(|_| bypass || version.is_some()) else { return send(request) };
-        self.sw.reserved.insert(slot, Reserved { url: request.url.without_fragment(), id: id.clone(), bypass });
+        self.sw.reserved.insert(slot, Reserved { incognito: net.incognito, url: request.url.without_fragment(), id: id.clone(), bypass });
         let Some(version) = version else { return send(request) };
         // Sin memoria para darle el cuerpo, a la red.
         let Some(item) = fetch::request_item(&request) else { return send(request) };
@@ -92,14 +90,16 @@ impl Processes {
         let (address_space, _) = connection_of(profile.reg.script_info(version));
         profile.sites.entry(key).or_insert(SiteInfo { top_site, top_origin, address_space });
         let event = profile.reg.dispatch_navigation(version, &id, item);
-        self.sw.navigations.push_back((net.incognito, version, request.clone()));
-        // Las recordadas no pasan de un mensaje en cuerpos (un formulario que sube algo).
-        let held = |q: &std::collections::VecDeque<(bool, VerId, Request)>| q.iter().map(|x| x.2.body.len()).sum::<usize>();
-        while self.sw.navigations.len() > MAX_NAVIGATIONS || held(&self.sw.navigations) > op::MAX_MESSAGE {
-            self.sw.navigations.pop_front();
-        }
+        // Para su `fetch(event.request)`, mientras el evento viva.
+        self.sw.navigations.insert((net.incognito, event), (version, request.clone()));
         // El que lee es el navegador, no un renderer.
         self.sw_await((net.incognito, event, version), (0, group, client), request)
+    }
+
+    /// Cuantas navegaciones se recuerdan: clientes reservados sin documento y peticiones que un
+    /// hilo aun puede pedir. Para las pruebas y el diagnostico.
+    pub fn remembered_navigations(&self) -> (usize, usize) {
+        (self.sw.reserved.len(), self.sw.navigations.len())
     }
 
     /// El cliente reservado para el documento de `page`, con URL `url`: su identificador y si nace
@@ -126,24 +126,28 @@ impl Processes {
 }
 
 impl ServiceWorkers {
-    /// El evento de la navegacion `request` ya no se espera: lo que sube no se queda aqui (el
-    /// presupuesto de subidas es de todos).
-    pub(super) fn settled(&mut self, incognito: bool, request: &Request) {
-        if request.mode == rsm_net::Mode::Navigate && !request.body.is_empty() {
-            self.navigations.retain(|(i, _, r)| *i != incognito || r.body.is_empty() || r.url != request.url);
-        }
-    }
-
     /// El `fetch(event.request)` de una navegacion desde el hilo de `page`: sale la peticion que
     /// hizo el navegador, con su iniciador, sus cookies y sus cabeceras, y la redireccion se
-    /// entrega sin seguirla.
-    pub(crate) fn saved_navigation(&self, page: PageId, url: &Url) -> Option<Request> {
+    /// entrega sin seguirla. Cada una vale una vez y mientras viva su evento; lo demas que pida el
+    /// hilo es suyo, del mismo origen.
+    pub(crate) fn saved_navigation(&mut self, page: PageId, url: &Url, method: &str) -> Option<Request> {
         let h = self.hidden.get(&page)?;
+        let (incognito, version) = (h.incognito, h.version);
+        let registry = &self.profiles[usize::from(incognito)].as_ref()?.reg;
         let url = url.without_fragment();
-        let saved = self.navigations.iter().rev().find(|(i, v, r)| *i == h.incognito && *v == h.version && r.url.without_fragment() == url)?;
-        let mut r = saved.2.clone();
+        // La del evento mas antiguo que el hilo ya tiene: es el orden en que le llegaron.
+        let (&key, _) = self.navigations.iter().find(|&(&(i, event), (v, r))| {
+            let same = r.method.as_str() == method && r.url.without_fragment() == url;
+            i == incognito && *v == version && same && registry.fetch_worker(version, event).is_some()
+        })?;
+        let (_, mut r) = self.navigations.remove(&key)?;
         (r.redirect, r.stepwise) = (RedirectMode::Manual, false);
         Some(r)
+    }
+
+    /// La pestana `tab` se cerro o el marco `frame` ya no existe: sin documento que reservar.
+    pub(crate) fn forget_reserved(&mut self, slot: Slot) {
+        self.reserved.remove(&slot);
     }
 }
 
@@ -239,27 +243,6 @@ fn tls_of(it: &Item) -> Option<ConnectionInfo> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn what_a_navigation_uploads_is_let_go_when_its_event_ends() {
-        let url = |s: &str| Url::parse(s).unwrap();
-        let form = |path: &str, body: &str| {
-            let mut r = Request::navigate(url(&format!("https://a.example/{path}")));
-            (r.method, r.body) = (Method::Post, body.into());
-            r
-        };
-        let mut sw = ServiceWorkers::default();
-        let get = Request::navigate(url("https://a.example/uno"));
-        for r in [get.clone(), form("uno", "a=1"), form("dos", "b=2")] {
-            sw.navigations.push_back((false, 0, r));
-        }
-        sw.settled(true, &form("uno", "a=1"));
-        sw.settled(false, &get);
-        assert_eq!(sw.navigations.len(), 3, "de otro perfil o sin cuerpo no suelta nada");
-        sw.settled(false, &form("uno", "a=1"));
-        let left: Vec<_> = sw.navigations.iter().map(|n| (n.2.url.path(), n.2.body.len())).collect();
-        assert_eq!(left, [("/uno", 0), ("/dos", 3)]);
-    }
 
     #[test]
     fn what_a_script_came_over_is_read_back_as_written() {

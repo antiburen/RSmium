@@ -139,7 +139,9 @@ antes `service-workers/` de WPT. Hasta entonces sigue apagada y `navigator.servi
   particion, con la regla de IndexedDB. La recarga forzada no pasa por el service worker. Incognito, aparte.
 - Medios: hasta la entrega 4 van a la red; no se mezclan rangos de respuestas opacas distintas.
 - Fallos: si el hilo no arranca, a la red; si `respondWith` se rechaza o el hilo muere con la respuesta a medias,
-  error de red. Vale el plazo de 5 minutos, y una navegacion que llega a el sin contestar va a la red.
+  error de red. Vale el plazo de 5 minutos. Lo que ya se entrego al hilo pudo salir con su `fetch(event.request)`:
+  sin respuesta, solo se repite en la red una navegacion `GET` o `HEAD`; un formulario es error de red (enviado dos
+  veces es una compra repetida). Chrome, al vencer el plazo, va a la red tambien con los envios.
 - Topes: 64 eventos en vuelo por version, 4 MiB sin consumir por respuesta y 32 MiB por renderer entre todas (a
   una sin nada pendiente nunca le faltan 64 KiB, para que ninguna se quede parada). El hilo manda con credito (lo
   que se va leyendo, `Feed::Read`): un cliente que no lee lo frena, no acumula. Un renderer que manda cuerpo sin
@@ -158,14 +160,16 @@ los de marco pasan por el mismo sitio.
   con las mismas reglas que de una vez. De lo que contesta el hilo: una opaca o una ya redirigida es error de red;
   una `opaqueredirect` vale (es lo que devuelve `respondWith(fetch(event.request))` ante un 302) y se sigue la
   `Location` que vio el navegador, nunca una que diga el renderer. Sin la suya guardada, a la red.
-- El `fetch(event.request)` del hilo sale con la peticion que hizo el navegador (iniciador, cookies y cabeceras). Se
-  recuerdan las 8 ultimas, hasta 64 MiB de cuerpos entre todas.
+- El `fetch(event.request)` del hilo sale con la peticion que hizo el navegador (iniciador, cookies y cabeceras), una
+  sola vez y mientras viva el evento (con sus `waitUntil`). Lo demas que pida el hilo es una peticion suya, del mismo
+  origen.
 - El proceso se elige despues, con las cabeceras ya validadas (COOP, COEP, `sandbox` de la CSP). Un renderer que
   mienta sobre ellas solo se perjudica a si mismo: el origen, las cookies y que proceso puede estar aislado no salen de
   lo que diga.
 - Candado: el certificado con el que llego el script de la version, que es del mismo origen y es por donde entro el
   codigo que construye la respuesta. Si llego sin TLS (`localhost`), sin candado, como esa pagina sin service worker.
-  Nunca se ensena un certificado de otro origen.
+  Nunca se ensena un certificado de otro origen. Una actualizacion que trae el mismo script renueva lo apuntado de la
+  conexion (si no salio de la cache).
 - Espacio de direcciones: el de la conexion que trajo el script, guardado con la version.
 - Recarga forzada: no pasa por el service worker y el documento nace sin controlador.
 - Lo que no es `http(s)` (paginas internas) no se intercepta. Una descarga que salga de una respuesta del script pasa

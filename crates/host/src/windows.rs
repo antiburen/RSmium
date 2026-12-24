@@ -231,6 +231,7 @@ impl Processes {
 
     /// Se cerro la pestana (o no llego a crearse la de la ventana).
     pub fn tab_closed(&mut self, tab: u64) {
+        self.sw.forget_reserved(crate::service_workers::navigate::Slot::Tab(tab));
         self.windows.sandboxed.remove(&tab);
         self.windows.pages.retain(|_, t| *t != tab);
         if let Some(w) = self.windows.tabs.get(&tab).copied() {
