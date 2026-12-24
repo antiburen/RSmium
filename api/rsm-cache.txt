@@ -2,6 +2,7 @@
 CacheHub:: fn clear(&mut self, incognito: bool, pred: impl Fn(&str, &str, i64) -> bool + Send + 'static)
 CacheHub:: fn flush(&mut self)
 CacheHub:: fn flush_wait(&mut self)
+CacheHub:: fn forget(&mut self, incognito: bool, key: OriginKey)
 CacheHub:: fn forget_incognito(&mut self)
 CacheHub:: fn gone(&mut self, pred: impl Fn(&Client) -> bool)
 CacheHub:: fn has_out(&mut self) -> bool
@@ -22,6 +23,7 @@ Engine:: fn clear(&mut self, pred: impl Fn(&str, &str, i64) -> bool)
 Engine:: fn clients_gone(&mut self, pred: impl Fn(&Client) -> bool)
 Engine:: fn dirty(&self) -> bool
 Engine:: fn flush(&mut self)
+Engine:: fn forget(&mut self, key: &OriginKey)
 Engine:: fn handle(&mut self, client: Client, part: &OriginKey, msg: &Item) -> Result<Option<Item>, Violation>
 Engine:: fn loaded(&self) -> usize
 Engine:: fn memory(&self) -> u64

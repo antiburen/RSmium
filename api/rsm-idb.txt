@@ -3,6 +3,7 @@ Backend:: fn clear(&mut self, pred: impl Fn(&str, &str, i64) -> bool)
 Backend:: fn clients_gone(&mut self, pred: impl Fn(&Client) -> bool)
 Backend:: fn dirty(&self) -> bool
 Backend:: fn flush(&mut self)
+Backend:: fn forget(&mut self, key: &OriginKey)
 Backend:: fn handle(&mut self, client: Client, origin: &OriginKey, msg: Item) -> Result<(), Violation>
 Backend:: fn has_out(&self) -> bool
 Backend:: fn known_usage(&self, ok: &OriginKey) -> u64

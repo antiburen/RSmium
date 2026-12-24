@@ -24,12 +24,14 @@ LocalStorage:: fn clear(&self)
 LocalStorage:: fn clear_host(&self, host: &str)
 LocalStorage:: fn clear_origins(&self, goes: impl Fn(&str) -> bool)
 LocalStorage:: fn copy_from(&self, other: &LocalStorage)
+LocalStorage:: fn is_held(&self) -> bool
 LocalStorage:: fn load(&self, items: Vec<(String, String, String, String)>)
 LocalStorage:: fn new() -> LocalStorage
 LocalStorage:: fn origins(&self) -> Vec<String>
 LocalStorage:: fn take_dirty(&self) -> Option<Vec<(String, String, String, String)>>
 LocalStorage:: fn version(&self) -> u64
 Notes:: fn add(&mut self, note: Note)
+Notes:: fn add_all(&mut self, notes: Vec<Note>)
 Notes:: fn all(&self) -> bool
 Notes:: fn done(self)
 Notes:: fn erase(&mut self, file: &Path) -> bool
@@ -73,6 +75,7 @@ Profile:: fn load_storage(&self) -> Vec<(String, String, String, String)>
 Profile:: fn memory() -> Profile
 Profile:: fn net_dir(&self) -> Option<PathBuf>
 Profile:: fn open(dir: &Path) -> Profile
+Profile:: fn open_storage(&mut self, storage: &LocalStorage)
 Profile:: fn open_with(dir: &Path, reset: Option<ResetSites>) -> Profile
 Profile:: fn read_session_back(&self) -> Vec<SessionBack>
 Profile:: fn read_session_forms(&self) -> Vec<SessionForm>
@@ -82,6 +85,7 @@ Profile:: fn remove_bookmark(&mut self, url: &str)
 Profile:: fn remove_history(&mut self, url: &str)
 Profile:: fn remove_permissions(&mut self, key: &str)
 Profile:: fn reread(&mut self, now: bool) -> Recovered
+Profile:: fn reread_storage(&mut self, storage: &LocalStorage, now: bool, goes: impl Fn(&str) -> bool)
 Profile:: fn reset_site_settings(&mut self, reset: ResetSites)
 Profile:: fn save(&mut self) -> bool
 Profile:: fn save_session(&mut self, windows: Vec<SessionWindow>)
@@ -91,6 +95,7 @@ Profile:: fn save_session_scroll(&self, scrolls: &[SessionScroll]) -> bool
 Profile:: fn save_session_storage(&mut self, areas: &[SessionArea]) -> bool
 Profile:: fn save_storage(&self, items: Vec<(String, String, String, String)>) -> bool
 Profile:: fn set_keep_form_text(&mut self, on: bool)
+Profile:: fn settings_unread(&self) -> bool
 Profile:: fn toggle_bookmark(&mut self, url: &str, title: &str) -> bool
 SecretCopy:: fn copy(&mut self, cb: &mut dyn Clipboard, text: &str, now: Instant) -> bool
 SecretCopy:: fn deadline(&self) -> Option<Instant>
@@ -200,6 +205,8 @@ passwords::store: struct PasswordStore
 pending: Note.kind: u8
 pending: Note.since: i64
 pending: Note.what: String
+pending: const ALL: u8
+pending: const MAX_NOTES: usize
 pending: fn set_aside(path: &Path) -> bool
 pending: struct Backoff
 pending: struct Note

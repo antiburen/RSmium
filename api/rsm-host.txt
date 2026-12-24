@@ -49,6 +49,7 @@ GpuWindow:: fn up_to_date(&self) -> bool
 GpuWindow:: fn wants_redraw(&self) -> bool
 IdbHub:: fn clear(&mut self, incognito: bool, pred: impl Fn(&str, &str, i64) -> bool)
 IdbHub:: fn flush(&mut self)
+IdbHub:: fn forget(&mut self, incognito: bool, key: &(String, String))
 IdbHub:: fn forget_incognito(&mut self)
 IdbHub:: fn gone(&mut self, pred: impl Fn(&Client) -> bool)
 IdbHub:: fn has_out(&self) -> bool
@@ -166,6 +167,7 @@ Processes:: fn fetch_as(&mut self, asker: Asker, client: &Client, request: Reque
 Processes:: fn fetch_threads(&self, page: PageId) -> (usize, usize)
 Processes:: fn find(&mut self, page: PageId, find_id: u32, text: &str, forward: bool, match_case: bool, find_next: bool)
 Processes:: fn flush_service_workers(&mut self)
+Processes:: fn forget_origin(&mut self, incognito: bool, key: (String, String))
 Processes:: fn forget_retired(&mut self, incognito: bool)
 Processes:: fn frame_leave_answer(&mut self, top: PageId, go: bool)
 Processes:: fn frame_pages(&self, top: PageId) -> Vec<(PageId, u8, String)>

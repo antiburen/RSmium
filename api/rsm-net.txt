@@ -31,10 +31,12 @@ Client:: fn cookies(&self) -> &CookieJar
 Client:: fn fetch(&self, request: Request) -> Fetch
 Client:: fn fetch_for(&self, group: u64, request: Request) -> Fetch
 Client:: fn flush(&self) -> Result<(), NetError>
+Client:: fn hold_cookies(&self)
 Client:: fn hsts(&self) -> &HstsStore
 Client:: fn loads_as_is(&self, url: &rsm_url::Url) -> bool
 Client:: fn new(config: Config) -> Result<Client, NetError>
 Client:: fn preconnect(&self, request: Request, dns_only: bool) -> Preconnect
+Client:: fn release_cookies(&self)
 Client:: fn retry_pending(&self)
 Client:: fn revoke_http(&self, host: &str)
 Client:: fn websocket(&self, req: WsRequest) -> WebSocket
@@ -359,6 +361,8 @@ impl HstsStore
 impl HttpCache
 impl Isolation
 impl Iterator for Fetch
+impl Keep for CookieJar
+impl Keep for HstsStore
 impl Method
 impl NetError
 impl Orb
