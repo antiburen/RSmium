@@ -196,6 +196,9 @@ SandboxedProcess:: fn pid(&self) -> u32
 SandboxedProcess:: fn set_background(&self, background: bool) -> io::Result<()>
 SandboxedProcess:: fn set_realtime_media(&self) -> io::Result<()>
 SandboxedProcess:: fn wait(&self, timeout: Option<Duration>) -> io::Result<Option<u32>>
+Scratch:: fn create(dir: &Path) -> io::Result<Scratch>
+Scratch:: fn read_at(&self, mut out: &mut [u8], mut at: u64) -> io::Result<()>
+Scratch:: fn write_at(&self, mut data: &[u8], mut at: u64) -> io::Result<()>
 Sender:: fn send(&self, message: T) -> Result<(), SendError<T>>
 SharedMemory:: fn access(&self) -> SharedAccess
 SharedMemory:: fn atomic_u32(&self, offset: usize) -> io::Result<&AtomicU32>
@@ -715,6 +718,7 @@ impl ReauthPrompt
 impl Rect
 impl Relax
 impl SandboxedProcess
+impl Scratch
 impl SharedMemory
 impl SingleInstance
 impl SurfaceProducer
@@ -878,6 +882,7 @@ mod net
 mod process
 mod replace
 mod sandbox
+mod scratch
 mod system
 mod time
 mod tls
@@ -998,6 +1003,8 @@ sandbox: struct Relax
 sandbox: struct SandboxConfig
 sandbox: struct SandboxStatus
 sandbox: struct SandboxedProcess
+scratch: fn sweep(dir: &Path)
+scratch: struct Scratch(File)
 system: ExternalUrlError::ControlCharacter
 system: ExternalUrlError::Empty
 system: ExternalUrlError::ForbiddenScheme

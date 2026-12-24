@@ -12,7 +12,7 @@ CacheHub:: fn open_profile(&mut self, dir: &Path, encrypt: bool)
 CacheHub:: fn open_store(&mut self, store: Box<dyn Store>)
 CacheHub:: fn receive(&mut self, incognito: bool, client: Client, part: &OriginKey, data: &[u8], embedder: Embedder) -> Result<(), String>
 CacheHub:: fn replies(&mut self) -> Vec<(Client, Delivery)>
-CacheHub:: fn set_bodies(&mut self, bodies: Arc<dyn Bodies>)
+CacheHub:: fn set_bodies(&mut self, normal: Arc<dyn Bodies>, incognito: Arc<dyn Bodies>)
 CacheHub:: fn set_waker(&mut self, w: Wake)
 CacheHub:: fn tick(&mut self)
 CacheHub:: fn usage(&self, incognito: bool) -> SharedUsage
@@ -56,16 +56,17 @@ SharedUsage:: fn sw_fits(&self, k: &OriginKey, total: u64, quota: u64) -> bool
 SharedUsage:: fn sw_of(&self, k: &OriginKey) -> u64
 SharedUsage:: fn sw_of_site(&self, site: &str) -> u64
 bodies: Bodies: fn held(&self, client: Client, token: u64) -> Held
-bodies: Bodies: fn hold(&self, client: Client, opaque: Opaque) -> Option<u64>
+bodies: Bodies: fn hold(&self, client: Client, part: &OriginKey, opaque: Opaque) -> Option<u64>
 bodies: Held::Broken
 bodies: Held::Gone
-bodies: Held::TooLarge { url: String, identity: u64, embeddable: bool, credentials: bool }
+bodies: Held::TooLarge { padding: u64, embeddable: bool, credentials: bool }
 bodies: Held::Yes(Box<Opaque>)
 bodies: Opaque.body: Vec<u8>
 bodies: Opaque.credentials: bool
 bodies: Opaque.embeddable: bool
 bodies: Opaque.headers: Headers
 bodies: Opaque.identity: u64
+bodies: Opaque.padding: u64
 bodies: Opaque.status: u16
 bodies: Opaque.status_text: String
 bodies: Opaque.url_list: Vec<String>

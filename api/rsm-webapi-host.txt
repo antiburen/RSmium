@@ -446,6 +446,7 @@ host: CssAnimation.order: u32
 host: CssAnimation.paused: bool
 host: CssAnimation.pseudo: Option<rsm_css::PseudoElement>
 host: CssAnimation.rate: f32
+host: CssAnimation.removed: bool
 host: CssAnimation.rev: u32
 host: CssAnimation.time: f32
 host: CssAnimation.transition: bool
