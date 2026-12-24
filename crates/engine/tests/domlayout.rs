@@ -509,6 +509,9 @@ fn every_way_of_scrolling_a_box_is_told_and_then_its_end() {
     // El documento: a la ventana tambien, y su final.
     t.js("document.body.style.height = '3000px'; scrollTo(0, 100); 0");
     assert_eq!(after(&mut t, 16), "#document capture,document end,window end");
+    // Ir y volver en la misma tarea tambien se cuenta.
+    t.js("scrollTo(0, 0); scrollTo(0, 100); 0");
+    assert_eq!(after(&mut t, 16), "#document capture,document end,window end");
 }
 
 #[test]

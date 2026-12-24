@@ -721,7 +721,7 @@ impl Bridge {
                 v.glide_to(doc, n, x, y, now, Duration::from_millis(300));
             } else {
                 v.stop_glide(n);
-                v.scroll_to(doc, n, x, y);
+                v.root_scripted |= v.scroll_to(doc, n, x, y) && doc.document_element() == Some(n);
             }
         });
     }

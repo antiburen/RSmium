@@ -585,7 +585,8 @@ impl Doc {
     fn frame(&mut self, host: &mut dyn Host, now: Instant) {
         self.frame_at = Some(now);
         let scroll = self.view.root_scroll(self.dom.doc());
-        if scroll != self.scroll_seen {
+        // Ir y volver en la misma tarea tambien cuenta (Chrome).
+        if std::mem::take(&mut self.view.root_scripted) || scroll != self.scroll_seen {
             self.scroll_seen = scroll;
             let root = self.dom.doc().root();
             self.dispatch(root, DomEvent::Simple("scroll"));

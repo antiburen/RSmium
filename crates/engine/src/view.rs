@@ -501,6 +501,8 @@ pub(crate) struct View {
     glides: Vec<Glide>,
     /// El viewport se movio y aun no se dio su `scroll` (lo usan los documentos de dentro).
     pub(crate) root_moved: bool,
+    /// Un script movio el documento: su `scroll` se da aunque luego volviera a donde estaba.
+    pub(crate) root_scripted: bool,
     /// Cajas y campos cuyo contenido se ha desplazado: les toca `scroll` en el proximo fotograma.
     pub(crate) moved_boxes: MovedBoxes,
     /// Las que aun esperan su `scrollend` (la raiz es el documento).
@@ -637,6 +639,7 @@ impl View {
             scrolled: HashMap::new(),
             glides: Vec::new(),
             root_moved: false,
+            root_scripted: false,
             moved_boxes: MovedBoxes::default(),
             scroll_ends: MovedBoxes::default(),
             scroll_gesture: false,
