@@ -369,8 +369,9 @@ pub(crate) fn presentational_hints(doc: &Document, node: NodeId, e: &Element, de
             {
                 put("border", Some(format!("{b}px solid")));
             }
-            if name == "iframe" && matches!(lower("frameborder").as_deref(), Some("0" | "no")) {
-                put("border", Some("none".into()));
+            // Como Chrome, todo lo que no sea un numero distinto de cero lo deja sin ancho.
+            if name == "iframe" && attr("frameborder").is_some_and(|v| integer(v).is_none_or(|n| n == 0)) {
+                put("border-width", Some("0px".into()));
             }
             match lower("align").as_deref() {
                 Some(a @ ("left" | "right")) => put("float", Some(a.into())),

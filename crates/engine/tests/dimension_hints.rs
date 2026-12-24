@@ -83,3 +83,15 @@ fn an_img_takes_width_and_height_from_its_picture_source() {
     assert_eq!(t.js("var s = box.querySelector('source'); s.remove(); size()"), "1px 2px auto 1 / 2");
     assert_eq!(t.js("img().before(s); size()"), "30px 20px auto 30 / 20");
 }
+
+#[test]
+fn an_iframe_keeps_its_border_only_with_a_frameborder_other_than_zero() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><body><script>var border = v => { const f = document.createElement('iframe'); f.setAttribute('frameborder', v);
+         document.body.append(f); const s = getComputedStyle(f); const r = s.borderTopWidth + ' ' + s.borderTopStyle; f.remove(); return r };</script>",
+    );
+    assert!(t.errors().is_empty(), "{:?}", t.errors());
+    assert_eq!(t.js("['', '0', '-0', 'no', 'yes', ' 0', '0x', 'none'].map(border).join()"), ["0px inset"; 8].join(","));
+    assert_eq!(t.js("['1', '+1', '2'].map(border).join()"), ["2px inset"; 3].join(","));
+}
