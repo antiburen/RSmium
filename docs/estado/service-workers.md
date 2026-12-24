@@ -134,8 +134,8 @@ aparte y pide pasar antes `service-workers/` de WPT. Hasta entonces sigue apagad
   los documentos) y le numera la cabecera; si el hilo la da de respuesta, se entrega esa, las veces que haga falta. La
   Cache API la guarda entera y la devuelve con otro numero ([cache.md](cache.md)), asi que funciona sin red. Una de
   mas de 16 MiB no se guarda entera: se puede dar de respuesta una vez.
-  Lo que ocupan esta acotado aunque muchas peticiones reciban la misma ([cache.md](cache.md)). Una sin numero vivo (desalojada o guardada
-  sin contenido) se pide a la red como si no se hubiera contestado.
+  Lo que ocupan esta acotado aunque muchas peticiones reciban la misma ([cache.md](cache.md)). Una sin numero vivo
+  (desalojada o guardada sin contenido) se pide a la red como si no se hubiera contestado.
 - Nunca se controlan: marcos con `sandbox` sin `allow-same-origin`, `data:` y origenes opacos. Los de terceros, en su
   particion, con la regla de IndexedDB. La recarga forzada no pasa por el service worker. Incognito, aparte.
 - Medios: hasta la entrega 4 van a la red; no se mezclan rangos de respuestas opacas distintas.

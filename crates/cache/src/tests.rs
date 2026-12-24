@@ -1371,11 +1371,11 @@ impl Bodies for Browser {
     fn held(&self, client: Client, token: u64) -> Held {
         match self.held.lock().unwrap().iter().find(|h| h.0 == client.page && h.1 == token) {
             Some((.., Some(o))) => Held::Yes(Box::new(o.clone())),
-            Some(_) => Held::TooLarge { url: "https://otro.example/img".into(), identity: 9, embeddable: true, credentials: true },
+            Some(_) => Held::TooLarge { padding: 9, embeddable: true, credentials: true },
             None => Held::Gone,
         }
     }
-    fn hold(&self, client: Client, opaque: Opaque) -> Option<u64> {
+    fn hold(&self, client: Client, _: &OriginKey, opaque: Opaque) -> Option<u64> {
         Some(self.add(client.page, Some(opaque)))
     }
 }
@@ -1389,6 +1389,7 @@ fn opaque(status: u16, headers: &[(&str, &str)], body: &[u8]) -> Opaque {
         embeddable: false,
         credentials: true,
         identity: 1,
+        padding: 4_000,
         body: body.to_vec(),
     }
 }
@@ -1520,29 +1521,26 @@ fn una_opaca_sin_contenido_cuenta_lo_maximo() {
     }
 }
 
-/// El relleno sale de la respuesta de red (su URL y su numero), no de su contenido: el mismo
-/// contenido en dos respuestas da usos distintos, y la misma respuesta el mismo uso, se guarde con
-/// la URL que se guarde y tambien tras `match`.
+/// El relleno de una opaca es el que le puso el navegador: es el que cuenta, y el mismo tras
+/// `match`.
 #[test]
-fn el_relleno_de_una_opaca_depende_de_su_respuesta() {
+fn el_relleno_de_una_opaca_es_el_que_puso_el_navegador() {
     let browser = std::sync::Arc::new(Browser::default());
     let mut t = t();
     t.e.set_bodies(browser.clone());
     let (c, p) = (cl(1), part("https://a.example"));
     let h = t.open(c, &p, "v");
-    let used = |t: &mut T, path: &str, identity: u64, len: usize| {
-        let token = browser.add(c.page, Some(Opaque { identity, ..opaque(200, &[], &vec![0; len]) }));
-        assert_eq!(put_sent(t, c, &p, h, path, sent(ResponseType::Opaque, token)), Outcome::Batch(vec![true]));
+    let used = |t: &mut T, padding: u64, len: usize| {
+        let token = browser.add(c.page, Some(Opaque { padding, ..opaque(200, &[], &vec![0; len]) }));
+        assert_eq!(put_sent(t, c, &p, h, "x", sent(ResponseType::Opaque, token)), Outcome::Batch(vec![true]));
         t.e.usage(&p)
     };
-    let a = used(&mut t, "x", 1, 1000);
-    assert_eq!(used(&mut t, "x", 1, 1000), a);
-    assert_ne!(used(&mut t, "x", 2, 1000), a, "mismo contenido, otra respuesta");
-    assert_eq!(used(&mut t, "x", 1, 1001), a + 1, "el relleno no mira el contenido");
-    let both = used(&mut t, "y", 1, 1001);
-    assert_eq!(both, 2 * (a + 1), "otra clave de peticion, mismo relleno");
+    let a = used(&mut t, 10, 1000);
+    assert_eq!(used(&mut t, 10, 1000), a);
+    assert_eq!(used(&mut t, 500, 1000), a + 490);
+    assert_eq!(used(&mut t, 10, 1001), a + 1, "el relleno no mira el contenido");
     // Sacada con `match` y vuelta a guardar.
     let back = one(&mut t, c, &p, h, "x");
     put_sent(&mut t, c, &p, h, "x", back);
-    assert_eq!(t.e.usage(&p), both);
+    assert_eq!(t.e.usage(&p), a + 1);
 }

@@ -125,6 +125,21 @@ const PADDING: &str = r#"<!DOCTYPE html><title>empezando</title><script>
 })();
 </script>"#;
 
+/// 40 imagenes de otro origen sin CORS pedidas a la vez y guardadas despues: 80 MiB, mas de lo que
+/// el navegador tiene en memoria.
+const FORTY: &str = r#"<!DOCTYPE html><title>empezando</title><script>
+(async () => {
+  try {
+    const c = await caches.open('cuarenta');
+    const other = location.origin.replace('127.0.0.1', 'localhost');
+    const urls = Array.from({ length: 40 }, (_, i) => other + '/r/grande?' + i);
+    const all = await Promise.all(urls.map(u => fetch(u, { mode: 'no-cors' })));
+    await Promise.all(all.map((r, i) => c.put(urls[i], r)));
+    document.title = 'guardadas ' + (await c.keys()).length;
+  } catch (e) { document.title = 'error ' + e.name + ' ' + e.message; }
+})();
+</script>"#;
+
 /// Cuota que se anuncia con el almacenamiento vacio.
 const QUOTA: &str = r#"<!DOCTYPE html><title>empezando</title><script>
 navigator.storage.estimate().then(e => { document.title = 'cuota ' + e.usage + ' ' + e.quota + ' ' + JSON.stringify(e.usageDetails); }, e => { document.title = 'error ' + e.name; });
@@ -200,6 +215,7 @@ fn server() -> u16 {
                 let blob = format!(
                     "<!DOCTYPE html><title>empezando</title><script>new Worker(URL.createObjectURL(new Blob([`({TRY})().then(r => postMessage(r))`]))).onmessage = e => document.title = 'todo ' + e.data</script>"
                 );
+                let big = if path.starts_with("/r/grande") { "x".repeat(2 << 20) } else { String::new() };
                 let (ct, body) = match path.as_str() {
                     "/opacas" => ("text/html; charset=utf-8", OPAQUE),
                     "/sin-coep" | "/require-corp" | "/credentialless" => ("text/html; charset=utf-8", tried.as_str()),
@@ -217,6 +233,8 @@ fn server() -> u16 {
                     "/medir" => ("text/html; charset=utf-8", MEASURE),
                     "/cuota" => ("text/html; charset=utf-8", QUOTA),
                     "/relleno" => ("text/html; charset=utf-8", PADDING),
+                    "/cuarenta" => ("text/html; charset=utf-8", FORTY),
+                    p if p.starts_with("/r/grande") => ("image/png", big.as_str()),
                     "/dato" => ("text/plain", "dato-del-servidor"),
                     _ => ("text/html; charset=utf-8", "<!DOCTYPE html><title>vacia</title>"),
                 };
@@ -382,6 +400,24 @@ fn el_uso_de_una_opaca_no_dice_si_dos_respuestas_son_iguales() {
     let page = load(&mut p, &net(false), &format!("http://127.0.0.1:{port}/relleno"));
     assert_eq!(title_of(&mut p, page), "relleno true true true true");
     assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Ninguna de ellas se pierde antes de guardarla: cada una tiene su cuerpo en disco.
+#[test]
+fn cuarenta_opacas_a_la_vez_se_guardan_con_contenido() {
+    let port = server();
+    let dir = std::env::temp_dir().join(format!("rsm-cache-cuarenta-e2e-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut p = processes();
+    p.cache.open_profile(&dir, true);
+    let page = load(&mut p, &net(false), &format!("http://127.0.0.1:{port}/cuarenta"));
+    assert_eq!(title_within(&mut p, page, Duration::from_secs(120)), "guardadas 40");
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+    p.cache.flush_wait();
+    let files: usize = std::fs::read_dir(&dir).unwrap().flatten().map(|d| std::fs::read_dir(d.path()).unwrap().count()).sum();
+    assert_eq!(files, 41, "el indice y los 40 cuerpos");
+    drop(p);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

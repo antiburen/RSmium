@@ -121,9 +121,11 @@ A renderer never needs the body of an opaque response to a script's `fetch()`: t
 `parked.rs`) and the renderer gets the opaque head with a number that only its document can use. With that number a
 service worker gives it as an answer and Cache Storage (`rsm_cache::Bodies`) stores it, status, headers and body, from
 what the browser holds; `match` hands back a new number. What a renderer says of an opaque response is never stored.
-Its quota padding is an HMAC of the response URL and the random number `rsm-net` gave the network response (kept by
-the HTTP cache), never of the content. The browser holds one copy of each body however many read it: a reader gets the
-next piece as it consumes the previous one.
+Its quota padding is assigned by the browser from the partition, the response URL and the random number `rsm-net` gave
+the network response (kept by the HTTP cache), never from the content. What the browser holds is budgeted by the same
+size plus padding, so that an eviction tells nothing `estimate()` does not: per site first, never one that is being
+read. One copy of each body however many read it (a reader gets the next piece as it consumes the previous one); above
+64 MiB in memory, bodies go to temporary files sealed with an in-memory key (`rsm_sys::scratch`), never in incognito.
 
 ## BroadcastChannel and Web Locks
 The browser distributes them (`rsm_coord::CoordHub`). The scope is that of `localStorage`: profile (normal or

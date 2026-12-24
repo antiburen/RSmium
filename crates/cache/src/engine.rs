@@ -481,13 +481,11 @@ impl Default for Engine {
     }
 }
 
-/// Relleno de una respuesta opaca: HMAC-SHA-256, con la clave de la particion, de la URL de la
-/// respuesta y su numero de red, reducido al rango. Guardar otra vez la misma respuesta (tambien
-/// desde la cache HTTP o tras `match`) no da otro valor que permita promediar. No depende del
-/// contenido: si no, dos usos iguales dirian que dos respuestas son iguales.
-fn padding(key: &[u8; 32], (url, identity): &(String, u64)) -> u64 {
-    let data = [url.as_bytes(), &[0], &identity.to_le_bytes()].concat();
-    match rsm_sys::crypto::keys::hmac(rsm_sys::crypto::HashAlg::Sha256, key, &data) {
+/// Relleno de una respuesta opaca de la que el navegador no tiene nada: HMAC-SHA-256 de la URL de
+/// la peticion con la clave de la particion, reducido al rango. Las demas traen el suyo
+/// ([`bodies::Opaque::padding`]).
+fn padding(key: &[u8; 32], url: &str) -> u64 {
+    match rsm_sys::crypto::keys::hmac(rsm_sys::crypto::HashAlg::Sha256, key, url.as_bytes()) {
         Ok(h) => {
             let mut b = [0u8; 8];
             b.copy_from_slice(&h[..8]);
@@ -530,7 +528,8 @@ enum Work {
 }
 
 /// Entrada encontrada: la peticion y, salvo en `keys`, la respuesta y el numero de su cuerpo.
-type Found = (Request, Option<(Response, u64)>);
+/// Una entrada encontrada: con su respuesta van el numero de su cuerpo y su relleno.
+type Found = (Request, Option<(Response, u64, u64)>);
 
 struct QueryRun {
     /// Caches que quedan por mirar, al reves.
@@ -1117,7 +1116,7 @@ impl Engine {
                 }
                 q.bytes += size;
                 left = left.saturating_sub((size + e.resp.body.len()) as u64 / STEP_BYTES / 4);
-                q.found.push((e.req.clone(), (q.mode != Mode::Keys).then(|| (e.resp.clone(), e.body_id))));
+                q.found.push((e.req.clone(), (q.mode != Mode::Keys).then(|| (e.resp.clone(), e.body_id, e.padding))));
                 if q.mode == Mode::First {
                     break;
                 }
@@ -1132,7 +1131,7 @@ impl Engine {
             }
             let (req, resp) = reading.next()?;
             let resp = match resp {
-                Some((mut r, body_id)) => {
+                Some((mut r, body_id, padding)) => {
                     if body_id != 0
                         && let Some(store) = self.store.as_mut()
                     {
@@ -1145,7 +1144,7 @@ impl Engine {
                             None => continue,
                         }
                     }
-                    Some(bodies::hand(self.bodies.as_deref(), q.client, r))
+                    Some(bodies::hand(self.bodies.as_deref(), q.client, part, r, padding))
                 }
                 None => None,
             };
@@ -1270,13 +1269,12 @@ impl Engine {
             BatchOp::Delete(req, o) => (req, o, None),
             BatchOp::Put(req, resp) => (req, Options::default(), Some(resp)),
         };
-        // De una opaca vale lo que tiene el navegador, no lo que manda el renderer. `seed`: de que
-        // sale su relleno.
-        let (mut seed, mut bare) = ((String::new(), 0), false);
+        // De una opaca vale lo que tiene el navegador, no lo que manda el renderer.
+        let (mut given, mut bare) = (None, false);
         let resp = match resp {
-            Some(r) if r.kind == ResponseType::Opaque => match bodies::resolve(self.bodies.as_deref(), b.client, &req.url, &r) {
+            Some(r) if r.kind == ResponseType::Opaque => match bodies::resolve(self.bodies.as_deref(), b.client, &r) {
                 Ok(k) => {
-                    (seed, bare) = (k.seed, k.bare);
+                    (given, bare) = (k.padding, k.bare);
                     Some(k.resp)
                 }
                 Err(f) => {
@@ -1284,10 +1282,7 @@ impl Engine {
                     return 1;
                 }
             },
-            Some(r) if r.kind == ResponseType::OpaqueRedirect => {
-                seed.0.clone_from(&req.url);
-                Some(bodies::hidden(&r))
-            }
+            Some(r) if r.kind == ResponseType::OpaqueRedirect => Some(bodies::hidden(&r)),
             other => other,
         };
         let Some(p) = self.parts.get_mut(part) else {
@@ -1330,7 +1325,7 @@ impl Engine {
         }
         let Some(mut resp) = resp else { return steps };
         let charge = if bare { bodies::MAX_OPAQUE as u64 } else { 0 };
-        let pad = if resp.kind.is_opaque() { charge + padding(&pad_key, &seed) } else { 0 };
+        let pad = if resp.kind.is_opaque() { charge + given.unwrap_or_else(|| padding(&pad_key, &req.url)) } else { 0 };
         let body_len = resp.body.len() as u64;
         steps += body_len / STEP_BYTES;
         let mut body_id = 0;

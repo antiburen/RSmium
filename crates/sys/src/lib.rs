@@ -8,6 +8,7 @@ pub mod net;
 pub mod process;
 pub mod replace;
 pub mod sandbox;
+pub mod scratch;
 pub mod system;
 pub mod time;
 pub mod tls;

@@ -8,7 +8,7 @@ use rsm_protocol::{DocumentId, PageId};
 
 /// Particion y origen de IndexedDB de un documento: la misma particion que `localStorage`
 /// (la de su sitio de nivel superior, o la suya si hay excepcion de cookies de terceros).
-fn origin_key(c: &DocContext, net: &NetContext) -> rsm_idb::OriginKey {
+pub(super) fn origin_key(c: &DocContext, net: &NetContext) -> rsm_idb::OriginKey {
     (super::storage_access::storage_partition(c, net), c.origin.serialize())
 }
 

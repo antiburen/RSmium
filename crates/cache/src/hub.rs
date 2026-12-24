@@ -806,7 +806,8 @@ pub struct CacheHub {
     incognito_quota: Quota,
     /// Hilos de incognito retirados que aun no han terminado (no se les espera en la interfaz).
     retired: Vec<JoinHandle<()>>,
-    bodies: Option<Arc<dyn Bodies>>,
+    /// El de cada perfil: el normal y el de incognito.
+    bodies: Option<[Arc<dyn Bodies>; 2]>,
 }
 
 impl Default for CacheHub {
@@ -853,12 +854,11 @@ impl CacheHub {
         *lock(&self.wake) = Some(w);
     }
 
-    /// Donde el navegador tiene el contenido de las opacas, para los dos perfiles.
-    pub fn set_bodies(&mut self, bodies: Arc<dyn Bodies>) {
-        for w in [&self.normal, &self.incognito] {
-            w.send(Job::Bodies(bodies.clone()));
-        }
-        self.bodies = Some(bodies);
+    /// Donde el navegador tiene el contenido de las opacas de cada perfil.
+    pub fn set_bodies(&mut self, normal: Arc<dyn Bodies>, incognito: Arc<dyn Bodies>) {
+        self.normal.send(Job::Bodies(normal.clone()));
+        self.incognito.send(Job::Bodies(incognito.clone()));
+        self.bodies = Some([normal, incognito]);
     }
 
     /// El perfil normal pasa a guardar en `dir` (sellado si `encrypt`).
@@ -875,7 +875,7 @@ impl CacheHub {
     /// Otro hilo para un perfil, con lo que ya se sabe.
     fn start(&self, mut engine: Engine, incognito: bool) -> Worker {
         if let Some(b) = &self.bodies {
-            engine.set_bodies(b.clone());
+            engine.set_bodies(b[incognito as usize].clone());
         }
         Worker::start(engine, &self.usage[incognito as usize], self.wake.clone())
     }

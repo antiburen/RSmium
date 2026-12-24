@@ -3,12 +3,14 @@
 //! renderer solo recibe las marcas y otro numero. Lo que el renderer diga de una opaca (estado,
 //! cabeceras o cuerpo) no se guarda nunca.
 //!
-//! En la cuota cuenta su contenido mas un relleno que sale de la URL de la respuesta y del numero
-//! que la red le puso, no de lo que dice: dos respuestas iguales dan usos distintos y no se puede
-//! saber si lo son. Una que se guarda sin contenido cuenta [`MAX_OPAQUE`] mas su relleno.
+//! En la cuota cuenta su contenido mas un relleno que pone el navegador al recibirla, a partir de
+//! la particion, la URL de la respuesta y el numero que la red le puso, no de lo que dice: dos
+//! respuestas iguales dan usos distintos y no se puede saber si lo son. El navegador reparte con
+//! esa misma cuenta lo que guarda. Una que se guarda sin contenido cuenta [`MAX_OPAQUE`] mas su
+//! relleno.
 
 use rsm_cache_wire::{Failure, Headers, MARK_EMBEDDABLE, MARK_NO_CREDENTIALS, MARK_PARKED, MAX_BODY, MAX_URL_LIST, Response, ResponseType};
-use rsm_idb::engine::Client;
+use rsm_idb::engine::{Client, OriginKey};
 
 /// Lo mas que ocupa el contenido de una opaca; una mayor se guarda sin el.
 pub const MAX_OPAQUE: usize = 16 << 20;
@@ -28,6 +30,8 @@ pub struct Opaque {
     pub credentials: bool,
     /// Numero de la respuesta de la red.
     pub identity: u64,
+    /// Su relleno: cuenta en la cuota y en lo que guarda el navegador.
+    pub padding: u64,
     pub body: Vec<u8>,
 }
 
@@ -36,8 +40,7 @@ pub enum Held {
     Yes(Box<Opaque>),
     /// No cabe entera en lo que guarda: de ella, lo que hace falta para anotarla.
     TooLarge {
-        url: String,
-        identity: u64,
+        padding: u64,
         embeddable: bool,
         credentials: bool,
     },
@@ -51,8 +54,9 @@ pub enum Held {
 pub trait Bodies: Send + Sync {
     /// La que `client` tiene con el numero `token`, sin soltarla.
     fn held(&self, client: Client, token: u64) -> Held;
-    /// Guarda una sacada de la cache para que `client` la pueda dar de respuesta; su numero.
-    fn hold(&self, client: Client, opaque: Opaque) -> Option<u64>;
+    /// Guarda una sacada de la cache de `part` para que `client` la pueda dar de respuesta; su
+    /// numero.
+    fn hold(&self, client: Client, part: &OriginKey, opaque: Opaque) -> Option<u64>;
 }
 
 fn has(h: &Headers, mark: (&str, &str)) -> bool {
@@ -73,9 +77,8 @@ pub(crate) fn hidden(r: &Response) -> Response {
 /// Lo que se guarda y lo que hace falta para contarlo.
 pub(crate) struct Kept {
     pub resp: Response,
-    /// De que sale el relleno de una opaca: la URL de la respuesta (o la de la peticion, si no se
-    /// sabe) y su numero.
-    pub seed: (String, u64),
+    /// El relleno que le puso el navegador; `None` si ya no la tiene.
+    pub padding: Option<u64>,
     /// Sin contenido: cuenta [`MAX_OPAQUE`].
     pub bare: bool,
 }
@@ -98,36 +101,35 @@ fn entry(o: Opaque) -> Option<Kept> {
     if url_list.len() > MAX_URL_LIST {
         url_list.drain(1..url_list.len() - 1);
     }
-    let seed = (url_list.last().cloned().unwrap_or_default(), o.identity);
     let bare = Response { kind: ResponseType::Opaque, status: o.status, status_text: o.status_text, headers, url_list, body: Vec::new() };
     let mut resp = Response::from_item(&bare.to_item())?;
     (o.body.len() <= MAX_BODY).then(|| {
         resp.body = o.body;
-        Kept { resp, seed, bare: false }
+        Kept { resp, padding: Some(o.padding), bare: false }
     })
 }
 
-/// La opaca que se va a guardar, a partir de la que manda el renderer para `url`.
-pub(crate) fn resolve(bodies: Option<&dyn Bodies>, client: Client, url: &str, sent: &Response) -> Result<Kept, Failure> {
+/// La opaca que se va a guardar, a partir de la que manda el renderer.
+pub(crate) fn resolve(bodies: Option<&dyn Bodies>, client: Client, sent: &Response) -> Result<Kept, Failure> {
     let token = sent.headers.iter().find_map(|(n, _)| n.strip_prefix(MARK_PARKED)?.parse().ok());
-    let without = |resp, seed| Kept { resp, seed, bare: true };
+    let without = |resp, padding| Kept { resp, padding, bare: true };
     match token.zip(bodies).map(|(t, b)| b.held(client, t)) {
         Some(Held::Yes(o)) => entry(*o).ok_or(Failure::Quota),
         // No cabe: se guarda sin contenido, con las marcas de la red.
-        Some(Held::TooLarge { url, identity, embeddable, credentials }) => {
+        Some(Held::TooLarge { padding, embeddable, credentials }) => {
             let mut resp = hidden(sent);
             resp.headers = marked(embeddable, credentials);
-            Ok(without(resp, (url, identity)))
+            Ok(without(resp, Some(padding)))
         }
         Some(Held::Broken) => Err(Failure::Type),
         // Sin numero, o ya no la tiene: queda solo con sus marcas.
-        _ => Ok(without(hidden(sent), (url.to_string(), 0))),
+        _ => Ok(without(hidden(sent), None)),
     }
 }
 
 /// Una guardada, como la recibe el renderer: de una opaca, las marcas y el numero con el que el
 /// navegador tiene lo demas.
-pub(crate) fn hand(bodies: Option<&dyn Bodies>, client: Client, r: Response) -> Response {
+pub(crate) fn hand(bodies: Option<&dyn Bodies>, client: Client, part: &OriginKey, r: Response, padding: u64) -> Response {
     if r.kind != ResponseType::Opaque {
         return r;
     }
@@ -140,8 +142,9 @@ pub(crate) fn hand(bodies: Option<&dyn Bodies>, client: Client, r: Response) -> 
     let (embeddable, credentials) = (has(&headers, MARK_EMBEDDABLE), !has(&headers, MARK_NO_CREDENTIALS));
     let identity = headers.iter().find(|(n, _)| n == ID).and_then(|(_, v)| v.parse().ok()).unwrap_or(0);
     headers.retain(|(n, _)| n != MARK_NO_CREDENTIALS.0 && n != MARK_EMBEDDABLE.0 && n != ID);
-    let o = Opaque { status: r.status, status_text: r.status_text, headers, url_list: r.url_list, embeddable, credentials, identity, body: r.body };
-    if let Some(t) = bodies.and_then(|b| b.hold(client, o)) {
+    let (status, status_text, url_list, body) = (r.status, r.status_text, r.url_list, r.body);
+    let o = Opaque { status, status_text, headers, url_list, embeddable, credentials, identity, padding, body };
+    if let Some(t) = bodies.and_then(|b| b.hold(client, part, o)) {
         out.headers.push((format!("{MARK_PARKED}{t}"), "1".into()));
     }
     out

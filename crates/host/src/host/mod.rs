@@ -921,7 +921,7 @@ impl Processes {
         let inbox = Inbox::new(waker.clone());
         let mut cache = crate::cache::CacheHub::new();
         let sw = crate::service_workers::ServiceWorkers::default();
-        cache.set_bodies(std::sync::Arc::new(sw.parked.clone()));
+        cache.set_bodies(sw.parked.profile(false), sw.parked.profile(true));
         let woken = inbox.clone();
         cache.set_waker(Arc::new(move || woken.wake()));
         let events = inbox.clone();
@@ -3202,7 +3202,8 @@ impl Processes {
                 let doc = (worker == 0 && !keepalive).then_some(page);
                 // Solo `fetch()` sin CORS deja una opaca que la pagina puede guardar.
                 let script = destination == rsm_protocol::Destination::Empty && mode == rsm_protocol::RequestMode::NoCors && !keepalive;
-                let park = script.then(|| (self.sw.parked.clone(), (page, p.doc)));
+                let place = crate::parked::Place { incognito: p.net.incognito, key: idb::origin_key(ctx, &p.net) };
+                let park = script.then(|| (self.sw.parked.clone(), (page, p.doc), place));
                 let fetch = self.fetch_as(Asker::Subresource { top, client: doc }, &client, req);
                 let Some(p) = self.pages.get_mut(&page) else { return };
                 let (id, gone) = (self.keepalive.number(), Arc::new(Mutex::new(false)));

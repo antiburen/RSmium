@@ -103,18 +103,22 @@ el estado ni `Vary`, y `match` la encuentra diga lo que diga su `Vary`: la pagin
 WPT `cache-put`, "opaque-filtered HTTP 206" y "VARY:* opaque response"). Un numero solo vale para el documento que lo
 recibio.
 
-Cuota de una opaca: lo que ocupa mas un relleno de hasta 14.431 KiB, fijado al guardar con una clave de la particion a
-partir de la URL de la respuesta y del numero al azar que la red le puso. No depende del contenido: dos respuestas
-iguales (con y sin credenciales, antes y despues de un cambio) dan usos distintos. La misma respuesta da el mismo,
-tambien si sale de la cache HTTP (que conserva el numero, incluso tras un 304; Chrome ahi usa la hora de la respuesta)
-o de `match`. Una que se guarda sin contenido (mas de 16 MiB, desalojada o sin numero) no falla: cuenta 16 MiB mas su
+Cuota de una opaca: lo que ocupa mas un relleno de hasta 14.431 KiB, que pone el navegador al recibirla a partir de la
+particion, la URL de la respuesta y el numero al azar que la red le puso, con una clave que dura lo que el navegador
+(lo ya guardado conserva el suyo). No depende del contenido: dos respuestas iguales (con y sin credenciales, antes y
+despues de un cambio) dan usos distintos. La misma respuesta da el mismo mientras el navegador siga abierto, tambien si
+sale de la cache HTTP (que conserva el numero, incluso tras un 304; Chrome ahi usa la hora de la respuesta) o de
+`match`. Una que se guarda sin contenido (mas de 16 MiB, desalojada o sin numero) no falla: cuenta 16 MiB mas su
 relleno, y dada de respuesta se pide a la red.
 
-Memoria del navegador: 16 MiB por cuerpo, 64 MiB entre todas y 256 por documento; el presupuesto se cuenta a bloques de
-256 KiB. Una guardada es un solo cuerpo lo lean cuantos lo lean: cada lector recibe otro trozo segun consume el
-anterior. Se desalojan antes las que nadie lee. Si se desaloja una que alguien lee, quien va al dia la termina (de una
-que aun llegaba, uno solo sigue de la red) y quien va atrasado recibe un error de red; sin lectores, su descarga se
-corta.
+Lo que guarda el navegador sin estar en una cache se cuenta igual, bytes mas relleno, y por esa cuenta se reparte:
+1 GiB entre todas y 512 MiB por sitio (en incognito, 256 y 128 MiB), y 256 por documento; 16 MiB por cuerpo. Asi, que
+una se desaloje no dice de otra nada que `estimate()` no diga. Primero se van las del mismo sitio, las mas viejas, y
+nunca una que alguien este leyendo; las de otro sitio solo si del que pide no queda ninguna, y si ni asi cabe, no se
+guarda la nueva (o se corta su descarga). En memoria hay como mucho 64 MiB de cuerpos; el resto va a temporales
+(`rsm-aparcadas`, en la carpeta temporal) cifrados con una clave que solo esta en memoria, que el sistema borra al
+cerrarlos (tambien si el navegador muere) y que se barren al arrancar. En incognito nada va a disco. Una guardada es un
+solo cuerpo lo lean cuantos lo lean: cada lector recibe otro trozo segun consume el anterior.
 
 `Cross-Origin-Embedder-Policy`: como Chrome, un documento (o worker) con `require-corp` o `credentialless` no puede
 recuperar con `match` ni `matchAll` una respuesta opaca que guardo otro documento del origen sin esa politica, salvo
@@ -147,8 +151,12 @@ al guardar una sin numero, y en ambos casos solo consigue una opaca vacia.
 - `put` de una respuesta cuyo flujo la pagina ya tomo (`response.body`, o un flujo suyo) la lee como `reader.read()`:
   un `then` que la pagina ponga en `Object.prototype` puede cambiar lo que se lee.
 - Una opaca guardada por una version anterior no tiene contenido: dada de respuesta, se pide a la red.
-- Las opacas que guarda el navegador comparten un presupuesto: quien lo llena con recursos suyos puede saber cual se
-  desalojo y estimar asi, a bloques de 256 KiB, lo que ocupa otra que pidio a la vez (Chrome no las guarda aparte).
-  Cerrarlo pide no tirar nunca ninguna (pasarlas a disco).
+- El relleno no protege contra quien pide el mismo recurso muchas veces de la red (`cache: 'reload'`): cada respuesta
+  trae un relleno nuevo y el menor uso visto se acerca al tamano. Pasa igual en Chrome.
+- Que un cuerpo guardado por el navegador vaya a memoria o a disco depende de los bytes reales: se puede notar, como
+  mucho, en los tiempos. El tope entre todos los sitios es comun: quien lo llena puede notar que otro guarda algo, con
+  la precision de su tamano con relleno.
+- Con el presupuesto de un sitio ocupado por respuestas que se estan leyendo, las nuevas de ese sitio se guardan sin
+  contenido.
 - Un `put` de la misma respuesta opaca ya guardada no la marca como usada (Chrome rechaza el segundo sin `clone()`).
 - `navigator.storage.persist()` da siempre `false` (no hay permiso de almacenamiento persistente).

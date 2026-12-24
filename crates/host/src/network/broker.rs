@@ -632,7 +632,7 @@ pub(crate) fn pump_parking(
     mut log: Option<crate::netlog::Entry>,
     gone: &Mutex<bool>,
     pace: Option<Arc<Pace>>,
-    park: Option<(crate::parked::Parked, crate::parked::Owner)>,
+    park: Option<(crate::parked::Parked, crate::parked::Owner, crate::parked::Place)>,
 ) {
     // Nada sale hacia el renderer una vez que el documento que la pidio se fue (`gone`).
     let send = |chan: &AsyncChannel, m: &p::ToRenderer, patience: &mut Option<Patience>| send_unless(chan, m, patience, Some(gone));
@@ -820,12 +820,12 @@ pub(crate) fn pump_parking(
     }
     // La opaca: el renderer recibe la cabecera y su numero ya, y el fin cuando esta entera aqui
     // (o no va a estarlo), que es cuando la puede guardar.
-    if let Some((h, (store, owner))) = opaque.zip(park) {
+    if let Some((h, (store, owner, place))) = opaque.zip(park) {
         let (mut head, _) = filter_head(&h);
         paced.set(false);
         let timing = crate::timing::resource_timing(&h.timing, false);
         let hide = !h.timing.timing_allow_passed;
-        let (token, filling) = store.open(owner, h);
+        let (token, filling) = store.open(owner, &place, h);
         head.headers.push((format!("{}{token}", rsm_cache_wire::MARK_PARKED), "1".into()));
         if send(&chan, &p::ToRenderer::NetResponse { page, request, head, timing }, &mut patience) {
             let (error, body) = match filling.fill(fetch, || *gone.lock().unwrap_or_else(PoisonError::into_inner)) {
