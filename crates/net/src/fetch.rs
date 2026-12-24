@@ -958,7 +958,7 @@ impl Fetcher {
         }
         let mut tcp = tcp;
         if proxy.is_some() && https {
-            proxy_connect(&mut tcp, &url.host_port())?;
+            proxy_connect(&mut tcp, &tunnel_authority(url)?)?;
         }
         Ok(tcp)
     }
@@ -1368,6 +1368,12 @@ fn set_https(url: &mut Url) -> Result<(), NetError> {
         let _ = url.set_port(None);
     }
     Ok(())
+}
+
+/// El destino de un CONNECT lleva el puerto tambien cuando es el de su esquema (RFC 9110, 9.3.6).
+pub(crate) fn tunnel_authority(url: &Url) -> Result<String, NetError> {
+    let (host, port) = url.host_str().zip(url.port_or_default()).ok_or(NetError::InvalidUrl)?;
+    Ok(format!("{host}:{port}"))
 }
 
 /// Abre un tunel con CONNECT a traves del proxy.

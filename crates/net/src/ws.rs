@@ -431,7 +431,7 @@ fn open(inner: &Arc<Inner>, req: &WsRequest, sh: &Shared) -> Result<Opened, NetE
         let _ = tcp.set_read_timeout(Some(cfg.connect_timeout));
         let _ = tcp.set_write_timeout(Some(cfg.connect_timeout));
         if proxied {
-            crate::fetch::proxy_connect(&mut tcp, &url.host_port())?;
+            crate::fetch::proxy_connect(&mut tcp, &crate::fetch::tunnel_authority(&url)?)?;
         }
         Ok(tcp)
     };

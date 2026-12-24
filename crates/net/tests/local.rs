@@ -526,6 +526,9 @@ fn https_first_requires_authorization() {
     let url = Url::parse("http://sitio.example/").unwrap();
     let e = c.fetch(Request::navigate(url.clone())).collect().unwrap_err();
     assert!(matches!(e, NetError::HttpsUpgradeFailed(_)), "{e:?}");
+    // El destino del tunel lleva el puerto aunque sea el de su esquema.
+    let first = srv.reqs.lock().unwrap().first().map(|r| r.line().to_string());
+    assert_eq!(first.as_deref(), Some("CONNECT sitio.example:443 HTTP/1.1"));
     // Con permiso para esta peticion: HTTPS falla y se vuelve a HTTP.
     let mut r = Request::navigate(url);
     r.allow_http_fallback = true;
