@@ -96,6 +96,57 @@ impl Runtime {
         self.leave(r)
     }
 
+    /// `@@iterator` de una coleccion que se recorre como un array: el `values` de fabrica del
+    /// realm activo.
+    pub fn define_array_iterator(&mut self, obj: Value) -> Result<(), JsError> {
+        self.enter();
+        self.keep(obj);
+        let values = Value::obj(self.proto(P::ArrayValues));
+        let r = match obj.as_obj() {
+            Some(o) => self.define_or_throw(o, sym::ITERATOR, Desc::data(values, A_W | A_C)),
+            None => Err(self.type_err("define_array_iterator called on non-object")),
+        };
+        self.leave(r)
+    }
+
+    /// `@@unscopables`: un objeto sin prototipo con cada nombre a `true`.
+    pub fn define_unscopables(&mut self, obj: Value, names: &[&str]) -> Result<(), JsError> {
+        self.enter();
+        self.keep(obj);
+        let r = self.unscopables_of(obj, names);
+        self.leave(r)
+    }
+
+    fn unscopables_of(&mut self, obj: Value, names: &[&str]) -> Res<()> {
+        let Some(o) = obj.as_obj() else { return Err(self.type_err("define_unscopables called on non-object")) };
+        let list = self.new_obj_proto(Value::NULL, Kind::Plain);
+        self.keep(Value::obj(list));
+        for name in names {
+            let key = self.key(name);
+            self.define_or_throw(list, key, Desc::data(Value::TRUE, A_W | A_E | A_C))?;
+        }
+        self.define_or_throw(o, sym::UNSCOPABLES, Desc::data(Value::obj(list), A_C))
+    }
+
+    /// El objeto de un espacio de nombres como `console`: su prototipo es otro objeto vacio (lo
+    /// pide la norma de la consola) y lleva `@@toStringTag`.
+    pub fn namespace_object(&mut self, tag: &str) -> Result<Value, JsError> {
+        self.enter();
+        let r = self.namespace_object_of(tag);
+        self.leave(r)
+    }
+
+    fn namespace_object_of(&mut self, tag: &str) -> Res<Value> {
+        let proto = Value::obj(self.new_object());
+        self.keep(proto);
+        let obj = self.new_obj_proto(proto, Kind::Plain);
+        self.keep(Value::obj(obj));
+        let tag = self.str(tag);
+        self.keep(tag);
+        self.define_or_throw(obj, sym::TO_STRING_TAG, Desc::data(tag, A_C))?;
+        Ok(Value::obj(obj))
+    }
+
     /// La clase del anfitrion, aun sin construir, que publica la propiedad `name` de `obj`. Quien
     /// solo quiera retocarla lo hace con [`Runtime::when_built`], sin crearla:
     /// [`Runtime::own_data_property`] la construiria.
