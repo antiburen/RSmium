@@ -830,10 +830,8 @@ impl Runtime {
                 for root in self.roots.iter().filter(|x| x.used && x.owner == r) {
                     self.heap.mark(root.value);
                 }
-                let classes: Vec<(ObjId, ObjId)> = self.classes.iter().filter(|c| c.realm == r).map(|c| (c.proto, c.ctor)).collect();
-                for (p, c) in classes {
-                    self.heap.mark(Value::obj(p));
-                    self.heap.mark(Value::obj(c));
+                for c in self.classes.iter().filter(|c| c.realm == r) {
+                    c.mark(&mut self.heap);
                 }
             }
             self.heap.trace();
@@ -996,8 +994,7 @@ impl Runtime {
             if c.realm == DEAD_REALM || special && self.host_root_skipped(c.realm) {
                 continue;
             }
-            self.heap.mark(Value::obj(c.proto));
-            self.heap.mark(Value::obj(c.ctor));
+            c.mark(&mut self.heap);
         }
         self.modules.mark(&mut self.heap);
         for &p in &self.unhandled {

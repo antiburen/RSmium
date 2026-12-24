@@ -149,7 +149,6 @@ pub fn child(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<Option<Child>> {
     let made = in_realm(rt, realm, |rt| -> Result<Rc<Cx>, String> {
         let c = rsm_webapi_core::global::install(rt, host, &o, doc, false, Install::Blank(terminate))?;
         rsm_webapi_core::modules::install(&owner, rt);
-        rsm_webapi_core::canvas::hide_if_unsupported(&c, rt).map_err(|v| rt.to_js_error(v).to_string())?;
         Ok(c)
     });
     let c = match made {
@@ -172,6 +171,10 @@ pub fn child(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<Option<Child>> {
         if attribute.is_some_and(|s| !s.split_ascii_whitespace().any(|t| t.eq_ignore_ascii_case("allow-scripts"))) {
             p.scripts.policies.extend(rsm_webapi_core::CspPolicy::parse_list("script-src 'none'"));
         }
+    }
+    // Lo mismo que en una ventana cargada, ya con su origen puesto.
+    if let Err(e) = in_realm(rt, realm, |rt| (rsm_webapi_core::areas::areas().hide_unsupported)(&c, rt).map_err(|v| rt.to_js_error(v).to_string())) {
+        cx.console(ConsoleLevel::Warn, &format!("The initial document of a frame could not be set up: {e}"));
     }
     // Las ventanas de quien lo contiene se miran al abrir. Como las demas banderas, quedan las de
     // cuando se creo.

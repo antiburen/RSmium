@@ -532,8 +532,7 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
             ("SHOW_NOTATION", 0x800),
         ],
     )?;
-    let ctor = rt.class_constructor(nf);
-    rt.define_constant(ctor, "SHOW_ALL", Value::number(0xFFFF_FFFFu32 as f64)).map_err(|e| e.value)?;
+    rt.when_built(nf, |rt, ctor, _| drop(rt.define_constant(ctor, "SHOW_ALL", Value::number(f64::from(u32::MAX)))));
     Ok(())
 }
 

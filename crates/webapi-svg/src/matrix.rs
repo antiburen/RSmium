@@ -8,7 +8,7 @@
 use rsm_js::{Runtime, Value};
 use rsm_webapi_core::cx::{Cx, Res};
 
-const SOURCE: &str = r#"(function () { 'use strict';
+const SOURCE: &str = r#"(function (classOf, member) { 'use strict';
 const K = ['m11','m12','m13','m14','m21','m22','m23','m24','m31','m32','m33','m34','m41','m42','m43','m44'];
 const ID = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];
 // Los metodos se llaman cuando ya ha corrido la pagina: lo que usan se toma ahora, y ni los
@@ -203,9 +203,8 @@ for (const [n, C] of [['DOMMatrixReadOnly', DOMMatrixReadOnly], ['DOMMatrix', DO
   Object.defineProperty(globalThis, n, { value: C, writable: true, configurable: true });
 }
 // Fabricas de `<svg>`: SVGRect es DOMRect, SVGPoint es DOMPoint y SVGMatrix es DOMMatrix.
-const SP = globalThis.SVGSVGElement && globalThis.SVGSVGElement.prototype, R = globalThis.DOMRect;
-if (SP && R) for (const [k, f] of [['createSVGRect', () => new R()], ['createSVGPoint', () => new DOMPoint()], ['createSVGMatrix', () => new DOMMatrix()]])
-  Object.defineProperty(SP, k, { value: { [k]() { return f(); } }[k], writable: true, enumerable: true, configurable: true });
+for (const [k, f] of [['createSVGRect', () => new (classOf('DOMRect'))()], ['createSVGPoint', () => new DOMPoint()], ['createSVGMatrix', () => new DOMMatrix()]])
+  member('SVGSVGElement', k, true, { [k]() { return f(); } }[k]);
 // `viewBox`: SVGAnimatedRect con `baseVal` vivo (lee y escribe el atributo) y `animVal` de solo
 // lectura (no hay animaciones de SVG). Sin `viewBox` valido, todo es 0.
 const VB = new WeakMap(), getA = Element.prototype.getAttribute, setA = Element.prototype.setAttribute;
@@ -238,13 +237,12 @@ for (const [k, P] of [['baseVal', BASE], ['animVal', ANIM]]) Object.defineProper
 Object.defineProperty(AR, Symbol.toStringTag, { value: 'SVGAnimatedRect', configurable: true });
 Object.defineProperty(globalThis, 'SVGAnimatedRect', { value: SVGAnimatedRect, writable: true, configurable: true });
 for (const n of ['SVGSVGElement', 'SVGSymbolElement', 'SVGMarkerElement', 'SVGPatternElement', 'SVGViewElement']) {
-  const C = globalThis[n]; if (!C) continue;
-  Object.defineProperty(C.prototype, 'viewBox', { get() {
-    if (!(this instanceof C)) throw new TE('Illegal invocation');
+  member(n, 'viewBox', false, { get() {
+    if (!(this instanceof classOf(n))) throw new TE('Illegal invocation');
     let a = VB.get(this);
     if (!a) { a = create(AR); VB.set(a, { __proto__: null, el: this, baseVal: undefined, animVal: undefined }); VB.set(this, a); }
     return a;
-  }, enumerable: true, configurable: true });
+  } }.get);
 }
 // Para lo que devuelve el anfitrion (`getCTM`, `getPointAtLength`): sin buscar las clases en la
 // ventana ni recorrer sus numeros con un iterador.
@@ -258,7 +256,9 @@ return {
 /// Define las clases en el objeto global.
 pub(crate) fn install(cx: &Cx, rt: &mut Runtime) -> Res<()> {
     let f = rt.eval_internal(SOURCE, "rsm:matrix").map_err(|e| cx.jerr(e))?;
-    let made = rt.call_raw(f, Value::UNDEFINED, &[])?;
+    let cx_rc = cx.self_rc();
+    let [class_of, member, ..] = rsm_webapi_core::deferred::completers(&cx_rc, rt);
+    let made = rt.call_raw(f, Value::UNDEFINED, &[class_of, member])?;
     for (k, name) in [("matrix", "domMatrix"), ("point", "domPoint")] {
         let v = rsm_webapi_core::bind::get(cx, rt, made, k)?;
         cx.set_misc(rt, name, v);

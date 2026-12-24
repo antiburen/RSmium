@@ -97,14 +97,15 @@ pub(super) fn view_range(cx: &Cx, rt: &mut Runtime, call: &CallInfo, i: usize, v
 }
 
 /// Constantes de 32 bits en el constructor y el prototipo.
-fn constants32(rt: &mut Runtime, class: rsm_js::ClassId, list: &[(&str, u32)]) -> Res<()> {
-    let (ctor, proto) = (rt.class_constructor(class), rt.class_prototype(class));
-    for (name, v) in list {
-        for o in [ctor, proto] {
-            rt.define_property(o, name, Value::number(f64::from(*v)), true).map_err(|e| e.value)?;
+fn constants32(rt: &mut Runtime, class: rsm_js::ClassId, list: Vec<(&'static str, f64)>) {
+    rt.when_built(class, move |rt, ctor, proto| {
+        for (name, v) in list {
+            for o in [ctor, proto] {
+                // En objetos recien hechos no puede fallar.
+                let _ = rt.define_property(o, name, Value::number(v), true);
+            }
         }
-    }
-    Ok(())
+    });
 }
 
 /// Sincronizacion: solo existe en el renderer.
@@ -1263,12 +1264,9 @@ pub(super) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
     let ctx2 = c.obj(rt, reg);
     let list: Vec<(&str, u16)> = WEBGL1.iter().map(|(n, v)| (*n, *v as u16)).collect();
     crate::classes::constants(rt, ctx2, &list)?;
-    let list2: Vec<(&str, u32)> = WEBGL2.iter().filter(|(n, _)| !matches!(*n, "TIMEOUT_IGNORED")).copied().collect();
-    constants32(rt, ctx2, &list2)?;
+    let list2 = WEBGL2.iter().filter(|(n, _)| !matches!(*n, "TIMEOUT_IGNORED")).map(|&(n, v)| (n, f64::from(v)));
     // `TIMEOUT_IGNORED` es -1 (GLint64).
-    for o in [rt.class_constructor(ctx2), rt.class_prototype(ctx2)] {
-        rt.define_property(o, "TIMEOUT_IGNORED", Value::number(-1.0), true).map_err(|e| e.value)?;
-    }
+    constants32(rt, ctx2, list2.chain([("TIMEOUT_IGNORED", -1.0)]).collect());
     Ok(())
 }
 

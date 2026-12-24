@@ -1196,8 +1196,7 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
     // El handle no tiene miembros: solo se transfiere y se pone en `srcObject`.
     Cls::new(cx, "MediaSourceHandle").obj(rt, reg);
     let ms_id = crate::events::handler_props(ms, &["sourceopen", "sourceended", "sourceclose"]).obj(rt, reg);
-    let ctor = rt.class_constructor(ms_id);
-    rt.define_getter(ctor, "canConstructInDedicatedWorker", |_, _| Ok(Value::TRUE)).map_err(|e| e.value)?;
+    rt.when_built(ms_id, |rt, ctor, _| drop(rt.define_getter(ctor, "canConstructInDedicatedWorker", |_, _| Ok(Value::TRUE))));
 
     let list = Cls::new(cx, "SourceBufferList").parent(reg.get("EventTarget")).own_indices().getter("length", |cx, rt, call| {
         let source = match cx.obj_data(rt, call.this).and_then(|d| cx.s.borrow().objs.get(d).map(|o| o.area::<SbListData>().map(|l| l.source))) {

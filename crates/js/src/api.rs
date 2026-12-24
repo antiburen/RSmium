@@ -143,6 +143,9 @@ pub struct ClassBuilder {
     caller: Option<HostFn>,
 }
 
+/// Lo que se hace con una clase recien construida: recibe su constructor y su prototipo.
+type BuildStep = Box<dyn FnOnce(&mut Runtime, Value, Value)>;
+
 impl ClassBuilder {
     /// Clase nueva con el nombre que vera el script.
     pub fn new(name: &str) -> ClassBuilder {
@@ -278,9 +281,26 @@ impl ClassBuilder {
     }
 }
 
+/// Nombre, getter y setter de un accesor aun sin poner.
+type PendingAccessor = (PropKey, Option<HostFn>, Option<HostFn>);
+
+/// Lo que falta para construir una clase registrada (ver [`Runtime::built_class`]).
+struct PendingClass {
+    name: Box<str>,
+    parent: Option<ClassId>,
+    ctor: Option<HostFn>,
+    ctor_length: u32,
+    // Los nombres ya internados: la clave es del runtime y no se copia en cada ventana, que
+    // declara miles.
+    methods: Box<[(PropKey, u32, HostFn, bool)]>,
+    accessors: Box<[PendingAccessor]>,
+    then: Vec<BuildStep>,
+}
+
 pub(crate) struct HostClass {
-    pub proto: ObjId,
-    pub ctor: ObjId,
+    /// Prototipo y constructor, desde que se construye.
+    pub built: Option<(ObjId, ObjId)>,
+    pending: Option<Box<PendingClass>>,
     named_get: Option<NamedGet>,
     named_set: Option<NamedSet>,
     named_delete: Option<NamedDelete>,
@@ -324,6 +344,21 @@ const CLASS_INDEX_MASK: u32 = (1 << CLASS_INDEX_BITS) - 1;
 pub(crate) const CLASS_GENS: u32 = (1 << (32 - CLASS_INDEX_BITS)) - 1;
 
 impl HostClass {
+    /// Lo que la clase sujeta: su prototipo y su constructor, o los nombres pendientes.
+    pub(crate) fn mark(&self, heap: &mut Heap) {
+        if let Some((proto, ctor)) = self.built {
+            heap.mark(Value::obj(proto));
+            heap.mark(Value::obj(ctor));
+        }
+        if let Some(p) = &self.pending {
+            let methods = p.methods.iter().map(|m| m.0);
+            for key in methods.chain(p.accessors.iter().map(|a| a.0)) {
+                if let PropKey::Str(s) = key {
+                    heap.mark(Value::str(s));
+                }
+            }
+        }
+    }
     /// El realm de la clase se retiro: solo queda el finalizador para sus objetos.
     pub(crate) fn retire(&mut self) {
         self.named_get = None;
@@ -334,6 +369,7 @@ impl HostClass {
         self.index_set = None;
         self.index_len = None;
         self.lazy = Vec::new();
+        self.pending = None;
     }
 }
 
@@ -1902,7 +1938,9 @@ impl Runtime {
         Ok(v)
     }
 
-    /// Registra una clase y publica su constructor en el objeto global.
+    /// Registra una clase y publica su constructor en el objeto global. Sus objetos (prototipo,
+    /// constructor y miembros) no se crean hasta que se piden: la propiedad del global esta desde
+    /// ahora, en su sitio, y para un script es la de datos de siempre.
     pub fn register_class(&mut self, b: ClassBuilder) -> ClassId {
         // Un hueco de una clase cuyo realm se solto, con otra generacion.
         // Un hueco que agoto sus generaciones no se libera (ver `Runtime::gc`): nunca vuelve un
@@ -1912,29 +1950,19 @@ impl Runtime {
             None => (self.classes.len() as u32, 0),
         };
         let id = generation << CLASS_INDEX_BITS | idx;
-        let parent = b.parent.and_then(|p| self.class_ref(p.0)).map(|c| (c.proto, c.ctor));
-        let proto = self.new_object();
-        let name = b.name.clone();
-        let ctor_fn: HostFn = match b.ctor {
-            Some(f) => f,
-            None => {
-                let refused = format!("Failed to construct '{name}': Illegal constructor");
-                Rc::new(move |rt: &mut Runtime, call: &CallInfo| Err(rt.type_err(if call.new_target.is_some() { &refused } else { "Illegal constructor" })))
-            }
+        let pending = PendingClass {
+            name: b.name.into(),
+            parent: b.parent,
+            ctor: b.ctor,
+            ctor_length: b.ctor_length,
+            methods: b.methods.into_iter().map(|(n, arity, f, is_static)| (self.heap.name_key(&n), arity, f, is_static)).collect(),
+            accessors: b.accessors.into_iter().map(|(n, get, set)| (self.heap.name_key(&n), get, set)).collect(),
+            then: Vec::new(),
         };
-        let ctor = self.host_fn_object(&name, b.ctor_length, ctor_fn, true);
-        self.heap.add_prop(ctor, atom::PROTOTYPE, 0, Value::obj(proto));
-        self.def(proto, atom::CONSTRUCTOR, Value::obj(ctor), A_WC);
-        self.tag(proto, &name);
-        if let Some((pp, pc)) = parent {
-            self.heap.obj_mut(proto).proto = (Value::obj(pp)).into();
-            self.heap.obj_mut(ctor).proto = (Value::obj(pc)).into();
-        }
-        let (g, k) = (self.global, self.key(&name));
-        self.def(g, k, Value::obj(ctor), A_WC);
+        let (g, k) = (self.global, self.key(&pending.name));
         let entry = HostClass {
-            proto,
-            ctor,
+            built: None,
+            pending: Some(Box::new(pending)),
             named_get: b.named_get,
             named_set: b.named_set,
             named_delete: b.named_delete,
@@ -1958,14 +1986,70 @@ impl Runtime {
             Some(slot) => *slot = entry,
             None => self.classes.push(entry),
         }
-        // Despues de guardar la clase: metodos y accesores quedan pendientes en ella.
-        for (n, arity, f, is_static) in b.methods {
-            self.class_method(id, if is_static { ctor } else { proto }, &n, arity, f);
-        }
-        for (n, get, set) in b.accessors {
-            self.class_accessor(id, proto, &n, get, set);
-        }
+        self.publish_class(g, k, id);
         ClassId(id)
+    }
+
+    /// Prototipo y constructor de la clase, que se construye ahora si aun no lo esta. No ejecuta
+    /// nada de la pagina ni lee nada suyo: solo define propiedades propias, con los intrinsecos y
+    /// en el realm de la clase. `None`: el identificador no vale o su realm se solto.
+    #[inline]
+    pub(crate) fn built_class(&mut self, class: u32) -> Option<(ObjId, ObjId)> {
+        match self.class_ref(class)?.built {
+            Some(b) => Some(b),
+            None => self.build_class(class),
+        }
+    }
+
+    #[inline(never)]
+    fn build_class(&mut self, class: u32) -> Option<(ObjId, ObjId)> {
+        // El padre primero, y por identificador: lo que el global diga con su nombre no cuenta.
+        let parent = self.class_ref(class)?.pending.as_ref()?.parent;
+        let parent = parent.and_then(|p| self.built_class(p.0));
+        let p = *self.class_mut(class)?.pending.take()?;
+        let back = self.enter_class_realm(class);
+        let proto = self.new_object();
+        let name = p.name;
+        let ctor_fn: HostFn = match p.ctor {
+            Some(f) => f,
+            None => {
+                let refused = format!("Failed to construct '{name}': Illegal constructor");
+                Rc::new(move |rt: &mut Runtime, call: &CallInfo| Err(rt.type_err(if call.new_target.is_some() { &refused } else { "Illegal constructor" })))
+            }
+        };
+        let ctor = self.host_fn_object(&name, p.ctor_length, ctor_fn, true);
+        self.heap.add_prop(ctor, atom::PROTOTYPE, 0, Value::obj(proto));
+        self.def(proto, atom::CONSTRUCTOR, Value::obj(ctor), A_WC);
+        self.tag(proto, &name);
+        if let Some((pp, pc)) = parent {
+            self.heap.obj_mut(proto).proto = (Value::obj(pp)).into();
+            self.heap.obj_mut(ctor).proto = (Value::obj(pc)).into();
+        }
+        // Guardados antes de nada mas: desde ahora los sujeta la clase.
+        self.class_mut(class)?.built = Some((proto, ctor));
+        // Metodos y accesores quedan pendientes en la clase.
+        for (key, arity, f, is_static) in p.methods {
+            let name = self.member_name(key);
+            self.class_method(class, if is_static { ctor } else { proto }, &name, arity, f);
+        }
+        for (key, get, set) in p.accessors {
+            let name = self.member_name(key);
+            self.class_accessor(class, proto, &name, get, set);
+        }
+        for f in p.then {
+            f(self, Value::obj(ctor), Value::obj(proto));
+        }
+        if let Some(r) = back {
+            let _ = self.switch_realm(r);
+        }
+        Some((proto, ctor))
+    }
+    fn member_name(&mut self, key: PropKey) -> String {
+        match key {
+            PropKey::Str(s) => self.heap.str(s).to_string(),
+            PropKey::Index(i) => i.to_string(),
+            PropKey::Sym(_) => String::new(),
+        }
     }
     /// Los ganchos de una clase (propiedades con nombre e indices) corren en el realm de la
     /// clase, como sus metodos: lo que creen es de ese realm y no del de quien pregunta.
@@ -1987,17 +2071,37 @@ impl Runtime {
     pub(crate) fn class_mut(&mut self, c: u32) -> Option<&mut HostClass> {
         self.classes.get_mut((c & CLASS_INDEX_MASK) as usize).filter(|e| e.generation == c >> CLASS_INDEX_BITS)
     }
-    /// Constructor JS de una clase registrada.
-    pub fn class_constructor(&self, class: ClassId) -> Value {
-        self.class_ref(class.0).map_or(Value::UNDEFINED, |c| Value::obj(c.ctor))
+    /// Constructor JS de una clase registrada, que se construye si hace falta.
+    pub fn class_constructor(&mut self, class: ClassId) -> Value {
+        self.built_class(class.0).map_or(Value::UNDEFINED, |c| Value::obj(c.1))
     }
-    /// Prototipo JS de una clase registrada.
-    pub fn class_prototype(&self, class: ClassId) -> Value {
-        self.class_ref(class.0).map_or(Value::UNDEFINED, |c| Value::obj(c.proto))
+    /// Prototipo JS de una clase registrada, que se construye si hace falta.
+    pub fn class_prototype(&mut self, class: ClassId) -> Value {
+        self.built_class(class.0).map_or(Value::UNDEFINED, |c| Value::obj(c.0))
+    }
+    /// Lo que le falta a la clase ademas de sus metodos y accesores (constantes, iteradores...):
+    /// `f` recibe su constructor y su prototipo al construirse, o ahora mismo si ya lo esta.
+    /// Corre una sola vez, en el realm de la clase y en cualquier momento posterior: no puede
+    /// ejecutar codigo de la pagina ni leer nada que ella pueda haber cambiado.
+    pub fn when_built(&mut self, class: ClassId, f: impl FnOnce(&mut Runtime, Value, Value) + 'static) {
+        let Some(c) = self.class_mut(class.0) else { return };
+        if let Some(p) = c.pending.as_mut() {
+            p.then.push(Box::new(f));
+        } else if let Some((proto, ctor)) = c.built {
+            let back = self.enter_class_realm(class.0);
+            f(self, Value::obj(ctor), Value::obj(proto));
+            if let Some(r) = back {
+                let _ = self.switch_realm(r);
+            }
+        }
+    }
+    /// Cuantas clases del anfitrion se han construido, para medir.
+    pub fn built_classes(&self) -> usize {
+        self.classes.iter().filter(|c| c.built.is_some()).count()
     }
     /// Crea un objeto de la clase con un dato opaco de 64 bits.
     pub fn new_host_object(&mut self, class: ClassId, data: u64) -> Value {
-        let proto = self.class_ref(class.0).map_or(Value::NULL, |c| Value::obj(c.proto));
+        let proto = self.built_class(class.0).map_or(Value::NULL, |c| Value::obj(c.0));
         let o = self.new_obj_proto(proto, Kind::Host(class.0, data, 0));
         if self.class_ref(class.0).is_some_and(|c| c.caller.is_some()) {
             self.heap.obj_mut(o).flags |= oflags::CALLABLE;

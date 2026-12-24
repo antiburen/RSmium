@@ -5,7 +5,7 @@ use crate::heap::*;
 use crate::object::Desc;
 use crate::runtime::*;
 use crate::value::*;
-use crate::{CallInfo, HostResult, JsError};
+use crate::{CallInfo, ClassId, HostResult, JsError};
 use std::rc::Rc;
 
 impl Runtime {
@@ -96,6 +96,17 @@ impl Runtime {
         self.leave(r)
     }
 
+    /// La clase del anfitrion, aun sin construir, que publica la propiedad `name` de `obj`. Quien
+    /// solo quiera retocarla lo hace con [`Runtime::when_built`], sin crearla:
+    /// [`Runtime::own_data_property`] la construiria.
+    pub fn unbuilt_class(&mut self, obj: Value, name: &str) -> Option<ClassId> {
+        self.enter();
+        self.keep(obj);
+        let key = self.api_key(name);
+        let found = obj.as_obj().and_then(|o| self.pending_class(o, key)).filter(|&c| self.class_ref(c).is_some_and(|e| e.built.is_none()));
+        self.leave(Ok(found.map(ClassId))).ok().flatten()
+    }
+
     /// El valor de la propiedad de datos propia `name` de `obj`, sin ejecutar nada: `None` si no
     /// la tiene o es un accesor.
     pub fn own_data_property(&mut self, obj: Value, name: &str) -> Option<Value> {
@@ -103,8 +114,8 @@ impl Runtime {
         self.keep(obj);
         let key = self.api_key(name);
         let found = obj.as_obj().and_then(|o| {
-            // Un metodo de clase aun sin crear lo esta desde aqui: no ejecuta nada.
-            if self.pending_method(o, key) {
+            // Un metodo de clase o una clase sin crear lo esta desde aqui: no ejecuta nada.
+            if self.pending_native(o, key) {
                 return self.materialize_data(o, key).ok();
             }
             let (slot, attrs) = self.heap.lookup(self.heap.obj(o).shape, key)?;
@@ -130,6 +141,21 @@ impl Runtime {
         let r = match obj.as_obj() {
             Some(o) => self.define_or_throw(o, key, Desc::accessor(f, Value::UNDEFINED, A_E | A_C)),
             None => Err(self.type_err("define_getter called on non-object")),
+        };
+        self.leave(r)
+    }
+
+    /// Un atributo de WebIDL hecho con funciones que ya existen (`set` puede ser `undefined`):
+    /// enumerable y configurable.
+    pub fn define_accessor(&mut self, obj: Value, name: &str, get: Value, set: Value) -> Result<(), JsError> {
+        self.enter();
+        self.keep(obj);
+        self.keep(get);
+        self.keep(set);
+        let key = self.api_key(name);
+        let r = match obj.as_obj() {
+            Some(o) => self.define_or_throw(o, key, Desc::accessor(get, set, A_E | A_C)),
+            None => Err(self.type_err("define_accessor called on non-object")),
         };
         self.leave(r)
     }

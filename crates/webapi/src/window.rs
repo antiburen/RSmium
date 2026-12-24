@@ -179,16 +179,7 @@ impl Window {
     /// Quita lo que esta ventana no puede ofrecer.
     fn hide_unsupported(&mut self) -> Result<(), String> {
         let cx = &self.cx;
-        self.rt
-            .hold_values(|rt| {
-                if !crate::worker::is_worker(cx) {
-                    rsm_webapi_media::remote::hide_in_window(cx, rt);
-                }
-                crate::canvas::hide_if_unsupported(cx, rt)?;
-                crate::webgl::hide_disabled(cx, rt)?;
-                crate::subtle::hide_if_insecure(cx, rt)
-            })
-            .map_err(|v| self.rt.to_js_error(v).to_string())
+        self.rt.hold_values(|rt| hide_unsupported(cx, rt)).map_err(|v| self.rt.to_js_error(v).to_string())
     }
 
     // ---- agente ----
@@ -1723,6 +1714,16 @@ impl Window {
     }
 }
 
+/// Quita del global del realm activo lo que su documento no puede ofrecer.
+fn hide_unsupported(cx: &Cx, rt: &mut Runtime) -> crate::cx::Res<()> {
+    if !crate::worker::is_worker(cx) {
+        rsm_webapi_media::remote::hide_in_window(cx, rt);
+    }
+    crate::canvas::hide_if_unsupported(cx, rt)?;
+    crate::webgl::hide_disabled(cx, rt)?;
+    crate::subtle::hide_if_insecure(cx, rt)
+}
+
 /// Las areas que el nucleo llama por enganche (ver `areas`).
 const AREAS: crate::areas::Areas = crate::areas::Areas {
     media_register: crate::media::register,
@@ -1738,6 +1739,7 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     inner_frame: rsm_webapi_frames::written::inner_frame,
     canvas_register: rsm_webapi_canvas::canvas2d::register,
     canvas_install: rsm_webapi_canvas::canvas2d::install,
+    hide_unsupported,
     crypto_register: crate::subtle::register,
     plugins_register: crate::plugins::register,
     wasm_register: crate::wasm::register,

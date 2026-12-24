@@ -412,12 +412,15 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
 }
 
 fn constants(rt: &mut Runtime, class: rsm_js::ClassId, list: &[(&str, u32)]) -> Res<()> {
-    let (ctor, proto) = (rt.class_constructor(class), rt.class_prototype(class));
-    for (name, v) in list {
-        for o in [ctor, proto] {
-            rt.define_constant(o, name, Value::number(f64::from(*v))).map_err(|e| e.value)?;
+    let list: Vec<(Box<str>, u32)> = list.iter().map(|&(n, v)| (n.into(), v)).collect();
+    rt.when_built(class, move |rt, ctor, proto| {
+        for (name, v) in list {
+            for o in [ctor, proto] {
+                // En objetos recien hechos no puede fallar.
+                let _ = rt.define_constant(o, &name, Value::number(f64::from(v)));
+            }
         }
-    }
+    });
     Ok(())
 }
 

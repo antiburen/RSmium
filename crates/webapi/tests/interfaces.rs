@@ -137,7 +137,7 @@ fn ventana_no_segura() {
 #[test]
 fn marco_en_blanco() {
     let dump = |b: &str| document("https://example.test/dir/page.html", true, b);
-    same("marco", dump, &["Node", "WebGLRenderingContext"], &[]);
+    same("marco", dump, &["Node", "WebGLRenderingContext"], &["WebGL2RenderingContext"]);
 }
 
 #[test]
@@ -156,4 +156,211 @@ fn shared_worker() {
 fn service_worker() {
     let dump = |b: &str| thread(Thread::Service, b);
     same("service-worker", dump, &["ServiceWorkerGlobalScope", "Request"], &["Node", "XMLHttpRequest"]);
+}
+
+#[test]
+fn marco_en_blanco_no_seguro() {
+    let dump = |b: &str| document("http://example.test/dir/page.html", true, b);
+    same("marco-http", dump, &["Node"], &["SubtleCrypto", "WebGL2RenderingContext"]);
+}
+
+// ---- las clases se construyen al pedirlas ----
+
+const HTTPS: &str = "https://example.test/dir/page.html";
+
+/// La pagina trampea los prototipos base: cualquier lectura o escritura que pase por ellos cuenta y
+/// falla. `__limpiar()` los deja como estaban y devuelve las veces que se llamo a algo suyo.
+const DIRTY: &str = "(function () {
+  let calls = 0;
+  const O = Object, dp = O.defineProperty, gopd = O.getOwnPropertyDescriptor, undo = [];
+  const hit = () => { calls++; throw new Error('pagina'); };
+  const trap = (o, k) => {
+    const old = gopd(o, k);
+    if (old !== undefined) O.setPrototypeOf(old, null);
+    undo[undo.length] = [o, k, old];
+    dp(o, k, { __proto__: null, configurable: true, get: hit, set: hit });
+  };
+  const names = ['name', 'length', 'prototype', 'caller', 'get', 'set', 'value', 'writable', 'enumerable', 'configurable',
+    'constructor', 'Node', 'EventTarget', 'Event', 'Element', 'HTMLElement', 'nodeType', 'addEventListener', 'ELEMENT_NODE',
+    Symbol.toStringTag, Symbol.species, Symbol.iterator, '0', '1'];
+  for (let i = 0; i < names.length; i++) trap(Object.prototype, names[i]);
+  trap(Array.prototype, '0'); trap(Array.prototype, '1');
+  trap(Function.prototype, 'toString'); trap(Function.prototype, 'call'); trap(Function.prototype, 'apply'); trap(Function.prototype, 'bind');
+  trap(Function.prototype, 'prototype');
+  self.__limpiar = () => {
+    for (let i = undo.length - 1; i >= 0; i--) {
+      const o = undo[i][0], k = undo[i][1], old = undo[i][2];
+      if (old === undefined) delete o[k]; else dp(o, k, old);
+    }
+    delete self.__limpiar;
+    Array.prototype.length = 0;
+    return String(calls);
+  };
+})()";
+
+/// Lee el descriptor de cada nombre del global: construye todas las clases.
+const READ_ALL: &str =
+    "(function () { const k = Reflect.ownKeys(globalThis); for (let i = 0; i < k.length; i++) Object.getOwnPropertyDescriptor(globalThis, k[i]); })()";
+
+fn dump_of(w: &mut Window) -> String {
+    js(w, &format!("(0, eval)({})", json_string(DUMP)))
+}
+
+fn assert_same(name: &str, clean: &str, other: &str) {
+    if let Some((n, (a, b))) = clean.lines().zip(other.lines()).enumerate().find(|(_, (a, b))| a != b) {
+        panic!("{name}: cambia la linea {n}\n  limpio: {a}\n  ahora:  {b}");
+    }
+    assert_eq!(clean.len(), other.len(), "{name}: cambia el largo");
+}
+
+#[test]
+fn construir_no_llama_a_nada_de_la_pagina() {
+    let clean = dump_of(&mut page(HTTPS).0);
+    let (mut w, _) = page(HTTPS);
+    js(&mut w, DIRTY);
+    js(&mut w, READ_ALL);
+    assert_eq!(js(&mut w, "__limpiar()"), "0");
+    assert_same("con los prototipos trampeados", &clean, &dump_of(&mut w));
+}
+
+#[test]
+fn con_los_prototipos_congelados() {
+    let (mut w, _) = page(HTTPS);
+    js(&mut w, "Object.freeze(Object.prototype); Object.freeze(Function.prototype); Object.freeze(Array.prototype);");
+    js(&mut w, READ_ALL);
+    check(
+        &mut w,
+        r#"
+        let n = 0;
+        for (const k of Reflect.ownKeys(globalThis)) {
+          const d = Object.getOwnPropertyDescriptor(globalThis, k), C = d.value;
+          if (typeof C !== 'function' || !Object.getOwnPropertyDescriptor(C, 'prototype') || C.prototype === undefined) continue;
+          if (C.name === k && C.prototype.constructor === C) n++;
+        }
+        eq(n > 300, true);
+        eq(Object.getPrototypeOf(HTMLTableElement.prototype), HTMLElement.prototype);
+        eq(Object.getPrototypeOf(HTMLElement), Element);
+        "#,
+    );
+}
+
+/// El navegador crea objetos de clases cuyo nombre global la pagina cambio o borro antes de que
+/// nadie las leyera: salen con la cadena de siempre.
+#[test]
+fn el_nombre_global_no_cuenta_para_construir() {
+    let (mut w, _) = page(HTTPS);
+    check(
+        &mut w,
+        r#"
+        try { Object.freeze(window); } catch (e) { eq(e.name, 'TypeError'); }
+        Object.defineProperty(window, 'HTMLTableElement', { value: 5, writable: false, configurable: false });
+        delete window.Comment;
+        window.HTMLVideoElement = 1;
+        window.HTMLElement = function falsa() {};
+        window.Attr = null;
+        const table = document.createElement('table'), video = document.createElement('video');
+        const chain = o => { const out = []; for (let p = Object.getPrototypeOf(o); p; p = Object.getPrototypeOf(p)) out.push(p.constructor.name); return out.join(' '); };
+        eq(chain(table), 'HTMLTableElement HTMLElement Element Node EventTarget Object');
+        eq(chain(video), 'HTMLVideoElement HTMLMediaElement HTMLElement Element Node EventTarget Object');
+        eq(chain(document.createComment('c')), 'Comment CharacterData Node EventTarget Object');
+        table.setAttribute('x', '1');
+        eq(chain(table.getAttributeNode('x')), 'Attr Node EventTarget Object');
+        eq(window.HTMLTableElement, 5); eq(window.Comment, undefined); eq(window.HTMLVideoElement, 1);
+        "#,
+    );
+}
+
+#[test]
+fn construir_con_el_recolector_en_estres() {
+    let clean = dump_of(&mut page(HTTPS).0);
+    let (mut w, _) = page(HTTPS);
+    // Los nombres pendientes sobreviven a una recoleccion antes de construir nada.
+    w.collect_garbage();
+    w.runtime().set_gc_stress(true);
+    js(&mut w, READ_ALL);
+    w.runtime().set_gc_stress(false);
+    assert_same("con el recolector en estres", &clean, &dump_of(&mut w));
+}
+
+/// Construir clases con el monton al limite es como cualquier otra reserva: como mucho un
+/// `RangeError` en el guion, y al liberar la ventana esta entera.
+#[test]
+fn sin_memoria_no_queda_nada_a_medias() {
+    const HEAP: usize = 48 << 20;
+    let small = || {
+        let opts = WindowOptions { url: HTTPS.into(), limits: rsm_js::Limits { heap_bytes: HEAP, ..Default::default() }, ..Default::default() };
+        let shared = Rc::new(Shared { seed: Cell::new(0x9e3779b97f4a7c15), service_workers: Cell::new(true), ..Default::default() });
+        window_with_shared("<!DOCTYPE html><html><head></head><body></body></html>", opts, shared).0
+    };
+    let clean = dump_of(&mut small());
+    let mut w = small();
+    js(
+        &mut w,
+        "self.keys = Reflect.ownKeys(globalThis); self.ballast = []; try { for (;;) ballast.push(new Array(500).fill(1.5)); } catch (e) { ballast.length -= 4; }",
+    );
+    let built = w.runtime().built_classes();
+    let out = w.eval("for (let i = 0; i < keys.length; i++) { try { Object.getOwnPropertyDescriptor(globalThis, keys[i]); } catch (e) { if (e.name !== 'RangeError') throw e; } }", "leer");
+    assert!(out.as_ref().is_ok() || out.as_ref().is_err_and(|e| e.contains("Out of memory")), "{out:?}");
+    assert!(w.runtime().built_classes() > built);
+    assert!(w.runtime().memory_usage() > HEAP - (1 << 20), "no se llego al limite");
+    w.collect_garbage();
+    js(&mut w, "delete self.ballast; delete self.keys;");
+    w.collect_garbage();
+    js(&mut w, READ_ALL);
+    assert_same("despues de quedarse sin memoria", &clean, &dump_of(&mut w));
+}
+
+/// Lo que llega clonado a un worker que nunca leyo su interfaz sale de su clase.
+#[test]
+fn clonar_hacia_quien_no_ha_leido_la_interfaz() {
+    // Primero la clase de cada objeto, y solo despues el nombre global.
+    const SHOW: &str = "c => { const C = Object.getPrototypeOf(c).constructor; return C.name + ':' + (C === self[C.name]); }";
+    let (mut w, sh) = page(HTTPS);
+    let script = format!("onmessage = e => fetch('/volcado', {{ method: 'POST', body: [...e.data, ...e.ports].map({SHOW}).join('|') }});");
+    js(
+        &mut w,
+        "self.w = new Worker('w.js'); const c = new MessageChannel();
+         crypto.subtle.generateKey({ name: 'AES-GCM', length: 128 }, true, ['encrypt'])
+           .then(k => w.postMessage([new Blob(['a']), new File(['b'], 'n'), new DOMException('m', 'AbortError'), k], [c.port1]));",
+    );
+    assert_eq!(receive(&mut w, &sh, &script), "Blob:true|File:true|DOMException:true|CryptoKey:true|MessagePort:true");
+}
+
+/// Las cadenas, los `instanceof` y lo que los guiones internos anaden a las interfaces salen igual
+/// se lea antes el hijo o el padre.
+#[test]
+fn instanceof_y_herencia_en_cualquier_orden() {
+    const CHECKS: &str = r#"
+        const NS = 'http://www.w3.org/2000/svg', el = n => document.createElementNS(NS, n);
+        const s = el('svg'), r = el('rect'), t = el('text');
+        document.body.appendChild(s); s.appendChild(r); s.appendChild(t); t.textContent = 'ab';
+        const v = document.createElement('video');
+        for (const C of [HTMLVideoElement, HTMLMediaElement, HTMLElement, Element, Node, EventTarget]) eq(v instanceof C, true, C.name);
+        eq(v instanceof HTMLDivElement, false);
+        eq(Object.getPrototypeOf(HTMLVideoElement), HTMLMediaElement);
+        eq(new File([], 'n') instanceof Blob, true);
+        for (const C of [SVGRectElement, SVGGeometryElement, SVGGraphicsElement, SVGElement, Element]) eq(r instanceof C, true, C.name);
+        eq(r.viewportElement, s);
+        s.setAttribute('viewBox', '0 1 2 3'); eq(s.viewBox.baseVal.height, 3);
+        eq(s.createSVGRect() instanceof DOMRect, true); eq(s.createSVGRect() instanceof DOMRectReadOnly, true);
+        eq(s.createSVGPoint() instanceof DOMPoint, true); eq(s.createSVGMatrix() instanceof DOMMatrix, true);
+        eq(s.createSVGNumber() instanceof SVGNumber, true); eq(s.createSVGTransform() instanceof SVGTransform, true);
+        eq(t.LENGTHADJUST_SPACINGANDGLYPHS, 2); eq(SVGTextContentElement.LENGTHADJUST_SPACING, 1);
+        eq(typeof t.textLength.baseVal.value, 'number');
+        eq(SVGGradientElement.SVG_SPREADMETHOD_REPEAT, 3);
+        eq(NodeFilter.SHOW_ALL, 0xFFFFFFFF); eq(Node.ELEMENT_NODE, 1); eq(document.body.ELEMENT_NODE, 1);
+    "#;
+    const PARENTS_FIRST: &str = "void EventTarget; void Node; void Element; void SVGElement; void HTMLElement; void DOMRectReadOnly; void Blob;";
+    for before in ["", PARENTS_FIRST] {
+        let (mut w, _) = page(HTTPS);
+        js(&mut w, before);
+        check(&mut w, CHECKS);
+    }
+    let (mut w, sh) = page(HTTPS);
+    let script = "onmessage = () => fetch('/volcado', { method: 'POST', body: [
+        new File([], 'a') instanceof Blob, self instanceof DedicatedWorkerGlobalScope, self instanceof WorkerGlobalScope,
+        self instanceof EventTarget, Object.getPrototypeOf(File.prototype) === Blob.prototype, typeof MediaSource.canConstructInDedicatedWorker,
+      ].join() });";
+    js(&mut w, "new Worker('w.js').postMessage(0);");
+    assert_eq!(receive(&mut w, &sh, script), "true,true,true,true,true,boolean");
 }

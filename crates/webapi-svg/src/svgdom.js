@@ -2,7 +2,7 @@
 // transformaciones, todos sobre el atributo (leer lo interpreta, escribir lo cambia). Sin
 // animaciones SMIL, `animVal` es lo mismo que `baseVal`, de solo lectura.
 // No soportado: `points` y `marker.orient`.
-(viewport, animString, later, ran) => {
+(viewport, animString, later, ran, classOf, member, constantsOf, capture) => {
   'use strict';
   const g = globalThis;
   const getAttr = Element.prototype.getAttribute, setAttr = Element.prototype.setAttribute, delAttr = Element.prototype.removeAttribute;
@@ -470,11 +470,10 @@
   };
 
   // --- Propiedades de cada elemento ---
+  // Las interfaces de elemento no se construyen aqui (ver `completers`).
   const on = (name, prop, f) => {
-    const C = g[name];
-    if (!C) return;
-    getter(C.prototype, prop, function () {
-      if (!(this instanceof C)) throw new TE('Illegal invocation');
+    member(name, prop, false, function () {
+      if (!(this instanceof classOf(name))) throw new TE('Illegal invocation');
       return cached(this, prop, () => f(this));
     });
   };
@@ -497,8 +496,9 @@
     ['fx', 'x', el => attr(el, 'cx') || '50%'], ['fy', 'y', el => attr(el, 'cy') || '50%'], ['fr', 'o', '0%']]);
   lengths('SVGMarkerElement', [['refX', 'x', '0'], ['refY', 'y', '0'], ['markerWidth', 'x', '3'], ['markerHeight', 'y', '3']]);
   // Sin `textLength`, la longitud que tiene el texto.
-  const measure = g.SVGTextContentElement && g.SVGTextContentElement.prototype.getComputedTextLength;
-  lengths('SVGTextContentElement', [['textLength', 'x', el => Str(apply(measure, el, []))]]);
+  const own = { __proto__: null };
+  capture('SVGTextContentElement', 'getComputedTextLength', own, 'measure');
+  lengths('SVGTextContentElement', [['textLength', 'x', el => Str(apply(own.measure, el, []))]]);
   const enumeration = (name, prop, values, def) => on(name, prop, el => make(loaded().SVGAnimatedEnumeration, { __proto__: null, el, name: prop, values, def }));
   const UNIT = ['', 'userSpaceOnUse', 'objectBoundingBox'];
   enumeration('SVGTextContentElement', 'lengthAdjust', ['', 'spacing', 'spacingAndGlyphs'], 1);
@@ -531,22 +531,18 @@
     'SVGFEImageElement', 'SVGMPathElement', 'SVGAnimationElement', 'SVGScriptElement']) on(n, 'href', el => animString(el, 'href'));
   on('SVGAElement', 'target', el => animString(el, 'target'));
   // El `<svg>` que da el viewport; `null` en el mas externo.
-  const EP = g.SVGElement && g.SVGElement.prototype;
-  if (EP) {
-    const SVGE = g.SVGElement, SVGSVG = g.SVGSVGElement, parentOf = gopd(g.Node.prototype, 'parentElement') || gopd(g.Element.prototype, 'parentElement');
-    getter(EP, 'viewportElement', function () {
-      if (!(this instanceof SVGE)) throw new TE('Illegal invocation');
-      for (let e = apply(parentOf.get, this, []); e; e = apply(parentOf.get, e, [])) if (e instanceof SVGSVG) return e;
-      return null;
-    });
-  }
-  constants(g.SVGTextContentElement, { LENGTHADJUST_UNKNOWN: 0, LENGTHADJUST_SPACING: 1, LENGTHADJUST_SPACINGANDGLYPHS: 2 });
-  constants(g.SVGGradientElement, { SVG_SPREADMETHOD_UNKNOWN: 0, SVG_SPREADMETHOD_PAD: 1, SVG_SPREADMETHOD_REFLECT: 2, SVG_SPREADMETHOD_REPEAT: 3 });
+  const parentOf = gopd(g.Node.prototype, 'parentElement') || gopd(g.Element.prototype, 'parentElement');
+  member('SVGElement', 'viewportElement', false, function () {
+    if (!(this instanceof classOf('SVGElement'))) throw new TE('Illegal invocation');
+    for (let e = apply(parentOf.get, this, []); e; e = apply(parentOf.get, e, [])) if (e instanceof classOf('SVGSVGElement')) return e;
+    return null;
+  });
+  constantsOf('SVGTextContentElement', { LENGTHADJUST_UNKNOWN: 0, LENGTHADJUST_SPACING: 1, LENGTHADJUST_SPACINGANDGLYPHS: 2 });
+  constantsOf('SVGGradientElement', { SVG_SPREADMETHOD_UNKNOWN: 0, SVG_SPREADMETHOD_PAD: 1, SVG_SPREADMETHOD_REFLECT: 2, SVG_SPREADMETHOD_REPEAT: 3 });
   // Fabricas de `<svg>`.
-  const SP = g.SVGSVGElement && g.SVGSVGElement.prototype;
-  if (!SP) return;
-  method(SP, 'createSVGNumber', function createSVGNumber() { return loaded().number(); });
-  method(SP, 'createSVGLength', function createSVGLength() { return loaded().length(); });
-  method(SP, 'createSVGTransform', function createSVGTransform() { return loaded().transform(); });
-  method(SP, 'createSVGTransformFromMatrix', function createSVGTransformFromMatrix(m) { return loaded().fromMatrix(m); });
+  const factory = (name, f) => member('SVGSVGElement', name, true, f);
+  factory('createSVGNumber', function createSVGNumber() { return loaded().number(); });
+  factory('createSVGLength', function createSVGLength() { return loaded().length(); });
+  factory('createSVGTransform', function createSVGTransform() { return loaded().transform(); });
+  factory('createSVGTransformFromMatrix', function createSVGTransformFromMatrix(m) { return loaded().fromMatrix(m); });
 }

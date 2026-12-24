@@ -442,6 +442,8 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   arrastrar y soltar (tampoco `dragstart` del usuario), y `setDragImage` no hace nada.
 - XHR síncrono en la ventana (lanza `InvalidAccessError`: bloquearía la página). En los workers sí: bloquea solo su hilo,
   como mucho 60 s o su `timeout`, sin `loadstart` ni `progress`; un fallo de red lanza `NetworkError`.
+- El constructor y el prototipo de las interfaces nativas se crean la primera vez que algo los usa (la página, un guion
+  interno o el propio navegador al crear un objeto suyo), no al abrir el documento; lo que un guion ve es lo mismo.
 - Las interfaces escritas en JavaScript o con miembros puestos a mano toman la forma de WebIDL al terminar de instalar
   la ventana (`webapi/src/idl.rs`), con los `length` de la IDL. Faltan los setters de `FontFace`, `NodeRange` y que
   `Screen` sea un `EventTarget`.

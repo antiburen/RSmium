@@ -122,35 +122,53 @@ pub(crate) fn apply(cx: &Cx, rt: &mut Runtime) -> Res<()> {
     let global = rt.global_object();
     apply_to(cx, rt, global)?;
     // `indexedDB` se instala al usarlo, pero su evento es una clase que ya existe.
-    let event = rt.class_constructor(cx.c().get("IDBVersionChangeEvent"));
-    rt.set_function_length(event, 1).map_err(|e| cx.jerr(e))
+    rt.when_built(cx.c().get("IDBVersionChangeEvent"), |rt, ctor, _| drop(rt.set_function_length(ctor, 1)));
+    Ok(())
 }
 
 /// Las interfaces que `global` tiene como datos: la ventana, o las clases que acaba de crear un
-/// guion perezoso.
+/// guion perezoso. A las del anfitrion que aun no se han construido se les da la forma al
+/// construirse, sin crearlas ahora.
 pub(crate) fn apply_to(cx: &Cx, rt: &mut Runtime, global: Value) -> Res<()> {
-    for name in SHAPED {
-        if let Some(c) = rt.own_data_property(global, name) {
-            rt.shape_interface(c).map_err(|e| cx.jerr(e))?;
+    let listed = SHAPED.iter().copied();
+    let listed = listed.chain(CONSTRUCTORS.iter().flat_map(|&(_, names)| names.split_whitespace()));
+    let mut names: Vec<&'static str> = listed.chain(OPERATIONS.iter().chain(STATICS).map(|&(name, _)| name)).collect();
+    names.sort_unstable();
+    names.dedup();
+    for name in names {
+        if let Some(class) = rt.unbuilt_class(global, name) {
+            // En una clase recien construida no puede fallar.
+            rt.when_built(class, move |rt, ctor, _| drop(shape(rt, ctor, name)));
+        } else if let Some(ctor) = rt.own_data_property(global, name) {
+            shape(rt, ctor, name).map_err(|e| cx.jerr(e))?;
         }
     }
+    Ok(())
+}
+
+/// La forma de la interfaz `name`, con constructor `ctor`.
+fn shape(rt: &mut Runtime, ctor: Value, name: &str) -> Result<(), rsm_js::JsError> {
+    if SHAPED.contains(&name) {
+        rt.shape_interface(ctor)?;
+    }
     for &(length, names) in CONSTRUCTORS {
-        for name in names.split_whitespace() {
-            if let Some(c) = rt.own_data_property(global, name) {
-                rt.set_function_length(c, length).map_err(|e| cx.jerr(e))?;
-            }
+        if names.split_whitespace().any(|n| n == name) {
+            rt.set_function_length(ctor, length)?;
         }
     }
     for (list, is_static) in [(OPERATIONS, false), (STATICS, true)] {
         for &(interface, methods) in list {
-            let Some(mut o) = rt.own_data_property(global, interface) else { continue };
+            if interface != name {
+                continue;
+            }
+            let mut o = ctor;
             if !is_static {
                 let Some(p) = rt.own_data_property(o, "prototype") else { continue };
                 o = p;
             }
             for (method, length) in methods.split_whitespace().filter_map(|m| m.split_once(':')) {
                 if let (Some(f), Ok(n)) = (rt.own_data_property(o, method), length.parse()) {
-                    rt.set_function_length(f, n).map_err(|e| cx.jerr(e))?;
+                    rt.set_function_length(f, n)?;
                 }
             }
         }

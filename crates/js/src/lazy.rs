@@ -84,6 +84,17 @@ impl Runtime {
         self.heap.add_prop(obj, key, A_WEC | A_ACC, Value::cell(cell));
     }
 
+    /// Publica en el global `g` la clase `class`, registrada y sin construir: una propiedad de
+    /// datos cuya celda es `(EMPTY, -(class + 1))`.
+    pub(crate) fn publish_class(&mut self, g: ObjId, key: PropKey, class: u32) {
+        // Donde ya haya algo que no se puede redefinir, se queda como esta.
+        if !self.define(g, key, Desc::data(Value::UNDEFINED, A_WC)).unwrap_or(false) {
+            return;
+        }
+        let cell = self.heap.alloc_cell(Value::EMPTY, Value::number(-(f64::from(class) + 1.0)));
+        self.replace_named(g, key, Value::cell(cell), A_WC | A_ACC);
+    }
+
     /// La funcion de un metodo pendiente, creada en el realm de su clase.
     fn make_method(&mut self, code: f64) -> Value {
         let code = code as u64;
@@ -103,9 +114,17 @@ impl Runtime {
         v
     }
 
-    /// Si `key` es en `o` un metodo de clase aun sin funcion.
-    pub(crate) fn pending_method(&mut self, o: ObjId, key: PropKey) -> bool {
+    /// Si `key` es en `o` algo que se crea sin ejecutar nada: un metodo de clase aun sin funcion
+    /// o una clase sin construir.
+    pub(crate) fn pending_native(&mut self, o: ObjId, key: PropKey) -> bool {
         self.pending_data(o, key).is_some_and(|(cell, _)| self.heap.cells.items[cell.0 as usize].1.as_number().is_some())
+    }
+
+    /// El identificador de la clase que `key` publica en `o` sin haberla leido aun.
+    pub(crate) fn pending_class(&mut self, o: ObjId, key: PropKey) -> Option<u32> {
+        let (cell, _) = self.pending_data(o, key)?;
+        let code = self.heap.cells.items[cell.0 as usize].1.as_number()?;
+        (code < 0.0).then_some((-code - 1.0) as u32)
     }
 
     /// Crea las funciones de un accesor pendiente, en el realm de su clase, y las deja en su celda.
@@ -198,7 +217,7 @@ impl Runtime {
         if let Some(code) = init.as_number() {
             let Some((_, attrs)) = self.pending_data(o, key) else { return Ok(Value::UNDEFINED) };
             self.keep(Value::obj(o));
-            let v = self.make_method(code);
+            let v = if code < 0.0 { self.built_class((-code - 1.0) as u32).map_or(Value::UNDEFINED, |c| Value::obj(c.1)) } else { self.make_method(code) };
             self.replace_named(o, key, v, attrs & !A_ACC);
             return Ok(self.keep(v));
         }

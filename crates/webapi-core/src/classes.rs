@@ -10,7 +10,7 @@ use std::rc::Rc;
 #[doc(hidden)] // interno de rsm-webapi
 pub struct Classes {
     pub keeper: ClassId,
-    by_name: FastMap<String, ClassId>,
+    pub(crate) by_name: FastMap<String, ClassId>,
     tags: FastMap<&'static str, ClassId>,
     /// `HTMLElement` y `HTMLUnknownElement`: los de las etiquetas sin interfaz propia.
     plain: ClassId,
@@ -29,12 +29,14 @@ impl Classes {
 /// Constantes numericas en el constructor y el prototipo.
 #[doc(hidden)] // interno de rsm-webapi
 pub fn constants(rt: &mut Runtime, class: ClassId, list: &[(&str, u16)]) -> Res<()> {
-    let ctor = rt.class_constructor(class);
-    let proto = rt.class_prototype(class);
-    for &(n, v) in list {
-        rt.define_constant(ctor, n, Value::number(v as f64)).map_err(|e| e.value)?;
-        rt.define_constant(proto, n, Value::number(v as f64)).map_err(|e| e.value)?;
-    }
+    let list: Vec<(Box<str>, u16)> = list.iter().map(|&(n, v)| (n.into(), v)).collect();
+    rt.when_built(class, move |rt, ctor, proto| {
+        for (n, v) in list {
+            // En objetos recien hechos no puede fallar.
+            let _ = rt.define_constant(ctor, &n, Value::number(f64::from(v)));
+            let _ = rt.define_constant(proto, &n, Value::number(f64::from(v)));
+        }
+    });
     Ok(())
 }
 

@@ -36,6 +36,8 @@ pub struct Areas {
     /// Metodos de `HTMLCanvasElement`, `createImageBitmap` y los ayudantes JS de `ImageData`.
     pub canvas_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
     pub crypto_register: Register,
+    /// Quita del global lo que esta ventana no puede ofrecer (tambien en un marco en blanco).
+    pub hide_unsupported: fn(&Cx, &mut Runtime) -> Res<()>,
     /// `PluginArray`, `MimeTypeArray`, `Plugin` y `MimeType` (los del visor de PDF).
     pub plugins_register: Register,
     /// `WebAssembly` (area de WebAssembly).
@@ -261,6 +263,7 @@ static SIN_AREAS: Areas = Areas {
     canvas_register: |_, _, _| Ok(()),
     canvas_install: |_, _| Ok(()),
     crypto_register: |_, _, _| Ok(()),
+    hide_unsupported: |_, _| Ok(()),
     plugins_register: |_, _, _| Ok(()),
     wasm_register: |_, _, _| Ok(()),
     uadata_register: |_, _, _| Ok(()),

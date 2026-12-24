@@ -424,7 +424,7 @@ fn unrelated_tasks_do_not_ask_indexeddb_if_busy() {
 /// `UnknownError` en vez de quedarse pendiente.
 #[test]
 fn lectura_sin_memoria_rechaza_la_peticion() {
-    let opts = WindowOptions { url: format!("{ORIGIN}/a.html"), limits: rsm_js::Limits { heap_bytes: 32 << 20, ..Default::default() }, ..Default::default() };
+    let opts = WindowOptions { url: format!("{ORIGIN}/a.html"), limits: rsm_js::Limits { heap_bytes: 28 << 20, ..Default::default() }, ..Default::default() };
     let (log, _) = run_with(
         &format!(
             "{P}
@@ -436,7 +436,7 @@ fn lectura_sin_memoria_rechaza_la_peticion() {
         t.objectStore('s').put(big, 1);
         await done(t);
         // Lo vivo (la cadena y el valor guardado en forma serializada) mas la cadena leida
-        // (12 MiB en UTF-16) no caben en 32 MiB.
+        // (12 MiB en UTF-16) no caben en el limite.
         try {{ const v = await p(db.transaction('s').objectStore('s').get(1)); log.push('leida ' + v.length); }} catch (e) {{ log.push('rechazada ' + e.name); }}"
         ),
         opts,
