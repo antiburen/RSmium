@@ -1,5 +1,5 @@
 //! De los mensajes del navegador a lo que entiende el motor: la entrada del usuario y las novedades
-//! del reproductor.
+//! del reproductor; y las ventanas, en los dos sentidos.
 
 use rsm_engine::host as e;
 use rsm_protocol as p;
@@ -88,6 +88,53 @@ pub(crate) fn media_update(ev: p::MediaEvent) -> Option<rsm_engine::MediaUpdate>
         E::Decoder { gpu } => U::Decoder { gpu },
         // La escribe el renderer: es lo unico que abre con escritura.
         E::AudioRing { handle, len } => U::AudioRing(open_as(handle, usize::try_from(len).ok()?, SharedAccess::ReadWrite)?),
+    })
+}
+
+/// La ventana de la que habla un script, para el navegador.
+pub(crate) fn window_ref(w: e::WindowRef) -> p::WindowRef {
+    match w {
+        e::WindowRef::Top => p::WindowRef::Top {},
+        e::WindowRef::Parent => p::WindowRef::Parent {},
+        e::WindowRef::Child(frame) => p::WindowRef::Child { frame },
+        e::WindowRef::Frame(id) => p::WindowRef::Frame { id },
+        e::WindowRef::Opener => p::WindowRef::Opener {},
+        e::WindowRef::Popup(key) => p::WindowRef::Popup { key },
+        e::WindowRef::Window(id) => p::WindowRef::Window { id },
+        e::WindowRef::Member(page) => p::WindowRef::Member { page },
+        e::WindowRef::Named(base, sel) => {
+            use p::window_base as b;
+            let (base, id) = match base {
+                e::NamedBase::Top => (b::TOP, 0),
+                e::NamedBase::Parent => (b::PARENT, 0),
+                e::NamedBase::Child(k) => (b::CHILD, k),
+                e::NamedBase::Frame(id) => (b::FRAME, id),
+            };
+            let (index, name) = match sel {
+                e::FrameSel::Index(i) => (i, String::new()),
+                e::FrameSel::Name(n) => (u32::MAX, n.to_string()),
+            };
+            p::WindowRef::Named { base, id, index, name }
+        }
+    }
+}
+
+/// La ventana de la que habla el navegador, como la conoce el motor.
+pub(crate) fn incoming_ref(r: p::WindowRef) -> Option<e::WindowRef> {
+    Some(match r {
+        p::WindowRef::Top {} => e::WindowRef::Top,
+        p::WindowRef::Parent {} => e::WindowRef::Parent,
+        p::WindowRef::Child { frame } => e::WindowRef::Child(frame),
+        p::WindowRef::Frame { id } => e::WindowRef::Frame(id),
+        // Un hermano con nombre: el mismo objeto que `parent.frames[nombre]`.
+        p::WindowRef::Named { base, index: u32::MAX, name, .. } if base == p::window_base::PARENT => {
+            e::WindowRef::Named(e::NamedBase::Parent, e::FrameSel::Name(name.into()))
+        }
+        p::WindowRef::Named { .. } => return None,
+        p::WindowRef::Opener {} => e::WindowRef::Opener,
+        p::WindowRef::Popup { key } => e::WindowRef::Popup(key),
+        p::WindowRef::Window { id } => e::WindowRef::Window(id),
+        p::WindowRef::Member { page } => e::WindowRef::Member(page),
     })
 }
 

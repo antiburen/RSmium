@@ -5577,6 +5577,14 @@ fn focus_follows_clicks_and_scripts_across_frames() {
     f.said(&["top es true/t", "a es false/BODY", "b es false/BODY"]);
     f.text("y");
     f.said(&["top texto=y"]);
+    // La ventana del sistema deja de estar delante y vuelve: avisan el elemento y su ventana, y
+    // `activeElement` no cambia.
+    f.p.input(page, InputEvent::Focus { focused: false });
+    f.said(&["top in-", "top win-"]);
+    f.state(&m);
+    f.said(&["top es false/t", "a es false/BODY", "b es false/BODY"]);
+    f.p.input(page, InputEvent::Focus { focused: true });
+    f.said(&["top win+", "top in+"]);
     // `focus()` del elemento del marco, del documento de dentro, `parent.focus()` y
     // `contentWindow.focus()`.
     f.p.test_eval(page, "a.focus()");
@@ -5595,13 +5603,17 @@ fn focus_follows_clicks_and_scripts_across_frames() {
     f.said(&["top es true/b", "a es false/BODY", "b es true/BODY"]);
     f.key();
     f.said(&["b tecla true"]);
-    // La ventana del sistema deja de estar delante y vuelve: nadie tiene el foco y vuelve a el.
+    // Lo mismo con el foco en un marco: solo se entera su documento.
+    f.p.test_eval(m[1], "i.focus()");
+    f.said(&["b in+"]);
     f.p.input(page, InputEvent::Focus { focused: false });
+    f.said(&["b in-", "b win-"]);
     f.state(&m);
-    f.said(&["top es false/b", "a es false/BODY", "b es false/BODY"]);
+    f.said(&["top es false/b", "a es false/BODY", "b es false/INPUT"]);
     f.p.input(page, InputEvent::Focus { focused: true });
+    f.said(&["b win+", "b in+"]);
     f.state(&m);
-    f.said(&["top es true/b", "a es false/BODY", "b es true/BODY"]);
+    f.said(&["top es true/b", "a es false/BODY", "b es true/INPUT"]);
     // El marco con el foco navega a otro sitio, y cambia de proceso: el documento nuevo lo tiene.
     f.p.test_eval(m[1], &format!("location.href = '{}'", b.url("/marco?c")));
     f.said(&["c listo"]);
@@ -5928,4 +5940,40 @@ fn hostile_renderers_get_no_device_the_browser_does_not_give() {
             assert!(fakes().1.rumbles().is_empty());
         }
     }
+}
+
+/// `autofocus` en un marco solo vale si su documento y los de quienes lo contienen son del origen de
+/// la pestana, como en Chrome: un documento de otro sitio no se deja un campo enfocado para cuando
+/// le llegue el teclado.
+#[test]
+fn autofocus_is_ignored_in_frames_of_another_origin() {
+    let (a, b) = (Site::start("127.0.0.1"), Site::start("127.0.0.2"));
+    const CAMPO: &str = "<!DOCTYPE html><body><input autofocus><script>
+onload = () => top.postMessage(location.search.slice(1) + ' ' + document.activeElement.tagName, '*');
+</script>";
+    a.page("/campo", CAMPO);
+    b.page("/campo", CAMPO);
+    b.page("/medio", &format!("<!DOCTYPE html><body><iframe src='{}'></iframe>", a.url("/campo?nieto")));
+    let srcdoc = |quien: &str| format!("<input autofocus><script>onload = () => top.postMessage(`{quien} ` + document.activeElement.tagName, `*`)</script>");
+    a.page(
+        "/",
+        &format!(
+            "<!DOCTYPE html><title></title><body><script>onmessage = e => document.title += e.data + ';';</script>
+<iframe src='{}'></iframe><iframe src='{}'></iframe><iframe src='{}'></iframe><iframe srcdoc=\"{}\"></iframe>
+<iframe sandbox=allow-scripts srcdoc=\"{}\"></iframe>",
+            a.url("/campo?propio"),
+            b.url("/campo?ajeno"),
+            b.url("/medio"),
+            srcdoc("escrito"),
+            srcdoc("aislado"),
+        ),
+    );
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    let page = load_in_tab(&mut p, &net(), &a.url("/"), 1);
+    let all = |s: &Seen| s.title().split(';').filter(|e| !e.is_empty()).count() >= 5;
+    assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(40), |_, s| all(s)), "{}", seen.title());
+    let mut got: Vec<&str> = seen.title().split(';').filter(|e| !e.is_empty()).collect();
+    got.sort_unstable();
+    assert_eq!(got, ["aislado BODY", "ajeno BODY", "escrito INPUT", "nieto BODY", "propio INPUT"]);
 }

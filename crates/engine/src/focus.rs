@@ -45,6 +45,17 @@ impl Doc {
         self.show_caret();
     }
 
+    /// La ventana del sistema deja de estar delante, o vuelve: el documento con el foco avisa a su
+    /// elemento activo y a su ventana.
+    pub(crate) fn window_switched(&mut self, on: bool) {
+        let changed = self.view.env.window_behind == on;
+        self.view.env.window_behind = !on;
+        self.view.ui.window_focus = self.view.env.has_focus();
+        if changed && self.view.env.frame_focus == FrameFocus::Here {
+            self.js(move |w| w.window_switched(on));
+        }
+    }
+
     fn focus_silently(&mut self, n: Option<NodeId>) {
         self.view.set_focus(self.dom.doc(), n, false);
         self.js(move |w| w.set_focus_silently(n));

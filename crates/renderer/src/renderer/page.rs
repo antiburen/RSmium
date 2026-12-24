@@ -25,7 +25,7 @@
 use super::engine::{EngineHost, EngineInit, Environment, FetchRequest, NavigationRequest, PageEngine, ScriptContext};
 use crate::area;
 use crate::jar::{self, Jar, is_partitioned};
-use crate::translate::{input, media_update};
+use crate::translate::{incoming_ref, input, media_update, window_ref};
 use rsm_engine::Page;
 use rsm_engine::host as e;
 use rsm_gfx::IRect;
@@ -1017,33 +1017,6 @@ fn remove_op(track: u32, start: i64, end: i64) -> p::MseOp {
     p::MseOp::Remove { track, start, end: end.clamp(start, p::MAX_MEDIA_TICKS) }
 }
 
-fn window_ref(w: e::WindowRef) -> p::WindowRef {
-    match w {
-        e::WindowRef::Top => p::WindowRef::Top {},
-        e::WindowRef::Parent => p::WindowRef::Parent {},
-        e::WindowRef::Child(frame) => p::WindowRef::Child { frame },
-        e::WindowRef::Frame(id) => p::WindowRef::Frame { id },
-        e::WindowRef::Opener => p::WindowRef::Opener {},
-        e::WindowRef::Popup(key) => p::WindowRef::Popup { key },
-        e::WindowRef::Window(id) => p::WindowRef::Window { id },
-        e::WindowRef::Member(page) => p::WindowRef::Member { page },
-        e::WindowRef::Named(base, sel) => {
-            use p::window_base as b;
-            let (base, id) = match base {
-                e::NamedBase::Top => (b::TOP, 0),
-                e::NamedBase::Parent => (b::PARENT, 0),
-                e::NamedBase::Child(k) => (b::CHILD, k),
-                e::NamedBase::Frame(id) => (b::FRAME, id),
-            };
-            let (index, name) = match sel {
-                e::FrameSel::Index(i) => (i, String::new()),
-                e::FrameSel::Name(n) => (u32::MAX, n.to_string()),
-            };
-            p::WindowRef::Named { base, id, index, name }
-        }
-    }
-}
-
 fn referrer(r: Option<e::ReferrerPolicy>) -> p::ReferrerPolicy {
     match r {
         None => p::ReferrerPolicy::Default,
@@ -1738,25 +1711,6 @@ fn mse_codec(c: e::MseCodec) -> u8 {
         e::MseCodec::Mp3 => p::MSE_CODEC_MP3,
         e::MseCodec::Vorbis => p::MSE_CODEC_VORBIS,
     }
-}
-
-/// La ventana de la que habla el navegador, como la conoce el motor.
-fn incoming_ref(r: p::WindowRef) -> Option<e::WindowRef> {
-    Some(match r {
-        p::WindowRef::Top {} => e::WindowRef::Top,
-        p::WindowRef::Parent {} => e::WindowRef::Parent,
-        p::WindowRef::Child { frame } => e::WindowRef::Child(frame),
-        p::WindowRef::Frame { id } => e::WindowRef::Frame(id),
-        // Un hermano con nombre: el mismo objeto que `parent.frames[nombre]`.
-        p::WindowRef::Named { base, index: u32::MAX, name, .. } if base == p::window_base::PARENT => {
-            e::WindowRef::Named(e::NamedBase::Parent, e::FrameSel::Name(name.into()))
-        }
-        p::WindowRef::Named { .. } => return None,
-        p::WindowRef::Opener {} => e::WindowRef::Opener,
-        p::WindowRef::Popup { key } => e::WindowRef::Popup(key),
-        p::WindowRef::Window { id } => e::WindowRef::Window(id),
-        p::WindowRef::Member { page } => e::WindowRef::Member(page),
-    })
 }
 
 #[cfg(test)]

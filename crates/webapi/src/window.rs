@@ -1630,6 +1630,12 @@ impl Window {
             let _ = crate::focus::window_focus_event(cx, rt, on);
         });
     }
+    /// La ventana del sistema se va o vuelve estando el foco en este documento.
+    pub fn window_switched(&mut self, on: bool) {
+        self.run(move |cx, rt| {
+            let _ = crate::focus::window_switched(cx, rt, on);
+        });
+    }
     /// Valor escrito por el usuario en un control. El integrador despacha
     /// despues `input` (y `change` al confirmar) con [`Window::dispatch_event`].
     pub fn set_control_value(&mut self, node: NodeId, value: &str) {

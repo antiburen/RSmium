@@ -36,6 +36,7 @@ impl Doc {
             m if m.starts_with("image/") => DocKind::Image,
             _ => DocKind::Text,
         };
+        env.autofocus_denied = frame.as_ref().is_some_and(|f| f.origin == "null" || f.ancestor_origins.iter().any(|a| *a != f.origin));
         // Solo los documentos HTML y SVG de la red ejecutan scripts; en un marco, tambien los que
         // el anfitrion sirvio sin red (`about:srcdoc`, `data:`), que ya decidio si pueden.
         let script = script.filter(|_| matches!(kind, DocKind::Html | DocKind::Svg) && (frame.is_some() || matches!(url.scheme(), "http" | "https")));
@@ -656,8 +657,9 @@ impl Doc {
                 // Un script pudo darle valor o marca antes de insertarlo: se conservan.
                 self.view.shared.forms.borrow_mut().refresh(doc, n);
                 let picture = e.attr("type").is_some_and(|t| trim(t).eq_ignore_ascii_case("image"));
-                if e.attr("autofocus").is_some() && self.view.ui.focus.is_none() && !scripted {
+                if e.attr("autofocus").is_some() && self.view.ui.focus.is_none() && !scripted && !self.view.env.autofocus_denied {
                     self.view.set_focus(doc, Some(n), true);
+                    self.js(move |w| w.set_focus_silently(Some(n)));
                 }
                 if picture {
                     self.picture(host, n, false);

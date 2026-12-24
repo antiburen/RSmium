@@ -356,6 +356,7 @@ impl Page {
             subframe: false,
             window_behind: false,
             frame_focus: FrameFocus::Here,
+            autofocus_denied: false,
             no_scrollbars: false,
             autoplay: false,
             frame_margin: (None, None),

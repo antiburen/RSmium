@@ -108,6 +108,8 @@ pub(crate) struct Env {
     pub window_behind: bool,
     /// Donde esta el foco de la pestana, segun el anfitrion.
     pub frame_focus: FrameFocus,
+    /// Marco de otro origen que la pestana, o dentro de uno: `autofocus` no vale.
+    pub autofocus_denied: bool,
     /// Marco con `scrolling="no"`: el viewport no tiene barras.
     pub no_scrollbars: bool,
     /// Reproducir sin gesto del usuario (ver [`crate::Page::allow_autoplay`]).

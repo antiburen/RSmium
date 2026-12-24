@@ -94,6 +94,26 @@ pub fn window_focus_event(cx: &Cx, rt: &mut Runtime, on: bool) -> Res<()> {
     Ok(())
 }
 
+/// La ventana del sistema se va o vuelve con este documento teniendo el foco: como en Chrome,
+/// pierden el foco el elemento activo y despues la ventana, y lo recuperan al reves.
+/// `activeElement` no cambia.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn window_switched(cx: &Cx, rt: &mut Runtime, on: bool) -> Res<()> {
+    if on {
+        window_focus_event(cx, rt, true)?;
+    }
+    let focused = cx.page.borrow().focused.filter(|&n| cx.doc().is_connected(n));
+    if let Some(n) = focused {
+        let (own, bubbling) = if on { ("focus", "focusin") } else { ("blur", "focusout") };
+        fire_focus(cx, rt, n, own, false, None, true)?;
+        fire_focus(cx, rt, n, bubbling, true, None, true)?;
+    }
+    if !on {
+        window_focus_event(cx, rt, false)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn focus_node(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<()> {
     if !focusable(cx, n) {
         return Ok(());

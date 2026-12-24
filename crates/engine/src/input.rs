@@ -535,8 +535,7 @@ impl Doc {
                 }
             }
             InputEvent::Focus(on) => {
-                self.view.env.window_behind = !on;
-                self.view.ui.window_focus = self.view.env.has_focus();
+                self.window_switched(*on);
                 self.show_caret();
                 if !on {
                     self.view.popup = None;

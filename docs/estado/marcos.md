@@ -143,7 +143,13 @@ uno de su origen, de uno del origen de la pestaña o del marco donde el usuario 
 sitio) no pueden llevárselo, ni a sí mismos ni a otro, y no se enteran de la negativa: no hay error ni aviso, así que no
 sirve para saber dónde se está escribiendo. En Chrome cualquier marco puede.
 
-Pendiente: al cambiar de ventana del sistema cambia `hasFocus()`, pero no se disparan `focus` ni `blur` en la ventana.
+Al cambiar de ventana del sistema, el documento que tiene el foco recibe `blur` en su elemento activo y en su ventana, y al
+volver `focus` en su ventana y en el elemento, como en Chrome; `activeElement` no cambia. Falta lo mismo al cambiar de pestaña
+y al escribir en la barra de direcciones: la página no se entera.
+
+`autofocus` en un marco solo vale si su documento y los de quienes lo contienen son del origen de la pestaña, como en Chrome.
+En un marco del mismo origen enfoca el campo, pero no lleva el teclado al marco (Chrome sí, si la página no tenía ya nada
+enfocado).
 
 ## Ventanas (`window.open` y `opener`)
 
