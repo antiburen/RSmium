@@ -69,7 +69,8 @@ fn engine_entry() {
     }
 }
 
-/// Un servidor en 127.0.0.1 que da como HTML lo que diga `page` de cada ruta.
+/// Un servidor en 127.0.0.1 que da como HTML lo que diga `page` de cada ruta. Las que acaban en
+/// `?pon=<c>` fijan ademas la cookie `<c>=1`.
 fn serve(page: fn(&str, u16) -> &'static str) -> u16 {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
@@ -86,8 +87,10 @@ fn serve(page: fn(&str, u16) -> &'static str) -> u16 {
                     }
                 }
                 let req = String::from_utf8_lossy(&buf).into_owned();
-                let body = page(req.split_whitespace().nth(1).unwrap_or("/"), port).replace("PUERTO", &port.to_string());
-                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let path = req.split_whitespace().nth(1).unwrap_or("/");
+                let cookie = path.split_once("?pon=").map_or(String::new(), |(_, c)| format!("Set-Cookie: {c}=1; Path=/\r\n"));
+                let body = page(path, port).replace("PUERTO", &port.to_string());
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n{cookie}Connection: close\r\n\r\n", body.len());
                 let _ = s.write_all(head.as_bytes()).and_then(|()| s.write_all(body.as_bytes()));
             });
         }
@@ -251,4 +254,53 @@ fn un_arbol_de_marcos_no_admitido_se_repite() {
     b.title(top, "movido");
     b.title(top, "marcos 2");
     assert!(b.p.violations.is_empty(), "{:?}", b.p.violations);
+}
+
+/// Cada respuesta fija una cookie y quien se entera de ella la busca en seguida en
+/// `document.cookie`; al final, otro documento escribe la suya. El titulo dice que falto.
+fn cookie_pages(path: &str, _: u16) -> &'static str {
+    if path != "/vuelta" {
+        return "";
+    }
+    r#"<!DOCTYPE html><body><script>
+const mal = [];
+const ve = c => { if (!document.cookie.split('; ').includes(c + '=1')) mal.push(c + ' en [' + document.cookie + ']'); };
+document.cookie;
+const luego = (etiqueta, c) => new Promise(fin => {
+  const e = document.createElement(etiqueta);
+  e.onload = e.onerror = () => { ve(c); fin(e); };
+  e.src = '/nada?pon=' + c;
+  document.body.appendChild(e);
+});
+fetch('/nada?pon=f').then(() => {
+  ve('f');
+  const x = new XMLHttpRequest();
+  x.onload = async () => {
+    ve('x');
+    await luego('img', 'i');
+    await luego('script', 's');
+    const marco = await luego('iframe', 'm');
+    marco.contentDocument.cookie = 'd=1';
+    ve('d');
+    document.title = 'vuelta ' + (mal.join(', ') || 'bien');
+  };
+  x.open('GET', '/nada?pon=x');
+  x.send();
+});
+</script>"#
+}
+
+/// Un script lee en `document.cookie` lo que una respuesta acaba de fijar, sea cual sea el camino
+/// por el que se entere de ella, y lo que acaba de escribir otro documento de su proceso.
+#[test]
+fn a_script_reads_the_cookies_of_a_response_as_soon_as_it_learns_of_it() {
+    let port = serve(cookie_pages);
+    let mut b = Browser::new();
+    let page = b.open(&format!("http://127.0.0.1:{port}/vuelta"), "");
+    b.until("vuelta", |_, evs| evs.iter().any(|e| matches!(e, PageEvent::Title { page: p, title } if *p == page && title.starts_with("vuelta "))));
+    let got = b.events.iter().find_map(|e| match e {
+        PageEvent::Title { title, .. } if title.starts_with("vuelta ") => Some(title.clone()),
+        _ => None,
+    });
+    assert_eq!(got.as_deref(), Some("vuelta bien"));
 }

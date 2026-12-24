@@ -8,7 +8,8 @@ Medido en release: arranque en 64 ms; 14 MB de memoria privada en reposo y 50 MB
 JavaScript se puede desactivar en Configuración (general) y por sitio desde la información del sitio; las páginas
 internas no pasan por el renderer y nunca ejecutan scripts. Lo que los scripts necesitan del navegador:
 - Cookies y `localStorage`: copia en el renderer, enviada con cada documento; las escrituras se aplican a la copia y las
-  valida el navegador. Las cookies se vuelven a pedir tras cada escritura y cada petición de red.
+  valida el navegador. `document.cookie` se pregunta al navegador al leerlo en un turno del motor distinto del de la
+  última lectura.
 - Diálogos: `alert`, `confirm` y `prompt` bloquean el script hasta que se contestan (la espera no gasta su presupuesto,
   que es de CPU; el navegador no da el renderer por colgado y el compositor sigue desplazando). Como en Chrome: solo en
   la pestaña activa de la última ventana usada y sin minimizar; desde otra, `confirm` y `prompt` salen cancelados y
@@ -139,7 +140,8 @@ No soportado o pendiente:
   de la pestaña, con un máximo de 50.
 - `beforeunload` de lo que empieza la propia página llega cuando termina el script que navega; en Chrome, dentro de
   la misma llamada (antes de que vuelva `location.href = ...`).
-- Otra pestaña no ve los cambios de `localStorage` hasta recargar (no hay evento `storage`).
+- No hay evento `storage`. Las pestañas y marcos de un origen en un mismo proceso comparten `localStorage`; los de
+  procesos distintos (documentos aislados frente a los que no lo son) ven lo ajeno al cargar.
 - Los enlaces visitados no se guardan entre sesiones.
 - Si otro programa tiene abierto un archivo del perfil y no deja sustituirlo, lo nuevo queda al lado
   (`<archivo>.nuevo`, siempre entero) y es lo que se lee; lo que se borró no vuelve. El archivo tomado conserva lo viejo

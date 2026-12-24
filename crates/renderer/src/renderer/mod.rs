@@ -144,7 +144,7 @@ fn read_browser(chan: &Channel, replies: &fonts::FontReplies, comp: &mpsc::Sende
             Ok(ToRenderer::FontData { file, shared, frozen }) => replies.deliver(file, shared, frozen),
             Ok(ToRenderer::Gl { ctx, data }) => webgl::deliver(ctx, data.0),
             // El hilo principal esta esperandola.
-            Ok(m @ ToRenderer::DialogReply { .. }) => dialogs::on_message(&m),
+            Ok(m @ (ToRenderer::DialogReply { .. } | ToRenderer::CookieReply { .. })) => dialogs::on_message(&m),
             Ok(m) => {
                 dialogs::on_message(&m);
                 webgl::page_message(&m);
@@ -580,11 +580,6 @@ impl EngineHost for PageCtx {
     }
     fn find_result(&mut self, find_id: u32, matches: u32, active: u32, final_update: bool) {
         self.out.push(ToBrowser::FindResult { page: self.id, find_id, matches, active: active.min(matches), final_update });
-    }
-    fn get_cookies(&mut self) -> RequestId {
-        let request = self.id();
-        self.out.push(ToBrowser::GetCookies { page: self.id, doc: self.doc, request });
-        request
     }
     fn set_cookie(&mut self, line: &str) {
         self.out.push(ToBrowser::SetCookie { page: self.id, doc: self.doc, line: line.into() });
@@ -1270,7 +1265,6 @@ impl Process {
             // La entrega el hilo lector a quien la espera (ver `dialogs`).
             T::DialogReply { .. } => {}
             T::PermissionReply { request, granted, .. } => e.permission_reply(h, request, granted),
-            T::CookieReply { request, cookies, .. } => e.cookies_reply(h, request, &cookies),
             T::StorageReply { request, result, .. } => e.storage_reply(h, request, &result),
             T::MediaEvent { doc, player, event, .. } => media_event(e.as_mut(), h, doc, player, event),
             T::WsOpened { doc, socket, protocol, extensions, .. } if doc == h.doc => e.ws_notice(h, socket, WsNotice::Opened { protocol, extensions }),
@@ -2374,6 +2368,22 @@ mod tests {
         assert!(cookie < later && stored < later, "{sent:?}");
         let leaves = at(|m| matches!(m, ToBrowser::Navigate { .. }));
         assert!(cookie < leaves && stored < leaves, "{sent:?}");
+    }
+
+    /// Los documentos de un origen en un proceso comparten `localStorage`: un marco, y otra
+    /// pestana con su propio agente. `sessionStorage` sigue siendo de cada uno.
+    #[test]
+    fn documents_of_an_origin_read_each_others_local_storage_at_once() {
+        const TAB: PageId = 9;
+        let (mut p, out, _comp) = family("https://a.ejemplo.test/hijo", "https://a.ejemplo.test", false);
+        let html = "<!DOCTYPE html>";
+        open(&mut p, Opened { page: TAB, doc: 3, url: "https://a.ejemplo.test/otra", agent: 6, isolated: false, frame: None, html });
+        let write = "frames[0].localStorage.setItem('clave', 'del marco'); sessionStorage.setItem('suya', '1'); localStorage.getItem('clave')";
+        assert_eq!(ask(&mut p, &out, PARENT, write).0, "del marco");
+        let read = "localStorage.getItem('clave') + ' ' + localStorage.length + ' ' + sessionStorage.getItem('suya')";
+        assert_eq!(ask(&mut p, &out, TAB, read).0, "del marco 1 null");
+        ask(&mut p, &out, TAB, "localStorage.removeItem('clave'); 1");
+        assert_eq!(ask(&mut p, &out, CHILD, "String(localStorage.getItem('clave'))").0, "null");
     }
 
     /// El agente lo pone el navegador, pero un documento de otro origen o de otro aislamiento no

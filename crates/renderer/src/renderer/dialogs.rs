@@ -6,6 +6,9 @@
 //! Sin plazo: el navegador contesta todo dialogo que recibe, lo ensene o no, y la espera acaba
 //! tambien, como cancelado, si la pagina se cierra, si le llega otro documento, si se congela o
 //! si se corta el canal.
+//!
+//! Por aqui espera tambien la lectura de `document.cookie` que pregunta al navegador
+//! ([`crate::jar`]), que igualmente contesta siempre.
 
 use rsm_protocol::{DialogKind, DocumentId, PageId, ToBrowser, ToRenderer};
 use rsm_sys::ipc::Channel;
@@ -71,6 +74,7 @@ impl Gate {
         let Some((page, id)) = s.waiting else { return };
         let answer = match m {
             ToRenderer::DialogReply { page: p, dialog, accepted, text } if *p == page && *dialog == id => accepted.then(|| text.clone().unwrap_or_default()),
+            ToRenderer::CookieReply { page: p, request, cookies } if *p == page && *request == id => Some(cookies.clone()),
             ToRenderer::ClosePage { page: p } | ToRenderer::Freeze { page: p } | ToRenderer::LoadDocument { page: p, .. } if *p == page => None,
             _ => return,
         };
@@ -107,6 +111,15 @@ pub fn ask(page: PageId, doc: DocumentId, kind: DialogKind, message: &str, defau
     let dialog = NEXT.fetch_add(1, Ordering::Relaxed);
     let m = ToBrowser::Dialog { page, doc, dialog, kind, message: message.into(), default_text: default_text.into() };
     GATE.ask(page, dialog, || chan.send(&m.encode()).is_ok())
+}
+
+/// Desde el hilo del motor: las cookies que el documento `doc` de `page` ve ahora, esperando a que
+/// el navegador las diga. `None` si no se pudo preguntar o la pagina ya no esta.
+pub fn cookies(page: PageId, doc: DocumentId) -> Option<String> {
+    let chan = CHANNEL.get()?;
+    let request = NEXT.fetch_add(1, Ordering::Relaxed);
+    let m = ToBrowser::GetCookies { page, doc, request };
+    GATE.ask(page, request, || chan.send(&m.encode()).is_ok())
 }
 
 pub fn on_message(m: &ToRenderer) {

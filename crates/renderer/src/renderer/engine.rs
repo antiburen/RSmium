@@ -224,7 +224,6 @@ pub trait EngineHost {
     fn context_menu(&mut self, info: ContextMenuInfo);
     fn load_state(&mut self, state: LoadState, progress: f32);
     fn find_result(&mut self, find_id: u32, matches: u32, active: u32, final_update: bool);
-    fn get_cookies(&mut self) -> RequestId;
     fn set_cookie(&mut self, line: &str);
     fn storage(&mut self, op: StorageOp) -> RequestId;
     /// Una escritura del `sessionStorage` que guarda el navegador.
@@ -443,7 +442,6 @@ pub trait PageEngine {
     /// pide.
     fn frame_fullscreen(&mut self, host: &mut dyn EngineHost, frame: u32, on: bool) {}
     fn permission_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, granted: Option<bool>) {}
-    fn cookies_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, cookies: &str) {}
     fn storage_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, result: &StorageResult) {}
     fn restore_same_document(&mut self, host: &mut dyn EngineHost, url: &str, index: u32, history: rsm_protocol::HistoryView, user: bool, cancelable: bool) {}
     /// El usuario deja el documento desde la interfaz hacia la entrada `key` de su historial.

@@ -2450,6 +2450,8 @@ impl Processes {
             } else if let B::Gl { ctx, .. } = &m {
                 // WebGL espera la respuesta: de una pagina cerrada, que no hay.
                 self.gl_unanswerable(host_id, page, *ctx);
+            } else if let B::GetCookies { request, .. } = m {
+                self.send_cookies(host_id, page, request, false);
             } else if let Some(d) = doc {
                 // Lo que su documento retirado aun puede enviar (oyentes de salida al cerrarla).
                 if matches!(m, B::Fetch { keepalive: true, .. }) {
@@ -2474,6 +2476,9 @@ impl Processes {
                 }
                 if let B::Gl { ctx, .. } = &m {
                     return self.gl_unanswerable(host_id, page, *ctx);
+                }
+                if let B::GetCookies { request, .. } = m {
+                    return self.send_cookies(host_id, page, request, false);
                 }
                 if let Some(p) = self.pages.get_mut(&page) {
                     storage_access::retired_write(p, host_id, d, &m);
@@ -2772,18 +2777,7 @@ impl Processes {
             }
             B::LoadStateChanged { state, progress, .. } => out.push(PageEvent::LoadState { page, state, progress }),
             B::FindResult { find_id, matches, active, final_update, .. } => out.push(PageEvent::FindResult { page, find_id, matches, active, final_update }),
-            B::GetCookies { request, .. } => {
-                let cookies = p
-                    .ctx
-                    .as_ref()
-                    .filter(|_| !p.data_blocked)
-                    .and_then(|c| {
-                        let url = c.network_url()?;
-                        p.net.client.cookies().cookie_header(&storage_access::script_cookies(p, c, &url, cross))
-                    })
-                    .unwrap_or_default();
-                let _ = self.send(host_id, ToRenderer::CookieReply { page, request, cookies });
-            }
+            B::GetCookies { request, .. } => self.send_cookies(host_id, page, request, true),
             B::SetCookie { line, .. } => {
                 if let Some((c, url)) = p.ctx.as_ref().filter(|_| !p.data_blocked).and_then(|c| Some((c, c.network_url()?))) {
                     p.net.client.cookies().set_from_script(&storage_access::script_cookies(p, c, &url, cross), &line);

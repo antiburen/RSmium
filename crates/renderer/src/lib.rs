@@ -10,11 +10,13 @@
 // Textos de la interfaz con su ruta de siempre (`crate::strings`).
 use rsm_strings as strings;
 
+mod area;
 mod clipboard;
 pub mod compositor;
 pub mod fonts;
 mod history;
 pub mod identity;
+mod jar;
 pub mod media;
 mod outbox;
 mod passkeys;

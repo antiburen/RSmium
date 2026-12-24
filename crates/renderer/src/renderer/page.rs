@@ -4,13 +4,11 @@
 //! El motor no conoce `rsm-protocol`. Aqui viven tambien los servicios que los scripts
 //! necesitan con respuesta inmediata ([`Services`]):
 //!
-//! - **Cookies**: `document.cookie` lee una copia que el navegador envia con cada documento
-//!   y vuelve a enviar cuando la pagina escribe una cookie o termina una peticion de red (que
-//!   pudo fijar alguna). Escribir aplica el cambio a la copia en el acto y lo envia; lo que
-//!   vale es lo que decide el navegador (`HttpOnly`, terceros, limites), que llega despues.
-//! - **`localStorage`**: copia del area del origen, enviada con el documento. Las escrituras
-//!   se aplican a la copia con la misma cuota que el navegador y se le envian; si otra pestana
-//!   cambia el area, esta no lo ve hasta recargar (no hay evento `storage`).
+//! - **Cookies**: `document.cookie` lee una copia que solo vale dentro del turno del motor; en
+//!   otro, la lectura pregunta al navegador y espera ([`crate::jar`]).
+//! - **`localStorage`**: copia del area del origen, enviada con el documento y comun a los
+//!   documentos del proceso ([`crate::area`]). Las escrituras se aplican a ella con la misma cuota
+//!   que el navegador y se le envian; no hay evento `storage`.
 //! - **`sessionStorage`**: el del documento superior lo guarda el navegador por pestana (llega en
 //!   su `ScriptContext` y cada escritura vuelve), y asi sigue al cambiar de sitio y de proceso; el
 //!   de los marcos vive solo en este proceso.
@@ -20,10 +18,13 @@
 //!   navegador expulsa a los renderers que lo inundan, y una pagina legitima que escribe mil
 //!   claves seguidas no debe parecerlo.
 //! - El navegador atiende los mensajes en el orden en que llegan y la red lee sus cookies al
-//!   empezar cada peticion: las escrituras que esperan turno salen antes que cualquier peticion
-//!   o navegacion posterior del documento (ver [`Services::write_ahead`]).
+//!   empezar cada peticion: una escritura con cupo sale en el mismo momento de hacerla
+//!   ([`EngineInit::wire`]), y las que esperan turno, antes que cualquier peticion o navegacion
+//!   posterior de su documento ([`Services::write_ahead`]).
 
 use super::engine::{EngineHost, EngineInit, Environment, FetchRequest, NavigationRequest, PageEngine, ScriptContext};
+use crate::area;
+use crate::jar::{self, Jar, is_partitioned};
 use crate::translate::{input, media_update};
 use rsm_engine::Page;
 use rsm_engine::host as e;
@@ -50,8 +51,6 @@ const OUT_QUEUE: usize = 100_000;
 /// las que salen ante cada una aunque esa deuda este agotada.
 const OUT_DEBT: f64 = 4.0 * OUT_BURST;
 const OUT_AHEAD: f64 = 16.0;
-/// Separacion minima entre dos peticiones de la copia de cookies.
-const COOKIE_REFRESH: Duration = Duration::from_millis(200);
 
 pub fn create(init: EngineInit) -> Box<dyn PageEngine> {
     Box::new(build(init))
@@ -77,7 +76,6 @@ fn build(init: EngineInit) -> Engine {
         composited: true,
         waker: init.waker.clone(),
     };
-    let now = Instant::now();
     let mut page = Page::new(options);
     page.set_video_overlay(true);
     Engine {
@@ -90,10 +88,7 @@ fn build(init: EngineInit) -> Engine {
         doc: 0,
         opened: None,
         services: Rc::new(RefCell::new(Services { wire: init.wire, gl: (init.page, 0), ..Services::default() })),
-        cookie_request: None,
-        cookies_at: now,
         access_requests: Vec::new(),
-        access_after_cookies: Vec::new(),
         permission_requests: Vec::new(),
         listeners: None,
         scroll: Default::default(),
@@ -116,13 +111,8 @@ struct Engine {
     doc: u64,
     opened: Option<(u64, e::WindowState)>,
     services: Rc<RefCell<Services>>,
-    /// Peticion de la copia de cookies en curso.
-    cookie_request: Option<p::RequestId>,
-    cookies_at: Instant,
     /// `requestStorageAccess` pedidos al navegador: (peticion, numero de la pagina).
     access_requests: Vec<(p::RequestId, u32)>,
-    /// Concedidos que se resuelven cuando llegue la copia de cookies con el acceso.
-    access_after_cookies: Vec<u32>,
     /// Permisos (`Notification.requestPermission()`) pedidos al navegador: (peticion, numero de la
     /// pagina).
     permission_requests: Vec<(p::RequestId, u32)>,
@@ -162,11 +152,9 @@ struct Services {
     /// hasta que el navegador le conceda acceso (`access`).
     third_party: bool,
     access: bool,
-    cookies: String,
-    /// La copia de cookies puede estar atrasada.
-    stale: bool,
-    local: BTreeMap<String, String>,
-    local_bytes: usize,
+    jar: Jar,
+    /// La de su origen, comun a los documentos del proceso (ver [`area`]).
+    local: area::Shared,
     /// El origen admite `localStorage` (no es opaco y hay scripts).
     storage_allowed: bool,
     /// `sessionStorage` por origen.
@@ -299,43 +287,6 @@ impl Services {
     }
 }
 
-/// Aplica a la copia local lo que `document.cookie = line` haria en el navegador, para que
-/// el script lea su propia escritura. Las reglas de verdad (dominio, `Secure`, terceros) las
-/// aplica el navegador; su respuesta sustituye a esta copia.
-/// La linea `Set-Cookie` lleva el atributo `Partitioned`.
-fn is_partitioned(line: &str) -> bool {
-    line.split(';').skip(1).any(|a| a.split('=').next().unwrap_or("").trim().eq_ignore_ascii_case("partitioned"))
-}
-
-fn apply_cookie(jar: &str, line: &str) -> String {
-    let mut parts = line.split(';');
-    let pair = parts.next().unwrap_or("").trim();
-    let (name, value) = pair.split_once('=').map_or(("", pair), |(n, v)| (n.trim(), v.trim()));
-    if name.is_empty() && value.is_empty() {
-        return jar.to_string();
-    }
-    let mut expired = false;
-    for attr in parts {
-        let (k, v) = attr.split_once('=').map_or((attr.trim(), ""), |(k, v)| (k.trim(), v.trim()));
-        if k.eq_ignore_ascii_case("max-age") {
-            expired |= v.parse::<i64>().is_ok_and(|n| n <= 0);
-        } else if k.eq_ignore_ascii_case("expires") {
-            // Las fechas de borrado habituales son de 1970.
-            expired |= v.contains("1970") || v.contains(" 0000 ") || v.contains("-70 ");
-        } else if k.eq_ignore_ascii_case("httponly") {
-            // Un script no puede crear cookies `HttpOnly`.
-            return jar.to_string();
-        }
-    }
-    let same = |c: &&str| c.split_once('=').map_or(name.is_empty() && *c == value, |(n, _)| n == name);
-    let mut all: Vec<&str> = jar.split("; ").filter(|c| !c.is_empty() && !same(c)).collect();
-    let new = if name.is_empty() { value.to_string() } else { format!("{name}={value}") };
-    if !expired {
-        all.push(&new);
-    }
-    all.join("; ")
-}
-
 /// Criptografia del sistema para los workers: CNG se puede usar desde cualquier hilo.
 struct SysCrypto;
 
@@ -437,7 +388,13 @@ impl e::ScriptServices for Services {
         rsm_sys::crypto::hash(alg, data).ok()
     }
     fn cookies(&mut self) -> String {
-        if self.cookies_allowed { self.cookies.clone() } else { String::new() }
+        if !self.cookies_allowed {
+            return String::new();
+        }
+        let (page, doc) = self.gl;
+        // Con una escritura aun en la cola, la respuesta no la tendria.
+        let queued = self.out.iter().any(|m| matches!(m, Out::SetCookie(_)));
+        self.jar.read(|| (!queued).then(|| super::dialogs::cookies(page, doc)).flatten()).to_string()
     }
     fn set_cookie(&mut self, line: &str) {
         if !self.cookies_allowed || line.len() > p::limits::MAX_COOKIE_LINE || line.chars().any(char::is_control) {
@@ -446,9 +403,10 @@ impl e::ScriptServices for Services {
         // Sin acceso, el navegador solo guarda las particionadas; las demas se le mandan
         // igual (sabe asi que se intento) pero la copia no cambia.
         if !self.third_party || self.access || is_partitioned(line) {
-            self.cookies = apply_cookie(&self.cookies, line);
+            self.jar.write(line);
+        } else {
+            jar::next_turn();
         }
-        self.stale = true;
         self.push(Out::SetCookie(line.to_string()));
     }
     fn storage_access(&mut self) -> bool {
@@ -476,12 +434,14 @@ impl e::ScriptServices for Services {
         if !self.storage_allowed {
             return Err(e::StorageError::Denied);
         }
-        let origin = self.origin.clone();
+        let local = self.local.clone();
+        let mut local = local.borrow_mut();
         let (area, bytes) = if session {
-            let a = self.session.entry(origin).or_default();
+            let a = self.session.entry(self.origin.clone()).or_default();
             (&mut a.0, &mut a.1)
         } else {
-            (&mut self.local, &mut self.local_bytes)
+            let a = &mut *local;
+            (&mut a.items, &mut a.bytes)
         };
         let sent = match op {
             e::StorageOp::Get(k) => return Ok(e::StorageReply::Value(area.get(k).cloned())),
@@ -1083,7 +1043,6 @@ impl Engine {
         self.scroll.report(&mut self.page, host);
         let leaving = host.take_navigated();
         self.forms.report(&self.page, host, leaving);
-        let now = Instant::now();
         let mut s = self.services.borrow_mut();
         s.refill();
         while s.quota >= 1.0 {
@@ -1101,21 +1060,12 @@ impl Engine {
                 _ => {}
             }
         }
-        let quiet = s.out.iter().all(|m| !matches!(m, Out::SetCookie(_)));
-        if s.stale && s.cookies_allowed && quiet && self.cookie_request.is_none() && now >= self.cookies_at {
-            s.stale = false;
-            self.cookies_at = now + COOKIE_REFRESH;
-            self.cookie_request = Some(host.get_cookies());
-        }
     }
 
     /// Cuando hay que volver a llamar a `after` aunque el motor no tenga nada que hacer.
     fn pending(&self) -> Option<Instant> {
         let s = self.services.borrow();
-        if !s.out.is_empty() {
-            return Some(Instant::now() + Duration::from_millis(20));
-        }
-        (s.stale && s.cookies_allowed && self.cookie_request.is_none()).then_some(self.cookies_at)
+        (!s.out.is_empty()).then(|| Instant::now() + Duration::from_millis(20))
     }
 
     /// La carga termina cuando, ya pintada, no quedan recursos ni trabajo en otros hilos.
@@ -1252,6 +1202,8 @@ impl PageEngine for Engine {
     }
     fn unload_document(&mut self, host: &mut dyn EngineHost) {
         // Con los servicios aun del documento que se va: sus oyentes ven sus propios datos.
+        // Se va: sus oyentes leen la copia que tiene, sin esperar al navegador.
+        self.services.borrow_mut().jar.hold();
         self.page.unload_document(&mut Bridge(host, &self.services));
         // Sus escrituras (las de los oyentes y las que esperaban turno) salen ya, aun en su
         // nombre, sin esperar al ritmo: el navegador las acepta del documento recien retirado
@@ -1270,9 +1222,7 @@ impl PageEngine for Engine {
     fn load_document(&mut self, host: &mut dyn EngineHost, doc: p::DocumentId, response: &p::ResponseHead, _secure_context: bool) {
         self.timing = Some((Instant::now(), false));
         // Lo que quedara del documento anterior ya no se envia en nombre del nuevo.
-        self.cookie_request = None;
         self.access_requests.clear();
-        self.access_after_cookies.clear();
         self.permission_requests.clear();
         let ctx = self.context.take().filter(|c| c.doc == doc);
         let mut origin = rsm_url::Url::parse(&response.url).map(|u| u.origin()).ok();
@@ -1328,11 +1278,11 @@ impl PageEngine for Engine {
                 });
             }
             s.out.clear();
-            s.local.clear();
-            (s.local_bytes, s.stale, s.storage_allowed, s.cookies_allowed) = (0, false, false, false);
+            s.local = Default::default();
+            (s.storage_allowed, s.cookies_allowed) = (false, false);
             s.session_synced = false;
             (s.third_party, s.access) = (cookies_blocked, false);
-            s.cookies.clear();
+            s.jar.set(String::new());
             s.notifications = ctx.as_ref().and_then(|c| c.notifications);
             s.clipboard_read = ctx.as_ref().and_then(|c| c.clipboard_read);
             match ctx {
@@ -1342,11 +1292,12 @@ impl PageEngine for Engine {
                     s.storage_allowed = c.enabled && !c.data_blocked && origin.as_ref().is_some_and(|o| !o.is_opaque());
                     // Bloqueadas por ser de terceros: el navegador solo manda las particionadas.
                     s.cookies_allowed = c.cookies_allowed;
-                    s.cookies = c.cookies;
+                    s.jar.set(c.cookies);
                     s.history = crate::history::list(c.history);
                     s.history.length = c.history_length;
-                    s.local_bytes = c.local.iter().map(|i| i.0.len() + i.1.len()).sum();
-                    s.local = c.local.into_iter().collect();
+                    if s.storage_allowed {
+                        s.local = area::open(&s.origin, s.third_party, c.local);
+                    }
                     if let Some(items) = c.session {
                         s.session_synced = true;
                         // Lo que esta pagina ya tenga manda: mientras vive, solo ella lo escribe.
@@ -1431,26 +1382,7 @@ impl PageEngine for Engine {
         self.page.fetch_blocked(&mut Bridge(host, &self.services), id, blocked);
     }
     fn fetch_end(&mut self, host: &mut dyn EngineHost, id: p::RequestId, error: Option<p::NetErrorCode>) {
-        // La respuesta pudo fijar cookies.
-        self.services.borrow_mut().stale = true;
         self.page.fetch_end(&mut Bridge(host, &self.services), id, error.is_none());
-    }
-    fn cookies_reply(&mut self, host: &mut dyn EngineHost, id: p::RequestId, cookies: &str) {
-        if self.cookie_request == Some(id) {
-            self.cookie_request = None;
-            let mut s = self.services.borrow_mut();
-            // Si la pagina escribio mientras tanto, esta respuesta ya es vieja.
-            if !s.stale {
-                s.cookies = cookies.to_string();
-            }
-            let ready = !s.stale;
-            drop(s);
-            if ready {
-                for id in std::mem::take(&mut self.access_after_cookies) {
-                    self.page.storage_access_reply(&mut Bridge(host, &self.services), id, true);
-                }
-            }
-        }
     }
     fn fullscreen_reply(&mut self, host: &mut dyn EngineHost, id: u32, on: bool) {
         self.page.fullscreen_reply(&mut Bridge(host, &self.services), id, on);
@@ -1503,16 +1435,10 @@ impl PageEngine for Engine {
             self.page.storage_access_reply(&mut Bridge(host, &self.services), sid, false);
             return;
         }
-        // Concedido: la promesa se cumple cuando la copia de cookies ya lo refleje.
+        // Concedido: la proxima lectura de `document.cookie` ya pregunta con el acceso.
         self.services.borrow_mut().access = true;
-        self.access_after_cookies.push(sid);
-        if self.cookie_request.is_none() {
-            self.services.borrow_mut().stale = false;
-            self.cookie_request = Some(host.get_cookies());
-        } else {
-            self.services.borrow_mut().stale = true;
-            self.cookies_at = Instant::now();
-        }
+        jar::next_turn();
+        self.page.storage_access_reply(&mut Bridge(host, &self.services), sid, true);
     }
     fn resize(&mut self, host: &mut dyn EngineHost, width: u32, height: u32, scale: f32) {
         self.page.resize(&mut Bridge(host, &self.services), width, height, scale);
@@ -1639,8 +1565,7 @@ impl PageEngine for Engine {
     fn history_listed(&mut self, host: &mut dyn EngineHost, history: rsm_protocol::HistoryView) {
         self.page.history_listed(&mut Bridge(host, &self.services), crate::history::list(history));
     }
-    /// Envia, a ritmo acotado, lo que los scripts dejaron pendiente y pide la copia de cookies
-    /// si puede estar atrasada; con scripts, ademas, un `tick` en la siguiente vuelta. Sin ellos
+    /// Envia, a ritmo acotado, lo que los scripts dejaron pendiente; con scripts, ademas, un `tick` en la siguiente vuelta. Sin ellos
     /// hace falta uno si queda por contar lo escrito en los formularios: nada mas lo pediria.
     fn settle(&mut self, host: &mut dyn EngineHost) {
         self.flush(host);
@@ -1758,19 +1683,6 @@ fn incoming_ref(r: p::WindowRef) -> Option<e::WindowRef> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn cookie_copy_follows_script_writes() {
-        assert_eq!(apply_cookie("", "a=1; path=/"), "a=1");
-        assert_eq!(apply_cookie("a=1; b=2", "a=3"), "b=2; a=3");
-        assert_eq!(apply_cookie("a=1; b=2", "a=; Max-Age=0"), "b=2");
-        assert_eq!(apply_cookie("a=1; b=2", "b=x; expires=Thu, 01 Jan 1970 00:00:00 GMT"), "a=1");
-        assert_eq!(apply_cookie("a=1", "h=1; HttpOnly"), "a=1");
-        assert_eq!(apply_cookie("a=1", ""), "a=1");
-        assert_eq!(apply_cookie("a=1", "suelta"), "a=1; suelta");
-        assert!(is_partitioned("c=1; Secure; partitioned") && is_partitioned("c=1;Partitioned=x"));
-        assert!(!is_partitioned("Partitioned=1; Secure") && !is_partitioned("c=Partitioned"));
-    }
 
     #[test]
     fn an_endless_remove_still_reaches_the_player() {
