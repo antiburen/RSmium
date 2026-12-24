@@ -17,6 +17,7 @@ anim: CssFrame.easing: Easing
 anim: CssFrame.offset: f32
 anim: CssFrame.values: Vec<PropertyValue>
 anim: Event.elapsed: f32
+anim: Event.id: u64
 anim: Event.kind: &'static str
 anim: Event.name: Rc<str>
 anim: Event.node: NodeId

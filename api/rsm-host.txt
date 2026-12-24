@@ -368,6 +368,7 @@ host: GoneReason::OutOfMemory
 host: GoneReason::UserKilled
 host: HostConfig.autofill_loopback_http: bool
 host: HostConfig.first_paint_hold: Duration
+host: HostConfig.frame_load_priority: Duration
 host: HostConfig.frame_processes: usize
 host: HostConfig.freeze_timeout: Duration
 host: HostConfig.gpu: gpu::GpuConfig

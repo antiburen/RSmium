@@ -45,6 +45,7 @@ impl Sprites
 impl SvgSize
 limits: const MAX_SVG_BYTES: usize
 limits: const MAX_SVG_ITEMS: usize
+mask: fn html_mask(doc: &Document, styles: Option<(&StyleEngine, &Hidden)>, shaper: &TextShaper, shared: Option<&dyn Resources>, (node, id): (NodeId, &str), (w, h): (f32, f32), pics: &mut Pictures) -> Option<(DisplayList, bool)>
 mod limits
 mod pixels
 mod sprites
@@ -80,6 +81,7 @@ use filter::{Reference, Stage, html_filter, stages}
 use geometry::{Geometry, ctm, geometry, text_chars, viewport_of}
 use hit::hit_test
 use image::Pictures
+use mask::html_mask
 use props::parse_color
 use resources::Resources
 use text::CharBox
