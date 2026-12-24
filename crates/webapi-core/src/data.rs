@@ -11,13 +11,14 @@ use crate::obj::ObjData;
 use rsm_js::{CallInfo, HostResult, Runtime, Value};
 use rsm_url::{Url, UrlSearchParams};
 use std::rc::Rc;
+use std::sync::Arc;
 
 // ---- Blob y File ----
 
 #[derive(Clone)]
 #[doc(hidden)] // interno de rsm-webapi
 pub struct BlobData {
-    pub bytes: Rc<[u8]>,
+    pub bytes: Arc<[u8]>,
     pub ty: String,
     /// `Some` para `File`: (nombre, ultima modificacion).
     pub file: Option<(String, f64)>,
@@ -40,9 +41,9 @@ pub fn new_blob(cx: &Cx, rt: &mut Runtime, b: BlobData) -> HostResult {
 }
 
 /// En un worker cuentan en su fondo, los tenga quien los tenga (un `blob:` los sujeta sin el objeto).
-fn hold_blob(cx: &Cx, rt: &mut Runtime, bytes: &Rc<[u8]>) -> Res<()> {
-    let weak = Rc::downgrade(bytes);
-    crate::worker::hold(cx, rt, Rc::as_ptr(bytes).cast::<u8>() as usize, bytes.len(), move || weak.strong_count() > 0)
+fn hold_blob(cx: &Cx, rt: &mut Runtime, bytes: &Arc<[u8]>) -> Res<()> {
+    let weak = Arc::downgrade(bytes);
+    crate::worker::hold(cx, rt, Arc::as_ptr(bytes).cast::<u8>() as usize, bytes.len(), move || weak.strong_count() > 0)
 }
 
 /// Un `BufferSource` sin `[AllowShared]`: `TypeError` si `v` es un SharedArrayBuffer o una vista sobre
@@ -324,7 +325,7 @@ fn url_set(which: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> Host
 
 /// Registro de URL `blob:`.
 #[doc(hidden)] // interno de rsm-webapi
-pub fn resolve_blob_url(cx: &Cx, url: &str) -> Option<(String, Rc<[u8]>)> {
+pub fn resolve_blob_url(cx: &Cx, url: &str) -> Option<(String, Arc<[u8]>)> {
     let own = cx.page.borrow().blob_urls.get(url).cloned();
     // La pudo crear un documento en blanco de sus marcos, o quien los contiene.
     own.or_else(|| crate::blank::family(cx).iter().find_map(|w| w.page.borrow().blob_urls.get(url).cloned()))
@@ -562,7 +563,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .ctor(|cx, rt, call| {
             let endings = dict_str(cx, rt, call.arg(1), "endings")?;
             let ty = dict_str(cx, rt, call.arg(1), "type")?.unwrap_or_default();
-            let bytes: Rc<[u8]> = blob_parts(cx, rt, call.arg(0), endings.as_deref() == Some("native"))?.into();
+            let bytes: Arc<[u8]> = blob_parts(cx, rt, call.arg(0), endings.as_deref() == Some("native"))?.into();
             hold_blob(cx, rt, &bytes)?;
             let c = cx.c().get("Blob");
             cx.new_obj_for(rt, call, c, ObjData::Blob(Box::new(BlobData { bytes, ty: normalize_type(&ty), file: None })))
@@ -582,7 +583,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let start = if call.arg(0).is_undefined() { 0 } else { rel(to_i64(cx, rt, call.arg(0))?) };
             let end = if call.arg(1).is_undefined() { len } else { rel(to_i64(cx, rt, call.arg(1))?) };
             let ty = opt_str(cx, rt, call.arg(2))?.map(|t| normalize_type(&t)).unwrap_or_default();
-            let bytes: Rc<[u8]> = if end > start { b.bytes[start as usize..end as usize].into() } else { Rc::from(&[][..]) };
+            let bytes: Arc<[u8]> = if end > start { b.bytes[start as usize..end as usize].into() } else { Arc::from(&[][..]) };
             new_blob(cx, rt, BlobData { bytes, ty, file: None })
         })
         .method("text", 0, |cx, rt, call| {
@@ -621,7 +622,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let bytes = blob_parts(cx, rt, call.arg(0), endings.as_deref() == Some("native"))?;
             let name = arg_str(cx, rt, call, 1)?;
             let lm = lm.unwrap_or_else(|| (cx.page.borrow().time_origin + cx.now()).floor());
-            let bytes: Rc<[u8]> = bytes.into();
+            let bytes: Arc<[u8]> = bytes.into();
             hold_blob(cx, rt, &bytes)?;
             let c = cx.c().get("File");
             cx.new_obj_for(rt, call, c, ObjData::Blob(Box::new(BlobData { bytes, ty: normalize_type(&ty), file: Some((name, lm.trunc())) })))
@@ -863,7 +864,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
                         match v {
                             crate::forms::Entry::Str(s) => FdValue::Str(s),
                             crate::forms::Entry::EmptyFile => {
-                                FdValue::File(BlobData { bytes: Rc::from(&[][..]), ty: "application/octet-stream".into(), file: Some((String::new(), 0.0)) })
+                                FdValue::File(BlobData { bytes: Arc::from(&[][..]), ty: "application/octet-stream".into(), file: Some((String::new(), 0.0)) })
                             }
                         },
                     ));

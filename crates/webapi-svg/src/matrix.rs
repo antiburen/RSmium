@@ -23,6 +23,9 @@ dp(S, 'get', { __proto__: null, value: S.get }); dp(S, 'set', { __proto__: null,
 const get = m => { const v = S.get(m); if (!v) throw new TE('Illegal invocation'); return v; };
 const copy = v => [v[0],v[1],v[2],v[3], v[4],v[5],v[6],v[7], v[8],v[9],v[10],v[11], v[12],v[13],v[14],v[15]];
 const state = (v, flat) => ({ __proto__: null, v, flat });
+// Los que se pueden escribir (`DOMPoint`, `DOMMatrix`): al clonar, cada uno sale de su interfaz.
+const MUTABLE = new WeakSet();
+dp(MUTABLE, 'add', { __proto__: null, value: MUTABLE.add }); dp(MUTABLE, 'has', { __proto__: null, value: MUTABLE.has });
 const mul = (a, b) => { const o = copy(ID); for (let r = 0; r < 4; r++) for (let c = 0; c < 4; c++) { let s = 0; for (let k = 0; k < 4; k++) s += b[r * 4 + k] * a[k * 4 + c]; o[r * 4 + c] = s; } return o; };
 const from6 = v => [v[0],v[1],0,0, v[2],v[3],0,0, 0,0,1,0, v[4],v[5],0,1];
 const unit = (s, u) => s.length >= u.length && slice(s, s.length - u.length) === u;
@@ -177,7 +180,7 @@ class DOMMatrixReadOnly {
   }
 }
 class DOMMatrix extends DOMMatrixReadOnly {
-  constructor(a) { if (a instanceof DOMMatrixReadOnly) { super(); const s = get(a); S.set(this, state(copy(s.v), s.flat)); } else super(a); }
+  constructor(a) { if (a instanceof DOMMatrixReadOnly) { super(); const s = get(a); S.set(this, state(copy(s.v), s.flat)); } else super(a); MUTABLE.add(this); }
   multiplySelf(o) { return times(this, o); }
   preMultiplySelf(o) { return before(this, o); }
   translateSelf(x = 0, y = 0, z = 0) { return move(this, x, y, z); }
@@ -196,7 +199,9 @@ class DOMPointReadOnly {
   matrixTransform(m) { return point(dict(m), this); }
   toJSON() { const v = get(this).v, o = {}; set(o, 'x', v[0]); set(o, 'y', v[1]); set(o, 'z', v[2]); set(o, 'w', v[3]); return o; }
 }
-class DOMPoint extends DOMPointReadOnly {}
+class DOMPoint extends DOMPointReadOnly {
+  constructor(x = 0, y = 0, z = 0, w = 1) { super(x, y, z, w); MUTABLE.add(this); }
+}
 ['x', 'y', 'z', 'w'].forEach((k, i) => { prop(DOMPointReadOnly, k, i, false); Object.defineProperty(DOMPoint.prototype, k, { get() { return get(this).v[i]; }, set(x) { get(this).v[i] = Num(x); }, enumerable: true, configurable: true }); });
 for (const [n, C] of [['DOMMatrixReadOnly', DOMMatrixReadOnly], ['DOMMatrix', DOMMatrix], ['WebKitCSSMatrix', DOMMatrix], ['DOMPointReadOnly', DOMPointReadOnly], ['DOMPoint', DOMPoint]]) {
   if (n !== 'WebKitCSSMatrix') Object.defineProperty(C.prototype, Symbol.toStringTag, { value: n, configurable: true });
@@ -246,10 +251,22 @@ for (const n of ['SVGSVGElement', 'SVGSymbolElement', 'SVGMarkerElement', 'SVGPa
 }
 // Para lo que devuelve el anfitrion (`getCTM`, `getPointAtLength`): sin buscar las clases en la
 // ventana ni recorrer sus numeros con un iterador.
+const made = (C, st, mutable) => { const o = create(C.prototype); S.set(o, st); if (mutable) MUTABLE.add(o); return o; };
 return {
   __proto__: null,
-  matrix: v => { const m = create(DOMMatrix.prototype); S.set(m, v.length === 6 ? state(from6(v), true) : state(copy(v), false)); return m; },
+  matrix: v => made(DOMMatrix, v.length === 6 ? state(from6(v), true) : state(copy(v), false), true),
   point: (x, y) => new DOMPoint(x, y),
+  // Para clonar (ver `geometry::Kind`): lo que viaja de un punto o una matriz, y al reves.
+  read: o => {
+    const s = S.get(o);
+    if (!s) return;
+    const v = s.v;
+    if (v.length === 4) return [MUTABLE.has(o) ? 2 : 3, v[0], v[1], v[2], v[3]];
+    const k = MUTABLE.has(o) ? 4 : 5;
+    return s.flat ? [k, v[0], v[1], v[4], v[5], v[12], v[13]] : [k, v[0],v[1],v[2],v[3], v[4],v[5],v[6],v[7], v[8],v[9],v[10],v[11], v[12],v[13],v[14],v[15]];
+  },
+  make: (k, v) => k === 2 || k === 3 ? made(k === 2 ? DOMPoint : DOMPointReadOnly, state([v[0], v[1], v[2], v[3]], true), k === 2)
+    : made(k === 4 ? DOMMatrix : DOMMatrixReadOnly, v.length === 6 ? state(from6(v), true) : state(copy(v), false), k === 4),
 };
 })"#;
 
@@ -259,7 +276,7 @@ pub(crate) fn install(cx: &Cx, rt: &mut Runtime) -> Res<()> {
     let cx_rc = cx.self_rc();
     let [class_of, member, ..] = rsm_webapi_core::deferred::completers(&cx_rc, rt);
     let made = rt.call_raw(f, Value::UNDEFINED, &[class_of, member])?;
-    for (k, name) in [("matrix", "domMatrix"), ("point", "domPoint")] {
+    for (k, name) in [("matrix", "domMatrix"), ("point", "domPoint"), ("read", "domRead"), ("make", "domMake")] {
         let v = rsm_webapi_core::bind::get(cx, rt, made, k)?;
         cx.set_misc(rt, name, v);
     }

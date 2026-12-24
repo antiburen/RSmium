@@ -263,6 +263,30 @@ fn promises_keep_transaction_active() {
     assert_eq!(log, "n 5\nok");
 }
 
+/// La clave generada se mete tambien en valores con objetos del navegador y errores con causa, sin
+/// descolocar las referencias repetidas que vienen detras.
+#[test]
+fn claves_en_valores_con_errores_y_objetos_del_navegador() {
+    let (log, errs) = run(&format!(
+        "{P}
+        const req = indexedDB.open('errores', 1);
+        req.onupgradeneeded = () => req.result.createObjectStore('s', {{ keyPath: 'k.n', autoIncrement: true }});
+        const db = await p(req);
+        const t = db.transaction('s', 'readwrite');
+        const shared = {{ z: 1 }}, why = new RangeError('motivo');
+        const bare = new Error('m', {{ cause: why }});
+        const value = {{ e: new DOMException('no', 'AbortError'), x: bare, p: new DOMPoint(1, 2), r: new DOMRectReadOnly(1, 2, 3, 4),
+          q: new QuotaExceededError('lleno'), a: shared, b: shared, why }};
+        const key = await p(t.objectStore('s').put(value));
+        await done(t);
+        const got = await p(db.transaction('s').objectStore('s').get(key));
+        log.push(key + ' ' + got.k.n + ' ' + got.e.name + ' ' + got.x.cause.message + ' ' + (got.x.cause === got.why) + ' ' + (got.a === got.b) + ' ' + got.a.z);
+        log.push([got.p.x, got.p.y, got.r.height, Object.getPrototypeOf(got.r) === DOMRectReadOnly.prototype, got.q.name].join());"
+    ));
+    assert_eq!(log, "1 1 AbortError motivo true true 1\n1,2,4,true,QuotaExceededError");
+    assert!(errs.is_empty(), "{errs:?}");
+}
+
 #[test]
 fn many_records_with_prefetching_cursor() {
     let (log, errs) = run(&format!(

@@ -14,6 +14,7 @@
 //! No cruza procesos: `OffscreenCanvas`.
 
 use crate::canvas_api::Bitmap;
+use crate::geometry::Kind;
 use crate::worker::{HostItem, Item};
 use std::sync::Arc;
 
@@ -37,6 +38,8 @@ const PORT_QUEUE: u8 = 12;
 const CRYPTO_KEY: u8 = 13;
 /// Cadena sin unidades por encima de U+00FF: un byte por unidad, como las guardan los navegadores.
 const STR8: u8 = 14;
+/// Geometry Interfaces: interfaz (`geometry::Kind`), cuantos numeros y los numeros.
+const GEOMETRY: u8 = 15;
 
 /// Niveles de mensajes pendientes dentro de puertos que viajan en otros mensajes.
 const MAX_NESTING: u32 = 8;
@@ -85,6 +88,12 @@ fn put_items(items: &[Item], out: &mut Vec<u8>, ports: &mut Vec<(u64, u64)>, max
             Item::Bytes(b) => {
                 out.push(BYTES);
                 put_bytes(out, b)?;
+            }
+            Item::Host(HostItem::Geometry { kind, values }) => {
+                out.push(GEOMETRY);
+                out.push(kind.code());
+                out.push(u8::try_from(values.len()).map_err(|_| "The message is too large.")?);
+                out.extend(values.iter().flat_map(|n| n.to_bits().to_le_bytes()));
             }
             Item::Host(HostItem::Blob { bytes, ty, file }) => {
                 out.push(if file.is_some() { FILE } else { BLOB });
@@ -200,6 +209,7 @@ enum Raw<'a> {
         data: &'a [u8],
     },
     Key(&'a [u8]),
+    Geometry(Kind, &'a [u8]),
 }
 
 fn next<'a>(r: &mut Reader<'a>) -> Option<Raw<'a>> {
@@ -220,6 +230,14 @@ fn next<'a>(r: &mut Reader<'a>) -> Option<Raw<'a>> {
         }
         PORT => Raw::Port(r.u32()? as usize),
         CRYPTO_KEY => Raw::Key(r.bytes()?),
+        GEOMETRY => {
+            let kind = Kind::from_code(r.u8()?)?;
+            let n = usize::from(r.u8()?);
+            if !kind.takes(n) {
+                return None;
+            }
+            Raw::Geometry(kind, r.take(n * 8)?)
+        }
         PORT_QUEUE => {
             let i = r.u32()? as usize;
             let n = r.u32()?;
@@ -299,7 +317,10 @@ fn build(r: Raw<'_>, ports: &[(u64, u64)]) -> Option<Item> {
         Raw::Str(b) => Item::Str(b.as_chunks::<2>().0.iter().map(|u| u16::from_le_bytes(*u)).collect()),
         Raw::Str8(b) => Item::Str(b.iter().map(|&u| u16::from(u)).collect()),
         Raw::Bytes(b) => Item::Bytes(b.to_vec()),
-        Raw::Blob { ty, file, bytes } => Item::Host(HostItem::Blob { bytes: bytes.to_vec(), ty: ty.to_string(), file: file.map(|f| (f.0.to_string(), f.1)) }),
+        Raw::Geometry(kind, b) => {
+            Item::Host(HostItem::Geometry { kind, values: b.as_chunks::<8>().0.iter().map(|n| f64::from_bits(u64::from_le_bytes(*n))).collect() })
+        }
+        Raw::Blob { ty, file, bytes } => Item::Host(HostItem::Blob { bytes: bytes.into(), ty: ty.to_string(), file: file.map(|f| (f.0.to_string(), f.1)) }),
         Raw::Port(i) | Raw::PortQueue(i, _) => Item::Host(HostItem::Port { id: ports[i].0, peer: ports[i].1, pending: Vec::new() }),
         Raw::Pixels { bitmap: None, width, height, data } => Item::Host(HostItem::ImageData { width, height, rgba: data.to_vec() }),
         Raw::Pixels { bitmap: Some(clean), width, height, data } => Item::Host(HostItem::Bitmap { image: Bitmap::new(width, height, Arc::from(data)), clean }),
@@ -340,7 +361,9 @@ mod tests {
             Item::Num(-0.5),
             Item::Str(vec![0xD800, 65, 0]),
             Item::Bytes(vec![1, 2, 3]),
-            Item::Host(HostItem::Blob { bytes: vec![9; 5], ty: "text/plain".into(), file: Some(("a.txt".into(), 7.0)) }),
+            Item::Host(HostItem::Blob { bytes: vec![9; 5].into(), ty: "text/plain".into(), file: Some(("a.txt".into(), 7.0)) }),
+            Item::Host(HostItem::Geometry { kind: Kind::MatrixReadOnly, values: vec![1.5; 6] }),
+            Item::Host(HostItem::Geometry { kind: Kind::Point, values: vec![-0.0, f64::INFINITY, 2.0, 1.0] }),
             Item::Host(HostItem::Port { id: 5, peer: 6, pending: Vec::new() }),
             Item::Host(HostItem::ImageData { width: 1, height: 2, rgba: vec![3; 8] }),
             Item::Host(HostItem::Port { id: 7, peer: 8, pending: Vec::new() }),
@@ -467,5 +490,8 @@ mod tests {
         assert!(!validate(&[IMAGE_DATA, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0], 0));
         assert!(!validate(&[PORT, 0, 0, 0, 0, PORT, 0, 0, 0, 0], 2));
         assert!(!validate(&[99], 0) && validate(&[], 0));
+        // Geometria: interfaz que no existe, numeros que no son los suyos o que faltan.
+        assert!(!validate(&[GEOMETRY, 6, 4], 0) && !validate(&[GEOMETRY, 0, 6], 0) && !validate(&[GEOMETRY, 4, 16, 0, 0], 0));
+        assert!(!validate(&[GEOMETRY, 2, 0], 0));
     }
 }

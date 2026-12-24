@@ -24,8 +24,8 @@ fn pump(w: &mut rsm_webapi::Window, n: usize) -> String {
 }
 
 /// Una `CryptoKey` de otro realm (marco en blanco) no se confunde con ninguna de esta ventana: cada
-/// realm tiene su tabla de objetos y la otra no es suya. Hoy se rechaza (`TypeError` al usarla,
-/// `DataCloneError` al clonarla) en las dos direcciones.
+/// realm tiene su tabla de objetos y la otra no es suya. Usarla se rechaza (`TypeError`) en las dos
+/// direcciones; clonarla da una clave de la ventana que la pide.
 #[test]
 fn claves_de_otro_realm() {
     let (mut w, _) = secure();
@@ -42,6 +42,7 @@ fn claves_de_otro_realm() {
           try { const s = await crypto.subtle.exportKey('raw', k); log.push('exportada ' + s.byteLength); } catch (e) { log.push(e.name); }
           const mine = await crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, true, ['sign']);
           try { const s = await cw.crypto.subtle.sign('HMAC', mine, new Uint8Array([1])); log.push('marco acepta la de la ventana ' + s.byteLength); } catch (e) { log.push('marco ' + e.name); }
+          // Clonarla si se puede, como en Chrome: la copia es de la ventana de destino.
           try { const c = structuredClone(k); log.push('clon ' + (c instanceof CryptoKey)); } catch (e) { log.push('clon ' + e.name); }
           try { const c = cw.structuredClone(mine); log.push('clon en marco ' + (c instanceof cw.CryptoKey)); } catch (e) { log.push('clon marco ' + e.name); }
           try { const s = await crypto.subtle.sign.call(cw.crypto.subtle, 'HMAC', mine, new Uint8Array([1])); log.push('this ajeno ' + s.byteLength); } catch (e) { log.push('this ajeno ' + e.name); }
@@ -49,7 +50,7 @@ fn claves_de_otro_realm() {
         "#,
     );
     let r = pump(&mut w, 7);
-    assert_eq!(r, "false true|TypeError|TypeError|marco TypeError|clon DataCloneError|clon marco DataCloneError|this ajeno TypeError");
+    assert_eq!(r, "false true|TypeError|TypeError|marco TypeError|clon true|clon en marco true|this ajeno TypeError");
 }
 
 /// Los metodos de `SubtleCrypto` exigen un `SubtleCrypto` como `this`: si no, la promesa se rechaza

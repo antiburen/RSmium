@@ -190,6 +190,8 @@ function clone(v, transfer, storage) {
         const md = gopd(x, 'message');
         out = md && 'value' in md ? new C(StringC(md.value)) : new C();
         const sd = gopd(x, 'stack'); if (sd && 'value' in sd) defProp(out, 'stack', { __proto__: null, value: StringC(sd.value), writable: true, configurable: true });
+        const cd = gopd(x, 'cause');
+        if (cd !== undefined && 'value' in cd) { apply(mapSet, memo, [x, out]); defProp(out, 'cause', { __proto__: null, value: go(cd.value, depth + 1), writable: true, configurable: true }); }
         break;
       }
       case 'Array': {
@@ -564,13 +566,13 @@ fn setup_global(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
         rt.detach_array_buffer(call.arg(0));
         Ok(Value::UNDEFINED)
     });
-    // Objetos del anfitrion que se pueden clonar dentro del mismo realm (`CryptoKey`; y, salvo para
-    // guardar, como en `history.pushState`, `SharedArrayBuffer` y los objetos de WebAssembly).
+    // Objetos del anfitrion serializables (los mismos que en un mensaje: `worker::copy_host`) y, salvo
+    // para guardar, como en `history.pushState`, `SharedArrayBuffer` y los objetos de WebAssembly.
     let c3 = cx.clone();
     let copy = rt.new_function("", 2, move |rt, call| {
         let (v, storage) = (call.arg(0), call.arg(1) == Value::TRUE);
-        if let Some(k) = (crate::areas::areas().crypto_key_of)(&c3, rt, v) {
-            return (crate::areas::areas().crypto_wrap_key)(&c3, rt, k);
+        if let Some(copy) = crate::worker::copy_host(&c3, rt, v)? {
+            return Ok(copy);
         }
         if let Some(m) = rt.shared_memory_of(v) {
             if storage {

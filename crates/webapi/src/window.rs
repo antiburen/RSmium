@@ -1665,7 +1665,7 @@ impl Window {
         });
     }
     /// URL de datos creada con `URL.createObjectURL`: tipo y bytes.
-    pub fn resolve_blob_url(&self, url: &str) -> Option<(String, std::rc::Rc<[u8]>)> {
+    pub fn resolve_blob_url(&self, url: &str) -> Option<(String, std::sync::Arc<[u8]>)> {
         crate::data::resolve_blob_url(&self.cx, url)
     }
     // ---- memoria ----

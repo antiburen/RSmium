@@ -468,7 +468,7 @@ pub struct FetchRequest {
     pub url: String,
     pub method: String,
     pub headers: Vec<(String, String)>,
-    pub body: Option<Rc<[u8]>>,
+    pub body: Option<Arc<[u8]>>,
     /// `cors`, `no-cors`, `same-origin` o `navigate`.
     pub mode: String,
     /// `omit`, `same-origin` o `include`.

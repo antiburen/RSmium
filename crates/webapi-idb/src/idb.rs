@@ -673,6 +673,9 @@ fn scan(items: &[CItem], pos: usize, depth: u32, objs: &mut Option<&mut Vec<usiz
             p
         }
         19 => pos + 4,
+        32 => pos + 3,
+        34 => pos + 4,
+        35 => scan(items, pos + 4, depth + 1, objs)?,
         20 | 21 => {
             let start = if t == 20 { pos + 3 } else { pos + 2 };
             let n = num_at(items, start - 1)? as usize;
@@ -757,6 +760,7 @@ fn refs(items: &[CItem], pos: usize, depth: u32, out: &mut Vec<usize>) -> Option
     Some(match t {
         15 => refs(items, pos + 2, depth + 1, out)? + 2,
         16 => refs(items, pos + 1, depth + 1, out)? + 2,
+        35 => refs(items, pos + 4, depth + 1, out)?,
         17 | 18 => {
             let n = num_at(items, pos + 1)? as usize;
             let n = if t == 17 { n.checked_mul(2)? } else { n };

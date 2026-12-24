@@ -16,6 +16,7 @@ use crate::obj::ObjData;
 use rsm_js::{CallInfo, HostResult, Rooted, Runtime, Value};
 use rsm_url::Url;
 use std::rc::Rc;
+use std::sync::Arc;
 
 fn headers_of(cx: &Cx, rt: &Runtime, v: Value) -> Option<u64> {
     let d = cx.obj_data(rt, v)?;
@@ -1064,12 +1065,12 @@ fn finish_one(cx: &Cx, rt: &mut Runtime, resp: Value, ok: bool) -> Res<()> {
         return fail_body(cx, rt, resp, e);
     }
     let Some(d) = response_of(cx, rt, resp) else { return Ok(()) };
-    let bytes: Rc<[u8]> = with_resp(cx, d, |r| {
-        let b: Rc<[u8]> = std::mem::take(&mut r.partial).into();
+    let bytes: Arc<[u8]> = with_resp(cx, d, |r| {
+        let b: Arc<[u8]> = std::mem::take(&mut r.partial).into();
         r.body = Body::Bytes(b.clone());
         b
     })
-    .unwrap_or_else(|| Rc::from(&[][..]));
+    .unwrap_or_else(|| Arc::from(&[][..]));
     let s = net_stream(cx, rt, resp)?;
     if s.is_object() {
         data::stream_close(cx, rt, s)?;
@@ -1209,7 +1210,7 @@ fn xhr_send_sync(
     url: String,
     method: String,
     headers: Vec<(String, String)>,
-    body: Option<Rc<[u8]>>,
+    body: Option<Arc<[u8]>>,
     creds: bool,
     timeout: u32,
 ) -> HostResult {
@@ -1354,7 +1355,7 @@ fn xhr_send(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
                 let _ = r.headers.append("content-type", &ct);
             }
         });
-        body = Some(Rc::<[u8]>::from(b));
+        body = Some(Arc::<[u8]>::from(b));
     }
     let (url, headers, creds, timeout, sync) = with_xhr(cx, d, |r| {
         r.send_flag = true;
@@ -1638,7 +1639,7 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
                         ty: "default".into(),
                         url: String::new(),
                         redirected: false,
-                        body: Body::Bytes(Rc::from([])),
+                        body: Body::Bytes(Arc::from([])),
                         used: false,
                         partial: Vec::new(),
                     },
@@ -2107,7 +2108,7 @@ pub fn send_beacon(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> HostResult {
     let data = c.arg(1);
     crate::data::reject_shared(cx, rt, data, "Failed to execute 'sendBeacon' on 'Navigator'")?;
     // El cuerpo y su tipo, como en `fetch`; un flujo no se puede enviar.
-    let (body, ctype): (Option<Rc<[u8]>>, Option<String>) = if data.is_nullish() {
+    let (body, ctype): (Option<Arc<[u8]>>, Option<String>) = if data.is_nullish() {
         (None, None)
     } else {
         let tag = cx.misc(rt, "tagOf");

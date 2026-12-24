@@ -31,6 +31,7 @@ use rsm_js::{RealmId, Runtime, Value};
 use rsm_webapi_core::blank::{Child, adopt, children, close, forward, frame_sandbox, in_realm, is_blank_frame, is_retired, kid, kid_nodes, renew_sandbox, up};
 use rsm_webapi_core::cx::{Cx, DocSlot, Res};
 use rsm_webapi_core::global::Install;
+use rsm_webapi_host::canvas_api::CanvasBackend;
 use rsm_webapi_host::csp::Policy;
 use rsm_webapi_host::host::{
     BlankNavigation, BlankSandbox, BoxSizes, Computed, ConsoleLevel, ControlState, Destination, FetchRequest, FrameStep, FrameView, HistoryCommand, Host,
@@ -417,6 +418,10 @@ impl Host for BlankHost {
         if matches!(op, WindowOp::Open { .. } | WindowOp::Close(Some(WindowRef::Popup(_))) | WindowOp::Focus(WindowRef::Popup(_))) {
             self.with((), |h| h.window_op(op));
         }
+    }
+    /// Los lienzos son de quien contiene el marco, que es quien sabe hacerlos.
+    fn canvas_backend(&mut self) -> Option<Box<dyn CanvasBackend>> {
+        self.with(None, |h| h.canvas_backend())
     }
     fn viewport(&mut self) -> Viewport {
         let hidden = Viewport { width: 0.0, height: 0.0, ..Viewport::default() };

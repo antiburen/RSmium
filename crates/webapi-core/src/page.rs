@@ -75,7 +75,7 @@ pub struct PageState {
     pub net: crate::net::NetState,
     pub ws: crate::websocket::WsState,
     pub media: crate::areas::Pending,
-    pub blob_urls: std::collections::HashMap<String, (String, std::rc::Rc<[u8]>)>,
+    pub blob_urls: std::collections::HashMap<String, (String, std::sync::Arc<[u8]>)>,
     /// URL `blob:` de cada `MediaSource` (la URL lo mantiene vivo hasta revocarla).
     pub media_sources: std::collections::HashMap<String, rsm_js::Rooted>,
     /// En la ventana: los `MediaSourceHandle` recibidos de workers, por su numero.

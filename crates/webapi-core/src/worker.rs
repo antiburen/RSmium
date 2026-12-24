@@ -90,7 +90,8 @@ pub enum Item {
 #[doc(hidden)] // interno de rsm-webapi
 pub enum HostItem {
     Blob {
-        bytes: Vec<u8>,
+        /// Los mismos bytes, sin copiarlos, mientras el mensaje no salga del proceso.
+        bytes: Arc<[u8]>,
         ty: String,
         file: Option<(String, f64)>,
     },
@@ -119,6 +120,12 @@ pub enum HostItem {
         placeholder: Option<Arc<crate::canvas::Placeholder>>,
     },
     CryptoKey(Arc<rsm_crypto::Key>),
+    /// `DOMRect`, `DOMPoint` o `DOMMatrix`, o sus versiones de solo lectura (ver
+    /// [`crate::geometry::Kind`]), con sus numeros.
+    Geometry {
+        kind: crate::geometry::Kind,
+        values: Vec<f64>,
+    },
     /// `SharedArrayBuffer`: la misma memoria, que solo viaja dentro del grupo de agentes (la ventana
     /// y sus workers dedicados, en este proceso); fuera de el, `DataCloneError`.
     SharedBuffer(Arc<rsm_shmem::SharedMemory>),
@@ -196,6 +203,7 @@ impl Item {
             Item::Host(HostItem::ImageData { rgba, .. }) => rgba.len(),
             Item::Host(HostItem::Port { pending, .. }) => pending.iter().map(|m| message_size(m)).sum(),
             Item::Host(HostItem::MediaHandle(_)) => 8,
+            Item::Host(HostItem::Geometry { values, .. }) => values.len() * 8,
             _ => 0,
         }
     }
@@ -226,7 +234,7 @@ const AB = ArrayBuffer, abLen = gopd(AB.prototype, 'byteLength').get, abResizabl
 const ctors = { __proto__: null, Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array, Float16Array };
 const errors = { __proto__: null, Error, EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError };
 function push(a, v) { defProp(a, a.length, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); }
-let kindOf = null, fail = null, tracking = null, excRecord = null, classOf = null;
+let kindOf = null, fail = null, tracking = null, excRecord = null, classOf = null, isGeometry = null;
 // `streams`: lo que sabe transferir flujos (su area), o `undefined`.
 function ser(v, transfer, streams) {
   const out = [], memo = new MapC(), tset = new MapC(), sset = new MapC(), tl = [];
@@ -300,8 +308,10 @@ function ser(v, transfer, streams) {
       }
       // La misma memoria (dentro del grupo de agentes) y los objetos de WebAssembly que se pueden enviar.
       case 'SharedArrayBuffer': push(out, 27); push(out, x); return;
-      // De una interfaz del navegador hecha en JS: aqui la etiqueta es la suya.
+      // De una interfaz del navegador hecha en JS: `DOMPoint` y `DOMMatrix`, y, con su etiqueta, las
+      // de WebAssembly.
       case 'Platform': {
+        if (isGeometry(x)) { push(out, 22); push(out, x); return; }
         const t = tag(x);
         if (t !== '[object WebAssembly.Module]' && t !== '[object WebAssembly.Memory]') break;
         push(out, 28); push(out, x); return;
@@ -325,8 +335,11 @@ function ser(v, transfer, streams) {
       }
       case 'Error': {
         let name = StringC(x.name); if (!(name in errors)) name = 'Error';
-        const md = gopd(x, 'message'), sd = gopd(x, 'stack');
-        push(out, 19); push(out, name); push(out, md && 'value' in md ? StringC(md.value) : undefined); push(out, sd && 'value' in sd ? StringC(sd.value) : undefined);
+        const md = gopd(x, 'message'), sd = gopd(x, 'stack'), cd = gopd(x, 'cause');
+        const cause = cd !== undefined && 'value' in cd;
+        // La etiqueta 19 es la de los errores sin causa, como se guardaron siempre.
+        push(out, cause ? 35 : 19); push(out, name); push(out, md && 'value' in md ? StringC(md.value) : undefined); push(out, sd && 'value' in sd ? StringC(sd.value) : undefined);
+        if (cause) go(cd.value, depth + 1);
         return;
       }
       case 'Array': case 'Object': {
@@ -390,10 +403,11 @@ function deser(a, streams) {
       case 16: { const slot = objs.length; push(objs, null); const b = go(depth + 1); const off = rd(), len = rd(); const o = len === undefined ? new DV(b, off) : new DV(b, off, len); objs[slot] = o; return o; }
       case 17: { const m = reg(new MapC()); const c = rd(); for (let j = 0; j < c; j++) { const k = go(depth + 1); const v = go(depth + 1); apply(mapSet, m, [k, v]); } return m; }
       case 18: { const s = reg(new SetC()); const c = rd(); for (let j = 0; j < c; j++) apply(setAdd, s, [go(depth + 1)]); return s; }
-      case 19: {
+      case 19: case 35: {
         const name = rd(), msg = rd(), stack = rd(); const C = errors[name] || ErrorC;
         const o = reg(msg === undefined ? new C() : new C(msg));
         if (stack !== undefined) defProp(o, 'stack', { __proto__: null, value: stack, writable: true, configurable: true });
+        if (t === 35) defProp(o, 'cause', { __proto__: null, value: go(depth + 1), writable: true, configurable: true });
         return o;
       }
       case 20: case 21: {
@@ -406,7 +420,7 @@ function deser(a, streams) {
   };
   return go(0);
 }
-return { ser, deser, hooks: (k, f, t, e, c) => { kindOf = k; fail = f; tracking = t; excRecord = e; classOf = c; } };
+return { ser, deser, hooks: (k, f, t, e, c, g) => { kindOf = k; fail = f; tracking = t; excRecord = e; classOf = c; isGeometry = g; } };
 })()"#;
 
 /// Para los clonados: si una vista sigue a su buffer; `undefined` si esta fuera de el.
@@ -419,16 +433,29 @@ pub(crate) fn class_hook(rt: &mut Runtime) -> Value {
     rt.new_function("", 1, |rt, call| rt.builtin_class(call.arg(0)).map_or(Ok(Value::UNDEFINED), |c| rt.string(c).map_err(|e| e.value)))
 }
 
+/// La ventana duena de `v` si es un objeto del anfitrion de otra del mismo runtime: solo lo
+/// entienden sus tablas.
+fn other_owner(cx: &Cx, rt: &Runtime, v: Value) -> Option<std::rc::Rc<Cx>> {
+    rt.host_data(v)?;
+    crate::blank::owner_of(cx, rt, v).map(|o| o.0)
+}
+
 /// Clase de un objeto para el serializador: 0 si es un objeto JS normal, -1 si no se puede
-/// clonar, 1 serializable, 2 solo transferible (`MessagePort`). Un `DOMException` (6) se mira
-/// antes, en el enlace.
+/// clonar, 1 serializable, 2 solo transferible (`MessagePort`), 4 y 5 los que ademas se
+/// transfieren (`ImageBitmap`; `OffscreenCanvas` y `MediaSourceHandle`). Un `DOMException` (6) se
+/// mira antes, en el enlace.
 fn kind_of(cx: &Cx, rt: &Runtime, v: Value) -> i32 {
+    let other = other_owner(cx, rt, v);
+    let cx = other.as_deref().unwrap_or(cx);
     if cx.node_of(rt, v).is_some() {
         return -1;
     }
     let Some(d) = cx.obj_data(rt, v) else {
         return if rt.host_data(v).is_some() { -1 } else { 0 };
     };
+    if crate::geometry::is_rect(cx, rt, v) {
+        return 1;
+    }
     let kind = match cx.s.borrow().objs.get(d) {
         Some(ObjData::Blob(_) | ObjData::ImageData(..)) => 1,
         Some(ObjData::Port(_)) => 2,
@@ -529,9 +556,27 @@ pub fn serialize(cx: &Cx, rt: &mut Runtime, v: Value, transfer: Value) -> Res<Ve
     Ok(items)
 }
 
+/// Copia de un objeto serializable del anfitrion, de esta ventana o de otra del runtime, en el
+/// realm activo; `None` si `v` no es ninguno. Es lo que hace un mensaje con ellos, sin mensaje.
+pub(crate) fn copy_host(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Option<Value>> {
+    let other = other_owner(cx, rt, v);
+    let from = other.as_deref().unwrap_or(cx);
+    if !matches!(kind_of(from, rt, v), 1 | 4) && !crate::geometry::is_geometry(from, rt, v)? {
+        return Ok(None);
+    }
+    let item = host_item(from, rt, v, false)?;
+    build_host(cx, rt, item).map(Some)
+}
+
+/// Saca de `v` lo que viaja de el. `cx` es la ventana que llama; el objeto puede ser de otra.
 fn host_item(cx: &Cx, rt: &mut Runtime, v: Value, transferred: bool) -> Res<HostItem> {
+    let other = other_owner(cx, rt, v);
+    let cx = other.as_deref().unwrap_or(cx);
     if let Some(b) = crate::data::blob_of(cx, rt, v) {
-        return Ok(HostItem::Blob { bytes: b.bytes.to_vec(), ty: b.ty, file: b.file });
+        return Ok(HostItem::Blob { bytes: b.bytes, ty: b.ty, file: b.file });
+    }
+    if let Some((kind, values)) = crate::geometry::read(cx, rt, v)? {
+        return Ok(HostItem::Geometry { kind, values });
     }
     if let Some((width, height, rgba)) = crate::canvas::image_data_of(cx, rt, v)? {
         return Ok(HostItem::ImageData { width, height, rgba });
@@ -571,8 +616,10 @@ fn port_data(cx: &Cx, rt: &Runtime, v: Value) -> Option<u64> {
 
 fn new_port_id(cx: &Cx) -> u64 {
     let ctx = child(cx).map_or(0, |c| c.id) as u64;
-    let n = cx.wk.next_port.get() + 1;
-    cx.wk.next_port.set(n);
+    // La cuenta es de la ventana de arriba: sus documentos en blanco no repiten identificadores.
+    let top = crate::blank::family(cx).swap_remove(0);
+    let n = top.wk.next_port.get() + 1;
+    top.wk.next_port.set(n);
     (ctx << 32) | (n & 0xFFFF_FFFF)
 }
 
@@ -651,19 +698,9 @@ pub fn deserialize_ports(cx: &Cx, rt: &mut Runtime, items: Vec<Item>) -> Res<(Va
                 Item::Num(n) => Value::number(n),
                 Item::Str(s) => rt.string_utf16(&s)?,
                 Item::Bytes(b) => rt.array_buffer(&b).map_err(|e| cx.jerr(e))?,
-                Item::Host(HostItem::Blob { bytes, ty, file }) => crate::data::new_blob(cx, rt, crate::data::BlobData { bytes: bytes.into(), ty, file })?,
-                Item::Host(HostItem::ImageData { width, height, rgba }) => crate::canvas::image_data_from(cx, rt, width, height, &rgba)?,
-                Item::Host(HostItem::Bitmap { image, clean }) => crate::canvas::bitmap_from(cx, rt, image, clean)?,
-                Item::Host(HostItem::CryptoKey(k)) => (crate::areas::areas().crypto_wrap_key)(cx, rt, k)?,
-                Item::Host(HostItem::SharedBuffer(m)) => shared_buffer_import(cx, rt, m)?,
-                Item::Host(HostItem::Wasm(w)) => wasm_import(cx, rt, w)?,
-                Item::Host(HostItem::MediaHandle(h)) => (crate::areas::areas().media_handle_import)(cx, rt, h)?,
-                Item::Host(HostItem::Offscreen { backend, width, height, clean, placeholder }) => {
-                    crate::canvas::adopt_offscreen(cx, rt, backend, width, height, clean, placeholder)?
-                }
                 Item::Host(HostItem::Port { id, peer, pending }) => {
                     let mut queue = Vec::with_capacity(pending.len());
-                    let held = cx.wk.transit.borrow_mut().remove(&id).unwrap_or_default();
+                    let held = take_held(cx, id);
                     for items in pending.into_iter().chain(held) {
                         let (v, held) = deserialize_ports(cx, rt, items)?;
                         queue.push((rt.root(v), held.iter().map(|p| rt.root(*p)).collect()));
@@ -678,6 +715,7 @@ pub fn deserialize_ports(cx: &Cx, rt: &mut Runtime, items: Vec<Item>) -> Res<(Va
                     }
                     o
                 }
+                Item::Host(item) => build_host(cx, rt, item)?,
             })
         })()
         .unwrap_or_else(|e| *err.get_or_insert(e));
@@ -692,6 +730,25 @@ pub fn deserialize_ports(cx: &Cx, rt: &mut Runtime, items: Vec<Item>) -> Res<(Va
     let r = call(cx, rt, f, Value::UNDEFINED, &[arr, streams]);
     drop(keep);
     Ok((r?, ports))
+}
+
+/// El objeto de un [`HostItem`] que no es un puerto, en el realm activo, que es el de `cx`.
+fn build_host(cx: &Cx, rt: &mut Runtime, item: HostItem) -> Res<Value> {
+    match item {
+        HostItem::Blob { bytes, ty, file } => crate::data::new_blob(cx, rt, crate::data::BlobData { bytes, ty, file }),
+        HostItem::ImageData { width, height, rgba } => crate::canvas::image_data_from(cx, rt, width, height, &rgba),
+        HostItem::Bitmap { image, clean } => crate::canvas::bitmap_from(cx, rt, image, clean),
+        HostItem::CryptoKey(k) => (crate::areas::areas().crypto_wrap_key)(cx, rt, k),
+        HostItem::Geometry { kind, values } => crate::geometry::build(cx, rt, kind, &values),
+        HostItem::SharedBuffer(m) => shared_buffer_import(cx, rt, m),
+        HostItem::Wasm(w) => wasm_import(cx, rt, w),
+        HostItem::MediaHandle(h) => (crate::areas::areas().media_handle_import)(cx, rt, h),
+        HostItem::Offscreen { backend, width, height, clean, placeholder } => {
+            crate::canvas::adopt_offscreen(cx, rt, backend, width, height, clean, placeholder)
+        }
+        // Un puerto lo adopta `deserialize_ports`, que lo entrega aparte.
+        HostItem::Port { .. } => Err(dom_err(cx, rt, "DataCloneError", "The object could not be cloned.")),
+    }
 }
 
 /// Puertos de un mensaje, tambien los que van en mensajes pendientes de otros puertos.
@@ -729,6 +786,13 @@ pub(crate) fn port_send(cx: &Cx, rt: &mut Runtime, target: u64, data: Value, tra
 
 /// Lleva un mensaje de puerto a quien tenga ahora el puerto `target` (en la ventana).
 fn route_port(cx: &Cx, from: u32, target: u64, items: Vec<Item>) {
+    // Un puerto transferido entre una ventana y el documento en blanco de un marco suyo (en
+    // cualquier sentido) esta en las tablas del otro.
+    if !cx.wk.ports.borrow().contains_key(&target)
+        && let Some(other) = crate::blank::family(cx).into_iter().find(|w| w.wk.ports.borrow().contains_key(&target))
+    {
+        return queue_port_incoming(&other, target, items);
+    }
     if cx.wk.outside.borrow().contains(&target) {
         match export(cx, from, &items, crate::limits::MAX_WINDOW_MESSAGE) {
             Ok((data, ports)) => cx.host().port_message(target, data, ports),
@@ -764,9 +828,18 @@ fn route_port(cx: &Cx, from: u32, target: u64, items: Vec<Item>) {
 /// Mensaje para un puerto que aun viaja dentro de otro (`postMessage` a la propia ventana): se
 /// entregara con el. Si el puerto no viene hacia aqui, se descarta.
 fn hold_in_transit(cx: &Cx, target: u64, items: Vec<Item>) {
+    let holds = |w: &Cx| w.wk.transit.borrow().contains_key(&target);
+    let other = (!holds(cx)).then(|| crate::blank::family(cx).into_iter().find(|w| holds(w))).flatten();
+    let cx = other.as_deref().unwrap_or(cx);
     if let Some(held) = cx.wk.transit.borrow_mut().get_mut(&target).filter(|h| h.len() < MAX_HELD_MESSAGES) {
         held.push(items);
     }
+}
+
+/// Lo que se guardo para el puerto `id` mientras viajaba, en esta ventana o en la que lo mando.
+fn take_held(cx: &Cx, id: u64) -> Vec<Vec<Item>> {
+    let own = cx.wk.transit.borrow_mut().remove(&id);
+    own.or_else(|| crate::blank::family(cx).into_iter().find_map(|w| w.wk.transit.borrow_mut().remove(&id))).unwrap_or_default()
 }
 
 const MAX_HELD_MESSAGES: usize = 4096;
@@ -913,7 +986,7 @@ impl From<NetRequest> for FetchRequest {
             url: r.url,
             method: r.method,
             headers: r.headers,
-            body: r.body.map(Rc::from),
+            body: r.body.map(Arc::from),
             mode: r.mode,
             credentials: r.credentials,
             cache: r.cache,
@@ -2556,7 +2629,9 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime, worker: bool) -> Res<()> {
     let c3 = cx.clone();
     let exc = rt.new_function("", 1, move |rt, call| crate::exc::clone_record(&c3, rt, call.arg(0)));
     let class = class_hook(rt);
-    call(cx, rt, hooks, Value::UNDEFINED, &[kind, fail, tracking, exc, class])?;
+    let c4 = cx.clone();
+    let geometry = rt.new_function("", 1, move |rt, call| Ok(Value::boolean(crate::geometry::is_geometry(&c4, rt, call.arg(0))?)));
+    call(cx, rt, hooks, Value::UNDEFINED, &[kind, fail, tracking, exc, class, geometry])?;
     if !worker {
         let g = rt.global_object();
         for n in WORKER_ONLY {

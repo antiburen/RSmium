@@ -5,6 +5,7 @@
 use crate::bind::*;
 use crate::cx::{Cx, Res, UNDEF};
 use crate::element::this_element;
+use crate::exc::dom_err;
 use crate::host::{Rect, ScrollBehavior};
 use crate::obj::ObjData;
 use rsm_dom::NodeId;
@@ -35,6 +36,124 @@ fn make_rect(cx: &Cx, rt: &mut Runtime, class: &str, r: Rect, call: Option<&Call
     }
     Ok(v)
 }
+/// Interfaz de Geometry Interfaces de un objeto que se clona.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[doc(hidden)] // interno de rsm-webapi
+pub enum Kind {
+    Rect,
+    RectReadOnly,
+    Point,
+    PointReadOnly,
+    Matrix,
+    MatrixReadOnly,
+}
+
+impl Kind {
+    /// En el orden del numero con el que cada una viaja (y el que usa `matrix.rs`).
+    const ALL: [Kind; 6] = [Kind::Rect, Kind::RectReadOnly, Kind::Point, Kind::PointReadOnly, Kind::Matrix, Kind::MatrixReadOnly];
+
+    pub fn code(self) -> u8 {
+        self as u8
+    }
+
+    pub fn from_code(code: u8) -> Option<Kind> {
+        Kind::ALL.get(usize::from(code)).copied()
+    }
+
+    /// Cuantos numeros lleva: una matriz, 6 si es 2D y 16 si no.
+    pub fn takes(self, n: usize) -> bool {
+        match self {
+            Kind::Matrix | Kind::MatrixReadOnly => n == 6 || n == 16,
+            _ => n == 4,
+        }
+    }
+}
+
+/// `v` es un `DOMRect` o `DOMRectReadOnly` de esta ventana.
+pub(crate) fn is_rect(cx: &Cx, rt: &Runtime, v: Value) -> bool {
+    rect_kind(cx, rt, v).is_some()
+}
+
+fn rect_kind(cx: &Cx, rt: &Runtime, v: Value) -> Option<Kind> {
+    let (class, _) = cx.own_data(rt, v)?;
+    if class == cx.c().get("DOMRect") { Some(Kind::Rect) } else { (class == cx.c().get("DOMRectReadOnly")).then_some(Kind::RectReadOnly) }
+}
+
+/// Los numeros de un `DOMPoint` o una `DOMMatrix` (de esta ventana o de otra del runtime), que
+/// escribe `matrix.rs`: `[interfaz, numeros...]` o `undefined`.
+fn scripted(cx: &Cx, rt: &mut Runtime, v: Value) -> HostResult {
+    // Solo una instancia de una interfaz hecha en JS puede serlo.
+    if rt.builtin_class(v) != Some("Platform") {
+        return Ok(Value::UNDEFINED);
+    }
+    // Lo que guarda cada uno esta en la ventana de su constructor, que no siempre es la del objeto
+    // (`new marco.DOMPointReadOnly()` crea uno de quien llama): se pregunta a las de este origen.
+    let mut windows = crate::blank::family(cx);
+    if let Some((agent, _)) = crate::agent::of(&windows[0]) {
+        for page in agent.live() {
+            windows.extend(std::iter::once(page.cx.clone()).chain(crate::blank::descendants(&page.cx).into_iter().map(|c| c.cx)));
+        }
+    }
+    for w in std::iter::once(cx.self_rc()).chain(windows) {
+        let f = w.misc(rt, "domRead");
+        if f.is_object() {
+            let found = rt.call_raw(f, Value::UNDEFINED, &[v])?;
+            if found.is_object() {
+                return Ok(found);
+            }
+        }
+    }
+    Ok(Value::UNDEFINED)
+}
+
+/// `v` es un objeto de Geometry Interfaces (un `DOMRect`, de la ventana `cx`).
+pub(crate) fn is_geometry(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<bool> {
+    Ok(is_rect(cx, rt, v) || scripted(cx, rt, v)?.is_object())
+}
+
+/// La interfaz y los numeros de `v`, si es de Geometry Interfaces; `cx` es su ventana.
+pub(crate) fn read(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Option<(Kind, Vec<f64>)>> {
+    if let Some(kind) = rect_kind(cx, rt, v) {
+        let mut values = Vec::with_capacity(4);
+        for k in ["x", "y", "w", "h"] {
+            values.push(rect_field(cx, rt, v, k)?);
+        }
+        return Ok(Some((kind, values)));
+    }
+    let list = scripted(cx, rt, v)?;
+    if !list.is_object() {
+        return Ok(None);
+    }
+    let keep = rt.root(list);
+    let n = get(cx, rt, list, "length")?.as_number().unwrap_or(0.0) as u32;
+    let mut all = Vec::with_capacity(17);
+    for i in 0..n.min(17) {
+        all.push(rt.get_index(list, i).map_err(|e| cx.jerr(e))?.as_number().unwrap_or(f64::NAN));
+    }
+    drop(keep);
+    let Some((&code, values)) = all.split_first() else { return Ok(None) };
+    Ok(Kind::from_code(code as u8).filter(|k| k.takes(values.len())).map(|k| (k, values.to_vec())))
+}
+
+/// El objeto de la interfaz `kind` con esos numeros, en el realm activo, que es el de `cx`.
+pub(crate) fn build(cx: &Cx, rt: &mut Runtime, kind: Kind, values: &[f64]) -> HostResult {
+    let class = match kind {
+        Kind::Rect => "DOMRect",
+        Kind::RectReadOnly => "DOMRectReadOnly",
+        _ => {
+            let list: Vec<Value> = values.iter().map(|&n| Value::number(n)).collect();
+            let list = rt.array(&list)?;
+            let keep = rt.root(list);
+            let f = cx.misc(rt, "domMake");
+            let v = rt.call_raw(f, Value::UNDEFINED, &[Value::number(f64::from(kind.code())), list]);
+            drop(keep);
+            return v;
+        }
+    };
+    let &[x, y, width, height] = values else { return Err(dom_err(cx, rt, "DataCloneError", "The object could not be cloned.")) };
+    make_rect(cx, rt, class, Rect { x, y, width, height }, None)
+}
+
 #[doc(hidden)] // interno de rsm-webapi
 pub fn dom_rect(cx: &Cx, rt: &mut Runtime, r: Rect) -> HostResult {
     make_rect(cx, rt, "DOMRect", r, None)

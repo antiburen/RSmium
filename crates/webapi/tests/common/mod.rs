@@ -15,6 +15,8 @@ use std::sync::{Arc, Mutex};
 #[derive(Default)]
 pub struct Shared {
     pub now: Cell<f64>,
+    /// El integrador ofrece lienzos (en blanco: no dibujan).
+    pub canvas: Cell<bool>,
     /// El integrador ofrece service workers.
     pub service_workers: Cell<bool>,
     /// `getComputedStyle` da los estilos de la cascada (hoja del agente, `<style>` y atributos),
@@ -129,6 +131,31 @@ pub fn answer_clipboard(w: &mut Window, sh: &Shared) {
 
 pub struct TestHost(pub Rc<Shared>);
 
+/// Un lienzo que no dibuja: basta para que la ventana ofrezca `ImageData` e `ImageBitmap`.
+struct BlankCanvas;
+impl CanvasBackend for BlankCanvas {
+    fn resize(&mut self, _: u32, _: u32) -> bool {
+        true
+    }
+    fn draw(&mut self, _: &DrawState, _: DrawOp<'_>) {}
+    fn read(&self, _: i32, _: i32, w: u32, h: u32) -> Vec<u8> {
+        vec![0; w as usize * h as usize * 4]
+    }
+    fn write(&mut self, _: i32, _: i32, _: u32, _: u32, _: &[u8]) {}
+    fn snapshot(&self) -> Option<Bitmap> {
+        None
+    }
+    fn measure_text(&mut self, _: &str, _: &FontSpec) -> TextMeasure {
+        TextMeasure::default()
+    }
+    fn encode(&self, _: &[u8], _: u32, _: u32, _: &str, _: Option<f64>) -> Option<(String, Vec<u8>)> {
+        None
+    }
+    fn hit(&mut self, _: &CanvasPath, _: bool, _: Option<(&StrokeStyle, &Matrix)>, _: f32, _: f32) -> bool {
+        false
+    }
+}
+
 /// Resumen no criptografico para probar CSP con hashes.
 pub fn fake_digest(data: &[u8]) -> Vec<u8> {
     let mut h: u64 = 0xcbf29ce484222325;
@@ -195,6 +222,9 @@ impl Host for TestHost {
     }
     fn webgl2_enabled(&mut self) -> bool {
         self.0.webgl2.get()
+    }
+    fn canvas_backend(&mut self) -> Option<Box<dyn CanvasBackend>> {
+        self.0.canvas.get().then(|| Box::new(BlankCanvas) as _)
     }
     fn webgl_backend(&mut self) -> Option<Box<dyn WebGlBackend>> {
         self.0.gl_backends.set(self.0.gl_backends.get() + 1);
@@ -473,12 +503,14 @@ impl Host for TestHost {
 
 /// Servicios de hilo de pruebas: aleatoriedad no criptografica y un contador de avisos.
 pub struct TestThreads {
+    /// Los workers tienen lienzos (en blanco: no dibujan).
+    pub canvas: std::sync::atomic::AtomicBool,
     pub seed: AtomicU64,
     pub wakes: AtomicU64,
 }
 impl Default for TestThreads {
     fn default() -> Self {
-        TestThreads { seed: AtomicU64::new(0x2545F4914F6CDD1D), wakes: AtomicU64::new(0) }
+        TestThreads { canvas: Default::default(), seed: AtomicU64::new(0x2545F4914F6CDD1D), wakes: AtomicU64::new(0) }
     }
 }
 impl ThreadServices for TestThreads {
@@ -497,6 +529,9 @@ impl ThreadServices for TestThreads {
     }
     fn wake(&self) {
         self.wakes.fetch_add(1, Ordering::Relaxed);
+    }
+    fn canvas_backend(&self) -> Option<Box<dyn CanvasBackend>> {
+        self.canvas.load(Ordering::Relaxed).then(|| Box::new(BlankCanvas) as _)
     }
 }
 
