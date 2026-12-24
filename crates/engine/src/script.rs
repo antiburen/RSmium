@@ -702,6 +702,9 @@ impl Bridge {
         self.view((), |v, now| {
             v.flush_for_script(doc, now);
             let finite = |v: f64| if v.is_finite() { v as f32 } else { 0.0 };
+            if controls::scroll_field(v, doc, n, (finite(to.0), finite(to.1))) {
+                return;
+            }
             let from = relative.then(|| v.layout.scroll_metrics(n)).map(|m| (m.left, m.top));
             let (x, y) = v.layout.snap_scroll(n, from, (finite(to.0), finite(to.1)));
             if behavior == w::ScrollBehavior::Smooth {
@@ -866,11 +869,13 @@ impl w::Host for Bridge {
             } else {
                 (c.w, c.h)
             };
+            // Un campo de texto desplaza lo suyo, que no tiene cajas.
+            let (width, height, (left, top)) = controls::scroll_extent(v, doc, n, (cw, ch)).unwrap_or((m.width.max(cw), m.height.max(ch), (m.left, m.top)));
             w::ScrollMetrics {
-                scroll_left: f64::from(m.left),
-                scroll_top: f64::from(m.top),
-                scroll_width: f64::from(m.width.max(cw)),
-                scroll_height: f64::from(m.height.max(ch)),
+                scroll_left: f64::from(left),
+                scroll_top: f64::from(top),
+                scroll_width: f64::from(width),
+                scroll_height: f64::from(height),
                 client_left: if Some(n) == root { 0.0 } else { f64::from(c.x) },
                 client_top: if Some(n) == root { 0.0 } else { f64::from(c.y) },
                 client_width: f64::from(cw),

@@ -309,6 +309,20 @@ fn percentages_in_a_fieldset_come_from_its_height_less_what_the_legend_sticks_ou
 }
 
 #[test]
+fn a_text_area_scrolls_its_own_text() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><style>textarea { font: 20px/20px Ahem, monospace; border: 3px solid; padding: 5px; width: 100px; height: 40px }</style><body><textarea id=a></textarea>");
+    t.js("a.value = '1\\n2\\n3\\n4\\n5';");
+    assert_eq!(t.js("[a.clientHeight, a.scrollHeight, a.scrollTop].join(' ')"), "50 110 0");
+    assert_eq!(t.js("a.scrollTop = 1000; const fondo = a.scrollTop; a.scrollBy(0, -20); [fondo, a.scrollTop].join(' ')"), "60 40");
+    // Lo que hace una pagina para que crezca con su texto.
+    assert_eq!(
+        t.js("a.style.height = 'auto'; a.style.height = a.scrollHeight - 10 + 'px'; [a.clientHeight, a.scrollHeight, a.scrollTop === 0].join(' ')"),
+        "110 110 true"
+    );
+}
+
+#[test]
 fn a_text_field_line_is_never_shorter_than_normal() {
     let mut t = Test::scripted();
     t.load("<!DOCTYPE html><style>input, textarea { font: 20px/1px monospace; border: 0; padding: 0 } #n { line-height: normal }</style><body><input id=i><input id=n><textarea id=a rows=1></textarea>");

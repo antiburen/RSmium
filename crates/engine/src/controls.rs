@@ -310,6 +310,32 @@ impl Field {
     }
 }
 
+/// Lo que mide el texto de un campo, con su relleno, y cuanto esta desplazado: lo que dicen
+/// `scrollWidth`, `scrollTop`... `client` es su caja de relleno.
+pub(crate) fn scroll_extent(v: &View, doc: &Document, n: NodeId, client: (f32, f32)) -> Option<(f32, f32, (f32, f32))> {
+    let (content, st) = content_box(v, n)?;
+    let f = field(v, doc, n, content, &st)?;
+    let width = f.text.width() + (client.0 - content.w);
+    let height = if f.multiline { f.text.height() + (client.1 - content.h) } else { client.1 };
+    // Menos de medio pixel no es desbordar: son los redondeos de medir el texto.
+    let extent = |text: f32, client: f32| if text < client + 0.5 { client } else { text };
+    Some((extent(width, client.0), extent(height, client.1), f.scroll))
+}
+
+/// `scrollTo` de un campo: desplaza su texto. `false` si el nodo no es un campo.
+pub(crate) fn scroll_field(v: &mut View, doc: &Document, n: NodeId, to: (f32, f32)) -> bool {
+    let client = v.layout.client_rect(n);
+    let Some((width, height, _)) = scroll_extent(v, doc, n, (client.w, client.h)) else { return false };
+    let to = (to.0.clamp(0.0, width - client.w), to.1.clamp(0.0, height - client.h));
+    if let Some(c) = v.shared.forms.borrow_mut().get_mut(n)
+        && c.scroll != to
+    {
+        c.scroll = to;
+        v.canvas.stale = true;
+    }
+    true
+}
+
 /// Caja de contenido de un control, a partir de su caja de borde en el viewport.
 pub(crate) fn content_box(v: &View, n: NodeId) -> Option<(LRect, std::rc::Rc<ComputedStyle>)> {
     let r = v.layout.bounding_client_rect(n)?;
@@ -330,7 +356,9 @@ pub(crate) fn field(v: &View, doc: &Document, n: NodeId, content: LRect, st: &Co
     let shown = if masked { DOT.repeat(stops.len().saturating_sub(1)) } else { String::new() };
     let wrap = (multiline && st.text.text_wrap_mode == TextWrapMode::Wrap && doc.attr(n, "wrap") != Some("off")).then_some(content.w.max(lh));
     let text = FieldText::new(&shaper, &style_of(st), lh, if masked { &shown } else { value }, wrap);
-    Some(Field { text, content, scroll: c.scroll, masked, stops, multiline })
+    // Si el texto o la caja cambiaron, lo desplazado no pasa de lo que ahora sobra.
+    let scroll = (c.scroll.0.min((text.width() + 1.0 - content.w).max(0.0)), c.scroll.1.min((text.height() - content.h).max(0.0)));
+    Some(Field { text, content, scroll, masked, stops, multiline })
 }
 
 pub(crate) fn label(p: &mut Painter, st: &ComputedStyle, text: &str, x: f32, baseline: f32, color: Color) -> f32 {
