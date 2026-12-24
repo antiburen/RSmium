@@ -2942,7 +2942,9 @@ impl Processes {
                 };
                 // El script principal de un worker que el navegador aun no conocia.
                 let new_worker = slot.is_some() && worker != 0;
-                if !lists.is_empty() && Url::parse(&url).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && !crate::csp::allowed(&lists, &u, &own)) {
+                let early = self.sw.early_preload(page, mode, &headers, &url);
+                let checked = early.is_none() && !lists.is_empty();
+                if checked && Url::parse(&url).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && !crate::csp::allowed(&lists, &u, &own)) {
                     let _ = self.send(host_id, ToRenderer::NetEnd { page, request, error: Some(NetErrorCode::Blocked), body: None });
                     return;
                 }
@@ -2985,8 +2987,6 @@ impl Processes {
                 // La de una precarga ya esta en camino.
                 // (De un hilo, `build_request` deja `navigate` en `same-origin`: se mira lo que pidio.)
                 let navigate = mode == rsm_protocol::RequestMode::Navigate;
-                let marked = navigate && headers.iter().any(|h| h.0.eq_ignore_ascii_case(rsm_sw::op::PRELOAD_HEADER));
-                let early = if marked { self.sw.take_preload(page, &req.url) } else { None };
                 if early.is_none()
                     && let Some(saved) = self.sw.saved_request(page, &req, navigate, range.as_deref())
                 {

@@ -1220,7 +1220,8 @@ fn route(path: &str, state: &Mutex<Served>) -> (&'static str, &'static str, &'st
         "/sw/dato" => ("200 OK", "text/plain", "", "red".into()),
         "/sw/precarga" => page(PRECARGA),
         "/sw/precarga-fuera" => page(PRECARGA_FUERA),
-        "/sw/precarga.js" => js(SW_PRECARGA),
+        // Su `connect-src` no mira la recogida de la precarga.
+        "/sw/precarga.js" => ("200 OK", "text/javascript", "Content-Security-Policy: connect-src 'none'\r\n", SW_PRECARGA.to_string()),
         "/sw/pre/pagina" => ("200 OK", "text/html", "", says("'precargada'")),
         "/sw/pre/salta" => ("302 Found", "text/plain", "Location: /fuera\r\n", String::new()),
         "/sw/obreros" => page(OBREROS),

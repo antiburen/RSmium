@@ -680,9 +680,12 @@ fn start_fetch(cx: &Cx, rt: &mut Runtime, call: &CallInfo, in_box: bool) -> Host
         rt.reject_promise_with(p, e).map_err(|e| cx.jerr(e))?;
         return Ok(p);
     };
-    // CSP `connect-src` (tambien para `data:` y `blob:`): negada, error de red.
+    // CSP `connect-src` (tambien para `data:` y `blob:`): negada, error de red. La recogida de una
+    // precarga de navegacion no es una peticion del service worker: no la mira (el navegador, que
+    // sabe si la precarga existe, lo vuelve a decidir). Es `rsm_sw::op::PRELOAD_HEADER`.
+    let pickup = mode == "navigate" && headers.iter().any(|h| h.0.eq_ignore_ascii_case("service-worker-navigation-preload"));
     let mark = crate::csp::mark(cx);
-    let allowed = crate::csp::check_connect(cx, &u);
+    let allowed = pickup || crate::csp::check_connect(cx, &u);
     crate::csp::locate(cx, rt, mark);
     if !allowed {
         let e = csp_error(cx, rt);

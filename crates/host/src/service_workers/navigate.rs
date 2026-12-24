@@ -173,6 +173,15 @@ impl ServiceWorkers {
         Some(self.preloads.remove(&key)?.2)
     }
 
+    /// La precarga que recoge la peticion marcada del hilo de `page`. No es una peticion del
+    /// worker (su `connect-src` no la mira), y solo vale si la precarga existe.
+    pub(crate) fn early_preload(&mut self, page: PageId, mode: rsm_protocol::RequestMode, headers: &[(String, String)], url: &str) -> Option<Fetch> {
+        if mode != rsm_protocol::RequestMode::Navigate || !headers.iter().any(|h| h.0.eq_ignore_ascii_case(op::PRELOAD_HEADER)) {
+            return None;
+        }
+        self.take_preload(page, &Url::parse(url).ok()?)
+    }
+
     /// El evento `event` acabo o nadie espera ya su respuesta: lo guardado para el se suelta, y
     /// una precarga sin pedir se corta.
     pub(super) fn forget_event(&mut self, incognito: bool, event: u64) {
