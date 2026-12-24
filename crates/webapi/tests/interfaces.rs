@@ -8,6 +8,7 @@ use common::*;
 use rsm_idb::tlv::{Item, frame};
 use rsm_webapi::*;
 use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -363,4 +364,78 @@ fn instanceof_y_herencia_en_cualquier_orden() {
       ].join() });";
     js(&mut w, "new Worker('w.js').postMessage(0);");
     assert_eq!(receive(&mut w, &sh, script), "true,true,true,true,true,boolean");
+}
+
+/// Lo que un guion puede ver de su ventana llamando a los accesores (los del global, `navigator`,
+/// `screen` y `document`): de cada nombre, su tipo; y que contextos de lienzo da.
+const PROBE: &str = "(function () {
+  const out = [];
+  const type = (o, k) => { try { const v = o[k]; return v === null ? 'null' : typeof v; } catch (e) { return 'lanza ' + e.name; } };
+  const all = (name, o) => {
+    const names = new Set();
+    for (let p = o; p && p !== Object.prototype; p = Object.getPrototypeOf(p)) for (const k of Object.getOwnPropertyNames(p)) names.add(k);
+    for (const k of [...names].sort()) if (!/^[0-9]+$/.test(k)) out.push(name + '.' + k + ' ' + type(o, k));
+  };
+  all('window', window);
+  all('navigator', navigator);
+  for (const kind of ['2d', 'webgl', 'webgl2', 'bitmaprenderer']) out.push('lienzo ' + kind + ' ' + (document.createElement('canvas').getContext(kind) === null ? 'no' : 'si'));
+  out.push('seguro ' + isSecureContext);
+  return out.sort().join('\\n');
+})()";
+
+/// El documento en blanco de un marco ofrece lo mismo que la ventana que lo contiene: ni mas en una
+/// pagina `http` (`caches`, `deviceMemory`, `userAgentData`...), ni menos (lienzos, WebGL).
+#[test]
+fn marco_en_blanco_como_su_ventana() {
+    let mut wrong = Vec::new();
+    for url in ["https://example.test/dir/page.html", "http://example.test/dir/page.html"] {
+        let shared = Rc::new(Shared { seed: Cell::new(0x9e3779b97f4a7c15), service_workers: Cell::new(true), ..Default::default() });
+        shared.canvas.set(true);
+        shared.webgl.set(true);
+        shared.webgl2.set(true);
+        let (mut w, _) =
+            window_with_shared("<!DOCTYPE html><html><head></head><body></body></html>", WindowOptions { url: url.into(), ..Default::default() }, shared);
+        let code = json_string(PROBE);
+        let dump = json_string(DUMP);
+        let window_probe = js(&mut w, &format!("(0, eval)({code})"));
+        let window_dump = js(&mut w, &format!("(0, eval)({dump})"));
+        js(&mut w, "self.f = document.createElement('iframe'); document.body.append(f); 'ok'");
+        let frame_probe = js(&mut w, &format!("f.contentWindow.eval({code})"));
+        let frame_dump = js(&mut w, &format!("f.contentWindow.eval({dump})"));
+        for (what, window, frame) in [("accesores", window_probe, frame_probe), ("volcado", window_dump, frame_dump)] {
+            if let Ok(dir) = std::env::var("RSM_VOLCADO") {
+                let scheme = &url[..url.find(':').unwrap_or(0)];
+                std::fs::write(std::path::Path::new(&dir).join(format!("{scheme}-{what}-ventana.txt")), &window).expect("volcado");
+                std::fs::write(std::path::Path::new(&dir).join(format!("{scheme}-{what}-marco.txt")), &frame).expect("volcado");
+            }
+            // `frameElement` es lo unico que ha de diferir: el elemento del marco, o `null` arriba.
+            let lines = |s: &str| s.lines().filter(|l| !l.starts_with("window.frameElement ")).map(str::to_string).collect::<BTreeSet<String>>();
+            let (a, b) = (lines(&window), lines(&frame));
+            let only_window: Vec<&String> = a.difference(&b).collect();
+            let only_frame: Vec<&String> = b.difference(&a).collect();
+            if !only_window.is_empty() || !only_frame.is_empty() {
+                wrong.push(format!("{url}, {what}:\nsolo en la ventana {only_window:#?}\nsolo en el marco {only_frame:#?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Desde el documento en blanco de un marco no se llega a los service workers: las peticiones se
+/// contestan, no se quedan esperando.
+#[test]
+fn service_workers_en_un_marco_en_blanco() {
+    let (mut w, sh) = page("https://example.test/dir/page.html");
+    js(
+        &mut w,
+        "const f = document.createElement('iframe'); document.body.append(f); const sw = f.contentWindow.navigator.serviceWorker; self.log = [];
+         sw.register('/sw.js').then(() => log.push('registrado'), e => log.push('register ' + e.name));
+         sw.getRegistration().then(r => log.push('getRegistration ' + r), e => log.push(e.name));
+         sw.getRegistrations().then(r => log.push('getRegistrations ' + r.length), e => log.push(e.name));
+         'ok'",
+    );
+    for _ in 0..10 {
+        w.run_tasks(1000);
+    }
+    assert_eq!(js(&mut w, "log.sort().join()"), "getRegistration undefined,getRegistrations 0,register InvalidStateError", "{:?}", sh.console.borrow());
 }

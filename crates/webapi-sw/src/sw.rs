@@ -158,6 +158,21 @@ pub fn receive(cx: &Cx, _rt: &mut Runtime, data: &[u8]) -> Res<()> {
     Ok(())
 }
 
+/// Lo que se contesta a una peticion hecha desde el documento en blanco de un marco: aun no puede
+/// registrar ninguno, ni ve los de su pagina. `ready` se queda esperando.
+fn blank_reply(it: &Item) -> Option<Item> {
+    let req = match it.list()?.get(1)? {
+        Item::Num(n) => *n as u32,
+        _ => return None,
+    };
+    Some(match op::code(it)? {
+        op::REGISTER => op::error(req, "InvalidStateError", "Failed to register a ServiceWorker: not supported in the initial document of a frame."),
+        op::GET_REGISTRATION => op::ok(req, Item::Null),
+        op::GET_REGISTRATIONS => op::ok(req, Item::List(Vec::new())),
+        _ => return None,
+    })
+}
+
 type Native = Box<dyn Fn(&Rc<Cx>, &mut Runtime, &rsm_js::CallInfo) -> Res<Value>>;
 
 /// Evalua `sw.js` y le da las primitivas; `start`, el primer mensaje del hilo de un service
@@ -179,7 +194,17 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime, start: Value) -> Res<()> {
                 if op::check(&it).is_err() {
                     return Err(cx.type_error(rt, "Failed to send a service worker message: invalid or too large."));
                 }
-                send(cx, 0, &it);
+                // El documento en blanco de un marco no es un cliente para el navegador: lo que pide
+                // no sale, y lo que espera respuesta la tiene aqui.
+                if rsm_webapi_core::blank::is_blank_frame(cx) {
+                    if let Some(reply) = blank_reply(&it) {
+                        let mut bytes = Vec::new();
+                        frame(&reply, &mut bytes);
+                        receive(cx, rt, &bytes)?;
+                    }
+                } else {
+                    send(cx, 0, &it);
+                }
                 Ok(Value::UNDEFINED)
             }),
         ),

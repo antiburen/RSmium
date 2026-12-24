@@ -108,11 +108,12 @@ fn ningun_objeto_pasa_por_otra_area() {
 }
 
 /// Medido antes de separar las areas (con las variantes de `ObjData` de cada una) y no debe
-/// cambiar. Los marcos en blanco no tienen WebGL (`gl2` es null) y el `MediaSource` y el
-/// `CryptoKey` del marco valen en la ventana: asi era. `TextTrackList.length` aceptaba cualquier
+/// cambiar. El `MediaSource` y el `CryptoKey` del marco valen en la ventana: asi era. Desde que
+/// los marcos en blanco tienen WebGL, como la ventana, `gl2` es un contexto suyo, que vale donde
+/// vale un contexto y en ningun otro sitio (antes era `null`). `TextTrackList.length` aceptaba cualquier
 /// `this` (devolvia 0); desde la revision de seguridad da `TypeError` como los demas.
 const ESPERADO: &str = r#"
-gl2 -> null
+gl2 -> contexto
 ms2 -> object
 key2 -> object
 gl.clear gl -> ok
@@ -127,7 +128,7 @@ gl.clear sbl -> TypeError: Illegal invocation
 gl.clear key -> TypeError: Illegal invocation
 gl.clear plain -> TypeError: Illegal invocation
 gl.clear node -> TypeError: Illegal invocation
-gl.clear gl2 -> TypeError: Illegal invocation
+gl.clear gl2 -> ok
 gl.clear ms2 -> TypeError: Illegal invocation
 gl.clear ranges2 -> TypeError: Illegal invocation
 gl.clear key2 -> TypeError: Illegal invocation
@@ -143,7 +144,7 @@ gl.drawingBufferWidth sbl -> TypeError: Illegal invocation
 gl.drawingBufferWidth key -> TypeError: Illegal invocation
 gl.drawingBufferWidth plain -> TypeError: Illegal invocation
 gl.drawingBufferWidth node -> TypeError: Illegal invocation
-gl.drawingBufferWidth gl2 -> TypeError: Illegal invocation
+gl.drawingBufferWidth gl2 -> ok
 gl.drawingBufferWidth ms2 -> TypeError: Illegal invocation
 gl.drawingBufferWidth ranges2 -> TypeError: Illegal invocation
 gl.drawingBufferWidth key2 -> TypeError: Illegal invocation
@@ -319,10 +320,10 @@ gl.bindBuffer(arg) plain -> TypeError: Failed to execute 'bindBuffer' on 'WebGLR
 gl.uniform1f(arg) plain -> TypeError: Failed to execute 'uniform1f' on 'WebGLRenderingContext': parameter 1 is not of type 'WebGLUniformLocation'.
 URL.createObjectURL plain -> TypeError: Failed to execute 'createObjectURL' on 'URL': Overload resolution failed.
 structuredClone plain -> ok
-gl.bindBuffer(arg) gl2 -> ok
-gl.uniform1f(arg) gl2 -> ok
+gl.bindBuffer(arg) gl2 -> TypeError: Failed to execute 'bindBuffer' on 'WebGLRenderingContext': parameter is not of type 'WebGLBuffer'.
+gl.uniform1f(arg) gl2 -> TypeError: Failed to execute 'uniform1f' on 'WebGLRenderingContext': parameter 1 is not of type 'WebGLUniformLocation'.
 URL.createObjectURL gl2 -> TypeError: Failed to execute 'createObjectURL' on 'URL': Overload resolution failed.
-structuredClone gl2 -> ok
+structuredClone gl2 -> DataCloneError
 "#;
 
 /// Atiende tareas, IndexedDB y la red de mentira (todo falla) hasta que `done` o se agota el tiempo.

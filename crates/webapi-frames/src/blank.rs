@@ -33,6 +33,7 @@ use rsm_webapi_core::cx::{Cx, DocSlot, Res};
 use rsm_webapi_core::global::Install;
 use rsm_webapi_host::canvas_api::CanvasBackend;
 use rsm_webapi_host::csp::Policy;
+use rsm_webapi_host::gl_backend::WebGlBackend;
 use rsm_webapi_host::host::{
     BlankNavigation, BlankSandbox, BoxSizes, Computed, ConsoleLevel, ControlState, Destination, FetchRequest, FrameStep, FrameView, HistoryCommand, Host,
     ImageState, NavigationRequest, OffsetBox, Rect, RequestId, ScreenInfo, ScrollBehavior, ScrollMetrics, SheetInfo, SheetRules, StorageError, StorageKind,
@@ -125,6 +126,8 @@ pub fn child(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<Option<Child>> {
             data_blocked: p.data_blocked,
             time_origin: p.time_origin,
             cross_origin_isolated: p.cross_origin_isolated,
+            // Ya al instalar: lo que solo existe en un contexto seguro se decide ahi.
+            origin: Some(p.origin().serialize()),
             frame_depth: p.frame.depth + 1,
             ancestor_origins: std::iter::once(p.origin().serialize()).chain(p.frame.ancestor_origins.iter().cloned()).collect(),
             frame_name: name,
@@ -422,6 +425,17 @@ impl Host for BlankHost {
     /// Los lienzos son de quien contiene el marco, que es quien sabe hacerlos.
     fn canvas_backend(&mut self) -> Option<Box<dyn CanvasBackend>> {
         self.with(None, |h| h.canvas_backend())
+    }
+    fn webgl_backend(&mut self) -> Option<Box<dyn WebGlBackend>> {
+        self.with(None, |h| h.webgl_backend())
+    }
+    fn webgl2_enabled(&mut self) -> bool {
+        self.with(false, |h| h.webgl2_enabled())
+    }
+    /// La interfaz esta, como en la ventana; lo que se pida con ella se contesta aqui (ver
+    /// `rsm-webapi-sw`).
+    fn service_workers(&mut self) -> bool {
+        self.with(false, |h| h.service_workers())
     }
     fn viewport(&mut self) -> Viewport {
         let hidden = Viewport { width: 0.0, height: 0.0, ..Viewport::default() };

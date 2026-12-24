@@ -13,6 +13,9 @@ globales (`contentWindow.Array`, `eval`...), y desde dentro `parent`, `top` y `f
 realm del mismo runtime: se crea la primera vez que se pide (unos 0,9 MB de heap de JavaScript). Al quitar el marco o cargar en
 él otra cosa deja de estar en el marco, pero lo que se tomó de él sigue funcionando (hay scripts, como el desafío de Cloudflare,
 que sacan así funciones limpias), y se suelta entero cuando nada lo alcanza. Hasta 32 por documento.
+Ofrece lo mismo que la ventana que lo contiene (lienzos 2D y WebGL, y lo que pide un contexto seguro solo si la página lo es).
+`navigator.serviceWorker` está, pero desde él `register` falla con `InvalidStateError`, `getRegistration` y `getRegistrations`
+no encuentran ninguno y `ready` no se cumple. No está comprobado que lo que se dibuje en un lienzo suyo se vea en pantalla.
 Sus métodos y accesores actúan sobre la ventana dueña de su `this`, como en Chrome: YouTube enlaza el `pushState` de un marco en
 blanco al `history` de la página para navegar.
 
