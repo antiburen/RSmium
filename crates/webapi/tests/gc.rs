@@ -7,6 +7,23 @@ use rsm_webapi::{Window, WindowOptions};
 use std::cell::Cell;
 use std::rc::Rc;
 
+/// La ventana de estas pruebas. Con `RSM_JS_ESTRES` (`cargo x probar estres`), el recolector en cada
+/// punto seguro; el presupuesto de cada tarea crece en proporcion, como en las pruebas del motor,
+/// para que un fallo en estres sea un fallo de verdad. Las pruebas que fijan ellas el modo
+/// (`set_gc_stress`) lo siguen fijando.
+fn window() -> (Window, Rc<Shared>) {
+    let stress = std::env::var_os("RSM_JS_ESTRES").is_some();
+    let mut options = WindowOptions { url: "https://example.test/dir/page.html".into(), ..Default::default() };
+    if stress {
+        options.task_time_limit *= 90;
+    }
+    let (mut w, shared) = window_with("<!DOCTYPE html><html><head><title>prueba</title></head><body></body></html>", options);
+    if stress {
+        w.runtime().set_gc_stress(true);
+    }
+    (w, shared)
+}
+
 #[test]
 fn identidad_estable() {
     let (mut w, _) = window();
@@ -78,7 +95,9 @@ fn nodos_separados_se_liberan() {
 
 #[test]
 fn memoria_estable_en_ciclos() {
-    let (mut w, _) = window();
+    // Mide lo que se retiene tras muchisimas creaciones: recogiendo en cada punto seguro tardaria
+    // horas sin ver nada mas.
+    let (mut w, _) = common::window();
     let ciclo = r#"
         for (let i = 0; i < 2000; i++) {
             const d = document.createElement('div');
@@ -568,7 +587,9 @@ fn documentos_sueltos_iteradores_y_nodos_de_otra_ventana_sujetan_su_arbol() {
 /// dentro de ella y sus huecos se reutilizan.
 #[test]
 fn una_tarea_larga_no_acumula_los_eventos_muertos() {
-    let (mut w, _) = window();
+    // Mide lo que se retiene tras muchisimas creaciones: recogiendo en cada punto seguro tardaria
+    // horas sin ver nada mas.
+    let (mut w, _) = common::window();
     js(&mut w, "for (let i = 0; i < 300000; i++) new Event('x'); 1");
     let slots = w.host_object_slots();
     assert!(slots < 150_000, "huecos: {slots}");
@@ -577,7 +598,9 @@ fn una_tarea_larga_no_acumula_los_eventos_muertos() {
 /// Los que siguen vivos conservan su dato, con oyentes y todo, mientras otros mueren alrededor.
 #[test]
 fn los_objetos_vivos_conservan_su_dato_durante_la_tarea() {
-    let (mut w, _) = window();
+    // Mide lo que se retiene tras muchisimas creaciones: recogiendo en cada punto seguro tardaria
+    // horas sin ver nada mas.
+    let (mut w, _) = common::window();
     check(
         &mut w,
         r#"

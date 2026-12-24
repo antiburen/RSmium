@@ -249,12 +249,23 @@ pub fn suites(raiz: &Path, solo: Option<&str>, salida: Option<&str>, exigir: boo
     ok
 }
 
-/// `rsm-js` con el recolector en cada punto seguro (`RSM_JS_ESTRES`): un objeto que no se marca o
-/// una barrera que falta fallan siempre, no solo cuando una recoleccion cae justo ahi. Es lento, por
-/// eso es parte aparte (un trabajo paralelo del nocturno) y no va en `completo`.
+/// Lo que se ejecuta con el recolector en cada punto seguro: que y los argumentos de `cargo test`.
+const EN_ESTRES: [(&str, &[&str]); 3] = [
+    ("rsm-js", &["-p", "rsm-js"]),
+    ("la recoleccion de rsm-webapi", &["-p", "rsm-webapi", "--test", "gc"]),
+    ("las clases al azar de rsm-webapi", &["-p", "rsm-webapi", "--test", "dom", CLASES_AL_AZAR]),
+];
+const CLASES_AL_AZAR: &str = "consultas_por_clase_tras_cambios_al_azar";
+
+/// El recolector en cada punto seguro (`RSM_JS_ESTRES`): un objeto que no se marca o una barrera que
+/// falta fallan siempre, no solo cuando una recoleccion cae justo ahi. Es lento, por eso es parte
+/// aparte (un trabajo paralelo del nocturno) y no va en `completo`.
 pub fn estres(raiz: &Path, op: &Opciones) -> Veredicto {
     let op = Opciones { entorno: vec![("RSM_JS_ESTRES", "1")], ..op.clone() };
-    ejecucion::probar(raiz, "rsm-js con el recolector en cada punto seguro", &["-p".into(), "rsm-js".into()], None, false, &op)
+    EN_ESTRES.iter().fold(Veredicto::Bien, |peor, (que, args)| {
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        peor.max(ejecucion::probar(raiz, &format!("{que} con el recolector en cada punto seguro"), &args, None, false, &op))
+    })
 }
 
 pub fn nocturno(raiz: &Path, exigir: bool, con_presupuestos: bool, con_estres: bool, op: &Opciones) -> Veredicto {
@@ -347,6 +358,14 @@ mod pruebas {
         let t = std::fs::read_to_string(proceso::raiz().join(".github/workflows/nocturno.yml")).unwrap();
         assert!(t.contains("cargo x probar nocturno --exigir --sin-estres"));
         assert!(t.contains("run: cargo x probar estres"));
+    }
+
+    #[test]
+    fn las_pruebas_del_estres_existen() {
+        // Un filtro que no casa con ninguna prueba pasa sin ejecutar nada.
+        let t = std::fs::read_to_string(proceso::raiz().join("crates/webapi/tests/dom.rs")).unwrap();
+        assert!(t.contains(&format!("fn {CLASES_AL_AZAR}()")));
+        assert!(proceso::raiz().join("crates/webapi/tests/gc.rs").is_file());
     }
 
     #[test]
