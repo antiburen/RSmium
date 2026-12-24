@@ -3,8 +3,12 @@ AsyncWaiter:: fn finish(self) -> bool
 AsyncWaiter:: fn woken(&self) -> bool
 Budget: fn release(&self, n: u64)
 Budget: fn try_charge(&self, n: u64) -> bool
+Charge:: fn take(bytes: usize) -> Option<Charge>
 Error::Budget
 Error::TooLarge
+Pool:: fn has_room(&self, n: usize) -> bool
+Pool:: fn new(cap: usize) -> Pool
+Pool:: fn used(&self) -> usize
 Rmw::Add
 Rmw::And
 Rmw::Or
@@ -48,10 +52,23 @@ fn aligned(addr: usize, n: usize) -> bool
 fn chunk_bytes(len: usize) -> usize
 fn copied_bytes() -> u64
 impl AsyncWaiter
+impl Budget for Pool
+impl Charge
 impl Drop for AsyncWaiter
+impl Drop for Charge
 impl Drop for SharedMemory
+impl Pool
 impl SharedMemory
 impl std::fmt::Debug for SharedMemory
+mod pool
+pool: fn also_in_pool(first: Arc<dyn Budget>) -> Arc<dyn Budget>
+pool: fn drop_held()
+pool: fn hold_outside(at: usize, bytes: usize, alive: impl Fn() -> bool + 'static) -> bool
+pool: fn set_thread_pool(pool: Arc<Pool>)
+pool: fn sweep_held()
+pool: fn thread_pool() -> Option<Arc<Pool>>
+pool: struct Charge(Option<(Arc<Pool>, u64)>)
+pool: struct Pool
 struct AsyncWaiter
 struct SharedMemory
 trait Budget: Send + Sync

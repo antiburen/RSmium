@@ -196,6 +196,7 @@ use input::{Modifiers, MouseData, TrustedEvent}
 use message::{MAX_MESSAGE_PORTS, validate as validate_message}
 use rsm_webapi_cache::set_in_flight_limit_for_tests as cache_in_flight_limit_for_tests
 use rsm_webapi_core::limits
+use rsm_webapi_core::window_api::clamp_time
 use rsm_webapi_host::credentials
 use rsm_webapi_host::csp::DENY_ALL as CSP_DENY_ALL
 use rsm_webapi_host::csp::redirect_allowed as csp_redirect_allowed

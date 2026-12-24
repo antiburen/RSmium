@@ -83,6 +83,7 @@ Destination:: fn is_navigation(self) -> bool
 Destination:: fn priority(self) -> &'static str
 Feature:: const ALL: [Feature; COUNT] = [Feature::CrossOriginIsolated, Feature::Fullscreen, Feature::PictureInPicture, Feature::ClipboardRead, Feature::ClipboardWrite, Feature::PublicKeyCredentialsCreate, Feature::PublicKeyCredentialsGet]
 Feature:: fn name(self) -> &'static str
+Feeder:: fn hand_over(self, next: Fetch)
 Feeder:: fn send(&self, ev: Event) -> bool
 Fetch:: fn cancel(&self)
 Fetch:: fn canceller(&self) -> Canceller
@@ -144,6 +145,7 @@ Request:: fn navigate(url: Url) -> Request
 Request:: fn subresource(url: Url, document: &Url, destination: Destination, top_level_site: Site) -> Request
 Request:: fn with_range(mut self, start: u64, end: Option<u64>, validator: Option<&str>) -> Request
 ResponseHead:: fn content_range(&self) -> Option<ContentRange>
+ResponseHead:: fn supplied(url: Url, from: Option<Url>, status: u16, status_text: String, headers: Headers, response_type: ResponseType) -> ResponseHead
 Timing:: fn marks(&self) -> [u32; MARKS]
 WebSocket:: fn abort(&self)
 WebSocket:: fn close(&self, code: Option<u16>, reason: &str)
