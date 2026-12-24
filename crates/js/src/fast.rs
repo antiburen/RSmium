@@ -381,6 +381,9 @@ impl Runtime {
 
     #[inline(never)]
     fn global_key(&mut self, k: usize, code: &Code, type_of: bool) -> Res<Value> {
+        if let Some(getter) = self.cached_global_getter(k, code) {
+            return self.call(getter, Value::obj(self.global), &[]);
+        }
         let PropKey::Str(id) = code.keys[k] else { return Ok(Value::UNDEFINED) };
         let v = self.get_global(id, type_of)?;
         let g = self.global;
@@ -405,6 +408,25 @@ impl Runtime {
             });
         }
         Ok(v)
+    }
+
+    /// El getter del accesor del global (`document`, por ejemplo) que la cache de `k` ya tiene
+    /// localizado, para llamarlo sin volver a resolver el nombre. Se relee del hueco cada vez, asi
+    /// que redefinirlo vale enseguida; el receptor lo comprueba el como en cualquier llamada.
+    fn cached_global_getter(&self, k: usize, code: &Code) -> Option<Value> {
+        let pair = &code.ics.get()?[k];
+        let mut ic = pair.0.get();
+        if ic.shape.0 < LEX_SHAPE.0 {
+            ic = pair.1.get();
+        }
+        if ic.holder != self.global || ic.shape != GLOBAL_SHAPE || !self.heap.ic_valid(&ic) {
+            return None;
+        }
+        let cell = self.heap.obj(ic.holder).slots[ic.slot as usize].as_cell()?;
+        let CellData(getter, setter) = self.heap.cells.items[cell.0 as usize];
+        // Sin getter la propiedad aun no tiene valor (`Own::Pending`); sin setter es un accesor del
+        // anfitrion sin materializar. Los dos van por el camino completo.
+        (!getter.is_empty() && !setter.is_empty() && !getter.is_undefined()).then_some(getter)
     }
 
     #[inline(never)]

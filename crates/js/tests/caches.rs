@@ -455,3 +455,29 @@ fn metodos_de_primitivos() {
         ),
     ]);
 }
+
+/// Un accesor del global (`document` en el navegador) cuya cache ya esta caliente: se llama al
+/// getter sin volver a resolver el nombre, y ningun cambio de la propiedad puede quedarse sin ver.
+#[test]
+fn accesores_del_global() {
+    const HOT: &str = "var n = 0; Object.defineProperty(globalThis, 'acc', { get() { return ++n; }, configurable: true });\
+        function lee() { return acc; } calentar(lee);";
+    let after = |change: &str| {
+        format!("{HOT} {change}; var r = []; for (var i = 0; i < 3; i++) {{ try {{ r.push(String(lee())); }} catch (e) {{ r.push(e.name); }} }} r.join()")
+    };
+    check(&[
+        (&after("0"), "201,202,203"),
+        ("Object.defineProperty(globalThis, 'yo', { get() { 'use strict'; return this === globalThis; } }); calentar(() => yo)", "true"),
+        (&after("Object.defineProperty(globalThis, 'acc', { get() { return 'otro'; } })"), "otro,otro,otro"),
+        (&after("Object.defineProperty(globalThis, 'acc', { get: undefined })"), "undefined,undefined,undefined"),
+        (&after("Object.defineProperty(globalThis, 'acc', { get() { throw new TypeError(); } })"), "TypeError,TypeError,TypeError"),
+        (&after("Object.defineProperty(globalThis, 'acc', { value: 'dato', writable: true })"), "dato,dato,dato"),
+        (&after("delete globalThis.acc"), "ReferenceError,ReferenceError,ReferenceError"),
+        (&after("delete globalThis.acc; globalThis.otra = 1; Object.defineProperty(globalThis, 'acc', { get() { return 'nuevo'; } })"), "nuevo,nuevo,nuevo"),
+    ]);
+    // Una declaracion lexica de otro guion oculta la propiedad del global.
+    let mut rt = runtime();
+    assert_eq!(ev_in(&mut rt, &format!("{PRE}{HOT} lee()")), "201");
+    assert_eq!(ev_in(&mut rt, "let acc = 'lexica'; lee()"), "lexica");
+    assert_eq!(ev_in(&mut rt, "lee()"), "lexica");
+}

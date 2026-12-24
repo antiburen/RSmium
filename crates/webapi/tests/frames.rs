@@ -1292,3 +1292,35 @@ fn un_marco_sin_allow_forms_no_envia_ni_ejecuta_la_accion_javascript() {
         assert_eq!(js(&mut w, "log.join(' ')"), expected, "{sandbox}");
     }
 }
+
+/// La cache de un accesor del global llama al getter de su ventana: un marco que recibe otra
+/// ventana no hereda el documento de la anterior, y un atributo reemplazable se ve al cambiarlo.
+#[test]
+fn los_accesores_del_global_leidos_en_caliente_siguen_a_su_ventana() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const f = document.createElement('iframe'); document.body.appendChild(f);
+        const hot = 'function lee() { return document; } for (let i = 0; i < 100; i++) lee();';
+        f.contentWindow.eval(hot);
+        const viejo = f.contentWindow.lee, primero = f.contentDocument;
+        eq(viejo() === primero, true);
+        f.remove(); document.body.appendChild(f);
+        const segundo = f.contentDocument;
+        eq(segundo === primero, false);
+        f.contentWindow.eval(hot);
+        eq(f.contentWindow.lee() === segundo, true);
+        eq(viejo() === primero, true);
+        function propio() { return document; }
+        for (let i = 0; i < 100; i++) propio();
+        eq(propio() === document, true);
+
+        function yo() { return self; }
+        for (let i = 0; i < 100; i++) yo();
+        eq(yo() === window, true);
+        self = 5;
+        eq(yo(), 5);
+        "#,
+    );
+}
