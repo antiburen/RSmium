@@ -1087,6 +1087,16 @@ impl w::Host for Bridge {
             }
             return self.fresh(doc, None, |v| resolved_transform(v, doc, node, &st));
         }
+        if let Some(side) = ["margin-top", "margin-right", "margin-bottom", "margin-left"].iter().position(|p| *p == property) {
+            let value = self.computed_style(doc, node, None)?.resolved_value(property);
+            if value != "auto" && !value.contains('%') {
+                return None;
+            }
+            return self.fresh(doc, None, |v| {
+                let m = v.layout.used_margin(node, side)?;
+                Some(format!("{}px", (f64::from(m) * 1000.0).round() / 1000.0))
+            });
+        }
         if matches!(property, "grid-template-columns" | "grid-template-rows") {
             // Las pistas reales, incluidas las implicitas; los nombres de linea no se escriben.
             return self.fresh(doc, None, |v| {

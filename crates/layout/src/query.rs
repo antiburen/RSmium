@@ -399,6 +399,44 @@ impl Layout {
         self.tree.box_of(node).is_some()
     }
 
+    /// Margen usado del lado `side` (0 arriba, 1 derecha, 2 abajo, 3 izquierda), para
+    /// `getComputedStyle` cuando el computado es `auto` o un porcentaje: como Chrome, el
+    /// porcentaje resuelto y lo que acabo valiendo `auto` junto al contenido de su bloque.
+    /// `None` si queda el computado: sin caja, en linea, posicionada o elemento flexible con
+    /// `auto`, o con porcentaje en una rejilla.
+    pub fn used_margin(&self, node: NodeId, side: usize) -> Option<f32> {
+        let b = self.tree.box_of(node)?;
+        let x = self.tree.b(b);
+        let float = x.is(FLOAT);
+        if x.is(OOF) || (!float && matches!(x.kind, Kind::Inline | Kind::Text | Kind::Br | Kind::Wbr)) {
+            return None;
+        }
+        let g = self.geo_for(&[b]);
+        let i = g.fragments(b).next()?;
+        let p = g.placed[i as usize];
+        if p.parent == NONE {
+            return None;
+        }
+        let parent = self.frag_in(g, p.parent);
+        let kind = self.tree.b(parent.bx).kind;
+        let cb = parent.content_box();
+        let m = margins(&x.style, cb.w);
+        let set = [m.t, m.r, m.b, m.l][side];
+        match (kind, set) {
+            (Kind::Block | Kind::Flex, Some(v)) => Some(v),
+            (Kind::Block, None) if !float && !x.style.layout.display.is_inline_level() => {
+                let left = p.x - cb.x - relative_offset(&x.style, cb.w, None).0;
+                Some(match side {
+                    1 => cb.w - self.frag_in(g, i).w - left,
+                    3 => left,
+                    _ => 0.0,
+                })
+            }
+            (Kind::Block | Kind::Grid, None) => Some(0.0),
+            _ => None,
+        }
+    }
+
     /// Transformacion de las coordenadas de la caja de borde de un nodo a las del viewport, como
     /// [a, b, c, d, e, f].
     pub fn client_transform(&self, node: NodeId) -> Option<[f32; 6]> {

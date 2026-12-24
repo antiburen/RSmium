@@ -233,3 +233,38 @@ fn elements_from_point_como_chrome() {
     let (got, want): (Vec<&str>, Vec<&str>) = (got.lines().collect(), want.lines().collect());
     assert_eq!(got, want);
 }
+
+/// Los valores son los de Chrome.
+#[test]
+fn computed_margins_of_a_box_are_the_used_ones() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><body style=\"margin:0\"><div id=out></div><script>
+         var margins = (container, float, box) => {
+           out.innerHTML = '<div style=\"display:flow-root;width:200px;' + container + '\">'
+             + (float ? '<div style=\"float:left;width:20px;height:40px\"></div>' : '')
+             + '<div style=\"display:flow-root;width:40px;height:10px;' + box + '\"></div></div>';
+           const s = getComputedStyle(out.firstChild.lastChild);
+           return [s.marginTop, s.marginRight, s.marginBottom, s.marginLeft].join(' ');
+         };</script>",
+    );
+    assert!(t.errors().is_empty(), "{:?}", t.errors());
+    for (container, float, style, used) in [
+        ("", false, "margin:auto", "0px 80px 0px 80px"),
+        ("", true, "margin:auto", "0px 70px 0px 90px"),
+        ("", true, "margin-left:auto", "0px 0px 0px 160px"),
+        ("", true, "margin-right:auto", "0px 140px 0px 0px"),
+        ("", false, "margin:10% 5%", "20px 10px 20px 10px"),
+        ("", false, "margin-left:calc(5px + 10%)", "0px 0px 0px 25px"),
+        ("width:30px", false, "margin:auto", "0px -10px 0px 0px"),
+        ("", false, "position:relative;left:7px;margin:auto", "0px 80px 0px 80px"),
+        ("", false, "float:left;margin:auto", "0px 0px 0px 0px"),
+        ("", false, "display:inline-block;margin:auto 10%", "0px 20px 0px 20px"),
+        ("", false, "display:inline;margin:auto 10%", "auto 10% auto 10%"),
+        ("display:flex", false, "margin-left:10%", "0px 0px 0px 20px"),
+        ("display:none", false, "margin:auto 10%", "auto 10% auto 10%"),
+    ] {
+        let got = t.js(&format!("margins('{container}', {float}, '{style}')"));
+        assert_eq!(got, used, "{container} {float} {style}");
+    }
+}
