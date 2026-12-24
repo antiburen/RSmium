@@ -9,6 +9,7 @@ mod chrome;
 mod legacy;
 mod memory;
 mod notification;
+mod shape;
 
 pub(crate) use notification::{permission_reply, state as notification_state};
 
@@ -32,6 +33,7 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime, worker: bool) -> Res<()> {
     } else {
         install_window(cx, rt)?;
     }
+    shape::install(cx, rt, worker)?;
     // Lo ultimo, con todo instalado.
     crate::idl::apply(cx, rt)
 }

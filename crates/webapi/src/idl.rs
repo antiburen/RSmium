@@ -88,12 +88,12 @@ const CONSTRUCTORS: &[(u32, &str)] = &[
     (0, "Animation DocumentTimeline DOMMatrix DOMMatrixReadOnly WebKitCSSMatrix"),
     (
         1,
-        "AnimationEvent AnimationPlaybackEvent ClipboardEvent CloseEvent CompositionEvent CustomEvent DragEvent ErrorEvent Event EventSource FocusEvent HashChangeEvent InputEvent IntersectionObserver \
+        "AnimationEvent AnimationPlaybackEvent ClipboardEvent WebGLContextEvent SharedWorker CloseEvent CompositionEvent CustomEvent DragEvent ErrorEvent Event EventSource FocusEvent HashChangeEvent InputEvent IntersectionObserver \
          KeyboardEvent KeyframeEffect MediaQueryListEvent MessageEvent MouseEvent MutationObserver Notification PageTransitionEvent PerformanceMark PerformanceObserver PointerEvent PopStateEvent \
          ProgressEvent Request ResizeObserver SecurityPolicyViolationEvent StaticRange StorageEvent SubmitEvent ToggleEvent Touch TouchEvent TrackEvent TransitionEvent UIEvent \
          URL WebSocket WheelEvent Worker",
     ),
-    (2, "File ImageData OffscreenCanvas PromiseRejectionEvent"),
+    (2, "File ImageData OffscreenCanvas PictureInPictureEvent PromiseRejectionEvent"),
     (3, "VTTCue"),
 ];
 

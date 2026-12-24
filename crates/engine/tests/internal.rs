@@ -298,6 +298,17 @@ fn las_matrices_no_usan_nada_de_la_pagina() {
 }
 
 #[test]
+fn la_consola_no_usa_nada_de_la_pagina() {
+    let got = trapped(
+        "",
+        "var group = console.context, make = console.createTask, log = console.log, f = function () { return 7; }, c, t, out",
+        "console.log = function () {}; c = Ap(group, console, ['x']); t = Ap(make, console, ['y']); out = Ap(t.run, t, [f])",
+        "out === 7 && c.log === log",
+    );
+    assert_eq!(got, ("".into(), "true".into()));
+}
+
+#[test]
 fn las_fuentes_no_usan_nada_de_la_pagina() {
     let got = trapped(
         "<style>@font-face { font-family: uno; src: url(a.woff) }</style>",

@@ -104,7 +104,7 @@
   // ---- AudioParam ----
   const RATES = ['a-rate', 'k-rate'];
   class AudioParam {
-    constructor(t) { illegal(t); }
+    constructor(t = void 0) { illegal(t); }
     get value() { const p = own(this, 'param'); return N.pget(p.ctx.id, p.node, p.idx); }
     set value(v) {
       const p = own(this, 'param');
@@ -230,7 +230,7 @@
   const MODES = ['max', 'clamped-max', 'explicit'], INTERPS = ['speakers', 'discrete'];
   const KINDS = { gain: 0, constant: 1, oscillator: 2, buffer: 3, analyser: 4, delay: 5, stereo: 6, biquad: 7, iir: 8, shaper: 9, splitter: 10, merger: 11, compressor: 12, panner: 13, convolver: 14, silent: 15 };
   class AudioNode extends ET {
-    constructor(t) { illegal(t); super(); }
+    constructor(t = void 0) { illegal(t); super(); }
     get context() { return own(this, 'node').ctx.pub; }
     get numberOfInputs() { return own(this, 'node').ins; }
     get numberOfOutputs() { return own(this, 'node').outs; }
@@ -352,7 +352,7 @@
 
   // ---- nodos que suenan cuando se les dice ----
   class AudioScheduledSourceNode extends AudioNode {
-    constructor(t) { illegal(t); super(t); }
+    constructor(t = void 0) { illegal(t); super(t); }
     start(when = 0) { const n = own(this, 'node'); startNode(n, this, 'AudioScheduledSourceNode', when, 0, undefined); }
     stop(when = 0) {
       const n = own(this, 'node');
@@ -844,7 +844,7 @@
   const usedElements = new WS();
 
   class ScriptProcessorNode extends AudioNode {
-    constructor(t) { illegal(t); super(t); }
+    constructor(t = void 0) { illegal(t); super(t); }
     get bufferSize() { return own(this, 'node').size; }
   }
   handlers(ScriptProcessorNode, ['audioprocess']);
@@ -860,7 +860,7 @@
   }
   handlers(AudioWorkletNode, ['processorerror']);
   class AudioParamMap {
-    constructor(t) { illegal(t); }
+    constructor(t = void 0) { illegal(t); }
     get size() { own(this, 'pmap'); return 0; }
     entries() { own(this, 'pmap'); return [][iterSym](); }
     forEach(cb) { own(this, 'pmap'); if (typeof cb !== 'function') throw new TE("Failed to execute 'forEach' on 'AudioParamMap': The callback provided as parameter 1 is not a function."); }
@@ -869,9 +869,10 @@
     keys() { own(this, 'pmap'); return [][iterSym](); }
     values() { own(this, 'pmap'); return [][iterSym](); }
   }
+  dp(AudioParamMap.prototype, iterSym, { value: AudioParamMap.prototype.entries, writable: true, configurable: true });
   const AW = WorkletC || O;
   class AudioWorklet extends AW {
-    constructor(t) { illegal(t); super(); }
+    constructor(t = void 0) { illegal(t); super(); }
   }
   // Sin hilo de audio para los procesadores: addModule falla como una carga fallida.
   const addModule = function addModule(moduleURL, options = undefined) {
@@ -882,11 +883,11 @@
 
   // ---- AudioDestinationNode y AudioListener ----
   class AudioDestinationNode extends AudioNode {
-    constructor(t) { illegal(t); super(t); }
+    constructor(t = void 0) { illegal(t); super(t); }
     get maxChannelCount() { return own(this, 'node').maxc; }
   }
   class AudioListener {
-    constructor(t) { illegal(t); }
+    constructor(t = void 0) { illegal(t); }
     get positionX() { return own(this, 'listener').p[0]; }
     get positionY() { return own(this, 'listener').p[1]; }
     get positionZ() { return own(this, 'listener').p[2]; }
@@ -997,7 +998,7 @@
   // ---- contextos ----
   const STATES = ['suspended', 'running', 'closed'];
   class BaseAudioContext extends ET {
-    constructor(t) { illegal(t); super(); }
+    constructor(t = void 0) { illegal(t); super(); }
     get destination() { return own(this, 'ctx').dest; }
     get sampleRate() { return own(this, 'ctx').rate; }
     get currentTime() { const C = own(this, 'ctx'); return C.closedAt !== undefined ? C.closedAt : N.time(C.id); }

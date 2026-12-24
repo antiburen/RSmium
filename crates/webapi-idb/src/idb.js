@@ -238,7 +238,7 @@
   const stringList = items => N.stringList(items);
 
   class IDBRequest extends ET {
-    constructor(t) { illegal(t); super(); }
+    constructor(t = void 0) { illegal(t); super(); }
     get result() { const r = own(this, 'req'); if (!r.done) throw ex('InvalidStateError', 'The request has not finished.'); return r.result; }
     get error() { const r = own(this, 'req'); if (!r.done) throw ex('InvalidStateError', 'The request has not finished.'); return r.error; }
     get source() { return own(this, 'req').source; }
@@ -247,7 +247,7 @@
   }
   handlers(IDBRequest, ['success', 'error']);
   class IDBOpenDBRequest extends IDBRequest {
-    constructor(t) { illegal(t); super(t); }
+    constructor(t = void 0) { illegal(t); super(t); }
   }
   handlers(IDBOpenDBRequest, ['blocked', 'upgradeneeded']);
 
@@ -297,7 +297,7 @@
 
   // ---- transacciones ----
   class IDBTransaction extends ET {
-    constructor(t) { illegal(t); super(); }
+    constructor(t = void 0) { illegal(t); super(); }
     get objectStoreNames() { const T = own(this, 'txn'); return stringList(T.upgrade ? storeNames(T.conn) : T.names); }
     get mode() { return own(this, 'txn').mode; }
     get durability() { return own(this, 'txn').durability; }
@@ -378,11 +378,11 @@
 
   // ---- base de datos ----
   class IDBDatabase extends ET {
-    constructor(t) { illegal(t); super(); }
+    constructor(t = void 0) { illegal(t); super(); }
     get name() { return own(this, 'db').name; }
     get version() { return own(this, 'db').version; }
     get objectStoreNames() { return stringList(storeNames(own(this, 'db'))); }
-    transaction(storeNames, mode, options) {
+    transaction(storeNames, mode = void 0, options) {
       const C = own(this, 'db');
       need(1, arguments.length, 'transaction');
       let names = convertPath(storeNames, false);
@@ -418,7 +418,7 @@
       mdel(conns, C.id);
       N.send([CLOSE, C.id]);
     }
-    createObjectStore(name, options) {
+    createObjectStore(name, options = void 0) {
       const C = own(this, 'db');
       need(1, arguments.length, 'createObjectStore');
       name = StringC(name);
@@ -511,7 +511,7 @@
 
   // ---- almacenes ----
   class IDBObjectStore {
-    constructor(t) { illegal(t); }
+    constructor(t = void 0) { illegal(t); }
     get name() { return own(this, 'store').S.name; }
     set name(v) {
       const H = own(this, 'store'), T = H.T, S = H.S;
@@ -535,8 +535,8 @@
     get indexNames() { return stringList(sorted(mkeys(own(this, 'store').S.indexes))); }
     get transaction() { return own(this, 'store').T.pub; }
     get autoIncrement() { return own(this, 'store').S.auto; }
-    put(value, key) { need(1, arguments.length, 'put'); return putReq(own(this, 'store'), value, key, arguments.length > 1, true, this); }
-    add(value, key) { need(1, arguments.length, 'add'); return putReq(own(this, 'store'), value, key, arguments.length > 1, false, this); }
+    put(value, key = void 0) { need(1, arguments.length, 'put'); return putReq(own(this, 'store'), value, key, arguments.length > 1, true, this); }
+    add(value, key = void 0) { need(1, arguments.length, 'add'); return putReq(own(this, 'store'), value, key, arguments.length > 1, false, this); }
     delete(query) {
       const H = own(this, 'store');
       need(1, arguments.length, 'delete');
@@ -551,12 +551,12 @@
     }
     get(query) { const H = own(this, 'store'); need(1, arguments.length, 'get'); return getReq(H, null, this, query, false); }
     getKey(query) { const H = own(this, 'store'); need(1, arguments.length, 'getKey'); return getReq(H, null, this, query, true); }
-    getAll(query, count) { return getAllReq(own(this, 'store'), null, this, query, count, 0, false); }
-    getAllKeys(query, count) { return getAllReq(own(this, 'store'), null, this, query, count, 1, false); }
-    getAllRecords(options) { return getAllReq(own(this, 'store'), null, this, options, undefined, 3, true); }
-    count(query) { const H = own(this, 'store'); return countReq(H, null, this, query); }
-    openCursor(query, dir) { return cursorReq(own(this, 'store'), null, this, query, dir, false); }
-    openKeyCursor(query, dir) { return cursorReq(own(this, 'store'), null, this, query, dir, true); }
+    getAll(query = void 0, count) { return getAllReq(own(this, 'store'), null, this, query, count, 0, false); }
+    getAllKeys(query = void 0, count) { return getAllReq(own(this, 'store'), null, this, query, count, 1, false); }
+    getAllRecords(options = void 0) { return getAllReq(own(this, 'store'), null, this, options, undefined, 3, true); }
+    count(query = void 0) { const H = own(this, 'store'); return countReq(H, null, this, query); }
+    openCursor(query = void 0, dir) { return cursorReq(own(this, 'store'), null, this, query, dir, false); }
+    openKeyCursor(query = void 0, dir) { return cursorReq(own(this, 'store'), null, this, query, dir, true); }
     index(name) {
       const H = own(this, 'store');
       need(1, arguments.length, 'index');
@@ -567,7 +567,7 @@
       if (X === undefined) throw ex('NotFoundError', 'The specified index was not found.');
       return indexHandle(H, X);
     }
-    createIndex(name, keyPath, options) {
+    createIndex(name, keyPath, options = void 0) {
       const H = own(this, 'store'), T = H.T, S = H.S;
       need(2, arguments.length, 'createIndex');
       name = StringC(name);
@@ -710,7 +710,7 @@
     }, false).pub;
   }
   class IDBRecord {
-    constructor(t) { illegal(t); }
+    constructor(t = void 0) { illegal(t); }
     get key() { return own(this, 'record').key; }
     get primaryKey() { return own(this, 'record').primaryKey; }
     get value() { return own(this, 'record').value; }
@@ -729,7 +729,7 @@
 
   // ---- indices ----
   class IDBIndex {
-    constructor(t) { illegal(t); }
+    constructor(t = void 0) { illegal(t); }
     get name() { return own(this, 'index').X.name; }
     set name(v) {
       const I = own(this, 'index'), H = I.H, T = H.T, X = I.X;
@@ -755,12 +755,12 @@
     get unique() { return own(this, 'index').X.unique; }
     get(query) { const I = own(this, 'index'); need(1, arguments.length, 'get'); return getReq(I.H, I.X, this, query, false); }
     getKey(query) { const I = own(this, 'index'); need(1, arguments.length, 'getKey'); return getReq(I.H, I.X, this, query, true); }
-    getAll(query, count) { const I = own(this, 'index'); return getAllReq(I.H, I.X, this, query, count, 0, false); }
-    getAllKeys(query, count) { const I = own(this, 'index'); return getAllReq(I.H, I.X, this, query, count, 1, false); }
-    getAllRecords(options) { const I = own(this, 'index'); return getAllReq(I.H, I.X, this, options, undefined, 3, true); }
-    count(query) { const I = own(this, 'index'); return countReq(I.H, I.X, this, query); }
-    openCursor(query, dir) { const I = own(this, 'index'); return cursorReq(I.H, I.X, this, query, dir, false); }
-    openKeyCursor(query, dir) { const I = own(this, 'index'); return cursorReq(I.H, I.X, this, query, dir, true); }
+    getAll(query = void 0, count) { const I = own(this, 'index'); return getAllReq(I.H, I.X, this, query, count, 0, false); }
+    getAllKeys(query = void 0, count) { const I = own(this, 'index'); return getAllReq(I.H, I.X, this, query, count, 1, false); }
+    getAllRecords(options = void 0) { const I = own(this, 'index'); return getAllReq(I.H, I.X, this, options, undefined, 3, true); }
+    count(query = void 0) { const I = own(this, 'index'); return countReq(I.H, I.X, this, query); }
+    openCursor(query = void 0, dir) { const I = own(this, 'index'); return cursorReq(I.H, I.X, this, query, dir, false); }
+    openKeyCursor(query = void 0, dir) { const I = own(this, 'index'); return cursorReq(I.H, I.X, this, query, dir, true); }
   }
   function indexHandle(H, X) {
     let I = mget(H.indexes, X);
@@ -774,7 +774,7 @@
 
   // ---- cursores ----
   class IDBCursor {
-    constructor(t) { illegal(t); }
+    constructor(t = void 0) { illegal(t); }
     get source() { return own(this, 'cursor').source; }
     get direction() { return DIRNAMES[own(this, 'cursor').dir]; }
     get key() { const c = own(this, 'cursor'); if (c.key === undefined) return undefined; if (!c.keyPubSet) { c.keyPub = toValue(c.key); c.keyPubSet = true; } return c.keyPub; }
@@ -788,7 +788,7 @@
       cursorUsable(c);
       iterate(c, null, null, n);
     }
-    continue(key) {
+    continue(key = void 0) {
       const c = own(this, 'cursor');
       cursorUsable(c);
       let k = null;
@@ -836,7 +836,7 @@
     }
   }
   class IDBCursorWithValue extends IDBCursor {
-    constructor(t) { illegal(t); super(t); }
+    constructor(t = void 0) { illegal(t); super(t); }
     get value() {
       const c = own(this, 'cursor');
       if (!c.valueSet) { c.valuePub = c.raw === undefined ? undefined : valueOf(c.H.S, [c.key, c.pk, c.raw]); c.valueSet = true; c.raw = undefined; }
@@ -909,16 +909,16 @@
 
   // ---- IDBKeyRange ----
   class IDBKeyRange {
-    constructor(t) { illegal(t); }
+    constructor(t = void 0) { illegal(t); }
     get lower() { const r = own(this, 'range'); return r.lower === undefined ? undefined : toValue(r.lower); }
     get upper() { const r = own(this, 'range'); return r.upper === undefined ? undefined : toValue(r.upper); }
     get lowerOpen() { return own(this, 'range').lowerOpen; }
     get upperOpen() { return own(this, 'range').upperOpen; }
     includes(key) { const r = own(this, 'range'); need(1, arguments.length, 'includes'); return inRange(rangeOf(r), needKey(key)); }
     static only(v) { need(1, arguments.length, 'only'); const k = needKey(v); return makeRange(k, k, false, false); }
-    static lowerBound(v, open) { need(1, arguments.length, 'lowerBound'); return makeRange(needKey(v), undefined, !!open, true); }
-    static upperBound(v, open) { need(1, arguments.length, 'upperBound'); return makeRange(undefined, needKey(v), true, !!open); }
-    static bound(l, u, lo, uo) {
+    static lowerBound(v, open = void 0) { need(1, arguments.length, 'lowerBound'); return makeRange(needKey(v), undefined, !!open, true); }
+    static upperBound(v, open = void 0) { need(1, arguments.length, 'upperBound'); return makeRange(undefined, needKey(v), true, !!open); }
+    static bound(l, u, lo = void 0, uo) {
       need(2, arguments.length, 'bound');
       const a = needKey(l), b = needKey(u), c = cmp(a, b);
       if (c > 0 || (c === 0 && (lo || uo))) throw ex('DataError', 'The lower key is greater than the upper key.');
@@ -935,8 +935,8 @@
   // Como Chrome con las cookies del sitio bloqueadas: la peticion falla, sin llegar al navegador.
   const DENIED = 'The user denied permission to access the database.';
   class IDBFactory {
-    constructor(t) { illegal(t); }
-    open(name, version) {
+    constructor(t = void 0) { illegal(t); }
+    open(name, version = void 0) {
       own(this, 'factory');
       need(1, arguments.length, 'open');
       name = StringC(name);
@@ -1072,6 +1072,12 @@
   finish(IDBCursor, 'IDBCursor');
   finish(IDBCursorWithValue, 'IDBCursorWithValue');
   finish(IDBKeyRange, 'IDBKeyRange');
+  // Sus constructores de rangos son estaticos de la interfaz: tambien se enumeran.
+  for (const k of ['only', 'lowerBound', 'upperBound', 'bound']) {
+    const d = gopd(IDBKeyRange, k);
+    d.enumerable = true;
+    dp(IDBKeyRange, k, d);
+  }
   finish(IDBRecord, 'IDBRecord');
   finish(IDBFactory, 'IDBFactory');
   dp(g, 'indexedDB', { get() { return factory; }, enumerable: true, configurable: true });

@@ -102,7 +102,7 @@ fn constants32(rt: &mut Runtime, class: rsm_js::ClassId, list: Vec<(&'static str
         for (name, v) in list {
             for o in [ctor, proto] {
                 // En objetos recien hechos no puede fallar.
-                let _ = rt.define_property(o, name, Value::number(v), true);
+                let _ = rt.define_constant(o, name, Value::number(v));
             }
         }
     });

@@ -333,3 +333,19 @@ fn shared_memory_views_are_uploaded_and_read_back() {
     );
     check(&mut w, &script);
 }
+
+#[test]
+fn constants_cannot_be_changed() {
+    let (mut w, _) = gl2_window();
+    check(
+        &mut w,
+        r#"
+        for (const o of [WebGL2RenderingContext, WebGL2RenderingContext.prototype]) {
+            for (const k of ['READ_BUFFER', 'TIMEOUT_IGNORED', 'UNIFORM_BUFFER', 'ARRAY_BUFFER']) {
+                const d = Object.getOwnPropertyDescriptor(o, k);
+                assert(d.enumerable && !d.writable && !d.configurable, k);
+            }
+        }
+        "#,
+    );
+}

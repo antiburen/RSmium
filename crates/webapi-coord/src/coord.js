@@ -4,7 +4,7 @@
 // `W` son las funciones de fabrica (`originals.rs`): se carga cuando la pagina ya ha corrido.
 (function (N, W) {
   'use strict';
-  const g = globalThis, O = W.Object, dp = (o, k, d) => W['Object.defineProperty'](o, k, W['Object.setPrototypeOf'](d, null)), gopd = W['Object.getOwnPropertyDescriptor'], apply = W['Reflect.apply'], create = W['Object.create'];
+  const g = globalThis, O = W.Object, dp = (o, k, d) => W['Object.defineProperty'](o, k, W['Object.setPrototypeOf'](d, null)), gopd = W['Object.getOwnPropertyDescriptor'], apply = W['Reflect.apply'], create = W['Object.create'], ownKeys = W['Reflect.ownKeys'];
   const TE = W.TypeError, DOMEx = W.DOMException, PromiseC = W.Promise, StringC = W.String;
   const pResolve = W['Promise.resolve'], pReject = W['Promise.reject'];
   const MapC = W.Map, mGet = W['Map.get'], mSet = W['Map.set'], mDel = W['Map.delete'];
@@ -124,7 +124,7 @@
 
   class LockManager {
     constructor() { throw new TE('Illegal constructor'); }
-    request(name, options, callback) {
+    request(name, options, callback = void 0) {
       try { own(this, 'lm'); } catch (e) { return rejected(e); }
       const argc = arguments.length;
       return new PromiseC((resolve, reject) => {
@@ -244,6 +244,17 @@
     if (typeof C === 'function' && gopd(C.prototype, 'locks') !== undefined) dp(C.prototype, 'locks', gopd({ get locks() { return locks; } }, 'locks'));
   }
 
+  // Los miembros de una interfaz se enumeran (WebIDL), y los de una clase de JavaScript no.
+  for (const C of [BroadcastChannel, Lock, LockManager]) {
+    const p = C.prototype, keys = ownKeys(p);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      if (k === 'constructor' || typeof k !== 'string') continue;
+      const d = gopd(p, k);
+      d.enumerable = true;
+      dp(p, k, d);
+    }
+  }
   return {
     BroadcastChannel,
     LockManager,

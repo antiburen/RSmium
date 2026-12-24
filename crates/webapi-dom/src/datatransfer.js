@@ -20,6 +20,7 @@
   // Las clases, al primer uso: una pagina sin portapapeles ni `new DataTransfer()` no las paga. Lo
   // que corre entonces no busca nada en lo que la pagina pueda haber cambiado.
   const NAMES = ['DataTransfer', 'DataTransferItemList', 'DataTransferItem'];
+  const values = [][Symbol.iterator], iteratorKey = Symbol.iterator;
   let built;
   const loaded = () => built || (built = build());
   const build = () => {
@@ -97,6 +98,7 @@
       }
       setDragImage() {} }
 
+    dp(DataTransferItemList.prototype, iteratorKey, { __proto__: null, value: values, writable: true, configurable: true });
     const classes = { __proto__: null, DataTransfer, DataTransferItemList, DataTransferItem };
     // El `clipboardData` de un evento (`readonly`: el de `paste`); `png`: la imagen, como `image.png`.
     const make = (text, html, png, readonly) => {

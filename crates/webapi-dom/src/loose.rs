@@ -91,6 +91,20 @@ fn set_unsafe(cx: &Cx, rt: &mut Runtime, call: &CallInfo, context: NodeId, targe
 
 pub(crate) fn element_members(c: Cls) -> Cls {
     parent_members(c, "Element")
+        // Los nombres con los que `::part()` llega al elemento desde fuera de su arbol de sombra.
+        .accessor(
+            "part",
+            |cx, rt, call| {
+                let n = this_element(cx, rt, call)?;
+                rsm_webapi_core::attrs::token_list(cx, rt, n, "part", "partList")
+            },
+            |cx, rt, call| {
+                let n = this_element(cx, rt, call)?;
+                let v = arg_str(cx, rt, call, 0)?;
+                domcore::set_attribute(cx, rt, n, None, None, "part", &v)?;
+                UNDEF
+            },
+        )
         .method("scrollIntoViewIfNeeded", 0, |cx, rt, call| {
             let n = this_element(cx, rt, call)?;
             let center = call.arg(0).is_undefined() || rt.to_boolean(call.arg(0));

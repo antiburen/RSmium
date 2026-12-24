@@ -215,20 +215,20 @@
   const handles = new FR(h => N.release(h));
 
   class Cache {
-    constructor(t) { illegal(t); }
-    match(request, options_) {
+    constructor(t = void 0) { illegal(t); }
+    match(request, options_ = void 0) {
       return run(() => {
         const C = own(this, 'cache'); need(1, arguments.length, 'match', 'Cache'); allowed('match', 'Cache');
         return first(C.h, undefined, request, options(options_, false, 'match', 'Cache'));
       });
     }
-    matchAll(request, options_) {
+    matchAll(request = void 0, options_) {
       return run(() => {
         const C = own(this, 'cache'); allowed('matchAll', 'Cache');
         return many(C.h, request, options(options_, false, 'matchAll', 'Cache'), ALL);
       });
     }
-    keys(request, options_) {
+    keys(request = void 0, options_) {
       return run(() => {
         const C = own(this, 'cache'); allowed('keys', 'Cache');
         return many(C.h, request, options(options_, false, 'keys', 'Cache'), KEYS);
@@ -260,7 +260,7 @@
         return store(C, rq, rs);
       });
     }
-    delete(request, options_) {
+    delete(request, options_ = void 0) {
       return run(() => {
         const C = own(this, 'cache'); need(1, arguments.length, 'delete', 'Cache');
         const req = N.isRequest(request) ? request : StringC(request);
@@ -302,8 +302,8 @@
   }
 
   class CacheStorage {
-    constructor(t) { illegal(t); }
-    match(request, options_) {
+    constructor(t = void 0) { illegal(t); }
+    match(request, options_ = void 0) {
       return run(() => {
         own(this, 'storage'); need(1, arguments.length, 'match', 'CacheStorage');
         const req = N.isRequest(request) ? request : StringC(request);
@@ -360,7 +360,7 @@
     if (!N.allowed()) throw new TE(`Failed to execute '${where}' on 'StorageManager': Access to storage is not allowed in this context.`);
   }
   class StorageManager {
-    constructor(t) { illegal(t); }
+    constructor(t = void 0) { illegal(t); }
     estimate() {
       return run(() => {
         own(this, 'manager'); storageAllowed('estimate');

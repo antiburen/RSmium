@@ -284,7 +284,8 @@ fn map_named(cx: &Cx, rt: &mut Runtime, n: NodeId, name: &str) -> HostResult {
 // ---- DOMTokenList ----
 
 /// `DOMTokenList` de un atributo, cacheada en una ranura del elemento.
-pub(crate) fn token_list(cx: &Cx, rt: &mut Runtime, n: NodeId, attr: &'static str, key: &str) -> HostResult {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn token_list(cx: &Cx, rt: &mut Runtime, n: NodeId, attr: &'static str, key: &str) -> HostResult {
     let w = cx.wrap(rt, n)?;
     let v = cx.slot_get(rt, w, key)?;
     if v.is_object() {

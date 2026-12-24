@@ -456,6 +456,10 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
 - Las interfaces escritas en JavaScript o con miembros puestos a mano toman la forma de WebIDL al terminar de instalar
   la ventana (`webapi/src/idl.rs`), con los `length` de la IDL. Faltan los setters de `FontFace`, `NodeRange` y que
   `Screen` sea un `EventTarget`.
+- `console`, los iteradores de las colecciones, `@@unscopables` y lo que solo hay en contexto seguro se ponen en
+  `webapi/src/compat/shape.js`. `console.context()` comparte contadores y relojes con `console`; no están `timeStamp`,
+  `profile`, `profileEnd` ni `memory` (en Chrome solo sirven a sus herramientas de desarrollo). En un contexto no
+  seguro siguen de más `AudioWorklet`, `audioWorklet`, `sinkId`, `setSinkId` y `onsinkchange`.
 - La CSP no restringe `eval`. `innerText` sigue los estilos computados (no el layout): no corta por dónde caen las
   líneas ni conoce el orden visual de `thead` y `tfoot`.
 - Límites: 2 millones de nodos por ventana y 4 096 niveles de profundidad al insertar desde scripts.

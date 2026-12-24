@@ -128,7 +128,7 @@
   // ---- objetos ----
   const regs = new MapC(), vers = new MapC();
   class ServiceWorker extends ET {
-    constructor(t) { illegal(t); super(); }
+    constructor(t = void 0) { illegal(t); super(); }
   }
   getter(ServiceWorker.prototype, 'scriptURL', function scriptURL() { return own(this, 'ver').url; });
   getter(ServiceWorker.prototype, 'state', function state() { return own(this, 'ver').state; });
@@ -153,7 +153,7 @@
     return x.pub;
   }
   class ServiceWorkerRegistration extends ET {
-    constructor(t) { illegal(t); super(); }
+    constructor(t = void 0) { illegal(t); super(); }
   }
   const RP = ServiceWorkerRegistration.prototype;
   getter(RP, 'installing', function installing() { return own(this, 'reg').installing; });
@@ -239,7 +239,7 @@
   if (start === undefined) {
     // ---- ventana ----
     class ServiceWorkerContainer extends ET {
-      constructor(t) { illegal(t); super(); }
+      constructor(t = void 0) { illegal(t); super(); }
     }
     const CP = ServiceWorkerContainer.prototype;
     const url = s => {
@@ -293,7 +293,7 @@
     });
     let active = null;
     getter(CP, 'controller', function controller() { own(this, 'container'); return active; });
-    method(CP, 'startMessages', function () { own(this, 'container'); startMessages(); });
+    method(CP, 'startMessages', { startMessages() { own(this, 'container'); startMessages(); } }.startMessages);
     handlers(CP, ['controllerchange', 'message', 'messageerror']);
 
     const container = new ServiceWorkerContainer(KEY);
@@ -536,7 +536,7 @@
 
     // ---- clientes ----
     class Client {
-      constructor(t) { illegal(t); }
+      constructor(t = void 0) { illegal(t); }
     }
     class WindowClient extends Client {}
     const read = (proto, name, kind, value) => getter(proto, name, function () {
@@ -569,7 +569,7 @@
       return pub;
     };
     class Clients {
-      constructor(t) { illegal(t); }
+      constructor(t = void 0) { illegal(t); }
     }
     method(Clients.prototype, 'get', function get(id) {
       const got = arguments.length;
