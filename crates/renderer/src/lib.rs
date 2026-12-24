@@ -17,6 +17,7 @@ pub mod compositor;
 pub mod fonts;
 mod history;
 pub mod identity;
+mod idle_gc;
 mod jar;
 pub mod media;
 mod outbox;

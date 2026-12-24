@@ -386,6 +386,10 @@ pub trait PageEngine {
     fn load_document(&mut self, host: &mut dyn EngineHost, doc: DocumentId, response: &ResponseHead, secure_context: bool);
     /// Recoge la basura del heap de sus scripts.
     fn collect_garbage(&mut self) {}
+    /// Bytes en uso de ese heap (ver [`rsm_engine::Page::script_heap_bytes`]).
+    fn script_heap_bytes(&mut self) -> usize {
+        0
+    }
     fn document_data(&mut self, host: &mut dyn EngineHost, data: &[u8]);
     fn document_end(&mut self, host: &mut dyn EngineHost, error: Option<NetErrorCode>);
     fn fetch_response(&mut self, host: &mut dyn EngineHost, id: RequestId, head: &ResponseHead) {}

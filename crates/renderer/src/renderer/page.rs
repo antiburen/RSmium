@@ -1640,6 +1640,9 @@ impl PageEngine for Engine {
     fn collect_garbage(&mut self) {
         self.page.collect_garbage();
     }
+    fn script_heap_bytes(&mut self) -> usize {
+        self.page.script_heap_bytes()
+    }
 }
 
 /// Orden de `BroadcastChannel` o Web Locks para el navegador. `None` si no pasaria su

@@ -17,6 +17,7 @@ use crate::{fonts, pdf_view};
 pub mod webgl;
 
 use crate::compositor::{self, Msg, Positions};
+use crate::idle_gc::{self, Pace};
 use crate::outbox::Outbox;
 use crate::passkeys;
 use engine::{EngineFactory, EngineHost, EngineInit, Environment, FetchRequest, NavigationRequest, PageEngine, ScriptContext};
@@ -47,8 +48,6 @@ pub const ENGINE_AUTOPLAY: EngineFactory = page::create_with_autoplay;
 const COMMIT_TIMEOUT: Duration = Duration::from_millis(500);
 /// Lo mas que se atienden mensajes seguidos antes de pasar por el motor y la pantalla.
 const DRAIN_BUDGET: Duration = Duration::from_millis(12);
-/// Con menos margen hasta lo siguiente que hacer, el hilo no esta libre para recoger basura.
-const IDLE_SLACK: Duration = Duration::from_millis(8);
 /// Lo mas que la entrada del usuario retrasa el fotograma y las tareas.
 const INPUT_STARVATION: Duration = Duration::from_millis(100);
 /// Presupuesto de fuentes cargadas en el renderer.
@@ -247,6 +246,7 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
         formats: Vec::new(),
         agents: Vec::new(),
         outbox: Outbox::default(),
+        gc_pace: Default::default(),
     };
     // Lo recibido y aun sin atender: la entrada del usuario se adelanta al resto (ver `next`).
     let mut backlog: VecDeque<Wake> = VecDeque::new();
@@ -855,8 +855,12 @@ struct Page {
     ws_parts: HashMap<u32, Vec<u8>>,
     /// Sus documentos son de un marco.
     child: bool,
-    /// El documento tras cuya carga ya se recogio basura; 0 ninguno.
+    /// El documento tras cuya carga ya se miro si recoger basura; 0 ninguno.
     collected: DocumentId,
+    /// El documento de la ultima recogida en reposo y lo que ocupaba su heap despues.
+    gc_live: (DocumentId, usize),
+    /// Se acaba de ocultar: toca mirar si recoger.
+    gc_on_hide: bool,
 }
 
 struct Process {
@@ -874,6 +878,8 @@ struct Process {
     agents: Vec<agents::Group>,
     /// Lo que sale hacia otras ventanas.
     outbox: Outbox,
+    /// Cuanto se prevee que tarde recoger.
+    gc_pace: Pace,
 }
 
 impl Process {
@@ -1049,6 +1055,8 @@ impl Process {
                         ws_parts: HashMap::new(),
                         child: false,
                         collected: 0,
+                        gc_live: (0, 0),
+                        gc_on_hide: false,
                     },
                 );
                 return true;
@@ -1245,6 +1253,7 @@ impl Process {
             T::Visibility { visible, .. } => {
                 h.leaving |= !visible;
                 p.visible = visible;
+                p.gc_on_hide = !visible;
                 e.set_visible(h, visible);
                 h.dirty = true;
             }
@@ -1467,30 +1476,61 @@ impl Process {
         self.pages.values().filter(|p| !p.frozen).filter_map(each).min()
     }
 
-    /// Con el hilo libre (nada en cola ni a punto de vencer), recoge tras `load`.
+    /// Con el hilo libre (nada en cola ni a punto de vencer), recoge lo que toque (ver `idle_gc`).
     fn collect_when_idle(&mut self) {
-        let soon = Instant::now() + IDLE_SLACK;
-        if self.next_deadline().is_none_or(|d| d > soon) {
-            self.collect_loaded();
+        let soon = Instant::now() + idle_gc::IDLE_SLACK;
+        if self.next_deadline().is_none_or(|d| d > soon) && !self.collect_loaded() {
+            self.collect_hidden();
         }
     }
 
     /// Recoge la basura que dejo cargar un documento superior, una vez por documento: el entorno
     /// de JavaScript deja al crearse tanta como lo que ocupa. Los marcos no: el de la pagina que
     /// los contiene recoge el runtime que comparten, y uno tras otro no encadenan recolecciones.
-    /// Dice si recogio.
+    /// Con algo a la vista, solo si no se notara. Dice si recogio.
     fn collect_loaded(&mut self) -> bool {
         let due = self.pages.iter().find(|(_, p)| !p.child && !p.frozen && p.ctx.loaded == p.ctx.doc && p.collected != p.ctx.doc);
         let Some(id) = due.map(|(id, _)| *id) else { return false };
-        self.lend(id);
-        if let Some(p) = self.pages.get_mut(&id) {
+        let seen = self.pages.values().any(|p| p.visible);
+        self.collect_page(id, |p, bytes, pace| {
             p.collected = p.ctx.doc;
-            p.engine.collect_garbage();
-            p.engine.settle(&mut p.ctx);
-            Self::flush(&self.chan, &mut self.outbox, &mut p.ctx);
+            !seen || pace.unnoticed(bytes)
+        })
+    }
+
+    /// La pestana que se acaba de ocultar recoge si crecio bastante: ahi la pausa no se ve. No
+    /// mientras haya algo a la vista en este proceso, que la sufriria. Dice si recogio.
+    fn collect_hidden(&mut self) -> bool {
+        if self.pages.values().any(|p| p.visible) {
+            return false;
+        }
+        let due: Vec<PageId> = self.pages.iter().filter(|(_, p)| !p.child && !p.frozen && p.gc_on_hide).map(|(id, _)| *id).collect();
+        due.into_iter().any(|id| {
+            self.collect_page(id, |p, bytes, _| {
+                p.gc_on_hide = false;
+                idle_gc::grown(bytes, if p.gc_live.0 == p.ctx.doc { p.gc_live.1 } else { 0 })
+            })
+        })
+    }
+
+    /// Presta el agente a la pagina `id` y, si `wanted` (con los bytes de su heap) lo pide, recoge.
+    fn collect_page(&mut self, id: PageId, wanted: impl FnOnce(&mut Page, usize, Pace) -> bool) -> bool {
+        self.lend(id);
+        let mut done = false;
+        if let Some(p) = self.pages.get_mut(&id) {
+            let bytes = p.engine.script_heap_bytes();
+            done = wanted(p, bytes, self.gc_pace);
+            if done {
+                let began = Instant::now();
+                p.engine.collect_garbage();
+                self.gc_pace.learn(bytes, began.elapsed());
+                p.gc_live = (p.ctx.doc, p.engine.script_heap_bytes());
+                p.engine.settle(&mut p.ctx);
+                Self::flush(&self.chan, &mut self.outbox, &mut p.ctx);
+            }
         }
         self.give_back(id);
-        true
+        done
     }
 
     /// Si a algun temporizador de una pagina a la vista le queda poco.
@@ -2157,6 +2197,7 @@ mod tests {
             formats: Vec::new(),
             agents: Vec::new(),
             outbox: Outbox::default(),
+            gc_pace: Default::default(),
         };
         (p, rx, comp_rx)
     }
@@ -2281,6 +2322,46 @@ mod tests {
         assert!(p.collect_loaded());
         assert_eq!((p.pages[&TOP].collected, p.pages[&CHILD].collected), (1, 0));
         assert!(!p.collect_loaded(), "una vez por documento, y el marco nunca");
+    }
+
+    /// Una pagina con un heap grande a la vista no se recoge tras `load` (la pausa se notaria):
+    /// al ocultarse, si crecio, y no mientras se vea otra de su proceso.
+    #[test]
+    fn a_large_heap_is_collected_when_its_tab_hides_not_while_seen() {
+        const PAGE: PageId = 7;
+        const OTHER: PageId = 9;
+        let html = "<!DOCTYPE html><script>var keep = []; for (let i = 0; i < 200000; i++) keep.push({ i, name: 'n' + i });</script>";
+        let hide = |p: &mut Process, page| p.handle(ToRenderer::Visibility { page, visible: false });
+        let loaded = || {
+            let (mut p, out, comp) = process();
+            open(&mut p, Opened { page: PAGE, doc: 1, url: "https://a.ejemplo.test/", agent: 5, isolated: false, frame: None, html });
+            // `load` sale en una tarea.
+            for _ in 0..10_000 {
+                if p.pages[&PAGE].ctx.loaded == 1 {
+                    break;
+                }
+                p.tick_and_paint();
+            }
+            assert_eq!(p.pages[&PAGE].ctx.loaded, 1);
+            (p, out, comp)
+        };
+
+        let (mut p, _out, _comp) = loaded();
+        assert!(!p.collect_loaded(), "a la vista y grande");
+        assert_eq!(p.pages[&PAGE].collected, 1, "ya se miro");
+        p.handle(ToRenderer::CreatePage { page: OTHER, width: 200, height: 200, scale: 1.0, zoom: 1.0, visible: true });
+        hide(&mut p, PAGE);
+        assert!(!p.collect_hidden(), "hay otra a la vista");
+        hide(&mut p, OTHER);
+        assert!(p.collect_hidden());
+        p.handle(ToRenderer::Visibility { page: PAGE, visible: true });
+        hide(&mut p, PAGE);
+        assert!(!p.collect_hidden(), "no ha crecido");
+
+        // Cargada ya oculta, la pausa no se ve: se recoge tras `load`, del tamano que sea.
+        let (mut p, _out, _comp) = loaded();
+        hide(&mut p, PAGE);
+        assert!(p.collect_loaded());
     }
 
     /// Lo escrito en un marco no espera su plazo si el documento de arriba se va.

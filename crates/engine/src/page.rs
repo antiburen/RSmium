@@ -1477,6 +1477,11 @@ impl Page {
         self.doc.as_ref().map_or(0, |d| d.view.shared.images.borrow().len())
     }
 
+    /// Bytes en uso del heap de los scripts, vivo y aun sin recoger.
+    pub fn script_heap_bytes(&mut self) -> usize {
+        self.doc.as_mut().and_then(|d| d.js(|w| w.lent_runtime().map(|rt| rt.memory_usage()))).flatten().unwrap_or(0)
+    }
+
     /// Fuerza una recoleccion del heap de los scripts.
     pub fn collect_garbage(&mut self) {
         if let Some(d) = &mut self.doc {
