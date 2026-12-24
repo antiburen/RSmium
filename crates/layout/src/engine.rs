@@ -411,6 +411,16 @@ impl Engine<'_> {
         let l = &st.layout;
         let extra = self.edges(b, 0.0).hor();
         if self.t.b(b).kind == Kind::Replaced {
+            // Con solo una proporcion (SVG con `viewBox`) y el ancho automatico no se aporta
+            // ancho ninguno: saldra del sitio que dejen los demas (Chrome).
+            let n = self.natural_of(b);
+            if n.width.is_none() && n.height.is_none() && n.ratio().is_some() && l.width == Size::Auto && self.height_value(b, &l.height, 0.0, None).is_none() {
+                let floor = match &l.min_width {
+                    Size::Length(rsm_css::LengthPercentage::Px(v)) => self.to_border_box(&st, *v, extra),
+                    _ => extra,
+                };
+                return (floor, floor);
+            }
             // Un porcentaje aun no tiene con que resolverse: no acota ni fija el ancho, pero
             // permite encoger la caja hasta cero.
             let (w, _) = self.replaced_fit(b, None, None, f32::MAX);

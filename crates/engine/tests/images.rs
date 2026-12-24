@@ -307,3 +307,68 @@ fn an_image_shown_at_two_sizes_is_sharp_in_both() {
         assert!(t.page.idle(), "no queda nada decodificandose: {body}");
     }
 }
+
+/// Un SVG que solo dice su proporcion (`viewBox`) llena el sitio que le dejan, pero no aporta
+/// ancho a quien se ajusta a su contenido: en un bloque en linea o una celda queda en nada.
+/// Medidas de Chrome, con `<img>` y con `<svg>` en la pagina.
+#[test]
+fn an_svg_with_only_a_ratio_gives_no_width_to_what_fits_its_content() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><body style='margin:0;width:300px'><div id=out></div>");
+    t.js(r#"const vb = 'viewBox="0 0 200 100"';
+        const data = a => 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" ' + a + '/>');
+        const img = (a, attrs) => `<img ${attrs} src='${data(a)}'>`;
+        const svg = attrs => `<svg ${attrs} ${vb}><rect width="200" height="100"/></svg>`;
+        // En bloque, flexible, bloque en linea, celda, columna flexible y rejilla.
+        const wraps = [h => h, h => `<div style="display:flex">${h}</div>`, h => `<div style="display:inline-block">${h}</div>`,
+            h => `<table style="border-spacing:0"><tr><td style="padding:0">${h}</table>`,
+            h => `<div style="display:flex;flex-direction:column;align-items:flex-start">${h}</div>`, h => `<div style="display:grid">${h}</div>`];
+        window.boxes = [];
+        window.lay = html => wraps.map(w => { const d = document.createElement('div'); d.style.display = 'flow-root';
+            d.innerHTML = w(html); out.append(d); return d.querySelector('img, svg'); });
+        window.cases = {
+            vb: img(vb, ''), 'vb-block': img(vb, 'style="display:block"'), 'vb-full': img('width="100%" height="100%" ' + vb, ''),
+            'vb-max-height': img(vb, 'style="max-height:40px"'), 'vb-width': img(vb, 'width=100'), 'vb-height': img(vb, 'style="height:30px"'),
+            'vb-percent': img(vb, 'style="width:50%"'), svg: svg(''), 'svg-max-height': svg('style="max-height:40px"'),
+            'svg-width': svg('width=100'), 'svg-percent': svg('style="width:50%"'), 'svg-full': svg('width="100%" height="100%"'),
+            none: img('', ''), sized: img('width="40" height="20"', ''),
+        };
+        for (const n in cases) boxes.push([n, lay(cases[n])]);
+        0"#);
+    t.settle();
+    t.settle();
+    assert!(t.errors().is_empty(), "{:?}", t.errors());
+    let measure = "(b => { const r = b.getBoundingClientRect(); return Math.round(r.width) + 'x' + Math.round(r.height) })";
+    let sizes = t.js(&format!("boxes.map(([n, list]) => n + ' ' + list.map({measure}).join(' ')).join('\\n')"));
+    let all = |s: &str| [s; 6].join(" ");
+    let fit = |s: &str| format!("{s} {s} 0x0 0x0 {s} {s}");
+    let expected = [
+        ("vb", fit("300x150")),
+        ("vb-block", fit("300x150")),
+        ("vb-full", fit("300x150")),
+        ("vb-max-height", fit("80x40")),
+        ("vb-width", all("100x50")),
+        ("vb-height", all("60x30")),
+        ("vb-percent", all("150x75")),
+        ("svg", fit("300x150")),
+        ("svg-max-height", fit("80x40")),
+        ("svg-width", all("100x50")),
+        ("svg-percent", all("150x75")),
+        ("svg-full", all("300x150")),
+        ("none", all("300x150")),
+        ("sized", all("40x20")),
+    ];
+    for ((name, sizes_expected), line) in expected.iter().zip(sizes.lines()) {
+        assert_eq!(line, format!("{name} {sizes_expected}"));
+    }
+    assert_eq!(sizes.lines().count(), expected.len());
+    // Donde hay sitio por otra cosa, lo llena; y suelto o posicionado sigue la misma regla.
+    t.js("window.more = ['<table style=\"border-spacing:0;width:100px\"><tr><td style=\"padding:0\">' + cases.vb + '</table>',
+          '<div style=\"float:left\">' + cases.vb + '</div>', '<div style=\"position:relative;height:200px\"><div style=\"position:absolute\">' + cases.vb + '</div></div>',
+          '<div style=\"width:max-content\">' + cases.svg + '</div>', cases.vb.replace('<img ', '<img align=left '),
+          '<div style=\"position:relative;height:200px\">' + cases.vb.replace('<img ', '<img style=\"position:absolute\" ') + '</div>']
+          .map(h => { const d = document.createElement('div'); d.style.display = 'flow-root'; d.innerHTML = h; out.append(d); return d.querySelector('img, svg'); }); 0");
+    t.settle();
+    t.settle();
+    assert_eq!(t.js(&format!("more.map({measure}).join(' ')")), "100x50 0x0 0x0 0x0 300x150 300x150");
+}
