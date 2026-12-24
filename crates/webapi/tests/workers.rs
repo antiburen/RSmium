@@ -13,7 +13,8 @@ type Net = HashMap<String, (&'static str, String)>;
 
 /// Atiende la red y las tareas hasta que `done` diga que basta (o falla al agotar el tiempo).
 fn pump(w: &mut Window, sh: &Shared, net: &Net, served: &mut usize, mut done: impl FnMut(&mut Window) -> bool) {
-    let end = Instant::now() + Duration::from_secs(20);
+    // El plazo solo corta un cuelgue: hay pruebas que copian gigas, y con el equipo cargado tardan.
+    let end = Instant::now() + Duration::from_secs(180);
     loop {
         w.run_tasks(1000);
         let reqs: Vec<(RequestId, FetchRequest)> = sh.fetches.borrow()[*served..].to_vec();
@@ -83,6 +84,35 @@ fn eco_y_ambito_del_worker() {
         "42|undefined,undefined,true,true,true,true,4,en-US,true,true,blob:,string,calc,undefined,undefined,function,undefined,3,https://x.test/b/a,number,number,function,function,function,2,aGk="
     );
     assert_eq!(check_names(&mut w), "Worker:function|WorkerGlobalScope:undefined|WorkerNavigator:undefined|SharedWorker:function");
+}
+
+/// `console` es una propiedad del propio global: preparar el ambito de un worker, que quita del global
+/// lo que no existe en el, no se la lleva. Sin ella cae el script entero en su primera linea.
+#[test]
+fn un_worker_tiene_console() {
+    let (mut w, sh) = window();
+    let net = Net::new();
+    let mut served = 0;
+    js(
+        &mut w,
+        r#"
+        window.log = [];
+        const src = `
+          console.log('desde el worker');
+          const d = Object.getOwnPropertyDescriptor(self, 'console');
+          postMessage([typeof console, 'console' in self, d.writable, d.enumerable, d.configurable,
+            ['log', 'warn', 'error', 'info', 'debug', 'time', 'assert'].every(k => typeof console[k] === 'function')].join());
+        `;
+        for (const type of ['classic', 'module']) {
+          const w = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })), { type });
+          w.onmessage = e => log.push(e.data);
+          w.onerror = e => log.push(e.message);
+        }
+        "#,
+    );
+    let r = wait_log(&mut w, &sh, &net, &mut served, 2);
+    assert_eq!(r, "object,true,true,false,true,true|object,true,true,false,true,true");
+    assert_eq!(sh.console.borrow().iter().filter(|m| format!("{m:?}").contains("desde el worker")).count(), 2);
 }
 
 /// Hilos que leyeron el reloj espia de [`el_worker_mide_su_presupuesto_con_el_reloj_de_la_pagina`].
