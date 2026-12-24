@@ -689,13 +689,16 @@ fn adopted_get(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> HostResult {
         return Ok(v);
     }
     let mk = cx.misc(rt, "observableArray");
-    let rt_root = w;
     let c2 = cx.self_rc();
     let on_change = rt.new_function("", 1, move |rt, call| {
-        let Some(root) = c2.node_of(rt, rt_root) else { return UNDEF };
+        let owner = c2.slot_get(rt, call.callee, "root")?;
+        let Some(root) = c2.node_of(rt, owner) else { return UNDEF };
         set_adopted(&c2, rt, root, call.arg(0))?;
         UNDEF
     });
+    // La pagina puede guardar el array mas que su raiz: la sujeta por aqui (un cierre no lo ve el
+    // recolector).
+    cx.slot_set(rt, on_change, "root", w)?;
     let arr = call(cx, rt, mk, Value::UNDEFINED, &[on_change])?;
     cx.slot_set(rt, w, "adopted", arr)?;
     Ok(arr)

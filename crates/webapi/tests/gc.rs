@@ -701,3 +701,16 @@ fn la_seleccion_sujeta_sus_nodos_y_los_suelta_al_mudarse() {
     }
     assert_eq!(w.node_count(), base - 1, "sin seleccion, el anfitrion y su sombra se liberan");
 }
+
+/// El array de hojas adoptadas, que la pagina puede guardar mas que su raiz, la sujeta: al cambiar
+/// se busca en ella.
+#[test]
+fn el_array_de_hojas_adoptadas_sujeta_su_raiz() {
+    let (mut w, _) = window();
+    w.runtime().set_gc_stress(true);
+    js(&mut w, "var a = (function () { const h = document.createElement('div'); return h.attachShadow({ mode: 'closed' }).adoptedStyleSheets; })();");
+    for _ in 0..3 {
+        w.collect_garbage();
+    }
+    check(&mut w, "a.push(new CSSStyleSheet()); eq(a.length, 1);");
+}
