@@ -11,7 +11,8 @@
 //! Sigue los algoritmos del estandar (Service Workers, "Register", "Update", "Install", "Try
 //! Activate", "Activate", "Unregister" y "Clear Registration"). Una version en espera se activa
 //! cuando la activa no tiene eventos pendientes y ningun cliente la usa (o pidio `skipWaiting`).
-//! Los clientes estan en el submodulo `clients`. Todavia no se interceptan peticiones.
+//! Los clientes estan en el submodulo `clients`; lo que les intercepta una version activa que escucha
+//! `fetch` es un evento mas ([`Registry::dispatch_fetch`]), y su respuesta la trata el navegador.
 
 mod clients;
 
@@ -46,6 +47,8 @@ pub const MAX_VERSION_BYTES: usize = 128 << 20;
 pub const MAX_KEY_SCRIPT_BYTES: usize = 256 << 20;
 /// Eventos `message` sin terminar que un hilo tiene a la vez; los demas esperan en cola.
 pub const MAX_EVENTS_IN_FLIGHT: usize = 16;
+/// Eventos `fetch` sin terminar que un hilo tiene a la vez; los demas esperan en cola.
+pub const MAX_FETCHES_IN_FLIGHT: usize = 64;
 /// Promesas sin resolver por cliente (trabajos y `ready`).
 pub const MAX_PENDING_PER_CLIENT: usize = 256;
 
@@ -174,6 +177,9 @@ pub enum Action {
     Stop { version: VerId, client: Option<Client> },
     /// Sacar de la cache de atras/adelante un documento cuyo controlador cambiaria.
     Evict(Client),
+    /// El evento `fetch` `event` se acabo: si no trajo respuesta, ya no la traera. `sent`: llego a
+    /// enviarse al hilo (si no, la peticion puede ir a la red).
+    Unanswered { event: u64, sent: bool },
 }
 
 /// Respuesta a una peticion de script del hilo de una version.
@@ -202,7 +208,12 @@ struct Reg {
 enum EvKind {
     Install,
     Activate,
-    Message { source: Arc<Item>, data: Arc<Vec<u8>> },
+    Message {
+        source: Arc<Item>,
+        data: Arc<Vec<u8>>,
+    },
+    /// `[peticion, clientId, resultingClientId]`.
+    Fetch(Arc<[Item; 3]>),
 }
 
 struct Ev {
@@ -227,6 +238,8 @@ struct Ver {
     state: State,
     scripts: Vec<Script>,
     skip: bool,
+    /// Su script escuchaba `fetch` al evaluarse por primera vez.
+    fetch: bool,
     run: Run,
     worker: Option<Client>,
     /// Eventos sin terminar.
@@ -545,7 +558,7 @@ impl Registry {
                     self.event_finished(v, id, ok);
                 }
             }
-            op::EVALUATED => self.evaluated(caller.worker.unwrap_or(0), l[1].bool().unwrap_or(false)),
+            op::EVALUATED => self.evaluated(caller.worker.unwrap_or(0), l[1].bool().unwrap_or(false), l[2].bool().unwrap_or(false)),
             op::EXITED => self.worker_gone(caller.worker.unwrap_or(0)),
             op::CLAIM => self.claim(c, caller.worker.unwrap_or(0), req),
             op::MATCH_ALL => {
@@ -840,6 +853,7 @@ impl Registry {
             state: State::Parsed,
             scripts,
             skip: false,
+            fetch: false,
             run: Run::Stopped,
             worker: None,
             events: BTreeMap::new(),
@@ -893,7 +907,7 @@ impl Registry {
                 *[&mut x.installing, &mut x.waiting, &mut x.active][slot] = None;
             }
             self.notify_reg(r);
-            self.vers.remove(&v);
+            self.remove_version(v);
         }
         self.drop_controller(r);
         self.regs.remove(&r);
@@ -936,7 +950,7 @@ impl Registry {
             }
             self.notify_reg(r);
             self.stop(v);
-            self.vers.remove(&v);
+            self.remove_version(v);
             if !had_newest {
                 self.map.remove(&qk);
                 self.regs.remove(&r);
@@ -946,7 +960,7 @@ impl Registry {
         if let Some(w) = self.regs.get(&r).and_then(|x| x.waiting) {
             self.stop(w);
             self.set_state(w, State::Redundant);
-            self.vers.remove(&w);
+            self.remove_version(w);
         }
         if let Some(x) = self.regs.get_mut(&r) {
             x.waiting = Some(v);
@@ -979,7 +993,7 @@ impl Registry {
         if let Some(a) = old {
             self.stop(a);
             self.set_state(a, State::Redundant);
-            self.vers.remove(&a);
+            self.remove_version(a);
         }
         self.notify_reg(r);
         self.set_state(w, State::Activating);
@@ -1030,13 +1044,16 @@ impl Registry {
         Some(Item::List(vec![n(op::START), self.reg_desc(reg), self.ver_desc(Some(v))]))
     }
 
-    fn evaluated(&mut self, v: VerId, ok: bool) {
+    fn evaluated(&mut self, v: VerId, ok: bool, fetch: bool) {
         let Some(x) = self.vers.get_mut(&v) else { return };
         if !matches!(x.run, Run::Starting(_)) {
             return;
         }
         if !ok {
             return self.start_failed(v);
+        }
+        if matches!(x.state, State::Parsed | State::Installing) {
+            x.fetch = fetch;
         }
         x.run = Run::Running;
         let fresh = Instant::now() + self.timeouts.idle;
@@ -1058,23 +1075,78 @@ impl Registry {
         let Some(reg) = self.vers.get(&v).map(|x| x.reg) else { return };
         let Some(qk) = self.qk_of(reg) else { return };
         if matches!(self.job(&qk).map(|j| &j.phase), Some(Phase::Evaluate(w)) if *w == v) {
-            self.vers.remove(&v);
+            self.remove_version(v);
             return self.fail_update(&qk, ("TypeError", "ServiceWorker script evaluation failed".into()));
         }
         self.fail_events(v);
     }
 
-    fn dispatch(&mut self, v: VerId, kind: EvKind, limit: Option<Instant>) {
+    fn dispatch(&mut self, v: VerId, kind: EvKind, limit: Option<Instant>) -> u64 {
         let id = self.id();
-        let Some(x) = self.vers.get_mut(&v) else { return };
-        // `install` y `activate` no esperan detras de los mensajes.
+        let Some(x) = self.vers.get_mut(&v) else { return id };
+        // `install` y `activate` no esperan detras de los mensajes ni de las peticiones.
         match kind {
-            EvKind::Message { .. } => x.queued.push_back(id),
+            EvKind::Message { .. } | EvKind::Fetch(_) => x.queued.push_back(id),
             _ => x.queued.push_front(id),
         }
         x.events.insert(id, Ev { kind, deadline: None, limit });
         self.ensure_running(v);
         self.pump_events(v);
+        id
+    }
+
+    fn remove_version(&mut self, v: VerId) {
+        let Some(x) = self.vers.remove(&v) else { return };
+        for (event, e) in x.events {
+            if matches!(e.kind, EvKind::Fetch(_)) {
+                self.out.push_back(Action::Unanswered { event, sent: e.deadline.is_some() });
+            }
+        }
+    }
+
+    // ---- peticiones interceptadas ----
+
+    /// La version que intercepta las peticiones del documento `c`: la que lo controla, si escucha
+    /// `fetch`.
+    pub fn fetch_version(&self, c: &Client) -> Option<VerId> {
+        let v = self.controller_of(c)?;
+        self.vers.get(&v).filter(|x| x.fetch && matches!(x.state, State::Activating | State::Activated)).map(|_| v)
+    }
+
+    /// La version `v` escucha `fetch`.
+    pub fn handles_fetch(&self, v: VerId) -> bool {
+        self.vers.get(&v).is_some_and(|x| x.fetch)
+    }
+
+    /// Lanza `fetch` en `v` por la peticion `request` (ver [`op`]) del documento `c`; devuelve el
+    /// numero del evento. Espera a que la version este activada.
+    pub fn dispatch_fetch(&mut self, v: VerId, c: &Client, request: Item) -> u64 {
+        let id = self.clients.get(c).map(|x| x.info.id.as_str()).unwrap_or_default();
+        let item = [request, Item::str(id), Item::str("")];
+        self.dispatch(v, EvKind::Fetch(Arc::new(item)), None)
+    }
+
+    /// El hilo que tiene entre manos el evento `fetch` `event` de `v`.
+    pub fn fetch_worker(&self, v: VerId, event: u64) -> Option<Client> {
+        let x = self.vers.get(&v)?;
+        x.events.get(&event)?.deadline?;
+        x.worker
+    }
+
+    /// Ya nadie espera el evento `fetch` `event` de `v`: si no llego a salir, no sale.
+    pub fn forget_fetch(&mut self, v: VerId, event: u64) {
+        if let Some(x) = self.vers.get_mut(&v)
+            && x.events.get(&event).is_some_and(|e| e.deadline.is_none())
+        {
+            x.events.remove(&event);
+            x.queued.retain(|q| *q != event);
+        }
+    }
+
+    /// El hilo `worker` tiene entre manos el evento `fetch` `event`.
+    pub fn fetch_in_flight(&self, worker: &Client, event: u64) -> bool {
+        let found = self.version_of(worker).and_then(|v| self.vers.get(&v)?.events.get(&event));
+        found.is_some_and(|e| e.deadline.is_some() && matches!(e.kind, EvKind::Fetch(_)))
     }
 
     /// Envia al hilo en marcha lo que espera y cabe.
@@ -1083,33 +1155,42 @@ impl Registry {
         loop {
             let Some(x) = self.vers.get_mut(&v) else { return };
             let (Run::Running, Some(c)) = (&x.run, x.worker) else { return };
-            let Some(&id) = x.queued.front() else { return };
-            let flying = x.events.values().filter(|e| e.deadline.is_some() && matches!(e.kind, EvKind::Message { .. })).count();
+            let flying = |fetch: bool| {
+                let of_kind =
+                    |e: &&Ev| e.deadline.is_some() && if fetch { matches!(e.kind, EvKind::Fetch(_)) } else { matches!(e.kind, EvKind::Message { .. }) };
+                x.events.values().filter(of_kind).count()
+            };
+            let (messages, fetches, activating) = (flying(false), flying(true), x.state == State::Activating);
+            // El primero que cabe: una peticion espera a que la version este activada sin parar a
+            // lo que va detras.
+            let next = x.queued.iter().copied().find(|id| {
+                x.events.get(id).is_some_and(|e| match e.kind {
+                    EvKind::Message { .. } => messages < MAX_EVENTS_IN_FLIGHT,
+                    EvKind::Fetch(_) => !activating && fetches < MAX_FETCHES_IN_FLIGHT,
+                    _ => true,
+                })
+            });
+            let Some(id) = next else { return };
             // Lo heredado no acorta la vida que el hilo ya tenga por otra cosa.
             let life = x.events.values().filter_map(|e| e.deadline).max().map_or(x.idle_until, |d| d.max(x.idle_until));
-            let Some(e) = x.events.get_mut(&id) else {
-                x.queued.pop_front();
-                continue;
-            };
-            if flying >= MAX_EVENTS_IN_FLIGHT && matches!(e.kind, EvKind::Message { .. }) {
-                return;
-            }
+            let Some(e) = x.events.get_mut(&id) else { return };
             e.deadline = Some(e.limit.map_or(full, |l| l.max(life).min(full)));
             let it = dispatch_item(id, &e.kind);
-            x.queued.pop_front();
+            x.queued.retain(|q| *q != id);
             self.send(c, it);
         }
     }
 
     fn event_finished(&mut self, v: VerId, id: u64, ok: bool) {
         let Some(x) = self.vers.get_mut(&v) else { return };
-        let Some(Ev { kind, limit, .. }) = x.events.remove(&id) else { return };
+        let Some(Ev { kind, limit, deadline }) = x.events.remove(&id) else { return };
         x.queued.retain(|q| *q != id);
         let fresh = Instant::now() + self.timeouts.idle;
         x.idle_until = x.idle_until.max(limit.map_or(fresh, |l| l.min(fresh)));
         let (reg, idle) = (x.reg, x.events.is_empty());
         match kind {
             EvKind::Message { .. } => {}
+            EvKind::Fetch(_) => self.out.push_back(Action::Unanswered { event: id, sent: deadline.is_some() }),
             EvKind::Install => self.install_done(v, ok),
             EvKind::Activate => {
                 if self.vers.get(&v).is_some_and(|x| x.state == State::Activating) {
@@ -1289,9 +1370,13 @@ impl Registry {
         let mut ids: Vec<RegId> = self.map.iter().filter(|((k, _), _)| k == key).map(|(_, r)| *r).collect();
         ids.sort_unstable();
         let ver = |v: Option<VerId>| match v.and_then(|v| self.vers.get(&v)) {
-            Some(x) => {
-                Item::List(vec![Item::str(x.script.as_str()), Item::Bool(x.module), n(x.state.code()), Item::List(x.scripts.iter().map(save_script).collect())])
-            }
+            Some(x) => Item::List(vec![
+                Item::str(x.script.as_str()),
+                Item::Bool(x.module),
+                n(x.state.code()),
+                Item::List(x.scripts.iter().map(save_script).collect()),
+                Item::Bool(x.fetch),
+            ]),
             None => Item::Null,
         };
         let mut out = Vec::new();
@@ -1328,7 +1413,7 @@ impl Registry {
         }
         let r = self.id();
         let parse_ver = |it: &Item, state: State| -> Option<Ver> {
-            let l = it.list().filter(|l| l.len() == 4)?;
+            let l = it.list().filter(|l| matches!(l.len(), 4 | 5))?;
             let script = Url::parse(&op::text(&l[0])?).ok().filter(|u| u.origin().serialize() == key.1)?;
             let mut scripts = Vec::new();
             for s in l[3].list()?.iter().take(MAX_SCRIPTS) {
@@ -1345,6 +1430,7 @@ impl Registry {
                 state,
                 scripts,
                 skip: false,
+                fetch: l.get(4).and_then(Item::bool).unwrap_or(true),
                 run: Run::Stopped,
                 worker: None,
                 events: BTreeMap::new(),
@@ -1383,7 +1469,7 @@ impl Registry {
                     }
                     if let Phase::Evaluate(v) | Phase::Install { ver: v, .. } = j.phase {
                         self.stop(v);
-                        self.vers.remove(&v);
+                        self.remove_version(v);
                     }
                 }
             }
@@ -1415,6 +1501,10 @@ fn dispatch_item(id: u64, kind: &EvKind) -> Item {
         EvKind::Install => l.push(Item::str("install")),
         EvKind::Activate => l.push(Item::str("activate")),
         EvKind::Message { source, data } => l.extend([Item::str("message"), Item::clone(source), Item::Bytes(data.to_vec())]),
+        EvKind::Fetch(request) => {
+            l.push(Item::str("fetch"));
+            l.extend(request.iter().cloned());
+        }
     }
     Item::List(l)
 }

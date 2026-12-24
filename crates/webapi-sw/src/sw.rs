@@ -6,10 +6,13 @@
 
 use crate::bind::*;
 use crate::cx::{Cx, Res};
+use crate::fetchobj;
+use crate::net::{Body, Guard, HeadersData, RequestData};
 use rsm_idb::tlv::{Item, Stream, frame};
 use rsm_js::{Runtime, Value, ValueType};
 use rsm_sw::op;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 /// Nombres globales que instalan la API la primera vez que se leen.
@@ -25,6 +28,8 @@ struct State {
     /// `[id, script, estado]` de quien controla el documento, o `null`: lo ultimo que dijo el
     /// navegador, guardado aunque la pagina aun no use la API.
     controller: RefCell<Option<Item>>,
+    /// Cuerpo de respuestas a `fetch` aun sin mandar, por evento.
+    unsent: RefCell<HashMap<u64, Vec<u8>>>,
     /// Mensajes entregados a la pagina de los que aun no se aviso al navegador.
     delivered: Cell<u32>,
     /// El navegador mando algo ilegible: se deja de escuchar.
@@ -76,8 +81,10 @@ pub fn scope(cx: &Rc<Cx>, rt: &mut Runtime, start: &[u8]) -> Res<()> {
 
 /// El hilo de un service worker ya ejecuto su script principal.
 #[doc(hidden)] // interno de rsm-webapi
-pub fn evaluated(cx: &Cx, ok: bool) {
-    send(cx, 0, &Item::List(vec![Item::Num(f64::from(op::EVALUATED)), Item::Bool(ok)]));
+pub fn evaluated(cx: &Cx, rt: &mut Runtime, ok: bool) {
+    let global = rt.global_object();
+    let fetch = crate::events::anyone_listens(cx, rt, &[global], "fetch");
+    send(cx, 0, &Item::List(vec![Item::Num(f64::from(op::EVALUATED)), Item::Bool(ok), Item::Bool(fetch)]));
 }
 
 /// El hilo `ctx` de un service worker de esta ventana termino por su cuenta.
@@ -137,7 +144,10 @@ pub fn receive(cx: &Cx, _rt: &mut Runtime, data: &[u8]) -> Res<()> {
                 if f.is_undefined() {
                     return Ok(());
                 }
-                let v = to_js(cx, rt, &it)?;
+                let v = match it.list() {
+                    Some(l) if op::code(&it) == Some(op::DISPATCH) && l.get(2).and_then(op::text).as_deref() == Some("fetch") => fetch_event(cx, rt, l)?,
+                    _ => to_js(cx, rt, &it)?,
+                };
                 let keep = rt.root(v);
                 let out = call(cx, rt, f, Value::UNDEFINED, &[v]);
                 drop(keep);
@@ -281,12 +291,13 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime, start: Value) -> Res<()> {
                 let Some(d) = cx.obj_data(rt, event) else { return Err(cx.type_error(rt, "Illegal invocation")) };
                 crate::events::with_event(cx, d, |e| e.trusted = true);
                 let t = crate::events::target_of(cx, rt, target)?;
-                crate::events::dispatch(cx, rt, t, target, event, d)?;
-                Ok(Value::UNDEFINED)
+                // Falso si algun oyente lo cancelo.
+                let kept = crate::events::dispatch(cx, rt, t, target, event, d)?;
+                Ok(Value::boolean(kept))
             }),
         ),
     ];
-    for (name, arity, f) in fns {
+    for (name, arity, f) in fns.into_iter().chain(answering()) {
         let c = cx.clone();
         let v = rt.new_function(name, arity, move |rt, call| f(&c, rt, call));
         rt.define_property(n, name, v, false).map_err(|e| cx.jerr(e))?;
@@ -370,6 +381,178 @@ fn to_js(cx: &Cx, rt: &mut Runtime, it: &Item) -> Res<Value> {
         }
         Item::Undef => Value::UNDEFINED,
     })
+}
+
+/// `[DISPATCH, evento, "fetch", peticion, clientId, resultingClientId]` como lo recibe `sw.js`: la
+/// peticion, ya como `Request`.
+fn fetch_event(cx: &Cx, rt: &mut Runtime, l: &[Item]) -> Res<Value> {
+    let at = |l: &[Item], i: usize| l.get(i).and_then(op::text).unwrap_or_default();
+    let parts = l.get(3).and_then(Item::list).unwrap_or(&[]);
+    let pairs = parts.get(2).and_then(Item::list).unwrap_or(&[]).iter().filter_map(Item::list);
+    let headers = pairs.map(|h| (at(h, 0), at(h, 1))).collect();
+    let data = RequestData {
+        url: at(parts, 0),
+        method: at(parts, 1),
+        body: match parts.get(3) {
+            Some(Item::Bytes(b)) => Body::Bytes(b.as_slice().into()),
+            _ => Body::None,
+        },
+        destination: at(parts, 4),
+        mode: at(parts, 5),
+        credentials: at(parts, 6),
+        cache: at(parts, 7),
+        redirect: at(parts, 8),
+        referrer: at(parts, 9),
+        referrer_policy: at(parts, 10),
+        integrity: String::new(),
+        keepalive: false,
+        priority: Default::default(),
+        used: false,
+    };
+    let request = fetchobj::request_object(cx, rt, data, HeadersData { list: headers, guard: Guard::Immutable })?;
+    let keep = rt.root(request);
+    let mut out = Vec::with_capacity(6);
+    let mut held = Vec::with_capacity(6);
+    for i in 0..6 {
+        let v = match i {
+            3 => request,
+            _ => to_js(cx, rt, l.get(i).unwrap_or(&Item::Undef))?,
+        };
+        held.push(rt.root(v));
+        out.push(v);
+    }
+    let a = rt.array(&out).map_err(|e| cx.jerr(e));
+    drop((held, keep));
+    a
+}
+
+/// El primer argumento, un numero de evento.
+fn event_of(call: &rsm_js::CallInfo) -> u64 {
+    call.arg(0).as_number().unwrap_or(0.0).max(0.0) as u64
+}
+
+fn body(cx: &Cx, event: u64, bytes: Vec<u8>) {
+    send(cx, 0, &Item::List(vec![Item::Num(f64::from(op::BODY)), Item::Num(event as f64), Item::Bytes(bytes)]));
+}
+
+/// Manda lo que quede del cuerpo de `event`.
+fn flush(cx: &Cx, event: u64) {
+    let left = state(cx).unsent.borrow_mut().remove(&event);
+    if let Some(bytes) = left.filter(|b| !b.is_empty()) {
+        body(cx, event, bytes);
+    }
+}
+
+/// Anade al cuerpo de `event`. Sale en mensajes grandes, y lo que sobre al acabar la tarea: un
+/// flujo de muchos trozos pequenos no puede ser un mensaje por trozo.
+fn append(cx: &Cx, event: u64, bytes: &[u8]) {
+    let (mut full, later) = {
+        let mut unsent = state(cx).unsent.borrow_mut();
+        let buffer = unsent.entry(event).or_default();
+        let was_empty = buffer.is_empty();
+        buffer.extend_from_slice(bytes);
+        let mut full = Vec::new();
+        while buffer.len() >= op::MAX_BODY_CHUNK {
+            let rest = buffer.split_off(op::MAX_BODY_CHUNK);
+            full.push(std::mem::replace(buffer, rest));
+        }
+        // Si ya habia algo, su tarea esta en la cola.
+        let later = (was_empty || !full.is_empty()) && !buffer.is_empty();
+        (full, later)
+    };
+    for bytes in full.drain(..) {
+        body(cx, event, bytes);
+    }
+    if later {
+        crate::eventloop::queue_task(
+            cx,
+            Box::new(move |cx, _| {
+                flush(cx, event);
+                Ok(())
+            }),
+        );
+    }
+}
+
+/// Manda `RESPOND` por una `Response`: `null` si no se puede dar; si no, si le sigue un cuerpo.
+fn respond(cx: &Cx, rt: &mut Runtime, event: u64, response: Value) -> Res<Value> {
+    let Some(p) = fetchobj::response_parts(cx, rt, response)? else { return Ok(Value::NULL) };
+    if p.unusable || p.ty == "error" {
+        return Ok(Value::NULL);
+    }
+    let pair = |(n, v): &(String, String)| Item::List(vec![Item::str(n), Item::str(v)]);
+    let it = Item::List(vec![
+        Item::Num(f64::from(op::RESPOND)),
+        Item::Num(event as f64),
+        Item::str(&p.ty),
+        Item::Num(f64::from(p.status)),
+        Item::str(&p.status_text),
+        Item::str(&p.url),
+        Item::Bool(p.redirected),
+        Item::List(p.headers.iter().map(pair).collect()),
+        Item::Bool(!p.null_body),
+        Item::str(&p.marks.join(",")),
+    ]);
+    if op::check(&it).is_err() {
+        return Ok(Value::NULL);
+    }
+    send(cx, 0, &it);
+    Ok(Value::boolean(!p.null_body))
+}
+
+/// Las primitivas de las respuestas a `fetch`.
+fn answering() -> Vec<(&'static str, u32, Native)> {
+    vec![
+        ("respond", 2, Box::new(|cx, rt, call| respond(cx, rt, event_of(call), call.arg(1)))),
+        // Un lector del cuerpo que no pasa por nada de la pagina: cada llamada da el trozo
+        // siguiente.
+        ("reader", 1, Box::new(|cx, rt, call| rsm_webapi_core::data::stream_hook(cx, rt, "hostReader", &[call.arg(0)]))),
+        ("cancel", 1, Box::new(|cx, rt, call| rsm_webapi_core::data::stream_hook(cx, rt, "hostCancel", &[call.arg(0)]))),
+        // Bytes de un trozo, o -1 si no es un `Uint8Array`.
+        (
+            "length",
+            1,
+            Box::new(|_, rt, call| {
+                let v = call.arg(0);
+                let len = rt.buffer_bytes(v).filter(|_| rt.typed_array_type(v) == Some("Uint8Array")).map(<[u8]>::len);
+                Ok(Value::number(len.map_or(-1.0, |n| n as f64)))
+            }),
+        ),
+        // Toma de `chunk`, desde `from`, hasta `credit` bytes para mandar; devuelve cuantos.
+        (
+            "chunk",
+            4,
+            Box::new(|cx, rt, call| {
+                let number = |i: usize| call.arg(i).as_number().unwrap_or(0.0).max(0.0) as usize;
+                let (from, credit) = (number(2), number(3));
+                let rest = rt.buffer_bytes(call.arg(1)).and_then(|b| b.get(from..)).unwrap_or(&[]);
+                let bytes = rest[..rest.len().min(credit)].to_vec();
+                append(cx, event_of(call), &bytes);
+                Ok(Value::number(bytes.len() as f64))
+            }),
+        ),
+        // El fin del cuerpo, detras de lo que quede.
+        (
+            "end",
+            2,
+            Box::new(|cx, rt, call| {
+                let event = event_of(call);
+                flush(cx, event);
+                let ok = Item::Bool(rt.to_boolean(call.arg(1)));
+                send(cx, 0, &Item::List(vec![Item::Num(f64::from(op::BODY_END)), Item::Num(event as f64), ok]));
+                Ok(Value::UNDEFINED)
+            }),
+        ),
+        (
+            "abort",
+            2,
+            Box::new(|cx, rt, call| {
+                let signal = cx.slot_get(rt, call.arg(0), "signal")?;
+                crate::eventloop::signal_abort(cx, rt, signal, call.arg(1))?;
+                Ok(Value::UNDEFINED)
+            }),
+        ),
+    ]
 }
 
 /// Lo que manda `sw.js` (cadenas, numeros, booleanos, `null`, `undefined` y listas).

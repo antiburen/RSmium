@@ -106,8 +106,8 @@ Despues: `FetchEvent` e intercepcion (abajo). Fuera: push, sincronizacion, notif
 
 ## Intercepcion de `fetch`
 
-Entregas: (1, hecha) el punto unico y la respuesta alimentada, sin cambio de conducta; (2) subrecursos: el evento,
-`respondWith`, vuelta a la red y cuerpo a trozos; (3) navegaciones, con el cliente reservado al pedir y el controlador
+Entregas: (1, hecha) el punto unico y la respuesta alimentada, sin cambio de conducta; (2, hecha) subrecursos de los
+documentos: el evento, `respondWith`, vuelta a la red y cuerpo a trozos; (3) navegaciones, con el cliente reservado al pedir y el controlador
 decidido entonces; (4) workers como clientes, `keepalive` y rangos de medios; (5) encender la opcion, que es decision
 aparte y pide pasar antes `service-workers/` de WPT. Hasta entonces sigue apagada y `navigator.serviceWorker`, oculto.
 
@@ -128,11 +128,20 @@ aparte y pide pasar antes `service-workers/` de WPT. Hasta entonces sigue apagad
   `manual`: cada salto vuelve a buscar service worker por ambito.
 - Una respuesta opaca entregada a un cliente con `require-corp` pasa la comprobacion de CORP con su origen real. Su
   tamano no se revela: `integrity` y Resource Timing salen de lo que llega.
+- De una opaca no sale del hilo ni un byte: el navegador guarda la que descargo para el (16 por hilo, 32 MiB entre
+  todas) y le numera la cabecera; si el hilo la da de respuesta, se entrega esa. Una sin numero vivo (ya entregada,
+  desalojada o salida de la Cache API, que guarda opacas sin cuerpo) se pide a la red como si no se hubiera
+  contestado.
 - Nunca se controlan: marcos con `sandbox` sin `allow-same-origin`, `data:` y origenes opacos. Los de terceros, en su
   particion, con la regla de IndexedDB. La recarga forzada no pasa por el service worker. Incognito, aparte.
 - Medios: hasta la entrega 4 van a la red; no se mezclan rangos de respuestas opacas distintas.
 - Fallos: si el hilo no arranca, a la red; si `respondWith` se rechaza o el hilo muere a medias, error de red. Vale el
   plazo de 5 minutos.
-- Topes: 64 eventos en vuelo por version, 4 MiB sin consumir por respuesta y 32 MiB por renderer entre todas. El
-  hilo manda con credito (lo que se va leyendo, `Feed::Read`): un cliente que no lee lo frena, no acumula.
+- Topes: 64 eventos en vuelo por version, 4 MiB sin consumir por respuesta y 32 MiB por renderer entre todas (a
+  una sin nada pendiente nunca le faltan 64 KiB, para que ninguna se quede parada). El hilo manda con credito (lo
+  que se va leyendo, `Feed::Read`): un cliente que no lee lo frena, no acumula. Un renderer que manda cuerpo sin
+  credito o fuera de orden se expulsa.
 - Coste: al evaluar el script se anota si escucha `fetch`; si no, no se arranca el hilo.
+- Falta en lo interceptado: workers, `keepalive` y medios van a la red; una `Response` construida por el script llega
+  al cliente con `type` `basic` (no `default`); `navigationPreload` no existe (`preloadResponse` se cumple con
+  `undefined`).

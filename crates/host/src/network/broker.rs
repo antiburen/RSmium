@@ -607,10 +607,27 @@ pub fn pump(
     (page, request): (p::PageId, p::RequestId),
     csp: Option<Arc<std::sync::Mutex<Option<String>>>>,
     worker: Option<crate::csp::WorkerSlot>,
-    mut log: Option<crate::netlog::Entry>,
+    log: Option<crate::netlog::Entry>,
     gone: &Mutex<bool>,
     // La de una peticion cuyo renderer avisa de lo que consume del cuerpo.
     pace: Option<Arc<Pace>>,
+) {
+    pump_parking(fetch, chan, (page, request), csp, worker, log, gone, pace, None)
+}
+
+/// Como [`pump`], para lo que pide el hilo de un service worker que puede responder peticiones:
+/// las opacas, que el no lee, se guardan en `park` por si las da de respuesta.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn pump_parking(
+    fetch: Fetch,
+    chan: Arc<AsyncChannel>,
+    (page, request): (p::PageId, p::RequestId),
+    csp: Option<Arc<std::sync::Mutex<Option<String>>>>,
+    worker: Option<crate::csp::WorkerSlot>,
+    mut log: Option<crate::netlog::Entry>,
+    gone: &Mutex<bool>,
+    pace: Option<Arc<Pace>>,
+    park: Option<crate::service_workers::Park>,
 ) {
     // Nada sale hacia el renderer una vez que el documento que la pidio se fue (`gone`).
     let send = |chan: &AsyncChannel, m: &p::ToRenderer, patience: &mut Option<Patience>| send_unless(chan, m, patience, Some(gone));
@@ -647,6 +664,7 @@ pub fn pump(
     };
     let mut fetch = fetch;
     let mut joined = Coalescer::default();
+    let mut opaque = None;
     loop {
         let ev = match joined.wait(Instant::now()) {
             None => fetch.recv(),
@@ -696,6 +714,10 @@ pub fn pump(
             break;
         }
         let ok = match ev {
+            Event::Head(h) if park.is_some() && h.response_type == rsm_net::ResponseType::Opaque => {
+                opaque = Some(h);
+                break;
+            }
             Event::Head(h) => {
                 worker.iter().for_each(|w| crate::csp::note_worker(w, &h.url, h.status, &h.headers));
                 let (head, _) = filter_head(&h);
@@ -789,6 +811,17 @@ pub fn pump(
                 e.error("el renderer no recibe");
             }
             break;
+        }
+    }
+    // La opaca de un service worker: se guarda aqui, numerada, y el solo recibe la cabecera.
+    if let Some((h, park)) = opaque.zip(park) {
+        let (mut head, _) = filter_head(&h);
+        paced.set(false);
+        let timing = crate::timing::resource_timing(&h.timing, false);
+        if let Some(token) = park.keep(h, fetch, || *gone.lock().unwrap_or_else(PoisonError::into_inner)) {
+            head.headers.push((format!("{}{token}", rsm_sw::answer::PARKED_MARK), "1".into()));
+            send(&chan, &p::ToRenderer::NetResponse { page, request, head, timing }, &mut patience);
+            send(&chan, &p::ToRenderer::NetEnd { page, request, error: None, body: None }, &mut patience);
         }
     }
     if let Some(pace) = pace {

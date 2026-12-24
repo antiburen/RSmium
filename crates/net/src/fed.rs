@@ -2,10 +2,12 @@
 //! que las demas.
 
 use crate::error::NetError;
-use crate::response::{Event, Fetch};
-use std::sync::atomic::{AtomicBool, Ordering};
+use crate::headers::Headers;
+use crate::request::{AddressSpace, ReferrerPolicy};
+use crate::response::{Canceller, Event, Fetch, HttpVersion, ResponseHead, ResponseType};
+use rsm_url::Url;
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// Lo que se le cuenta a quien alimenta una respuesta.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,28 +19,58 @@ pub enum Feed {
     Closed,
 }
 
+/// El canal, o lo que lo sustituye.
+struct State {
+    /// El unico emisor: sin el, el canal esta cerrado y quien lee no se queda esperando.
+    tx: Option<Sender<Event>>,
+    /// La peticion que sigue por donde acaba lo alimentado ([`Feeder::hand_over`]).
+    next: Option<Fetch>,
+    /// Su manejador, para cancelarla con los que ya estaban repartidos.
+    next_cancel: Option<Canceller>,
+}
+
 /// Lo que comparten los dos extremos.
 pub(crate) struct Source {
-    /// El unico emisor: sin el, el canal esta cerrado y quien lee no se queda esperando.
-    tx: Mutex<Option<Sender<Event>>>,
-    closed: AtomicBool,
+    state: Mutex<State>,
+    /// Si ya se dijo `Closed`. Se tiene tomado mientras se avisa: nada llega detras.
+    closed: Mutex<bool>,
     listener: Box<dyn Fn(Feed) + Send + Sync>,
 }
 
 impl Source {
-    fn tx(&self) -> std::sync::MutexGuard<'_, Option<Sender<Event>>> {
-        self.tx.lock().unwrap_or_else(PoisonError::into_inner)
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn closed(&self) -> MutexGuard<'_, bool> {
+        self.closed.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn read(&self, bytes: usize) {
-        if !self.closed.load(Ordering::Relaxed) {
+        let closed = self.closed();
+        if !*closed {
             (self.listener)(Feed::Read(bytes));
         }
     }
 
+    /// Lo que sigue, si el canal se cerro porque le pasaron otra peticion.
+    pub(crate) fn take_next(&self) -> Option<Fetch> {
+        self.state().next.take()
+    }
+
     pub(crate) fn close(&self) {
-        self.tx().take();
-        if !self.closed.swap(true, Ordering::Relaxed) {
+        // Fuera del cerrojo: cancelar la que sigue puede volver a entrar aqui.
+        let (cancel, next) = {
+            let mut s = self.state();
+            s.tx = None;
+            (s.next_cancel.clone(), s.next.take())
+        };
+        if let Some(c) = cancel {
+            c.cancel();
+        }
+        drop(next);
+        let mut closed = self.closed();
+        if !std::mem::replace(&mut *closed, true) {
             (self.listener)(Feed::Closed);
         }
     }
@@ -52,13 +84,24 @@ impl Feeder {
     /// Entrega un evento; `false` si ya no llega a nadie (acabada, cancelada o soltada). No espera
     /// nunca: cuanto se puede mandar lo limita quien alimenta, con lo que dice [`Feed::Read`].
     pub fn send(&self, ev: Event) -> bool {
-        let mut tx = self.0.tx();
+        let mut s = self.0.state();
         let last = matches!(ev, Event::Done { .. } | Event::Error(_));
-        let sent = tx.as_ref().is_some_and(|t| t.send(ev).is_ok());
+        let sent = s.tx.as_ref().is_some_and(|t| t.send(ev).is_ok());
         if last {
-            tx.take();
+            s.tx = None;
         }
         sent
+    }
+
+    /// Lo que falta lo pone `next`, tal como llegue y con su propio freno: tras lo ya entregado, quien
+    /// lee sigue por ella. Si ya no la lee nadie, `next` se cancela.
+    pub fn hand_over(self, next: Fetch) {
+        let mut s = self.0.state();
+        if s.tx.is_some() {
+            s.next_cancel = Some(next.canceller());
+            s.next = Some(next);
+            s.tx = None;
+        }
     }
 }
 
@@ -70,18 +113,59 @@ impl Drop for Feeder {
 
 impl Fetch {
     /// Una respuesta alimentada por el [`Feeder`] que la acompana. `listener` se llama desde el hilo
-    /// que la lee, la cancela o la suelta, y no debe bloquearlo.
+    /// que la lee, la cancela o la suelta: no debe bloquearlo ni tocar la respuesta.
     pub fn fed(listener: impl Fn(Feed) + Send + Sync + 'static) -> (Feeder, Fetch) {
         let (tx, rx) = std::sync::mpsc::channel();
-        let source = Arc::new(Source { tx: Mutex::new(Some(tx)), closed: AtomicBool::new(false), listener: Box::new(listener) });
+        let state = State { tx: Some(tx), next: None, next_cancel: None };
+        let source = Arc::new(Source { state: Mutex::new(state), closed: Mutex::new(false), listener: Box::new(listener) });
         (Feeder(source.clone()), Fetch { rx, cancel: Arc::default(), finished: false, source: Some(source) })
+    }
+
+    /// El canal se cerro: si fue para seguir por otra peticion, se sigue por ella.
+    pub(crate) fn take_over(&mut self) -> bool {
+        let Some(mut next) = self.source.as_ref().and_then(|s| s.take_next()) else { return false };
+        std::mem::swap(&mut self.rx, &mut next.rx);
+        // La suya pasa a ser la nuestra; al soltarla queda una bandera que nadie mira.
+        self.cancel = std::mem::take(&mut next.cancel);
+        self.finished = next.finished;
+        self.source = std::mem::take(&mut next.source);
+        true
+    }
+}
+
+impl ResponseHead {
+    /// La cabecera de una respuesta que no ha salido de la red sino de quien alimenta un [`Fetch`].
+    /// `from`: la URL pedida, si la respuesta es de otra. No trae conexion, tiempos ni permisos para
+    /// incrustarla.
+    pub fn supplied(url: Url, from: Option<Url>, status: u16, status_text: String, headers: Headers, response_type: ResponseType) -> ResponseHead {
+        let mut url_list: Vec<Url> = from.into_iter().collect();
+        url_list.push(url.clone());
+        ResponseHead {
+            url,
+            url_list,
+            posted: false,
+            status,
+            status_text,
+            referrer_policy: headers.get_combined("referrer-policy").and_then(|v| ReferrerPolicy::from_header(&v)),
+            headers,
+            version: HttpVersion::Http11,
+            response_type,
+            embeddable: false,
+            credentials: false,
+            from_cache: false,
+            remote_addr: None,
+            address_space: AddressSpace::Public,
+            security: Default::default(),
+            content_length: None,
+            referrer: None,
+            timing: Default::default(),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::headers::Headers;
 
     fn done() -> Event {
         Event::Done { trailers: Headers::new(), timing: Default::default() }
@@ -129,6 +213,59 @@ mod tests {
         assert!(cancel.is_cancelled());
         assert!(!feeder.send(Event::Data(vec![1])));
         drop(feeder);
+        assert_eq!(*heard.lock().unwrap(), [Feed::Closed]);
+    }
+
+    /// Lea quien lea y cancele quien cancele, `Closed` es lo ultimo que se oye. Con el codigo bien
+    /// pasa siempre, se crucen o no los dos hilos.
+    #[test]
+    fn nothing_is_heard_after_closed_even_when_reading_and_cancelling_at_once() {
+        for _ in 0..200 {
+            let (feeder, mut fetch, heard) = fed();
+            for _ in 0..8 {
+                feeder.send(Event::Data(vec![0]));
+            }
+            let cancel = fetch.canceller();
+            let start = Arc::new(std::sync::Barrier::new(2));
+            let go = start.clone();
+            let reader = std::thread::spawn(move || {
+                go.wait();
+                while fetch.try_recv().is_some() {}
+                fetch
+            });
+            start.wait();
+            cancel.cancel();
+            drop(reader.join().unwrap());
+            let heard = heard.lock().unwrap();
+            assert_eq!(heard.iter().position(|f| *f == Feed::Closed), Some(heard.len() - 1), "{heard:?}");
+        }
+    }
+
+    #[test]
+    fn handing_over_continues_with_the_other_fetch() {
+        let (feeder, mut fetch, heard) = fed();
+        let early = fetch.canceller();
+        let (rest, next, _) = fed();
+        assert!(feeder.send(Event::Data(vec![1])));
+        feeder.hand_over(next);
+        assert!(rest.send(Event::Data(vec![2, 3])));
+        assert!(matches!(fetch.recv(), Some(Event::Data(d)) if d == [1]));
+        assert!(matches!(fetch.recv(), Some(Event::Data(d)) if d == [2, 3]));
+        assert!(!early.is_cancelled());
+        // Cancelar con un manejador de antes llega a la que sigue, y despierta a quien lee.
+        early.cancel();
+        assert!(fetch.recv().is_none());
+        assert!(!rest.send(Event::Data(vec![4])));
+        assert!(!heard.lock().unwrap().contains(&Feed::Read(2)), "lo de la otra no cuenta aqui");
+    }
+
+    #[test]
+    fn handing_over_to_nobody_cancels_it() {
+        let (feeder, fetch, _) = fed();
+        let (rest, next, heard) = fed();
+        drop(fetch);
+        feeder.hand_over(next);
+        assert!(!rest.send(Event::Data(vec![1])));
         assert_eq!(*heard.lock().unwrap(), [Feed::Closed]);
     }
 }

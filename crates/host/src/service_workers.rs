@@ -14,6 +14,7 @@ mod fetch;
 mod store;
 
 pub use fetch::Asker;
+pub(crate) use fetch::Park;
 
 use crate::cache::{INCOGNITO_QUOTA, SharedUsage};
 use crate::frames::storage_access::storage_partition;
@@ -27,6 +28,7 @@ use rsm_protocol::{
     Bytes, CacheMode, Credentials, Destination, DocumentId, NetErrorCode, PageId, RedirectMode, ReferrerPolicy, RequestId, RequestMode, ResponseKind,
     ToBrowser, ToRenderer, limits,
 };
+use rsm_sw::credits::Credits;
 use rsm_sw::registry::{ClientInfo, ClientKind, FrameKind, Timeouts};
 use rsm_sw::{Action, Caller, Fetched, Key, Registry, Script, ScriptAnswer, VerId, op, rules};
 use rsm_url::{Origin, Site, Url};
@@ -102,6 +104,11 @@ pub(crate) struct ServiceWorkers {
     /// El disco del perfil normal; el de incognito no tiene.
     store: Option<store::Store>,
     last_flush: Option<Instant>,
+    /// Peticiones de documentos en manos de un hilo, y el cuerpo que aun puede mandar cada una.
+    intercepts: HashMap<u64, fetch::Intercept>,
+    credits: Credits,
+    /// Las opacas que pidieron los hilos, por si las dan de respuesta.
+    parked: Arc<Mutex<fetch::Parked>>,
 }
 
 impl ServiceWorkers {
@@ -177,6 +184,13 @@ impl Processes {
         };
         for it in items {
             let code = op::code(&it).unwrap_or(0);
+            if op::is_answer(code) {
+                let answered = if worker.is_some() { self.sw_answer(incognito, page, client, &it) } else { Err("respuesta a fetch sin ser un service worker") };
+                match answered {
+                    Ok(()) => continue,
+                    Err(e) => return self.violation(host, e.into(), out),
+                }
+            }
             let req = it.list().and_then(|l| l.get(1)).and_then(Item::u32).unwrap_or(0);
             let promise = matches!(code, op::REGISTER | op::GET_REGISTRATION | op::GET_REGISTRATIONS | op::UNREGISTER | op::UPDATE);
             // Sitio con los datos bloqueados: ni registra ni ve registros (`ready` no llega nunca).
@@ -249,6 +263,7 @@ impl Processes {
                     Action::Fetch { id, key, url, referrer, main, no_cache } => {
                         self.sw_fetch_job(incognito, id, &key, (&url, &referrer), (main, no_cache));
                     }
+                    Action::Unanswered { event, sent } => self.sw_unanswered(incognito, event, sent),
                     Action::Evict(c) => {
                         if self.pages.get(&c.page).is_some_and(|p| p.doc == c.doc) {
                             // La aplicacion la saca de la cache como si no se hubiera congelado.
@@ -648,7 +663,7 @@ impl Processes {
     pub(crate) fn sw_host_gone(&mut self, host: u32) {
         let pages: Vec<PageId> = self.sw.hidden.keys().copied().filter(|p| self.pages.get(p).is_some_and(|x| x.host == host)).collect();
         for page in pages {
-            self.sw.hidden.remove(&page);
+            self.sw_forget_hidden(page);
             self.pages.remove(&page);
         }
         self.sw_gone(|c| c.host == host);
@@ -656,8 +671,17 @@ impl Processes {
 
     /// Una pagina se va: si era la de un hilo, deja de estar.
     pub(crate) fn sw_page_gone(&mut self, page: PageId) {
-        self.sw.hidden.remove(&page);
+        self.sw_forget_hidden(page);
         self.sw_gone(|c| c.page == page);
+    }
+
+    /// La pagina oculta `page` deja de serlo, con lo que tenia guardado.
+    fn sw_forget_hidden(&mut self, page: PageId) {
+        if self.sw.hidden.remove(&page).is_some()
+            && let Ok(mut parked) = self.sw.parked.lock()
+        {
+            parked.drop_page(page);
+        }
     }
 
     /// Plazos (arranque, eventos, inactividad) y lo que haya quedado por hacer.
@@ -715,6 +739,8 @@ impl Processes {
     /// Se cierra el perfil de incognito: sus registros y sus hilos se olvidan.
     pub(crate) fn sw_close_incognito(&mut self) {
         self.sw.profiles[1] = None;
+        // Sin su registro nadie las contestaria: al soltarlas, error de red.
+        self.sw.intercepts.retain(|key, _| key & 1 == 0);
         let pages: Vec<PageId> = self.sw.hidden.iter().filter(|(_, h)| h.incognito).map(|(&p, _)| p).collect();
         for page in pages {
             self.close_page(page);

@@ -13,6 +13,7 @@ use rsm_url::Url;
 use rsmium::host::fonts::FontShare;
 use rsmium::host::{HostConfig, NetContext, PageEvent, PageOptions, Processes, ServiceWorkerTimeouts, SiteKey, TestDelivery};
 use rsmium::storage::LocalStorage;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -34,6 +35,120 @@ fn hostile_sw_entry() {
         hostile_main();
     }
 }
+
+// ---- interceptacion ----
+
+const INTERCEPTA: &str = "<script>run(async () => {
+  await sw().register('/sw/intercepta.js');
+  if (!sw().controller) await new Promise(r => sw().addEventListener('controllerchange', r));
+  const out = [];
+  let r = await fetch('api/synth');
+  out.push([r.status, r.statusText, r.headers.get('x-sw'), await r.text(), r.url.endsWith('/sw/api/synth'), r.redirected].join(' '));
+  out.push(await (await fetch('api/pasa')).text());
+  out.push(await (await fetch('api/por-el-sw')).text());
+  r = await fetch('api/otra-url');
+  out.push(await r.text() + ' ' + r.url.split('/').pop());
+  out.push(await fetch('api/rechaza').then(() => 'ok', e => e.name));
+  out.push(await fetch('api/cancela').then(() => 'ok', e => e.name));
+  r = await fetch('api/eco', { method: 'POST', body: 'cuerpo', headers: { 'x-mio': '1' } });
+  out.push(await r.text());
+  const b = new Uint8Array(await (await fetch('api/grande')).arrayBuffer());
+  out.push(b.length + ' ' + b[0] + ' ' + b[b.length - 1]);
+  await new Promise((ok, bad) => {
+    const s = document.createElement('script');
+    s.src = 'api/guion.js';
+    s.onload = ok;
+    s.onerror = bad;
+    document.documentElement.append(s);
+  });
+  out.push(window.desde);
+  out.push(await (await fetch('api/guardado')).text());
+  // De una `HEAD` sobra el cuerpo que da el hilo, sin que sea dejar la peticion.
+  await fetch('api/cabeza', { method: 'HEAD' });
+  out.push(await (await fetch('api/senal')).text());
+  return out.join('|');
+});</script>";
+
+const SW_INTERCEPTA: &str = "
+addEventListener('install', e => e.waitUntil(caches.open('v').then(c => c.add('api/guardado'))));
+addEventListener('activate', e => e.waitUntil(clients.claim()));
+addEventListener('fetch', e => {
+  const name = e.request.url.split('/').pop();
+  const say = (body, init) => e.respondWith(new Response(body, init));
+  if (name === 'synth') say('hecho aqui', { status: 201, statusText: 'Hecho', headers: { 'x-sw': 'si' } });
+  else if (name === 'por-el-sw') e.respondWith(fetch(e.request));
+  else if (name === 'otra-url') e.respondWith(fetch('api/pasa'));
+  else if (name === 'rechaza') e.respondWith(Promise.reject(new Error('no')));
+  else if (name === 'cancela') e.preventDefault();
+  else if (name === 'eco') {
+    const r = e.request;
+    e.respondWith(r.text().then(t => new Response([r.method, r.headers.get('x-mio'), t, r.mode, e.clientId.length > 0].join(' '))));
+  } else if (name === 'grande') {
+    let n = 0;
+    say(new ReadableStream({ pull(c) { c.enqueue(new Uint8Array(1 << 18).fill(n)); if (++n === 40) c.close(); } }));
+  } else if (name === 'guion.js') say(\"window.desde = 'del sw';\", { headers: { 'content-type': 'text/javascript' } });
+  else if (name === 'guardado') e.respondWith(caches.match(e.request));
+  else if (name === 'cabeza') {
+    const r = e.request;
+    self.gone = e.handled.then(() => 'atendida ' + r.signal.aborted, () => 'rechazada ' + r.signal.aborted);
+    say('cuerpo que sobra');
+  } else if (name === 'senal') e.respondWith(self.gone.then(t => new Response(t)));
+});";
+
+const FOTO: &str = "<svg xmlns='http://www.w3.org/2000/svg' width='7' height='5'/>";
+
+const OPACAS: &str = "<script>run(async () => {
+  await sw().register('/sw/opacas.js');
+  if (!sw().controller) await new Promise(r => sw().addEventListener('controllerchange', r));
+  const img = u => new Promise(res => { const i = new Image(); i.onload = () => res(i.width + 'x' + i.height); i.onerror = () => res('error'); i.src = u; });
+  const other = 'http://localhost:' + location.port + '/sw/api/';
+  const out = [await img(other + 'foto.svg')];
+  out.push(await fetch(other + 'pasa', { mode: 'no-cors' }).then(r => r.type + ' ' + r.status, e => e.name));
+  out.push(await fetch(other + 'ajena').then(() => 'leida', e => e.name));
+  return out.join('|');
+});</script>";
+
+/// A una peticion `cors` le da una opaca.
+const SW_OPACAS: &str = "
+addEventListener('activate', e => e.waitUntil(clients.claim()));
+addEventListener('fetch', e => {
+  const u = e.request.url;
+  e.respondWith(u.endsWith('ajena') ? fetch(u, { mode: 'no-cors' }) : fetch(e.request));
+});";
+
+const ABANDONA: &str = "<script>run(async () => {
+  await sw().register('/sw/abandona.js');
+  if (!sw().controller) await new Promise(r => sw().addEventListener('controllerchange', r));
+  const got = [], waiting = [];
+  sw().onmessage = e => { if (waiting.length) waiting.shift()(e.data); else got.push(e.data); };
+  const next = () => new Promise(r => { if (got.length) r(got.shift()); else waiting.push(r); });
+  const out = [];
+  const stop = new AbortController();
+  const p = fetch('api/nunca', { signal: stop.signal }).then(() => 'ok', e => e.name);
+  out.push(await next());
+  stop.abort();
+  out.push(await p, await next());
+  const reader = (await fetch('api/sin-fin')).body.getReader();
+  out.push((await reader.read()).value.length > 0);
+  await reader.cancel();
+  out.push(await next());
+  return out.join('|');
+});</script>";
+
+const SW_ABANDONA: &str = "
+addEventListener('activate', e => e.waitUntil(clients.claim()));
+addEventListener('fetch', e => {
+  const name = e.request.url.split('/').pop();
+  const tell = m => clients.get(e.clientId).then(c => c.postMessage(m));
+  if (name === 'nunca') {
+    e.respondWith(new Promise(res => {
+      e.request.signal.addEventListener('abort', () => { tell('abortada'); res(new Response('tarde')); });
+      tell('recibida');
+    }));
+  } else if (name === 'sin-fin') {
+    e.respondWith(new Response(new ReadableStream({ pull(c) { c.enqueue(new Uint8Array(1 << 16)); }, cancel() { tell('cancelada'); } })));
+  }
+});";
 
 // ---- servidor ----
 
@@ -507,6 +622,19 @@ fn route(path: &str, state: &Mutex<Served>) -> (&'static str, &'static str, &'st
         }
         "/sw/trampas.js" => js(&format!("var window = self;\n{}\n{SW_TRAMPAS}", traps())),
         "/sw/ciclo.js" => js(SW_CICLO),
+        "/sw/intercepta" => page(INTERCEPTA),
+        "/sw/intercepta.js" => js(SW_INTERCEPTA),
+        "/sw/api/pasa" => ("200 OK", "text/plain", "", "red pasa".into()),
+        "/sw/api/por-el-sw" => ("200 OK", "text/plain", "", "red por-el-sw".into()),
+        "/sw/api/guardado" => ("200 OK", "text/plain", "", "red guardado".into()),
+        "/sw/opacas" => page(OPACAS),
+        "/sw/opacas-coep" => ("200 OK", "text/html; charset=utf-8", "Cross-Origin-Embedder-Policy: require-corp\r\n", format!("{HELPERS}{OPACAS}")),
+        "/sw/opacas.js" => js(SW_OPACAS),
+        "/sw/api/foto.svg" => ("200 OK", "image/svg+xml", "", FOTO.to_string()),
+        "/sw/api/ajena" => ("200 OK", "text/plain", "", "secreto".into()),
+        "/sw/dato" => ("200 OK", "text/plain", "", "red".into()),
+        "/sw/abandona" => page(ABANDONA),
+        "/sw/abandona.js" => js(SW_ABANDONA),
         "/sw/dep.js" => js("self.dep = 1;"),
         "/sw/vacio.js" => js(""),
         // Para los WebSocket de un renderer hostil: cada uno con su `connect-src`.
@@ -1129,6 +1257,108 @@ fn message(items: Vec<Item>) -> Vec<u8> {
     out
 }
 
+/// Un renderer que es a la vez el documento y el hilo de su service worker, y miente al contestar
+/// un evento `fetch` segun `scenario`.
+fn hostile_fetch(scenario: &str, port: &str, send: &dyn Fn(&ToBrowser) -> bool, recv: &dyn Fn() -> Option<Vec<u8>>) -> ! {
+    let sw = |(page, doc): (u32, u64), ctx: u32, items: Vec<Item>| send(&ToBrowser::ServiceWorker { page, doc, ctx, data: Bytes(message(items)) });
+    let (mut document, thread) = ((0, 0), Cell::new((0, 0)));
+    let mut streams: HashMap<u32, Stream> = HashMap::new();
+    let report = |(page, doc): (u32, u64), text: String| {
+        if matches!(scenario, "fetch_ajena" | "fetch_inventada") {
+            send(&ToBrowser::Console { page, doc, level: ConsoleLevel::Log, message: text, source: String::new(), line: 0 });
+        }
+    };
+    let ask = |(page, doc): (u32, u64)| {
+        let (host, mode) = if scenario == "fetch_inventada" { ("localhost", RequestMode::NoCors) } else { ("127.0.0.1", RequestMode::Cors) };
+        send(&ToBrowser::Fetch {
+            page,
+            doc,
+            request: 9,
+            url: format!("http://{host}:{port}/sw/dato"),
+            method: "GET".into(),
+            headers: Vec::new(),
+            body: None,
+            destination: Destination::Empty,
+            mode,
+            credentials: Credentials::SameOrigin,
+            cache: CacheMode::NoStore,
+            redirect: RedirectMode::Follow,
+            referrer_policy: ReferrerPolicy::Default,
+            keepalive: false,
+            csp_src: Vec::new(),
+            worker: 0,
+            // Sin avisar nunca de lo leido: el navegador deja de leer pronto.
+            paced: scenario == "fetch_sin_credito",
+            priority: rsm_protocol::FetchPriority::Auto,
+        });
+    };
+    let answer = |event: Item| {
+        let respond = |kind: &str, url: &str, mark: &str| {
+            let l = [n(320), event.clone(), Item::str(kind), n(200), Item::str(""), Item::str(url), Item::Bool(false), Item::List(Vec::new())];
+            sw(thread.get(), 1, l.into_iter().chain([Item::Bool(true), Item::str(mark)]).collect());
+        };
+        let body = |bytes: usize| _ = sw(thread.get(), 1, vec![n(321), event.clone(), Item::Bytes(vec![0; bytes])]);
+        match scenario {
+            "fetch_sin_respuesta" => body(1),
+            "fetch_dos" => {
+                respond("default", "", "");
+                respond("default", "", "");
+            }
+            "fetch_sin_credito" => {
+                respond("default", "", "");
+                (0..128).for_each(|_| body(64 << 10));
+            }
+            "fetch_ajena" => respond("basic", "http://otro.test/x", ""),
+            _ => respond("opaque", "", "rsm-parked-999"),
+        }
+    };
+    while let Some(b) = recv() {
+        match ToRenderer::decode(&b) {
+            Ok(ToRenderer::Ping { seq }) => _ = send(&ToBrowser::Pong { seq }),
+            // La pagina oculta del hilo tambien carga un documento, despues.
+            Ok(ToRenderer::LoadDocument { page, doc, .. }) if document == (0, 0) => {
+                document = (page, doc);
+                let url = Item::str(&format!("http://127.0.0.1:{port}/sw/vacio.js"));
+                sw(document, 0, vec![n(300), n(1), url, Item::Null, Item::str("classic"), Item::str("imports")]);
+            }
+            Ok(ToRenderer::StartServiceWorker { page, doc, .. }) => {
+                thread.set((page, doc));
+                sw(thread.get(), 1, vec![n(312), Item::Bool(true), Item::Bool(true)]);
+            }
+            Ok(ToRenderer::ServiceWorker { ctx, data, .. }) => {
+                for it in streams.entry(ctx).or_default().push(&data.0).unwrap_or_default() {
+                    let l = it.list().unwrap_or(&[]);
+                    match l.first().and_then(Item::u32) {
+                        Some(371) if l.get(2).and_then(text_of).as_deref() == Some("fetch") => {
+                            answer(l[1].clone());
+                        }
+                        Some(371) => {
+                            if l.get(2).and_then(text_of).as_deref() == Some("activate") {
+                                sw(thread.get(), 1, vec![n(314), n(2)]);
+                            }
+                            sw(thread.get(), 1, vec![n(311), l[1].clone(), Item::Bool(true)]);
+                        }
+                        Some(363) if ctx == 0 => ask(document),
+                        _ => {}
+                    }
+                }
+            }
+            Ok(ToRenderer::NetResponse { head, .. }) => report(document, format!("respuesta cabecera {:?}", head.kind)),
+            Ok(ToRenderer::NetEnd { error, .. }) => report(document, format!("respuesta fin {error:?}")),
+            Ok(_) => {}
+            Err(_) => std::process::exit(7),
+        }
+    }
+    std::process::exit(0);
+}
+
+fn text_of(it: &Item) -> Option<String> {
+    match it {
+        Item::Str(s) => Some(String::from_utf16_lossy(s)),
+        _ => None,
+    }
+}
+
 fn hostile_main() -> ! {
     if sandbox::verify_current().is_err() {
         std::process::exit(2);
@@ -1138,6 +1368,9 @@ fn hostile_main() -> ! {
     let port = std::env::var("RSM_HOSTIL_SW_PORT").unwrap_or_default();
     let send = |m: &ToBrowser| chan.send(&m.encode()).is_ok();
     send(&ToBrowser::Hello { version: rsm_protocol::PROTOCOL_VERSION });
+    if scenario.starts_with("fetch_") {
+        hostile_fetch(&scenario, &port, &send, &|| chan.recv().ok());
+    }
     let (mut page, mut doc) = (0, 0);
     while let Ok(b) = chan.recv() {
         match ToRenderer::decode(&b) {
@@ -1163,6 +1396,9 @@ fn hostile_main() -> ! {
         }
         "basura" => {
             sw(0, vec![5, 0, 0, 0, 99, 1, 2, 3, 4]);
+        }
+        "respuesta_sin_hilo" => {
+            sw(0, message(vec![n(319), n(1)]));
         }
         "solo_worker" => {
             sw(0, message(vec![n(311), n(1), Item::Bool(true)]));
@@ -1313,7 +1549,7 @@ fn hostile(scenario: &str, path: &str) -> Result<String, String> {
 
 #[test]
 fn a_hostile_renderer_is_refused() {
-    for scenario in ["sin_opcion", "hilo_ajeno", "basura", "solo_worker", "mal_formado"] {
+    for scenario in ["sin_opcion", "hilo_ajeno", "basura", "solo_worker", "mal_formado", "respuesta_sin_hilo"] {
         let got = hostile(scenario, "/");
         assert!(got.is_ok(), "{scenario}: {got:?}");
     }
@@ -1322,4 +1558,101 @@ fn a_hostile_renderer_is_refused() {
         let got = hostile(scenario, path);
         assert!(got.as_ref().is_err_and(|l| l.ends_with("respuesta 351 SecurityError")), "{scenario}: {got:?}");
     }
+}
+
+// ---- el evento `fetch` ----
+
+/// Cuantas veces se pidio `path` al servidor.
+fn asked(served: &Mutex<Served>, path: &str) -> usize {
+    served.lock().unwrap().log.iter().filter(|x| x.0 == path).count()
+}
+
+#[test]
+fn a_controlled_page_gets_what_its_worker_answers() {
+    let (port, served) = server();
+    let mut t = Tabs::on();
+    let got = t.result(&net(false), &format!("http://127.0.0.1:{port}/sw/intercepta"));
+    let parts: Vec<&str> = got.split('|').collect();
+    let expected = [
+        "201 Hecho si hecho aqui true false",
+        "red pasa",
+        "red por-el-sw",
+        "red pasa pasa",
+        "TypeError",
+        "TypeError",
+        "POST 1 cuerpo cors true",
+        // Mucho mas de lo que cabe sin leer: llega entero y en orden.
+        "10485760 0 39",
+        "del sw",
+        "red guardado",
+        "atendida false",
+    ];
+    assert_eq!(parts, expected, "consola: {:?}", t.p.console(t.mine[0]));
+    assert_eq!(asked(&served, "/sw/api/synth") + asked(&served, "/sw/api/rechaza") + asked(&served, "/sw/api/cancela"), 0);
+    assert_eq!(asked(&served, "/sw/api/guardado"), 1, "solo al instalarse");
+    t.clean();
+}
+
+#[test]
+fn an_opaque_answer_is_the_one_the_network_gave() {
+    let (port, served) = server();
+    let mut t = Tabs::on();
+    let got = t.result(&net(false), &format!("http://127.0.0.1:{port}/sw/opacas"));
+    assert_eq!(got, "7x5|opaque 0|TypeError", "consola: {:?}", t.p.console(t.mine[0]));
+    for path in ["/sw/api/foto.svg", "/sw/api/pasa"] {
+        assert_eq!(asked(&served, path), 1, "{path}: la que pidio el worker, sin volver a la red");
+    }
+    t.clean();
+}
+
+#[test]
+fn an_opaque_answer_does_not_pass_the_embedder_policy_of_the_client() {
+    let (port, _) = server();
+    let mut t = Tabs::on();
+    let got = t.result(&net(false), &format!("http://127.0.0.1:{port}/sw/opacas-coep"));
+    assert_eq!(got, "error|TypeError|TypeError", "consola: {:?}", t.p.console(t.mine[0]));
+    t.clean();
+}
+
+#[test]
+fn giving_up_on_a_request_reaches_the_worker() {
+    let (port, _) = server();
+    let mut t = Tabs::on();
+    let got = t.result(&net(false), &format!("http://127.0.0.1:{port}/sw/abandona"));
+    assert_eq!(got, "recibida|AbortError|abortada|true|cancelada", "consola: {:?}", t.p.console(t.mine[0]));
+    t.clean();
+}
+
+#[test]
+fn a_lying_worker_thread_is_cut_or_ignored() {
+    let lie = |scenario: &str| {
+        let (port, served) = server();
+        let env = vec![("RSM_HOSTIL_SW".into(), scenario.into()), ("RSM_HOSTIL_SW_PORT".into(), port.to_string().into())];
+        let mut p = config("hostile_sw_entry", Some(ServiceWorkerTimeouts::default()), env);
+        // Bajo el ambito del registro, para que `claim` la controle.
+        let page = load(&mut p, &net(false), &format!("http://127.0.0.1:{port}/sw/aislado"));
+        let end = Instant::now() + Duration::from_secs(60);
+        loop {
+            p.wait(Duration::from_millis(20));
+            p.poll(&mut Vec::new());
+            if let Some(v) = p.violations.first() {
+                break (v.clone(), asked(&served, "/sw/dato"));
+            }
+            if let Some(line) = p.console(page).into_iter().find(|l| l.contains("respuesta")) {
+                break (line, asked(&served, "/sw/dato"));
+            }
+            assert!(Instant::now() < end, "{scenario}: ni expulsion ni respuesta");
+        }
+    };
+    for (scenario, why) in [("fetch_sin_respuesta", "fuera de orden"), ("fetch_dos", "fuera de orden"), ("fetch_sin_credito", "sin credito")] {
+        let (got, _) = lie(scenario);
+        assert!(got.contains(why), "{scenario}: {got}");
+    }
+    // Decir que es de otro origen es un error de red.
+    let (got, _) = lie("fetch_ajena");
+    assert!(got.contains("respuesta fin Some"), "{got}");
+    // Una opaca que el navegador no guarda: la de la red, y ni un byte del hilo.
+    let (got, asked) = lie("fetch_inventada");
+    assert!(got.contains("respuesta cabecera Opaque"), "{got}");
+    assert_eq!(asked, 1);
 }

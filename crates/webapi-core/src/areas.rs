@@ -92,7 +92,7 @@ pub struct Areas {
     /// Corriente de los service workers para este contexto.
     pub service_receive: fn(&Cx, &mut Runtime, &[u8]) -> Res<()>,
     /// El hilo de un service worker ya ejecuto su script principal (bien o mal).
-    pub service_evaluated: fn(&Cx, bool),
+    pub service_evaluated: fn(&Cx, &mut Runtime, bool),
     /// El hilo `ctx` de un service worker termino por su cuenta.
     pub service_exited: fn(&Cx, u32),
     pub media_element: fn(Cls) -> Cls,
@@ -291,7 +291,7 @@ static SIN_AREAS: Areas = Areas {
     service_install: |_, _| Ok(()),
     service_scope: |_, _, _| Ok(()),
     service_receive: |_, _, _| Ok(()),
-    service_evaluated: |_, _| {},
+    service_evaluated: |_, _, _| {},
     service_exited: |_, _| {},
     media_element: |c| c,
     media_video: |c| c,

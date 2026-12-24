@@ -344,6 +344,7 @@ fn build_request(cx: &Cx, rt: &mut Runtime, input: Value, init: Value, call_info
         referrer: "about:client".into(),
         referrer_policy: String::new(),
         integrity: String::new(),
+        destination: String::new(),
         keepalive: false,
         priority: Priority::Auto,
         body: Body::None,
@@ -366,6 +367,8 @@ fn build_request(cx: &Cx, rt: &mut Runtime, input: Value, init: Value, call_info
                 referrer: r.referrer.clone(),
                 referrer_policy: r.referrer_policy.clone(),
                 integrity: r.integrity.clone(),
+                // No es de las cosas que el constructor copia (`clone` si).
+                destination: String::new(),
                 keepalive: r.keepalive,
                 priority: r.priority,
                 body: r.body.clone(),
@@ -538,7 +541,7 @@ fn req_field(which: u8) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
                 6 => r.referrer.clone(),
                 7 => r.referrer_policy.clone(),
                 8 => r.integrity.clone(),
-                _ => "".into(),
+                _ => r.destination.clone(),
             },
             _ => String::new(),
         };
@@ -1590,7 +1593,7 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
         .getter("referrer", req_field(6))
         .getter("referrerPolicy", req_field(7))
         .getter("integrity", req_field(8))
-        .getter("destination", |_, rt, _| sv(rt, ""))
+        .getter("destination", req_field(9))
         // Siempre `half`: la unica que hay (Chrome igual).
         .getter("duplex", |cx, rt, call| {
             request_of(cx, rt, call.this).ok_or_else(|| cx.type_error(rt, "Illegal invocation"))?;
@@ -1603,10 +1606,18 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
         .getter("headers", |cx, rt, call| cx.slot_get(rt, call.this, "headers"))
         .getter("signal", |cx, rt, call| cx.slot_get(rt, call.this, "signal"))
         .method("clone", 0, |cx, rt, call| {
-            if request_of(cx, rt, call.this).is_none() {
-                return Err(cx.type_error(rt, "Illegal invocation"));
+            let Some(d) = request_of(cx, rt, call.this) else { return Err(cx.type_error(rt, "Illegal invocation")) };
+            let copy = build_request(cx, rt, call.this, Value::UNDEFINED, None)?;
+            let destination = match cx.s.borrow().objs.get(d) {
+                Some(ObjData::Request(r)) => r.destination.clone(),
+                _ => String::new(),
+            };
+            if let Some(c) = request_of(cx, rt, copy)
+                && let Some(ObjData::Request(r)) = cx.s.borrow_mut().objs.get_mut(c)
+            {
+                r.destination = destination;
             }
-            build_request(cx, rt, call.this, Value::UNDEFINED, None)
+            Ok(copy)
         });
     body_mixin(req).obj(rt, reg);
     let resp = Cls::new(cx, "Response")

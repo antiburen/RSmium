@@ -28,7 +28,7 @@
   const REGISTER = 300, GET_REGISTRATION = 301, GET_REGISTRATIONS = 302, UNREGISTER = 303, UPDATE = 304, READY = 305,
     POST = 306, SKIP_WAITING = 310, EVENT_DONE = 311, CLAIM = 314, MATCH_ALL = 315, CLIENT_GET = 316, CLIENT_POST = 317,
     R_OK = 350, R_ERROR = 351, REG = 360, STATE = 361, UPDATE_FOUND = 362, CONTROLLER = 363, MESSAGE = 364, CONTROLLER_STATE = 365,
-    DISPATCH = 371;
+    DISPATCH = 371, CREDIT = 372, ABORT = 373, FALLBACK = 319, FAIL = 323;
   const STATES = ['parsed', 'installing', 'installed', 'activating', 'activated', 'redundant'];
   const VIA = ['imports', 'all', 'none'];
 
@@ -199,7 +199,7 @@
 
   // Lo que llega del navegador sin pedirlo y solo importa a un lado: los eventos del service
   // worker, y el controlador y los mensajes de una ventana.
-  let dispatch = null, controlled = null, message = null;
+  let dispatch = null, controlled = null, message = null, stream = null;
   function receive(m) {
     const code = m[0];
     if (code === R_OK || code === R_ERROR) {
@@ -224,6 +224,8 @@
     } else if (code === UPDATE_FOUND) {
       const x = apply(mGet, regs, [m[1]]);
       if (x !== undefined) fire(x.pub, 'updatefound');
+    } else if ((code === CREDIT || code === ABORT) && stream !== null) {
+      stream(m);
     } else if (code === DISPATCH && dispatch !== null) {
       // Entero: leer lo que un evento no lleva preguntaria al prototipo de la pagina.
       dispatch(m);
@@ -400,6 +402,138 @@
     }
     expose('ExtendableMessageEvent', ExtendableMessageEvent);
 
+    // ---- peticiones interceptadas ----
+    // Por evento: las que el navegador aun espera.
+    const answers = new MapC();
+    const reqURL = W['Request.url'], respBody = W['Response.body'], stopNow = W['Event.stopImmediatePropagation'];
+    const settled = p => { then(p, () => {}, () => {}); return p; };
+    // La respuesta quedo dada, o ya no se va a dar: cumple `handled` y deja acabar el evento.
+    const finish = (d, ok) => {
+      if (d.over) return;
+      d.over = true;
+      apply(mDel, answers, [d.event]);
+      if (ok) d.resolve();
+      else d.reject(new TE('The fetch event could not be answered.'));
+      later(() => { d.pending--; check(d); });
+    };
+    const end = (d, ok) => {
+      if (d.over) return;
+      N.end(d.event, ok);
+      finish(d, ok);
+    };
+    // Manda el cuerpo hasta donde llega el credito; sin el, no se lee mas.
+    const pump = d => {
+      if (d.over || d.pull === undefined || d.reading) return;
+      while (d.chunk !== undefined) {
+        if (d.credit === 0) return;
+        const sent = N.chunk(d.event, d.chunk, d.from, d.credit);
+        d.from += sent;
+        d.credit -= sent;
+        if (d.from >= d.length) d.chunk = undefined;
+        else if (sent === 0) { end(d, false); return; }
+      }
+      if (d.credit === 0) return;
+      d.reading = true;
+      then(d.pull(), step => {
+        d.reading = false;
+        if (d.over) return;
+        if (step.done) { end(d, true); return; }
+        const n = N.length(step.value);
+        if (n < 0) { end(d, false); return; }
+        d.chunk = step.value;
+        d.from = 0;
+        d.length = n;
+        pump(d);
+      }, () => { d.reading = false; end(d, false); });
+    };
+    const refuse = d => {
+      if (d.over) return;
+      N.send([FAIL, d.event]);
+      finish(d, false);
+    };
+    const answer = (d, response) => {
+      if (d.over) return;
+      let body = null;
+      try {
+        body = N.respond(d.event, response);
+        if (body === true) {
+          d.stream = apply(respBody, response, []);
+          d.pull = N.reader(d.stream);
+        }
+      } catch (e) {
+        if (body === true) end(d, false);
+        else refuse(d);
+        return;
+      }
+      if (body === null) refuse(d);
+      else if (body === false) finish(d, true);
+      else pump(d);
+    };
+    stream = m => {
+      const d = apply(mGet, answers, [m[1]]);
+      if (d === undefined) return;
+      if (m[0] === CREDIT) {
+        d.credit += m[2];
+        pump(d);
+        return;
+      }
+      // `[ABORT, evento]`: quien pidio la dejo, y la senal de la peticion se aborta. Con un valor, la
+      // respuesta ya esta decidida y solo sobra el cuerpo. En los dos casos se deja de leer.
+      const gone = m.length === 2;
+      finish(d, !gone && m[2]);
+      if (gone) N.abort(d.request, new DOMEx('The user aborted a request.', 'AbortError'));
+      if (d.stream !== undefined) N.cancel(d.stream);
+    };
+
+    class FetchEvent extends ExtendableEvent {
+      constructor(type, init) {
+        if (arguments.length < 2) throw new TE(`Failed to construct 'FetchEvent': 2 arguments required, but only ${arguments.length} present.`);
+        super(type, init);
+        const d = own(this, 'ext');
+        const o = init === undefined || init === null ? { __proto__: null } : init;
+        const request = o.request;
+        try {
+          apply(reqURL, request, []);
+        } catch (e) {
+          throw new TE("Failed to construct 'FetchEvent': Failed to read the 'request' property from 'FetchEventInit': The provided value is not of type 'Request'.");
+        }
+        const clientId = o.clientId, resulting = o.resultingClientId, replaces = o.replacesClientId;
+        d.request = request;
+        d.clientId = clientId === undefined ? '' : StringC(clientId);
+        d.resultingClientId = resulting === undefined ? '' : StringC(resulting);
+        d.replacesClientId = replaces === undefined ? '' : StringC(replaces);
+        const preload = o.preloadResponse, handled = o.handled;
+        d.preloadResponse = preload === undefined ? apply(resolveF, PromiseC, [undefined]) : preload;
+        d.handled = handled === undefined ? settled(new PromiseC((res, rej) => { d.resolve = res; d.reject = rej; })) : handled;
+      }
+    }
+    const fields = ['request', 'clientId', 'resultingClientId', 'replacesClientId', 'preloadResponse', 'handled'];
+    for (let i = 0; i < fields.length; i++) {
+      const name = fields[i];
+      dp(FetchEvent.prototype, name, {
+        get() {
+          const d = own(this, 'ext');
+          if (d.request === undefined) throw new TE('Illegal invocation');
+          return d[name];
+        },
+        enumerable: true, configurable: true,
+      });
+    }
+    method(FetchEvent.prototype, 'respondWith', function respondWith(response) {
+      const d = own(this, 'ext');
+      if (d.request === undefined) throw new TE('Illegal invocation');
+      need(arguments.length, 'respondWith', 'FetchEvent');
+      const where = "Failed to execute 'respondWith' on 'FetchEvent': ";
+      // Solo mientras el evento del navegador se despacha, y una vez.
+      if (d.event === undefined || !d.dispatching) throw ex('InvalidStateError', where + 'The event handler is already finished.');
+      if (d.entered) throw ex('InvalidStateError', where + 'The event has already been responded to.');
+      d.entered = true;
+      apply(stopNow, this, []);
+      d.pending++;
+      then(apply(resolveF, PromiseC, [response]), r => answer(d, r), () => refuse(d));
+    });
+    expose('FetchEvent', FetchEvent);
+
     // ---- clientes ----
     class Client {
       constructor(t) { illegal(t); }
@@ -507,7 +641,10 @@
     dispatch = m => {
       const id = m[1], type = m[2];
       let ev;
-      if (type === 'message') {
+      if (type === 'fetch') {
+        const init = { __proto__: null, request: m[3], clientId: m[4], resultingClientId: m[5], cancelable: true };
+        ev = new FetchEvent('fetch', init);
+      } else if (type === 'message') {
         const source = m[3], data = m[4];
         const got = N.de(data);
         const from = source[0] === 'client' ? client(source[1]) : version(source[1]);
@@ -522,8 +659,21 @@
       d.live = true;
       d.dispatching = true;
       d.done = ok => { N.send([EVENT_DONE, id, ok]); };
-      N.fire(g, ev);
+      if (type === 'fetch') {
+        d.event = id;
+        d.credit = 0;
+        apply(mSet, answers, [id, d]);
+      }
+      const kept = N.fire(g, ev);
       d.dispatching = false;
+      if (type === 'fetch' && !d.entered) {
+        // Sin `respondWith`: a la red, o error si algun oyente lo cancelo.
+        apply(mDel, answers, [id]);
+        d.over = true;
+        N.send([kept ? FALLBACK : FAIL, id]);
+        if (kept) d.resolve();
+        else d.reject(new TE('The fetch event was canceled.'));
+      }
       later(() => check(d));
     };
   }

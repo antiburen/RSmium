@@ -160,14 +160,14 @@ impl Fetch {
 
     /// Siguiente evento, bloqueando. `None` cuando ya no hay mas.
     pub fn recv(&mut self) -> Option<Event> {
-        if self.finished {
-            return None;
-        }
-        match self.rx.recv() {
-            Ok(ev) => Some(self.track(ev)),
-            Err(_) => {
-                self.finished = true;
-                None
+        loop {
+            if self.finished {
+                return None;
+            }
+            match self.rx.recv() {
+                Ok(ev) => return Some(self.track(ev)),
+                Err(_) if self.take_over() => {}
+                Err(_) => self.finished = true,
             }
         }
     }
@@ -175,30 +175,30 @@ impl Fetch {
     /// Como `recv` con plazo; `Err(())` si vence sin eventos.
     #[allow(clippy::result_unit_err)]
     pub fn recv_timeout(&mut self, d: Duration) -> Result<Option<Event>, ()> {
-        if self.finished {
-            return Ok(None);
-        }
-        match self.rx.recv_timeout(d) {
-            Ok(ev) => Ok(Some(self.track(ev))),
-            Err(RecvTimeoutError::Timeout) => Err(()),
-            Err(RecvTimeoutError::Disconnected) => {
-                self.finished = true;
-                Ok(None)
+        loop {
+            if self.finished {
+                return Ok(None);
+            }
+            match self.rx.recv_timeout(d) {
+                Ok(ev) => return Ok(Some(self.track(ev))),
+                Err(RecvTimeoutError::Timeout) => return Err(()),
+                Err(RecvTimeoutError::Disconnected) if self.take_over() => {}
+                Err(RecvTimeoutError::Disconnected) => self.finished = true,
             }
         }
     }
 
     /// Evento disponible sin bloquear.
     pub fn try_recv(&mut self) -> Option<Event> {
-        if self.finished {
-            return None;
-        }
-        match self.rx.try_recv() {
-            Ok(ev) => Some(self.track(ev)),
-            Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => {
-                self.finished = true;
-                None
+        loop {
+            if self.finished {
+                return None;
+            }
+            match self.rx.try_recv() {
+                Ok(ev) => return Some(self.track(ev)),
+                Err(TryRecvError::Empty) => return None,
+                Err(TryRecvError::Disconnected) if self.take_over() => {}
+                Err(TryRecvError::Disconnected) => self.finished = true,
             }
         }
     }

@@ -587,6 +587,11 @@ pub(crate) enum HostMsg {
         token: u64,
         result: SwResponse,
     },
+    /// Quien lee la respuesta de un service worker saco bytes o la dejo.
+    SwFeed {
+        key: u64,
+        feed: rsm_net::Feed,
+    },
     /// Novedad de la descarga del documento de un marco.
     Frame {
         frame: rsm_protocol::FrameId,
@@ -2051,6 +2056,7 @@ impl Processes {
                 }
                 HostMsg::Frame { frame, nav, ev } => self.on_frame_event(frame, nav, ev, out),
                 HostMsg::SwFetched { token, result } => self.sw_fetched(token, result),
+                HostMsg::SwFeed { key, feed } => self.sw_feed(key, feed),
             }
         }
         if !self.inbox.is_empty() {
@@ -3160,7 +3166,9 @@ impl Processes {
                 let pace = paced.then(|| broker::Pace::new(h.unread.clone()));
                 // Los de una pestana (y sus marcos) no dejan sin hilos de red a las demas.
                 let client = p.net.client.clone();
-                let fetch = self.fetch_as(Asker::Subresource { top }, &client, req);
+                let doc = (worker == 0 && !keepalive).then_some(page);
+                let fetch = self.fetch_as(Asker::Subresource { top, client: doc }, &client, req);
+                let park = self.sw_park(page);
                 let Some(p) = self.pages.get_mut(&page) else { return };
                 let (id, gone) = (self.keepalive.number(), Arc::new(Mutex::new(false)));
                 p.fetches.insert(request, keepalive::PageFetch { id, cancel: fetch.canceller(), beacon, gone: gone.clone(), pace: pace.clone() });
@@ -3168,7 +3176,7 @@ impl Processes {
                 let spawned = std::thread::Builder::new().name("rsm-fetch".into()).stack_size(256 << 10).spawn(move || {
                     // Ocupa su sitio en las cuentas hasta que acaba.
                     let _thread = thread;
-                    broker::pump(fetch, chan, (page, request), csp, slot, log, &gone, pace);
+                    broker::pump_parking(fetch, chan, (page, request), csp, slot, log, &gone, pace, park);
                     inbox.push(HostMsg::FetchDone { page, request, id });
                 });
                 if spawned.is_err() {

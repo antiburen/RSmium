@@ -15,6 +15,8 @@
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
 
+pub mod answer;
+pub mod credits;
 pub mod op;
 pub mod registry;
 pub mod rules;

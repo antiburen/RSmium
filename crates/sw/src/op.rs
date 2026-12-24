@@ -8,10 +8,15 @@
 //! - `[UNREGISTER, req, scope]`, `[UPDATE, req, registro]`
 //! - `[POST, version, datos]`: `ServiceWorker.postMessage`
 //!
-//! Solo del service worker: `[SKIP_WAITING, req]`, `[EVENT_DONE, evento, ok]`, `[EVALUATED, ok]`
-//! (tras ejecutar su script principal), `[CLAIM, req]`, `[MATCH_ALL, req, noControlados, tipo]`,
+//! Solo del service worker: `[SKIP_WAITING, req]`, `[EVENT_DONE, evento, ok]`, `[EVALUATED, ok, fetch]`
+//! (tras ejecutar su script principal; `fetch`: si lo escucha), `[CLAIM, req]`, `[MATCH_ALL, req, noControlados, tipo]`,
 //! `[CLIENT_GET, req, id]` y `[CLIENT_POST, id, datos]`. `[EXITED]` lo envia el renderer cuando
 //! el hilo termina por su cuenta.
+//!
+//! La respuesta a un evento `fetch`, tambien del service worker: `[FALLBACK, evento]` (no hubo
+//! `respondWith`: a la red), `[FAIL, evento]` (error de red) o `[RESPOND, evento, tipo, estado,
+//! texto, url, redirigida, cabeceras, conCuerpo, marcas]`, con el cuerpo en `[BODY, evento, bytes]`,
+//! solo hasta donde llega su credito, y `[BODY_END, evento, ok]`.
 //!
 //! Solo de una ventana: `[DELIVERED, cuantos]`, los `MESSAGE` que ya entrego a su pagina; hasta
 //! entonces cuentan en el tope de lo que va hacia ella.
@@ -21,7 +26,11 @@
 //! `[CONTROLLER_STATE, version]` (el controlador cambio de estado) y
 //! `[MESSAGE, version, datos]` (de un service worker a su cliente); al service worker, `[START,
 //! registro, version]` y `[DISPATCH, evento, tipo]`, que en `"message"` lleva ademas el origen
-//! (`["client", cliente]` o `["serviceworker", version]`) y los datos.
+//! (`["client", cliente]` o `["serviceworker", version]`) y los datos, y en `"fetch"` la peticion,
+//! `clientId` y `resultingClientId`; la peticion es `[url, metodo, cabeceras, cuerpo, destino,
+//! modo, credenciales, cache, redirect, referrer, referrerPolicy]`. `[CREDIT, evento, bytes]` deja
+//! mandar otros tantos de su cuerpo; `[ABORT, evento]` dice que quien pidio lo dejo (se aborta su
+//! senal) y `[ABORT, evento, ok]`, que la respuesta ya esta decidida y de su cuerpo no se quiere nada.
 //!
 //! Un registro es `[id, scope, updateViaCache, installing, waiting, active]` y cada uno de los
 //! tres ultimos es `null` o una version `[id, script, estado]`. Un cliente es `[id, url, tipo,
@@ -45,6 +54,11 @@ pub const MATCH_ALL: u32 = 315;
 pub const CLIENT_GET: u32 = 316;
 pub const CLIENT_POST: u32 = 317;
 pub const DELIVERED: u32 = 318;
+pub const FALLBACK: u32 = 319;
+pub const RESPOND: u32 = 320;
+pub const BODY: u32 = 321;
+pub const BODY_END: u32 = 322;
+pub const FAIL: u32 = 323;
 pub const R_OK: u32 = 350;
 pub const R_ERROR: u32 = 351;
 pub const REG: u32 = 360;
@@ -55,6 +69,8 @@ pub const MESSAGE: u32 = 364;
 pub const CONTROLLER_STATE: u32 = 365;
 pub const START: u32 = 370;
 pub const DISPATCH: u32 = 371;
+pub const CREDIT: u32 = 372;
+pub const ABORT: u32 = 373;
 
 /// Longitud maxima de una URL de script, de ambito o de cliente (la de Chrome, 2 MiB).
 pub const MAX_URL: usize = 2 << 20;
@@ -62,6 +78,16 @@ pub const MAX_URL: usize = 2 << 20;
 pub const MAX_MESSAGE: usize = 64 << 20;
 /// Longitud maxima de un identificador de cliente.
 pub const MAX_CLIENT_ID: usize = 64;
+/// Bytes de un mensaje con cuerpo de una respuesta.
+pub const MAX_BODY_CHUNK: usize = 256 << 10;
+/// Cabeceras de una respuesta, y unidades de cada nombre y cada valor.
+pub const MAX_HEADERS: usize = 1024;
+pub const MAX_HEADER: usize = 64 << 10;
+
+/// El codigo es el de la respuesta a un evento `fetch` o la de su cuerpo.
+pub fn is_answer(code: u32) -> bool {
+    matches!(code, FALLBACK | RESPOND | BODY | BODY_END | FAIL)
+}
 
 /// El codigo es de los service workers.
 pub fn is_sw(code: u32) -> bool {
@@ -93,6 +119,17 @@ fn id_ok(it: &Item) -> bool {
     it.as_str().is_some_and(|s| !s.is_empty() && s.len() <= MAX_CLIENT_ID)
 }
 
+/// Cadena de como mucho `max` unidades.
+fn short(it: &Item, max: usize) -> bool {
+    it.as_str().is_some_and(|s| s.len() <= max)
+}
+
+/// Lista de cabeceras `[nombre, valor]` dentro de los topes.
+fn headers_ok(it: &Item) -> bool {
+    let pair = |h: &Item| h.list().is_some_and(|h| h.len() == 2 && h.iter().all(|x| short(x, MAX_HEADER)));
+    it.list().is_some_and(|l| l.len() <= MAX_HEADERS && l.iter().all(pair))
+}
+
 /// Forma de un mensaje del renderer al navegador: codigo conocido, numero de elementos, tipos y
 /// tamanos. El renderer lo comprueba antes de enviar; para el navegador, fallar es una violacion.
 pub fn check(it: &Item) -> Result<(), &'static str> {
@@ -113,7 +150,22 @@ pub fn check(it: &Item) -> Result<(), &'static str> {
         UNREGISTER => l.len() == 3 && req() && url_ok(&l[2]),
         UPDATE => l.len() == 3 && req() && l[2].uint().is_some(),
         EVENT_DONE => l.len() == 3 && l[1].uint().is_some() && l[2].bool().is_some(),
-        EVALUATED => l.len() == 2 && l[1].bool().is_some(),
+        EVALUATED => l.len() == 3 && l[1].bool().is_some() && l[2].bool().is_some(),
+        FALLBACK | FAIL => l.len() == 2 && l[1].uint().is_some(),
+        RESPOND => {
+            l.len() == 10
+                && l[1].uint().is_some()
+                && short(&l[2], 16)
+                && l[3].uint().is_some()
+                && short(&l[4], MAX_HEADER)
+                && short(&l[5], MAX_URL)
+                && l[6].bool().is_some()
+                && headers_ok(&l[7])
+                && l[8].bool().is_some()
+                && short(&l[9], MAX_HEADER)
+        }
+        BODY => l.len() == 3 && l[1].uint().is_some() && matches!(&l[2], Item::Bytes(b) if !b.is_empty() && b.len() <= MAX_BODY_CHUNK),
+        BODY_END => l.len() == 3 && l[1].uint().is_some() && l[2].bool().is_some(),
         EXITED => l.len() == 1,
         CLAIM => l.len() == 2 && req(),
         MATCH_ALL => l.len() == 4 && req() && l[2].bool().is_some() && matches!(text(&l[3]).as_deref(), Some("window" | "worker" | "sharedworker" | "all")),

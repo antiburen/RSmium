@@ -167,6 +167,8 @@ pub struct RequestData {
     pub referrer: String,
     pub referrer_policy: String,
     pub integrity: String,
+    /// Solo lo tiene el que llega en un evento `fetch`.
+    pub destination: String,
     pub keepalive: bool,
     pub priority: Priority,
     pub body: Body,

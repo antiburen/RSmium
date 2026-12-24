@@ -1,10 +1,10 @@
-//! `Request` y `Response` por dentro, para Cache Storage: lo que se guarda de ellos y los que se
-//! crean a partir de una entrada guardada. Usa el estado de `rsm-webapi-core` (`ObjData`), sin
-//! anadir nada al nucleo.
+//! `Request` y `Response` por dentro, para las areas que los guardan o los reciben del navegador
+//! (Cache Storage y el evento `fetch` de un service worker): lo que se saca de ellos y como se
+//! crean sin pasar por nada de la pagina.
 
 use crate::bind::to_str;
 use crate::cx::{Cx, Res};
-use crate::net::{Body, Guard, HeadersData, ResponseData, SLOT_MARKS};
+use crate::net::{Body, Guard, HeadersData, RequestData, ResponseData, SLOT_MARKS};
 use crate::obj::ObjData;
 use rsm_js::{Runtime, Value};
 
@@ -35,9 +35,11 @@ fn set_headers(cx: &Cx, rt: &mut Runtime, v: Value, h: HeadersData) -> Res<()> {
 }
 
 /// URL, metodo y cabeceras de un `Request`.
+#[doc(hidden)] // interno de rsm-webapi
 pub type RequestParts = (String, String, Vec<(String, String)>);
 
 /// Lo que Cache Storage guarda de un `Request`: URL, metodo y cabeceras. `None` si no lo es.
+#[doc(hidden)] // interno de rsm-webapi
 pub fn request_parts(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Option<RequestParts>> {
     let Some(d) = request_of(cx, rt, v) else { return Ok(None) };
     let (url, method) = match cx.s.borrow().objs.get(d) {
@@ -48,6 +50,7 @@ pub fn request_parts(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Option<RequestP
 }
 
 /// Lo que Cache Storage guarda de una `Response` (sin el cuerpo).
+#[doc(hidden)] // interno de rsm-webapi
 pub struct ResponseParts {
     pub status: u16,
     pub status_text: String,
@@ -64,6 +67,7 @@ pub struct ResponseParts {
 }
 
 /// Partes de una `Response`. `None` si no lo es.
+#[doc(hidden)] // interno de rsm-webapi
 pub fn response_parts(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Option<ResponseParts>> {
     let Some(d) = response_of(cx, rt, v) else { return Ok(None) };
     let (status, status_text, ty, url, redirected, used, none) = match cx.s.borrow().objs.get(d) {
@@ -79,9 +83,11 @@ pub fn response_parts(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Option<Respons
     Ok(Some(ResponseParts { status, status_text, ty, url, redirected, headers, unusable: used || taken, null_body: none && !s.is_object(), marks }))
 }
 
-/// `Request` de una entrada guardada, con cabeceras inmutables.
-pub fn cached_request(cx: &Cx, rt: &mut Runtime, url: &str, method: &str, headers: Vec<(String, String)>) -> Res<Value> {
-    let u = rt.string(url)?;
+/// Un `Request` con estos datos y cabeceras, sin volver a validar lo que el constructor de la pagina
+/// no deja poner (un modo `navigate`, una cabecera prohibida).
+#[doc(hidden)] // interno de rsm-webapi
+pub fn request_object(cx: &Cx, rt: &mut Runtime, data: RequestData, headers: HeadersData) -> Res<Value> {
+    let u = rt.string(&data.url)?;
     let keep = rt.root(u);
     let ctor = rt.class_constructor(cx.c().get("Request"));
     let v = rt.construct_object(ctor, &[u]).map_err(|e| cx.jerr(e))?;
@@ -90,15 +96,40 @@ pub fn cached_request(cx: &Cx, rt: &mut Runtime, url: &str, method: &str, header
     if let Some(d) = request_of(cx, rt, v)
         && let Some(ObjData::Request(r)) = cx.s.borrow_mut().objs.get_mut(d)
     {
-        r.method = method.to_string();
+        **r = data;
     }
-    set_headers(cx, rt, v, HeadersData { list: headers, guard: Guard::Immutable })?;
+    set_headers(cx, rt, v, headers)?;
     drop(keep);
     Ok(v)
 }
 
+/// `Request` de una entrada guardada, con cabeceras inmutables.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn cached_request(cx: &Cx, rt: &mut Runtime, url: &str, method: &str, headers: Vec<(String, String)>) -> Res<Value> {
+    // Lo demas, como `new Request(url)`.
+    let text = str::to_string;
+    let data = RequestData {
+        url: text(url),
+        method: text(method),
+        mode: text("cors"),
+        credentials: text("same-origin"),
+        cache: text("default"),
+        redirect: text("follow"),
+        referrer: text("about:client"),
+        referrer_policy: String::new(),
+        integrity: String::new(),
+        destination: String::new(),
+        keepalive: false,
+        priority: Default::default(),
+        body: Body::None,
+        used: false,
+    };
+    request_object(cx, rt, data, HeadersData { list: headers, guard: Guard::Immutable })
+}
+
 /// `Response` de una entrada guardada, con cabeceras inmutables. Sin cuerpo (`None`), `body` es
 /// `null`.
+#[doc(hidden)] // interno de rsm-webapi
 pub fn cached_response(cx: &Cx, rt: &mut Runtime, parts: ResponseParts, body: Option<Vec<u8>>) -> Res<Value> {
     let r = ResponseData {
         status: parts.status,

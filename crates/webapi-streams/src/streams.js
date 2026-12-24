@@ -1938,6 +1938,8 @@
       }
     },
     hostError: (stream, e) => slots(RS, stream).controller.fail(e),
+    // Lo que deja sin leer quien lo tomo con `hostReader`: se cancela aunque tenga lector.
+    hostCancel: stream => { handled(cancelStream(slots(RS, stream), undefined)); },
     // 1: con lector; 2: ya se leyo o se cancelo.
     streamState: stream => {
       const s = slots(RS, stream);

@@ -1,3 +1,5 @@
+use crate::answer::{Answer, Kind, Verdict, judge};
+use crate::credits::{Credits, MINIMUM, PER_READER, PER_RESPONSE};
 use crate::op;
 use crate::registry::*;
 use rsm_idb::Client;
@@ -58,6 +60,9 @@ struct World {
     next_sw: u32,
     stops: usize,
     evicted: Vec<Client>,
+    /// El script escucha `fetch`.
+    fetch_listener: bool,
+    unanswered: Vec<(u64, bool)>,
 }
 
 impl World {
@@ -73,6 +78,8 @@ impl World {
             next_sw: 100,
             stops: 0,
             evicted: Vec::new(),
+            fetch_listener: false,
+            unanswered: Vec::new(),
         };
         w.net.insert("https://a.example/app/sw.js".into(), js("v1"));
         w
@@ -125,6 +132,7 @@ impl World {
                         self.worker_reacts(version, c, &start);
                     }
                     Action::Evict(c) => self.evicted.push(c),
+                    Action::Unanswered { event, sent } => self.unanswered.push((event, sent)),
                     Action::Stop { version, .. } => {
                         self.stops += 1;
                         if let Some(c) = self.running.remove(&version) {
@@ -143,7 +151,8 @@ impl World {
         match op::code(it) {
             Some(op::START) => {
                 let ok = self.sw != Sw::Throws;
-                self.r.handle(caller(c), &Item::List(vec![n(op::EVALUATED as f64), Item::Bool(ok)])).unwrap();
+                let said = vec![n(op::EVALUATED as f64), Item::Bool(ok), Item::Bool(self.fetch_listener)];
+                self.r.handle(caller(c), &Item::List(said)).unwrap();
             }
             Some(op::DISPATCH) if self.sw != Sw::Hangs => {
                 let l = it.list().unwrap();
@@ -1024,4 +1033,149 @@ fn el_controlador_se_refresca_al_cambiar_de_estado() {
     let last = w.got[&p].iter().rfind(|i| op::code(i) == Some(op::CONTROLLER)).unwrap().list().unwrap().to_vec();
     assert_eq!((last[1].clone(), last[2].bool()), (Item::Null, Some(false)));
     assert_eq!(w.r.controller_of(&p), None);
+}
+
+// ---- `fetch` ----
+
+/// Un mundo con una version activa cuyo script escucha `fetch` (o no) y un documento controlado.
+fn intercepting(listens: bool) -> (World, Client) {
+    let mut w = World::new();
+    w.fetch_listener = listens;
+    w.register(1, "https://a.example/app/sw.js", None);
+    let c = w.open(2, "https://a.example/app/page");
+    (w, c)
+}
+
+fn request() -> Item {
+    Item::Null
+}
+
+#[test]
+fn only_a_listening_controller_gets_fetch_events() {
+    let (w, c) = intercepting(false);
+    assert!(w.r.controller_of(&c).is_some());
+    assert_eq!(w.r.fetch_version(&c), None, "sin oyente no se arranca el hilo por una peticion");
+    let (mut w, c) = intercepting(true);
+    let v = w.r.fetch_version(&c).expect("intercepta");
+    assert_eq!(w.r.fetch_version(&page(9)), None, "sin controlador, a la red");
+    w.sw = Sw::Hangs;
+    let event = w.r.dispatch_fetch(v, &c, request());
+    w.pump();
+    let thread = w.thread(v);
+    let sent = w.got[&thread].iter().find(|i| op::code(i) == Some(op::DISPATCH) && op::text(&i.list().unwrap()[2]).as_deref() == Some("fetch"));
+    assert_eq!(sent.and_then(|i| op::text(&i.list().unwrap()[4])).as_deref(), Some("c2"), "con el `clientId` que pone el registro");
+    assert_eq!(w.r.fetch_worker(v, event), Some(thread));
+    // Solo quien lo tiene entre manos puede contestarlo.
+    assert!(w.r.fetch_in_flight(&thread, event));
+    assert!(!w.r.fetch_in_flight(&thread, event + 1));
+    assert!(!w.r.fetch_in_flight(&c, event));
+    // Fuera de plazo cuesta el hilo y la peticion se queda sin respuesta.
+    w.r.tick(Instant::now() + Duration::from_secs(3600));
+    w.pump();
+    assert_eq!(w.unanswered, [(event, true)]);
+    assert!(!w.r.fetch_in_flight(&thread, event));
+}
+
+#[test]
+fn a_fetch_whose_thread_cannot_start_was_never_sent() {
+    let (mut w, c) = intercepting(true);
+    let v = w.r.fetch_version(&c).unwrap();
+    w.r.tick(Instant::now() + Duration::from_secs(3600));
+    w.pump();
+    assert!(w.running.is_empty(), "el hilo parado por inactividad");
+    let event = w.r.dispatch_fetch(v, &c, request());
+    assert_eq!(w.r.fetch_worker(v, event), None, "aun no ha salido");
+    let start: Vec<Action> = w.r.take_actions();
+    assert!(start.iter().any(|a| matches!(a, Action::Start { .. })));
+    w.r.start_refused(v);
+    w.pump();
+    assert_eq!(w.unanswered, [(event, false)]);
+}
+
+#[test]
+fn fetch_events_in_flight_are_bounded() {
+    let (mut w, c) = intercepting(true);
+    let v = w.r.fetch_version(&c).unwrap();
+    w.sw = Sw::Hangs;
+    let events: Vec<u64> = (0..MAX_FETCHES_IN_FLIGHT + 3).map(|_| w.r.dispatch_fetch(v, &c, request())).collect();
+    w.pump();
+    let thread = w.thread(v);
+    let flying = events.iter().filter(|&&e| w.r.fetch_in_flight(&thread, e)).count();
+    assert_eq!(flying, MAX_FETCHES_IN_FLIGHT);
+    // El que aun no ha salido y ya nadie quiere, no sale.
+    w.r.forget_fetch(v, events[MAX_FETCHES_IN_FLIGHT + 1]);
+    let done = Item::List(vec![n(op::EVENT_DONE as f64), n(events[0] as f64), Item::Bool(true)]);
+    w.send(thread, done).unwrap();
+    assert!(w.r.fetch_in_flight(&thread, events[MAX_FETCHES_IN_FLIGHT]), "entra el siguiente");
+    let done = Item::List(vec![n(op::EVENT_DONE as f64), n(events[1] as f64), Item::Bool(true)]);
+    w.send(thread, done).unwrap();
+    assert!(!w.r.fetch_in_flight(&thread, events[MAX_FETCHES_IN_FLIGHT + 1]));
+    assert!(w.r.fetch_in_flight(&thread, events[MAX_FETCHES_IN_FLIGHT + 2]));
+}
+
+#[test]
+fn credit_is_bounded_per_response_and_per_reader() {
+    let mut c = Credits::default();
+    c.open(1, 7);
+    assert!(!c.received(1, 1), "sin credito no entra nada");
+    assert_eq!(c.refill(7), [(1, PER_RESPONSE)]);
+    assert!(c.received(1, PER_RESPONSE));
+    assert!(!c.received(1, 1), "ni un byte mas de lo dado");
+    assert!(c.refill(7).is_empty(), "sin leer no hay mas");
+    c.read(1, PER_RESPONSE);
+    assert_eq!(c.held(7), 0);
+    assert_eq!(c.refill(7), [(1, PER_RESPONSE)]);
+    for id in 2..20 {
+        c.open(id, 7);
+    }
+    let given: u64 = c.refill(7).iter().map(|g| g.1).sum();
+    // Siete se llevan lo que queda; a las que no tienen nada pendiente nunca les falta el minimo.
+    assert_eq!(given + PER_RESPONSE, PER_READER + 11 * MINIMUM, "entre todas las suyas");
+    c.open(30, 8);
+    assert_eq!(c.refill(8), [(30, PER_RESPONSE)], "otro renderer tiene lo suyo");
+    // Lo cerrado devuelve su sitio una sola vez, aunque despues llegue aviso de que se leyo.
+    let before = c.held(7);
+    c.close(1);
+    assert_eq!(c.held(7), before - PER_RESPONSE);
+    c.read(1, PER_RESPONSE);
+    c.close(1);
+    assert_eq!(c.held(7), before - PER_RESPONSE);
+    // Acabada, devuelve lo que no llego a usar.
+    c.end(2);
+    assert_eq!(c.held(7), before - 2 * PER_RESPONSE);
+    assert!(!c.received(2, 1));
+}
+
+#[test]
+fn an_answer_is_judged_against_the_request() {
+    let url = Url::parse("https://a.example/app/data").unwrap();
+    let origin = url.origin().serialize();
+    let answer = |kind, from: &str, redirected| Answer {
+        kind,
+        status: 200,
+        status_text: "OK".into(),
+        url: from.into(),
+        redirected,
+        headers: vec![("content-type".into(), "text/plain".into())],
+        has_body: true,
+        parked: None,
+    };
+    let judged = |a: &Answer, mode, redirect| judge(a, &url, &origin, mode, redirect);
+    let own = Verdict::Supplied { url: url.clone() };
+    let other = Url::parse("https://b.example/x").unwrap();
+    assert_eq!(judged(&answer(Kind::Default, "https://b.example/x", false), "cors", "follow"), own, "la del script es de la URL pedida");
+    assert_eq!(judged(&answer(Kind::Basic, "https://b.example/x", false), "cors", "follow"), Verdict::Refuse, "basic de otro origen");
+    assert_eq!(judged(&answer(Kind::Cors, other.as_str(), false), "no-cors", "follow"), Verdict::Supplied { url: other });
+    assert_eq!(judged(&answer(Kind::Cors, "https://b.example/x", false), "same-origin", "follow"), Verdict::Refuse);
+    assert_eq!(judged(&answer(Kind::Cors, "file:///etc/passwd", false), "cors", "follow"), Verdict::Refuse);
+    assert_eq!(judged(&answer(Kind::Basic, url.as_str(), true), "cors", "error"), Verdict::Refuse, "redirigida sin poder");
+    assert_eq!(judged(&answer(Kind::Opaque, "", false), "no-cors", "follow"), Verdict::Parked(None));
+    assert_eq!(judged(&answer(Kind::Opaque, "", false), "cors", "follow"), Verdict::Refuse);
+    assert_eq!(judged(&answer(Kind::OpaqueRedirect, "", false), "cors", "follow"), Verdict::Refuse);
+    let mut bad = answer(Kind::Default, "", false);
+    bad.headers.push(("set\r\nx".into(), "1".into()));
+    assert_eq!(judged(&bad, "cors", "follow"), Verdict::Refuse);
+    bad = answer(Kind::Default, "", false);
+    bad.status = 101;
+    assert_eq!(judged(&bad, "cors", "follow"), Verdict::Refuse);
 }

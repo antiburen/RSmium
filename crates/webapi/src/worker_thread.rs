@@ -130,7 +130,7 @@ pub(crate) fn thread_main(init: Init) {
             Err(Some(msg)) => {
                 child.send(Up::LoadError(msg));
                 if child.service {
-                    w.run(|cx, _| (rsm_webapi_core::areas::areas().service_evaluated)(cx, false));
+                    w.run(|cx, rt| (rsm_webapi_core::areas::areas().service_evaluated)(cx, rt, false));
                 }
                 return;
             }
@@ -144,7 +144,7 @@ pub(crate) fn thread_main(init: Init) {
 fn service_evaluated(w: &mut crate::Window, child: &Child) {
     if child.service && !child.closing() {
         let ok = !child.failed.get();
-        w.run(move |cx, _| (rsm_webapi_core::areas::areas().service_evaluated)(cx, ok));
+        w.run(move |cx, rt| (rsm_webapi_core::areas::areas().service_evaluated)(cx, rt, ok));
     }
 }
 

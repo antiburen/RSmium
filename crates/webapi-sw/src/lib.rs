@@ -6,7 +6,7 @@
 #![doc(test(attr(forbid(unsafe_code))))]
 
 // Modulos del nucleo con sus rutas de siempre (`crate::cx`...).
-use rsm_webapi_core::{bind, cx, eventloop, events, page};
+use rsm_webapi_core::{bind, cx, eventloop, events, fetchobj, net, page};
 
 mod sw;
 
