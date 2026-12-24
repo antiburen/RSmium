@@ -47,3 +47,17 @@ fn a_form_between_the_rows_of_a_table_is_not_shown() {
     assert!(t.errors().is_empty(), "{:?}", t.errors());
     assert_eq!(t.js("['table', 'thead', 'tbody', 'tfoot', 'tr', 'td', 'caption', 'div'].map(display).join()"), "none,none,none,none,none,block,block,block");
 }
+
+#[test]
+fn width_and_height_give_the_aspect_ratio_even_with_zero_or_decimals() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><body><script>var ratio = (tag, w, h) => { const e = document.createElement(tag); if (tag == 'input') e.type = 'image';
+         e.setAttribute('width', w); e.setAttribute('height', h); document.body.append(e); const r = getComputedStyle(e).aspectRatio; e.remove(); return r };
+         var all = (w, h) => ['img', 'input', 'video', 'canvas', 'iframe'].map(tag => ratio(tag, w, h)).join();</script>",
+    );
+    assert!(t.errors().is_empty(), "{:?}", t.errors());
+    assert_eq!(t.js("all('0', '1')"), "auto 0 / 1,auto 0 / 1,auto 0 / 1,auto 0 / 1,auto");
+    assert_eq!(t.js("all('0.5', '1.5')"), "auto 0.5 / 1.5,auto 0.5 / 1.5,auto 0.5 / 1.5,auto 0 / 1,auto");
+    assert_eq!(t.js("all('50%', '20')"), "auto,auto,auto,auto 50 / 20,auto");
+}

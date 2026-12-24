@@ -306,8 +306,12 @@ pub(crate) fn presentational_hints(doc: &Document, node: NodeId, e: &Element) ->
                 put("height", dim("height"));
             }
             if image && matches!(name, "img" | "video" | "canvas" | "input") {
-                let ratio = |n: &str| attr(n).and_then(integer).filter(|v| *v > 0);
-                if let (Some(w), Some(h)) = (ratio("width"), ratio("height")) {
+                // Como Chrome: valen el cero y los decimales; el lienzo solo entiende enteros.
+                let side = |n: &str| match name {
+                    "canvas" => attr(n).and_then(integer).filter(|v| *v >= 0).map(|v| v.to_string()),
+                    _ => dim(n).and_then(|v| v.strip_suffix("px").map(String::from)),
+                };
+                if let (Some(w), Some(h)) = (side("width"), side("height")) {
                     put("aspect-ratio", Some(format!("auto {w} / {h}")));
                 }
             }
