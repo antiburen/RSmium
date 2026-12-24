@@ -837,7 +837,7 @@ values::text: ColorScheme.only: bool
 values::text: Content::Items(Rc<[ContentItem]>)
 values::text: Content::None
 values::text: Content::Normal
-values::text: ContentItem::Attr(Rc<str>)
+values::text: ContentItem::Attr(Rc<str>, Rc<str>)
 values::text: ContentItem::CloseQuote
 values::text: ContentItem::Counter { name: Ident, style: ListStyleType }
 values::text: ContentItem::Counters { name: Ident, separator: Rc<str>, style: ListStyleType }

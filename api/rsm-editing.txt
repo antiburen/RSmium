@@ -41,7 +41,7 @@ Forms:: fn submission(&self, doc: &Document, base: &Url, form: NodeId, submitter
 Forms:: fn submission_encoded(&self, doc: &Document, base: &Url, form: NodeId, submitter: Option<NodeId>, boundary: &str, doc_encoding: Encoding) -> Option<Submission>
 Forms:: fn value(&self, doc: &Document, n: NodeId) -> String
 Forms:: fn was_password(&self, n: NodeId) -> bool
-Forms:: fn with_pattern_test(test: fn(&str, &str) -> bool) -> Forms
+Forms:: fn with_pattern_test(test: PatternTest) -> Forms
 Kind:: fn is_button(self) -> bool
 Kind:: fn is_text(self) -> bool
 Kind:: fn of(doc: &Document, n: NodeId) -> Option<Kind>
@@ -177,6 +177,7 @@ forms: struct Choice
 forms: struct Control
 forms: struct Forms
 forms: struct Submission
+forms: type PatternTest = fn(&str, &str) -> Option<bool>
 impl FieldText
 impl Find
 impl Forms

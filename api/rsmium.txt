@@ -355,6 +355,7 @@ app::window: BrowserWindow.page_ui: PageUi
 app::window: BrowserWindow.pressed: Option<Hit>
 app::window: BrowserWindow.restoring: Option<Instant>
 app::window: BrowserWindow.scale: f32
+app::window: BrowserWindow.settings_notice: bool
 app::window: BrowserWindow.tabs: Vec<Tab>
 app::window: BrowserWindow.third_party: Option<bool>
 app::window: BrowserWindow.w: u32
@@ -401,6 +402,7 @@ app::window: Hit::PermBlock
 app::window: Hit::Popup
 app::window: Hit::PwBubble(u8)
 app::window: Hit::Reload
+app::window: Hit::RetrySettings
 app::window: Hit::SiteField
 app::window: Hit::SiteInfo
 app::window: Hit::Star
@@ -426,6 +428,7 @@ app::window: Layout.h: f32
 app::window: Layout.home: Option<Rect>
 app::window: Layout.menu: Rect
 app::window: Layout.new_tab: Rect
+app::window: Layout.notice: Option<Rect>
 app::window: Layout.omnibox: Rect
 app::window: Layout.popup: Option<Rect>
 app::window: Layout.reload: Rect
@@ -618,6 +621,7 @@ commands: Cmd::ReloadTab(usize)
 commands: Cmd::RemoveHistory(String)
 commands: Cmd::ReopenClosed
 commands: Cmd::ResetPermissions
+commands: Cmd::RetrySettings
 commands: Cmd::Search(String)
 commands: Cmd::SelectTab(usize)
 commands: Cmd::Show(Internal)
