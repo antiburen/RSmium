@@ -222,7 +222,8 @@ fn forms() {
     assert_eq!(v("text", "cursor"), "text");
     // Como Chrome: un campo de texto mide su contenido.
     assert_eq!(v("text", "box-sizing"), "content-box");
-    assert_eq!((v("cb", "width"), v("cb", "border-top-width")), ("13px".into(), "0px".into()));
+    // Los 13 px son el tamano propio del control, no de la hoja (ver engine/tests/check_sizes.rs).
+    assert_eq!((v("cb", "width"), v("cb", "border-top-width")), ("auto".into(), "0px".into()));
     assert_eq!(v("radio", "border-top-left-radius"), "50%");
     assert_eq!(v("btn", "background-color"), "rgb(239, 239, 239)");
     assert_eq!(v("btn", "text-align"), "center");
