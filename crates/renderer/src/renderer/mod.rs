@@ -1896,6 +1896,65 @@ mod tests {
         assert_eq!(urls, want);
     }
 
+    /// Lo que pide el documento, en el orden en que sale hacia el navegador.
+    fn asked(h: &PageCtx) -> Vec<String> {
+        let last = |u: &str| u.rsplit('/').next().unwrap_or_default().to_string();
+        h.out
+            .iter()
+            .filter_map(|m| match m {
+                ToBrowser::SetCookie { line, .. } => Some(format!("cookie {line}")),
+                ToBrowser::Storage { op: StorageOp::Set { key, .. }, .. } => Some(format!("local {key}")),
+                ToBrowser::Fetch { url, .. } => Some(format!("pide {}", last(url))),
+                ToBrowser::Navigate { url, .. } => Some(format!("va a {}", last(url))),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// El navegador atiende los mensajes en el orden en que llegan y la red lee sus cookies al
+    /// empezar cada peticion: lo que el script escribe tiene que salir antes que lo que pida o a
+    /// donde se vaya despues, o iria sin la cookie recien puesta.
+    #[test]
+    fn what_a_script_writes_leaves_before_what_it_asks_for_next() {
+        let (mut e, mut h) = engine();
+        let page = r#"<!DOCTYPE html><body><form method="post" action="/formulario"><input name="a" value="1"></form><script>
+            document.cookie = 'a=1';
+            fetch('/busca');
+            document.cookie = 'b=1';
+            navigator.sendBeacon('/baliza', 'x');
+            localStorage.setItem('clave', 'v');
+            document.forms[0].submit();
+        </script>"#;
+        load(e.as_mut(), &mut h, 1, "https://a.ejemplo.test/", false, ("", &[]), page);
+        // Las peticiones salen al acabar la tarea, asi que basta con que lo escrito antes vaya delante.
+        let sent = asked(&h);
+        let at = |m: &str| sent.iter().position(|s| s == m).unwrap_or_else(|| panic!("falta {m}: {sent:?}"));
+        for (write, request) in [("cookie a=1", "pide busca"), ("cookie b=1", "pide baliza"), ("local clave", "va a formulario")] {
+            assert!(at(write) < at(request), "{sent:?}");
+        }
+        assert_eq!(sent.len(), 6, "{sent:?}");
+
+        // Con el ritmo agotado por un aluvion de escrituras, la ultima cookie tampoco se queda atras.
+        let (mut e, mut h) = engine();
+        let page = "<!DOCTYPE html><script>for (let i = 0; i < 1000; i++) localStorage.setItem('k' + i, ''); \
+                    document.cookie = 'z=1'; location.href = '/tras';</script>";
+        load(e.as_mut(), &mut h, 1, "https://a.ejemplo.test/", false, ("", &[]), page);
+        let sent = asked(&h);
+        assert_eq!(sent.len(), 1002);
+        assert_eq!(sent[1000..], ["cookie z=1", "va a tras"]);
+
+        let (mut e, mut h) = engine();
+        let page = "<!DOCTYPE html><script>document.cookie = 'c=1'; localStorage.setItem('otra', 'v'); location.href = '/destino';</script>";
+        load(e.as_mut(), &mut h, 1, "https://a.ejemplo.test/", false, ("", &[]), page);
+        assert_eq!(asked(&h), ["cookie c=1", "local otra", "va a destino"]);
+
+        // Lo que el propio analisis pide despues del script, igual.
+        let (mut e, mut h) = engine();
+        let page = "<!DOCTYPE html><body><script>document.cookie = 'd=1';</script><img src='/imagen'>";
+        load(e.as_mut(), &mut h, 1, "https://a.ejemplo.test/", false, ("", &[]), page);
+        assert_eq!(asked(&h), ["cookie d=1", "pide imagen"]);
+    }
+
     /// Lo que el documento deja al irse se envia antes de que el nuevo empiece a cargar: despues, el
     /// navegador ya no se lo admite.
     #[test]

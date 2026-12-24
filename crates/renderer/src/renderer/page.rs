@@ -19,6 +19,9 @@
 //! - Los mensajes que provocan los scripts salen a un ritmo acotado ([`OUT_RATE`]): el
 //!   navegador expulsa a los renderers que lo inundan, y una pagina legitima que escribe mil
 //!   claves seguidas no debe parecerlo.
+//! - El navegador atiende los mensajes en el orden en que llegan y la red lee sus cookies al
+//!   empezar cada peticion: las escrituras que esperan turno salen antes que cualquier peticion
+//!   o navegacion posterior del documento (ver [`Services::write_ahead`]).
 
 use super::engine::{EngineHost, EngineInit, Environment, FetchRequest, NavigationRequest, PageEngine, ScriptContext};
 use crate::translate::{input, media_update};
@@ -43,6 +46,10 @@ const STORAGE_QUOTA: usize = 5 << 20;
 const OUT_RATE: f64 = 400.0;
 const OUT_BURST: f64 = 800.0;
 const OUT_QUEUE: usize = 100_000;
+/// Escrituras que pueden salir por delante del ritmo para no quedar detras de una peticion, y
+/// las que salen ante cada una aunque esa deuda este agotada.
+const OUT_DEBT: f64 = 4.0 * OUT_BURST;
+const OUT_AHEAD: f64 = 16.0;
 /// Separacion minima entre dos peticiones de la copia de cookies.
 const COOKIE_REFRESH: Duration = Duration::from_millis(200);
 
@@ -88,7 +95,6 @@ fn build(init: EngineInit) -> Engine {
         access_requests: Vec::new(),
         access_after_cookies: Vec::new(),
         permission_requests: Vec::new(),
-        quota: (now, OUT_BURST),
         listeners: None,
         scroll: Default::default(),
         forms: Default::default(),
@@ -120,8 +126,6 @@ struct Engine {
     /// Permisos (`Notification.requestPermission()`) pedidos al navegador: (peticion, numero de la
     /// pagina).
     permission_requests: Vec<(p::RequestId, u32)>,
-    /// Cupo de mensajes de los scripts: ultima reposicion y cuantos quedan.
-    quota: (Instant, f64),
     /// Lo ultimo que se dijo al navegador de los oyentes de `beforeunload`: (documento, hay).
     listeners: Option<(p::DocumentId, bool)>,
     scroll: crate::history::Scroll,
@@ -178,6 +182,9 @@ struct Services {
     /// Bits de [`rsm_protocol::frame_features`] que su politica de permisos concede al documento.
     features: u32,
     out: VecDeque<Out>,
+    /// Cupo de mensajes de los scripts: cuantos quedan y cuando se repuso.
+    quota: f64,
+    quota_at: Option<Instant>,
     /// Pagina y documento en cuyo nombre se abren los contextos WebGL y los dialogos.
     gl: (p::PageId, p::DocumentId),
 }
@@ -201,11 +208,61 @@ fn web_body_timing(b: &p::BodyTiming) -> rsm_webapi::BodyTiming {
     }
 }
 
+impl Out {
+    /// Si es una escritura, la manda; lo demas, que necesita al motor, lo devuelve.
+    fn write(self, host: &mut dyn EngineHost) -> Option<Out> {
+        match self {
+            Out::SetCookie(line) => host.set_cookie(&line),
+            Out::Storage(op) => {
+                host.storage(op);
+            }
+            Out::SessionStorage(op) => host.session_storage(op),
+            other => return Some(other),
+        }
+        None
+    }
+}
+
 impl Services {
     fn push(&mut self, m: Out) {
         if self.out.len() < OUT_QUEUE {
             self.out.push_back(m);
         }
+    }
+
+    /// Repone el cupo ganado desde la ultima vez.
+    fn refill(&mut self) {
+        let now = Instant::now();
+        self.quota = match self.quota_at {
+            Some(at) => (self.quota + now.saturating_duration_since(at).as_secs_f64() * OUT_RATE).min(OUT_BURST),
+            None => OUT_BURST,
+        };
+        self.quota_at = Some(now);
+    }
+
+    /// Las escrituras que esperaban turno salen ya, en su orden, antes de lo que el documento va a
+    /// pedir: detras, la peticion iria sin la cookie recien puesta. Gastan cupo aunque no quede,
+    /// hasta [`OUT_DEBT`]; agotado, salen [`OUT_AHEAD`] por peticion.
+    fn write_ahead(&mut self, host: &mut dyn EngineHost) {
+        if self.out.is_empty() {
+            return;
+        }
+        self.refill();
+        let mut room = (self.quota + OUT_DEBT).max(OUT_AHEAD) as usize;
+        let mut waiting = VecDeque::new();
+        while room > 0
+            && let Some(m) = self.out.pop_front()
+        {
+            match m.write(host) {
+                Some(other) => waiting.push_back(other),
+                None => {
+                    room -= 1;
+                    self.quota = (self.quota - 1.0).max(-OUT_DEBT);
+                }
+            }
+        }
+        waiting.append(&mut self.out);
+        self.out = waiting;
     }
 }
 
@@ -446,8 +503,20 @@ fn note(host: &mut dyn EngineHost, what: &str, since: Instant) {
     host.console(p::ConsoleLevel::Debug, &format!("{what}: {ms:.0} ms"), "rsm:tiempos", 0);
 }
 
-/// Servicios del proceso vistos por el motor.
-struct Bridge<'a>(&'a mut dyn EngineHost);
+/// Servicios del proceso vistos por el motor, y lo que los scripts de la pagina dejaron por enviar.
+struct Bridge<'a>(&'a mut dyn EngineHost, &'a RefCell<Services>);
+
+impl Bridge<'_> {
+    /// El proceso, para pedirle algo en nombre del documento: con lo que sus scripts escribieron
+    /// antes ya enviado.
+    fn after_writes(&mut self) -> &mut dyn EngineHost {
+        // Los servicios no llaman al proceso: nunca estan prestados aqui.
+        if let Ok(mut s) = self.1.try_borrow_mut() {
+            s.write_ahead(&mut *self.0);
+        }
+        &mut *self.0
+    }
+}
 
 fn rect(r: IRect) -> p::Rect {
     p::Rect::new(r.x, r.y, r.w, r.h)
@@ -507,13 +576,13 @@ fn fetch_request(r: e::FetchRequest) -> FetchRequest {
 
 impl e::Host for Bridge<'_> {
     fn fetch(&mut self, r: e::FetchRequest) -> e::RequestId {
-        self.0.fetch(fetch_request(r))
+        self.after_writes().fetch(fetch_request(r))
     }
     fn fetch_csp(&mut self, r: e::FetchRequest, csp_src: Vec<Vec<String>>) -> e::RequestId {
-        self.0.fetch(FetchRequest { csp_src, ..fetch_request(r) })
+        self.after_writes().fetch(FetchRequest { csp_src, ..fetch_request(r) })
     }
     fn fetch_keepalive(&mut self, r: e::FetchRequest, csp_src: Vec<Vec<String>>) {
-        self.0.fetch_keepalive(FetchRequest { csp_src, ..fetch_request(r) });
+        self.after_writes().fetch_keepalive(FetchRequest { csp_src, ..fetch_request(r) });
     }
     fn cancel_fetch(&mut self, id: e::RequestId) {
         self.0.cancel_fetch(id);
@@ -556,7 +625,7 @@ impl e::Host for Bridge<'_> {
         self.0.set_hover_link(url);
     }
     fn navigate(&mut self, r: e::NavigationRequest) {
-        self.0.navigate(NavigationRequest {
+        self.after_writes().navigate(NavigationRequest {
             url: r.url,
             method: r.method.to_string(),
             body: r.body,
@@ -637,7 +706,7 @@ impl e::Host for Bridge<'_> {
         self.0.scroll_position(x, y);
     }
     fn history_command(&mut self, command: rsm_webapi::HistoryCommand) {
-        self.0.history_command(command);
+        self.after_writes().history_command(command);
     }
     fn text_input_state(&mut self, editable: bool, caret: IRect) {
         self.0.text_input_state(editable, rect(caret));
@@ -677,7 +746,7 @@ impl e::Host for Bridge<'_> {
         self.0.console(level, &cut(message, 4096), &cut(source, 1024), line);
     }
     fn ws_open(&mut self, socket: u32, worker: u32, url: &str, protocols: &[String]) {
-        self.0.ws_open(socket, worker, url, protocols.to_vec());
+        self.after_writes().ws_open(socket, worker, url, protocols.to_vec());
     }
     fn ws_send(&mut self, socket: u32, binary: bool, data: Vec<u8>) {
         self.0.ws_send(socket, binary, data);
@@ -697,7 +766,7 @@ impl e::Host for Bridge<'_> {
             e::MediaCors::Anonymous => p::MediaCors::Anonymous,
             e::MediaCors::UseCredentials => p::MediaCors::UseCredentials,
         };
-        self.0.media_open(player, url, cors, mime, csp_src);
+        self.after_writes().media_open(player, url, cors, mime, csp_src);
     }
     fn media_command(&mut self, player: u32, c: rsm_media::element::Command) {
         use rsm_media::element::Command as C;
@@ -804,15 +873,15 @@ impl e::Host for Bridge<'_> {
         self.0.frame_fullscreen_exit(frame);
     }
     fn history_go(&mut self, delta: i32) {
-        self.0.history_go(delta);
+        self.after_writes().history_go(delta);
     }
     fn reload(&mut self) {
-        self.0.reload();
+        self.after_writes().reload();
     }
     fn frame_navigate(&mut self, key: u32, r: e::FrameRequest) {
         let sandbox = p::sandbox::parse(r.sandbox.as_deref());
         let policy = referrer(r.referrer_policy);
-        self.0.frame_navigate(
+        self.after_writes().frame_navigate(
             key,
             super::engine::FrameNavigation {
                 url: r.url,
@@ -837,10 +906,10 @@ impl e::Host for Bridge<'_> {
         self.0.frame_rendered(key, rendered);
     }
     fn post_message(&mut self, target: e::WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>) {
-        self.0.post_message(window_ref(target), target_origin, data, ports);
+        self.after_writes().post_message(window_ref(target), target_origin, data, ports);
     }
     fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>) {
-        self.0.port_message(port, data, ports);
+        self.after_writes().port_message(port, data, ports);
     }
     fn port_close(&mut self, port: u64) {
         self.0.port_close(port);
@@ -852,10 +921,10 @@ impl e::Host for Bridge<'_> {
         self.0.cache(ctx, data);
     }
     fn sw_send(&mut self, ctx: u32, data: Vec<u8>) {
-        self.0.service_worker(ctx, data);
+        self.after_writes().service_worker(ctx, data);
     }
     fn shared_worker(&mut self, request: rsm_webapi::SharedWorkerRequest) {
-        self.0.shared_worker(request);
+        self.after_writes().shared_worker(request);
     }
     fn shared_worker_closed(&mut self, failed: bool) {
         self.0.shared_worker_closed(failed);
@@ -865,7 +934,7 @@ impl e::Host for Bridge<'_> {
     }
     fn coord_send(&mut self, ctx: u32, op: rsm_webapi::CoordOp) {
         if let Some(m) = coord_msg(op) {
-            self.0.coord(ctx, m);
+            self.after_writes().coord(ctx, m);
         }
     }
     fn navigate_frame(&mut self, window: Option<e::WindowRef>, name: &str, r: e::NavigationRequest) {
@@ -881,7 +950,7 @@ impl e::Host for Bridge<'_> {
             opener: r.opener,
             referrer_policy: referrer(r.referrer_policy),
         };
-        self.0.navigate_frame(window.map(window_ref), name, req);
+        self.after_writes().navigate_frame(window.map(window_ref), name, req);
     }
     fn window_op(&mut self, op: e::WindowOp, referrer_policy: Option<e::ReferrerPolicy>) {
         let op = match op {
@@ -898,7 +967,7 @@ impl e::Host for Bridge<'_> {
             e::WindowOp::Focus(target) => p::WindowOp::Focus { target: window_ref(target) },
             e::WindowOp::Disown => p::WindowOp::Disown {},
         };
-        self.0.window_op(op);
+        self.after_writes().window_op(op);
     }
 }
 
@@ -978,32 +1047,22 @@ impl Engine {
         self.forms.report(&self.page, host, leaving);
         let now = Instant::now();
         let mut s = self.services.borrow_mut();
-        let (at, left) = self.quota;
-        let mut left = (left + now.saturating_duration_since(at).as_secs_f64() * OUT_RATE).min(OUT_BURST);
-        while left >= 1.0 {
+        s.refill();
+        while s.quota >= 1.0 {
             let Some(m) = s.out.pop_front() else { break };
-            left -= 1.0;
-            match m {
-                Out::SetCookie(line) => host.set_cookie(&line),
-                Out::Storage(op) => {
-                    host.storage(op);
-                }
-                Out::SessionStorage(op) => host.session_storage(op),
-                Out::StorageAccess(id) => {
+            s.quota -= 1.0;
+            match m.write(host) {
+                Some(Out::StorageAccess(id)) => {
                     let request = host.request_permission(p::PermissionKind::StorageAccess);
                     self.access_requests.push((request, id));
                 }
-                Out::Permission(what, id) => {
-                    let kind = match what {
-                        e::Permission::Notifications => p::PermissionKind::Notifications,
-                        _ => continue,
-                    };
-                    let request = host.request_permission(kind);
+                Some(Out::Permission(e::Permission::Notifications, id)) => {
+                    let request = host.request_permission(p::PermissionKind::Notifications);
                     self.permission_requests.push((request, id));
                 }
+                _ => {}
             }
         }
-        self.quota = (now, left);
         let quiet = s.out.iter().all(|m| !matches!(m, Out::SetCookie(_)));
         if s.stale && s.cookies_allowed && quiet && self.cookie_request.is_none() && now >= self.cookies_at {
             s.stale = false;
@@ -1034,18 +1093,18 @@ impl Engine {
 
 impl PageEngine for Engine {
     fn autofill(&mut self, host: &mut dyn EngineHost, field: u32, values: &[(p::autofill::FieldRole, String)]) {
-        self.page.autofill(&mut Bridge(host), field, &super::autofill::values_in(values));
+        self.page.autofill(&mut Bridge(host, &self.services), field, &super::autofill::values_in(values));
     }
     fn media_event(&mut self, host: &mut dyn EngineHost, player: p::PlayerId, event: p::MediaEvent) {
         if let Some(u) = media_update(event) {
-            self.page.media_event(&mut Bridge(host), player, u);
+            self.page.media_event(&mut Bridge(host, &self.services), player, u);
         }
     }
     fn set_media_formats(&mut self, formats: &[String]) {
         self.page.set_media_formats(rsm_media::mime::Formats::new(formats.to_vec()));
     }
     fn gpu_ready(&mut self, host: &mut dyn EngineHost) {
-        self.page.gpu_ready(&mut Bridge(host));
+        self.page.gpu_ready(&mut Bridge(host, &self.services));
     }
     fn script_context(&mut self, _host: &mut dyn EngineHost, ctx: ScriptContext) {
         self.context = Some(ctx);
@@ -1072,60 +1131,60 @@ impl PageEngine for Engine {
             self.opened = Some((doc, state));
             return;
         }
-        self.page.window_state(&mut Bridge(host), state);
+        self.page.window_state(&mut Bridge(host, &self.services), state);
     }
     fn frame_context(&mut self, _host: &mut dyn EngineHost, ctx: super::engine::FrameContext) {
         self.frame = Some(ctx);
     }
     fn frame_loaded(&mut self, host: &mut dyn EngineHost, frame: u32) {
-        self.page.frame_loaded(&mut Bridge(host), frame);
+        self.page.frame_loaded(&mut Bridge(host, &self.services), frame);
     }
     fn frame_kept(&mut self, host: &mut dyn EngineHost, frame: u32) {
-        self.page.frame_kept(&mut Bridge(host), frame);
+        self.page.frame_kept(&mut Bridge(host, &self.services), frame);
     }
     fn frame_tree(&mut self, _host: &mut dyn EngineHost, tree: e::FrameTree) {
         self.page.frame_tree(tree);
     }
     fn frame_message(&mut self, host: &mut dyn EngineHost, source: p::WindowRef, origin: &str, data: &[u8], ports: &[(u64, u64)]) {
         let Some(source) = incoming_ref(source) else { return };
-        self.page.frame_message(&mut Bridge(host), source, origin, data, ports);
+        self.page.frame_message(&mut Bridge(host, &self.services), source, origin, data, ports);
     }
     fn port_message(&mut self, host: &mut dyn EngineHost, port: u64, data: &[u8], ports: &[(u64, u64)]) {
-        self.page.port_message(&mut Bridge(host), port, data, ports);
+        self.page.port_message(&mut Bridge(host, &self.services), port, data, ports);
     }
     fn idb_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8]) {
-        self.page.idb_message(&mut Bridge(host), ctx, data);
+        self.page.idb_message(&mut Bridge(host, &self.services), ctx, data);
     }
     fn cache_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8]) {
-        self.page.cache_message(&mut Bridge(host), ctx, data);
+        self.page.cache_message(&mut Bridge(host, &self.services), ctx, data);
     }
     fn sw_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8]) {
-        self.page.sw_message(&mut Bridge(host), ctx, data);
+        self.page.sw_message(&mut Bridge(host, &self.services), ctx, data);
     }
     fn start_shared_worker(&mut self, host: &mut dyn EngineHost, url: &str, name: &str, module: bool, credentials: &str, source: Option<Vec<u8>>) {
-        self.page.start_shared_worker(&mut Bridge(host), url, name, module, credentials, source);
+        self.page.start_shared_worker(&mut Bridge(host, &self.services), url, name, module, credentials, source);
     }
     fn shared_worker_connect(&mut self, host: &mut dyn EngineHost, port: u64, peer: u64) {
-        self.page.shared_worker_connect(&mut Bridge(host), port, peer);
+        self.page.shared_worker_connect(&mut Bridge(host, &self.services), port, peer);
     }
     fn shared_worker_error(&mut self, host: &mut dyn EngineHost, id: u32, message: &str) {
-        self.page.shared_worker_error(&mut Bridge(host), id, message);
+        self.page.shared_worker_error(&mut Bridge(host, &self.services), id, message);
     }
     fn start_service_worker(&mut self, host: &mut dyn EngineHost, url: &str, module: bool, start: &[u8]) {
-        self.page.start_service_worker(&mut Bridge(host), url, module, start);
+        self.page.start_service_worker(&mut Bridge(host, &self.services), url, module, start);
     }
     fn coord_event(&mut self, host: &mut dyn EngineHost, ctx: u32, ev: rsm_webapi::CoordEvent) {
-        self.page.coord_event(&mut Bridge(host), ctx, ev);
+        self.page.coord_event(&mut Bridge(host, &self.services), ctx, ev);
     }
     fn credentials_event(&mut self, host: &mut dyn EngineHost, ev: rsm_webapi::credentials::CredentialsEvent) {
-        self.page.credentials_event(&mut Bridge(host), ev);
+        self.page.credentials_event(&mut Bridge(host, &self.services), ev);
     }
     fn set_rendered(&mut self, host: &mut dyn EngineHost, rendered: bool) {
-        self.page.set_rendered(&mut Bridge(host), rendered);
+        self.page.set_rendered(&mut Bridge(host, &self.services), rendered);
     }
     fn set_environment(&mut self, host: &mut dyn EngineHost, env: Arc<Environment>) {
         if env.reduced_motion != self.environment.reduced_motion {
-            self.page.set_reduced_motion(&mut Bridge(host), env.reduced_motion);
+            self.page.set_reduced_motion(&mut Bridge(host, &self.services), env.reduced_motion);
         }
         self.environment = env;
     }
@@ -1155,7 +1214,7 @@ impl PageEngine for Engine {
     }
     fn unload_document(&mut self, host: &mut dyn EngineHost) {
         // Con los servicios aun del documento que se va: sus oyentes ven sus propios datos.
-        self.page.unload_document(&mut Bridge(host));
+        self.page.unload_document(&mut Bridge(host, &self.services));
         // Sus escrituras (las de los oyentes y las que esperaban turno) salen ya, aun en su
         // nombre, sin esperar al ritmo: el navegador las acepta del documento recien retirado
         // hasta un tope. Lo demas que quede se descarta al preparar los servicios del siguiente.
@@ -1165,15 +1224,8 @@ impl PageEngine for Engine {
             if sent == p::limits::MAX_RETIRED_WRITES {
                 break;
             }
-            match m {
-                Out::SetCookie(line) => host.set_cookie(&line),
-                Out::Storage(op) => {
-                    host.storage(op);
-                }
-                Out::SessionStorage(op) => host.session_storage(op),
-                Out::StorageAccess(_) | Out::Permission(..) => continue,
-            }
-            sent += 1;
+            // Los permisos que pedia se quedan sin pedir.
+            sent += usize::from(m.write(host).is_none());
         }
         s.out.clear();
     }
@@ -1298,19 +1350,19 @@ impl PageEngine for Engine {
                 }
             }
         };
-        self.page.load_document(&mut Bridge(host), &head(response), script);
+        self.page.load_document(&mut Bridge(host, &self.services), &head(response), script);
     }
     fn document_data(&mut self, host: &mut dyn EngineHost, data: &[u8]) {
-        self.page.document_data(&mut Bridge(host), data);
+        self.page.document_data(&mut Bridge(host, &self.services), data);
     }
     fn document_end(&mut self, host: &mut dyn EngineHost, error: Option<p::NetErrorCode>) {
-        self.page.document_end(&mut Bridge(host), error.is_some());
+        self.page.document_end(&mut Bridge(host, &self.services), error.is_some());
     }
     fn fetch_response(&mut self, host: &mut dyn EngineHost, id: p::RequestId, h: &p::ResponseHead) {
-        self.page.fetch_response(&mut Bridge(host), id, &head(h));
+        self.page.fetch_response(&mut Bridge(host, &self.services), id, &head(h));
     }
     fn fetch_data(&mut self, host: &mut dyn EngineHost, id: p::RequestId, data: &[u8]) {
-        self.page.fetch_data(&mut Bridge(host), id, data);
+        self.page.fetch_data(&mut Bridge(host, &self.services), id, data);
     }
     fn resource_timing(&mut self, _host: &mut dyn EngineHost, id: p::RequestId, timing: Option<&p::ResourceTiming>, body: Option<&p::BodyTiming>) {
         // Decimas de milisegundo a milisegundos; la linea de tiempo los acota a su reloj.
@@ -1332,15 +1384,15 @@ impl PageEngine for Engine {
         self.page.document_timing(web_body_timing(body));
     }
     fn ws_notice(&mut self, host: &mut dyn EngineHost, socket: u32, notice: e::WsNotice) {
-        self.page.ws_notice(&mut Bridge(host), socket, notice);
+        self.page.ws_notice(&mut Bridge(host, &self.services), socket, notice);
     }
     fn fetch_blocked(&mut self, host: &mut dyn EngineHost, id: p::RequestId, blocked: &str) {
-        self.page.fetch_blocked(&mut Bridge(host), id, blocked);
+        self.page.fetch_blocked(&mut Bridge(host, &self.services), id, blocked);
     }
     fn fetch_end(&mut self, host: &mut dyn EngineHost, id: p::RequestId, error: Option<p::NetErrorCode>) {
         // La respuesta pudo fijar cookies.
         self.services.borrow_mut().stale = true;
-        self.page.fetch_end(&mut Bridge(host), id, error.is_none());
+        self.page.fetch_end(&mut Bridge(host, &self.services), id, error.is_none());
     }
     fn cookies_reply(&mut self, host: &mut dyn EngineHost, id: p::RequestId, cookies: &str) {
         if self.cookie_request == Some(id) {
@@ -1354,13 +1406,13 @@ impl PageEngine for Engine {
             drop(s);
             if ready {
                 for id in std::mem::take(&mut self.access_after_cookies) {
-                    self.page.storage_access_reply(&mut Bridge(host), id, true);
+                    self.page.storage_access_reply(&mut Bridge(host, &self.services), id, true);
                 }
             }
         }
     }
     fn fullscreen_reply(&mut self, host: &mut dyn EngineHost, id: u32, on: bool) {
-        self.page.fullscreen_reply(&mut Bridge(host), id, on);
+        self.page.fullscreen_reply(&mut Bridge(host, &self.services), id, on);
     }
     fn media_menu(&mut self, host: &mut dyn EngineHost, action: p::MediaMenuAction) {
         let action = match action {
@@ -1368,7 +1420,7 @@ impl PageEngine for Engine {
             p::MediaMenuAction::Controls => e::MediaMenuAction::Controls,
             p::MediaMenuAction::PictureInPicture => e::MediaMenuAction::PictureInPicture,
         };
-        self.page.media_menu(&mut Bridge(host), action);
+        self.page.media_menu(&mut Bridge(host, &self.services), action);
     }
     fn media_button(&mut self, host: &mut dyn EngineHost, button: p::MediaButton, position_ms: u64) {
         let button = match button {
@@ -1379,10 +1431,10 @@ impl PageEngine for Engine {
             p::MediaButton::Previous => e::MediaButton::Previous,
             p::MediaButton::SeekTo => e::MediaButton::SeekTo(position_ms),
         };
-        self.page.media_button(&mut Bridge(host), button);
+        self.page.media_button(&mut Bridge(host, &self.services), button);
     }
     fn pointer_lock_reply(&mut self, host: &mut dyn EngineHost, id: u32, result: u8) {
-        self.page.pointer_lock_reply(&mut Bridge(host), id, result);
+        self.page.pointer_lock_reply(&mut Bridge(host, &self.services), id, result);
     }
     fn picture_in_picture(&mut self, host: &mut dyn EngineHost, player: u32, event: p::PipEvent, width: u32, height: u32) {
         let event = match event {
@@ -1393,21 +1445,21 @@ impl PageEngine for Engine {
             p::PipEvent::Closed => e::PictureInPictureEvent::Closed,
             p::PipEvent::Toggle => e::PictureInPictureEvent::Toggle,
         };
-        self.page.picture_in_picture(&mut Bridge(host), player, event, width, height);
+        self.page.picture_in_picture(&mut Bridge(host, &self.services), player, event, width, height);
     }
     fn frame_fullscreen(&mut self, host: &mut dyn EngineHost, frame: u32, on: bool) {
-        self.page.frame_fullscreen(&mut Bridge(host), frame, on);
+        self.page.frame_fullscreen(&mut Bridge(host, &self.services), frame, on);
     }
     fn permission_reply(&mut self, host: &mut dyn EngineHost, id: p::RequestId, granted: Option<bool>) {
         if let Some(i) = self.permission_requests.iter().position(|r| r.0 == id) {
             let (_, pid) = self.permission_requests.remove(i);
-            self.page.permission_reply(&mut Bridge(host), pid, granted);
+            self.page.permission_reply(&mut Bridge(host, &self.services), pid, granted);
             return;
         }
         let Some(i) = self.access_requests.iter().position(|r| r.0 == id) else { return };
         let (_, sid) = self.access_requests.remove(i);
         if granted != Some(true) {
-            self.page.storage_access_reply(&mut Bridge(host), sid, false);
+            self.page.storage_access_reply(&mut Bridge(host, &self.services), sid, false);
             return;
         }
         // Concedido: la promesa se cumple cuando la copia de cookies ya lo refleje.
@@ -1422,13 +1474,13 @@ impl PageEngine for Engine {
         }
     }
     fn resize(&mut self, host: &mut dyn EngineHost, width: u32, height: u32, scale: f32) {
-        self.page.resize(&mut Bridge(host), width, height, scale);
+        self.page.resize(&mut Bridge(host, &self.services), width, height, scale);
     }
     fn set_zoom(&mut self, host: &mut dyn EngineHost, zoom: f32) {
-        self.page.set_zoom(&mut Bridge(host), zoom);
+        self.page.set_zoom(&mut Bridge(host, &self.services), zoom);
     }
     fn set_screen(&mut self, host: &mut dyn EngineHost, screen: rsm_webapi::ScreenInfo) {
-        self.page.set_screen(&mut Bridge(host), screen);
+        self.page.set_screen(&mut Bridge(host, &self.services), screen);
     }
     fn timer_due(&self) -> Option<Instant> {
         self.page.timer_due()
@@ -1437,21 +1489,21 @@ impl PageEngine for Engine {
         if !visible {
             self.forms.report(&self.page, host, true);
         }
-        self.page.set_visible(&mut Bridge(host), visible);
+        self.page.set_visible(&mut Bridge(host, &self.services), visible);
     }
     fn set_gl_layers(&mut self, host: &mut dyn EngineHost, on: bool) {
-        self.page.set_gl_overlay(&mut Bridge(host), on);
+        self.page.set_gl_overlay(&mut Bridge(host, &self.services), on);
     }
     fn set_color_scheme(&mut self, host: &mut dyn EngineHost, scheme: p::ColorScheme) {
-        self.page.set_dark(&mut Bridge(host), scheme == p::ColorScheme::Dark);
+        self.page.set_dark(&mut Bridge(host, &self.services), scheme == p::ColorScheme::Dark);
     }
     fn input(&mut self, host: &mut dyn EngineHost, event: &p::InputEvent) {
         if let Some(ev) = input(event) {
-            self.page.input(&mut Bridge(host), &ev);
+            self.page.input(&mut Bridge(host, &self.services), &ev);
         }
     }
     fn find(&mut self, host: &mut dyn EngineHost, find_id: u32, text: &str, forward: bool, match_case: bool, find_next: bool) {
-        self.page.find(&mut Bridge(host), find_id, text, forward, match_case, find_next);
+        self.page.find(&mut Bridge(host, &self.services), find_id, text, forward, match_case, find_next);
     }
     fn stop_find(&mut self, host: &mut dyn EngineHost, action: p::StopFindAction) {
         let a = match action {
@@ -1459,7 +1511,7 @@ impl PageEngine for Engine {
             p::StopFindAction::KeepSelection => e::StopFind::KeepSelection,
             p::StopFindAction::ActivateSelection => e::StopFind::Activate,
         };
-        self.page.stop_find(&mut Bridge(host), a);
+        self.page.stop_find(&mut Bridge(host, &self.services), a);
     }
     fn clipboard_reply(&mut self, host: &mut dyn EngineHost, request: u32, outcome: e::ClipboardOutcome) {
         // `permissions.query` cuenta lo que se acaba de decidir: solo una lectura trae contenido.
@@ -1468,7 +1520,7 @@ impl PageEngine for Engine {
             e::ClipboardOutcome::Blocked => self.services.borrow_mut().clipboard_read = Some(false),
             _ => {}
         }
-        self.page.clipboard_reply(&mut Bridge(host), request, &outcome);
+        self.page.clipboard_reply(&mut Bridge(host, &self.services), request, &outcome);
     }
     fn edit(&mut self, host: &mut dyn EngineHost, command: p::EditCommand, command_id: u32, data: Option<&e::Clipboard>) {
         use p::EditCommand as C;
@@ -1482,22 +1534,22 @@ impl PageEngine for Engine {
             C::SelectAll => e::EditCommand::SelectAll,
             C::Unselect => e::EditCommand::Unselect,
         };
-        self.page.edit(&mut Bridge(host), c, command_id, data);
+        self.page.edit(&mut Bridge(host, &self.services), c, command_id, data);
     }
     fn stop(&mut self, host: &mut dyn EngineHost) {
-        self.page.stop(&mut Bridge(host));
+        self.page.stop(&mut Bridge(host, &self.services));
     }
     fn test_eval(&mut self, host: &mut dyn EngineHost, code: &str) {
         use rsm_engine::host::Host as _;
-        let (level, text) = match self.page.eval(&mut Bridge(host), code) {
+        let (level, text) = match self.page.eval(&mut Bridge(host, &self.services), code) {
             Some(Ok(v)) => (e::ConsoleLevel::Log, format!("[js] {v}")),
             Some(Err(x)) => (e::ConsoleLevel::Error, format!("[js] {x}")),
             None => (e::ConsoleLevel::Warn, "[js] el documento no ejecuta scripts".to_string()),
         };
-        Bridge(host).console(level, &text, "", 0);
+        Bridge(host, &self.services).console(level, &text, "", 0);
     }
     fn freeze(&mut self, host: &mut dyn EngineHost) -> bool {
-        let ok = self.page.freeze(&mut Bridge(host));
+        let ok = self.page.freeze(&mut Bridge(host, &self.services));
         self.flush(host);
         ok
     }
@@ -1510,17 +1562,22 @@ impl PageEngine for Engine {
         }
     }
     fn thaw(&mut self, host: &mut dyn EngineHost) {
-        self.page.thaw(&mut Bridge(host));
+        self.page.thaw(&mut Bridge(host, &self.services));
     }
     fn before_unload(&mut self, host: &mut dyn EngineHost) -> bool {
-        let mark = self.services.borrow().out.len();
-        let wants = self.page.before_unload(&mut Bridge(host));
+        // Las escrituras pueden salir entretanto: se cuentan las peticiones de acceso, no los sitios.
+        let access = |s: &Services| s.out.iter().filter(|m| matches!(m, Out::StorageAccess(_))).count();
+        let before = access(&self.services.borrow());
+        let wants = self.page.before_unload(&mut Bridge(host, &self.services));
         // Tampoco sale lo que pidio entonces al usuario (`requestStorageAccess`).
         let mut s = self.services.borrow_mut();
         let mut i = 0;
         s.out.retain(|m| {
+            if !matches!(m, Out::StorageAccess(_)) {
+                return true;
+            }
             i += 1;
-            i <= mark || !matches!(m, Out::StorageAccess(_))
+            i <= before
         });
         drop(s);
         wants
@@ -1529,14 +1586,14 @@ impl PageEngine for Engine {
         if let Some(at) = history.scroll {
             self.page.remember_scroll(index, at);
         }
-        self.page.traverse(&mut Bridge(host), url, index, Some(crate::history::list(history)), user, cancelable);
+        self.page.traverse(&mut Bridge(host, &self.services), url, index, Some(crate::history::list(history)), user, cancelable);
     }
     fn traversal_leaving(&mut self, host: &mut dyn EngineHost, key: &str) {
         self.forms.report(&self.page, host, true);
-        self.page.leaving(&mut Bridge(host), key);
+        self.page.leaving(&mut Bridge(host, &self.services), key);
     }
     fn history_listed(&mut self, host: &mut dyn EngineHost, history: rsm_protocol::HistoryView) {
-        self.page.history_listed(&mut Bridge(host), crate::history::list(history));
+        self.page.history_listed(&mut Bridge(host, &self.services), crate::history::list(history));
     }
     /// Envia, a ritmo acotado, lo que los scripts dejaron pendiente y pide la copia de cookies
     /// si puede estar atrasada; con scripts, ademas, un `tick` en la siguiente vuelta. Sin ellos
@@ -1548,13 +1605,13 @@ impl PageEngine for Engine {
         }
     }
     fn tick(&mut self, host: &mut dyn EngineHost, now: Instant) -> Option<Instant> {
-        let next = self.page.tick(&mut Bridge(host), now);
+        let next = self.page.tick(&mut Bridge(host, &self.services), now);
         self.note_complete(host);
         self.flush(host);
         [next, self.pending(), self.forms.due()].into_iter().flatten().min()
     }
     fn commit(&mut self, host: &mut dyn EngineHost) -> Option<rsm_engine::Commit> {
-        let out = self.page.commit(&mut Bridge(host));
+        let out = self.page.commit(&mut Bridge(host, &self.services));
         if let Some((since, first)) = &mut self.timing
             && !*first
             && out.as_ref().and_then(|c| c.frame.as_ref()).is_some_and(|f| !f.list.items.is_empty())
@@ -1566,11 +1623,11 @@ impl PageEngine for Engine {
         out
     }
     fn scrolled(&mut self, host: &mut dyn EngineHost, to: (f32, f32), serial: u32) {
-        self.page.scrolled(&mut Bridge(host), to, serial);
+        self.page.scrolled(&mut Bridge(host, &self.services), to, serial);
     }
     fn wheel_seen(&mut self, host: &mut dyn EngineHost, event: &p::InputEvent) {
         if let Some(ev) = input(event) {
-            self.page.wheel_seen(&mut Bridge(host), &ev);
+            self.page.wheel_seen(&mut Bridge(host, &self.services), &ev);
         }
     }
     fn memory_bytes(&self) -> usize {
