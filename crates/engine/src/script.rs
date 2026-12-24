@@ -1113,7 +1113,7 @@ impl w::Host for Bridge {
             let (b, cw, ch) = Bridge::content_size(v, node)?;
             let st = v.styles.style(node)?;
             // Las cajas en linea no tienen ancho ni alto propios.
-            if st.resolved_value("display") == "inline" {
+            if st.resolved_value("display") == "inline" && !doc.element(node).is_some_and(|e| e.is_html("fieldset")) {
                 return None;
             }
             let border = st.resolved_value("box-sizing") == "border-box";

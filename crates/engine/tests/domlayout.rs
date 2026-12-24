@@ -268,3 +268,24 @@ fn computed_margins_of_a_box_are_the_used_ones() {
         assert_eq!(got, used, "{container} {float} {style}");
     }
 }
+
+/// Los valores son los de Chrome.
+#[test]
+fn a_fieldset_is_a_block_or_an_inline_block_whatever_its_table_display() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><body style=\"margin:0\"><div id=out style=\"width:200px\"></div><script>
+         var box = display => {
+           out.innerHTML = 'a<fieldset style=\"display:' + display + '\"><legend>L</legend><div style=\"width:30px;height:5px\"></div></fieldset>b';
+           const f = out.querySelector('fieldset'), r = f.getBoundingClientRect();
+           return [getComputedStyle(f).width, r.width].join(' ');
+         };</script>",
+    );
+    assert!(t.errors().is_empty(), "{:?}", t.errors());
+    for display in ["block", "table", "table-row", "table-cell", "table-column", "table-caption", "table-row-group", "flow-root"] {
+        assert_eq!(t.js(&format!("box('{display}')")), "168px 196", "{display}");
+    }
+    for display in ["inline", "inline-block", "inline-table"] {
+        assert_eq!(t.js(&format!("box('{display}')")), "30px 58", "{display}");
+    }
+}

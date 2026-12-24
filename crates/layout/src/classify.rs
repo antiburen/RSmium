@@ -236,7 +236,15 @@ pub(crate) fn classify(e: &Element, st: &ComputedStyle, replaced: bool, in_flex:
             kind = Kind::Block;
             flags |= BFC | BUTTON;
         }
-        "fieldset" if kind == Kind::Block => flags |= BFC | FIELDSET,
+        // Como Chrome: en un `<fieldset>`, `inline` vale como `inline-block` y los `display` de
+        // tabla como `block`.
+        "fieldset" if !matches!(kind, Kind::Flex | Kind::Grid) => {
+            if kind == Kind::Inline {
+                flags |= INLINE_LEVEL;
+            }
+            kind = Kind::Block;
+            flags = flags & !(CELL | CAPTION | HEADER | FOOTER) | BFC | FIELDSET;
+        }
         "legend" if flags & (FLOAT | OOF) == 0 && kind == Kind::Block => flags |= BFC | LEGEND,
         _ => {}
     }
